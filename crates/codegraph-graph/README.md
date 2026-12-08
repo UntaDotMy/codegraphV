@@ -1,7 +1,7 @@
 # Native graph queries
 
-This crate ports the graph algorithms used by CodeGraph's CLI, MCP tools and
-viewer. It reads the shared SQLite database directly and makes no changes to it.
+This crate ports the graph algorithms used by CodeGraph's CLI and MCP tools.
+It reads the shared SQLite database directly and makes no changes to it.
 It is a library layer in the Rust migration; the Rust CLI and MCP server are
 still pending.
 
@@ -17,7 +17,7 @@ let callers = graph.get_callers("the-indexed-node-id", 2)?;
 `GraphTraverser` covers BFS/DFS, callers, callees, call graphs, impact, paths,
 containment and usages. `GraphQueryManager` adds node context, file dependencies,
 cycles, metrics and filtered subgraphs. `type_hierarchy` supplies the complete
-bounded hierarchy/override derivation shared by the viewer and MCP.
+bounded hierarchy/override derivation shared by the CLI and MCP.
 
 `named_symbol_flow` and `symbol_lookup` use `SymbolLookupHost` for ranked symbol
 search. The native `Store` implements this contract, including FTS5, LIKE/fuzzy

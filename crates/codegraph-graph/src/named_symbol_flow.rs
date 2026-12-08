@@ -1,4 +1,5 @@
-//! Explore's named-symbol flow finder and the viewer's directed variant.
+//! Explore's named-symbol flow finder and its directed variant (whose only caller
+//! was the removed browser viewer).
 //! Both use the same overload selection and recorded (including synthesized)
 //! edges; no language-specific guesses are made at query time.
 
