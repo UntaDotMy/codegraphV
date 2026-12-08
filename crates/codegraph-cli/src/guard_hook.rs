@@ -251,7 +251,10 @@ impl Guard {
     fn symbol_hits(&mut self, root: &str, pattern: &str) -> Vec<String> {
         static META: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\[bBwWsSdD]|\\.|[\^$*+?()\[\]{}|<>]").unwrap());
         static LEFTOVER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"[A-Za-z_][A-Za-z0-9_]*|[\s.:,;&#'"=-]"#).unwrap());
-        let text = META.replace_all(pattern, " ");
+        static KEBAB: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)+").unwrap());
+        // String literals and kebab-case words (`"login"`, `x-parse-token`) are text, not names.
+        let text = META.replace_all(&blank_literals(pattern), " ").into_owned();
+        let text = KEBAB.replace_all(&text, " ");
         let idents: Vec<&str> = IDENT.find_iter(&text).map(|m| m.as_str()).collect();
         if idents.is_empty() {
             return Vec::new();
@@ -460,6 +463,52 @@ fn expand_literal_vars(command: &str) -> String {
         out.push(c);
     }
     out
+}
+
+/// `pattern` with its string literals blanked: a `"…"` or `'…'` span whose quotes every match
+/// must contain. These do not make text: quotes a match may skip (`"?x"?`, `"*`, `"{0,1}`);
+/// quotes that are alternatives (`"|x|"`) or inside a group they do not open (`(^|")x("|$)`);
+/// quotes in a character class (`["']x["']`; an escaped bracket, `\[x\]`, is no class); and a `'`
+/// that would open after a word character or close before one (an apostrophe or a Rust
+/// lifetime: `it's`, `&'a T<'a>`).
+fn blank_literals(pattern: &str) -> String {
+    static CLASS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\.|\[[^\]]*\]").unwrap());
+    let unescaped = pattern.replace("\\\"", "\"").replace("\\'", "'");
+    let classless = CLASS.replace_all(&unescaped, |m: &regex::Captures| {
+        if m[0].starts_with('\\') {
+            m[0].to_owned()
+        } else {
+            m[0].replace(['"', '\''], " ")
+        }
+    });
+    let chars: Vec<char> = classless.chars().collect();
+    let word = |at: Option<usize>| at.and_then(|k| chars.get(k)).is_some_and(|c| c.is_alphanumeric() || *c == '_');
+    let optional = |at: usize| chars.get(at).is_some_and(|c| matches!(c, '?' | '*' | '{'));
+    let mut out = chars.clone();
+    let mut i = 0;
+    while i < chars.len() {
+        let q = chars[i];
+        let opens = q == '"' || (q == '\'' && !word(i.checked_sub(1)));
+        let close = opens.then(|| (i + 1..chars.len()).find(|&k| chars[k] == q && (q == '"' || !word(Some(k + 1))))).flatten();
+        let Some(j) = close else {
+            i += 1;
+            continue;
+        };
+        let mut depth = 0i32;
+        let alternative = chars[i + 1..j].iter().any(|&c| {
+            depth += match c {
+                '(' => 1,
+                ')' => -1,
+                _ => 0,
+            };
+            depth < 0 || (c == '|' && depth == 0)
+        });
+        if !optional(i + 1) && !optional(j + 1) && !alternative {
+            out[i..=j].fill(' ');
+        }
+        i = j + 1;
+    }
+    out.into_iter().collect()
 }
 
 /// A plain shell variable reference: `$name` or exactly `${name}`. Other brace forms

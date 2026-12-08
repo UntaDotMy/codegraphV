@@ -413,3 +413,33 @@ fn a_pattern_in_a_variable_needs_a_lookup_in_the_project() {
     allowed(&session("pattern-regex"), p, &[("Bash", bash("grep -rnE '\\$?[0-9]+' src"))]);
 }
 
+/// String literals and kebab-case words in a pattern are text. Quotes a match does not need, or
+/// that sit in a class, do not make it text.
+#[test]
+fn string_literals_and_kebab_words_are_text() {
+    let project = indexed_project();
+    let p = project.path();
+    let s = session("literals");
+    allowed(&s, p, &[
+        ("Bash", bash("grep -rn '\"parseToken\"' src")),
+        ("Grep", json!({"pattern": "\"(parseToken|login)\"", "path": p.join("src")})),
+        ("Bash", bash("grep -rn 'parseToken-cache' src")),
+        ("Grep", json!({"pattern": "x-parseToken", "path": p.join("src")})),
+        ("Grep", json!({"pattern": "'parseToken'", "path": p.join("src")})),
+    ]);
+    denied(&s, p, &[
+        ("Grep", json!({"pattern": "'?parseToken'?", "path": p.join("src")})),
+        // An escaped bracket is not a class; an apostrophe or a Rust lifetime is not a string
+        // quote; a quote inside a group is an alternative.
+        ("Bash", bash("rg 'x\\[parseToken\\]' src")),
+        ("Grep", json!({"pattern": "it's parseToken's", "path": p.join("src")})),
+        ("Grep", json!({"pattern": "&'a parseToken<'a>", "path": p.join("src")})),
+        ("Grep", json!({"pattern": "(^|\")parseToken(\"|$)", "path": p.join("src")})),
+        ("Bash", bash("grep -rnE '\"?parseToken\"?' src")),
+        ("Bash", bash("grep -rnE '\"|parseToken|\"' src")),
+        ("Grep", json!({"pattern": "[\"']parseToken[\"']", "path": p.join("src")})),
+        ("Bash", bash("grep -rnE 'x-?parseToken' src")),
+        ("Grep", json!({"pattern": "\"x\" + parseToken", "path": p.join("src")})),
+    ]);
+}
+
