@@ -5,8 +5,12 @@ mod check_names;
 mod compare_index;
 mod corpus;
 mod coverage;
+mod efficiency_gate;
+mod gate;
 mod grep_arm;
+mod index_speed;
 mod measure;
+mod memory_budget;
 mod truth;
 mod verify_identical;
 
@@ -87,6 +91,56 @@ enum Task {
         #[arg(long)]
         queries: Option<PathBuf>,
     },
+    /// Time a full index of SOURCE with two binaries, interleaved; exit 1 unless
+    /// median(new) <= max-ratio * median(old).
+    IndexSpeed {
+        old: PathBuf,
+        new: PathBuf,
+        source: PathBuf,
+        #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
+        runs: u32,
+        /// 0.75 means at least 25% faster.
+        #[arg(long, default_value_t = 0.75)]
+        max_ratio: f64,
+    },
+    /// Require the same graph from both binaries, and new/old medians of wall time, CPU-seconds
+    /// and peak commit within limits; exit 1 when a check fails.
+    EfficiencyGate {
+        old: PathBuf,
+        new: PathBuf,
+        source: PathBuf,
+        #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
+        runs: u32,
+        #[arg(long, default_value_t = 1.0)]
+        max_wall: f64,
+        #[arg(long, default_value_t = 0.75)]
+        max_cpu: f64,
+        #[arg(long, default_value_t = 0.70)]
+        max_commit: f64,
+        /// Another tree for the identity check alone (repeatable).
+        #[arg(long)]
+        graph_also: Vec<PathBuf>,
+        /// Only the identity checks.
+        #[arg(long)]
+        graph_only: bool,
+        /// K=V set for the old binary only (repeatable).
+        #[arg(long, value_name = "K=V")]
+        old_env: Vec<String>,
+        /// K=V set for the new binary only (repeatable).
+        #[arg(long, value_name = "K=V")]
+        new_env: Vec<String>,
+    },
+    /// Index a small project, then it plus big generated files; exit 1 when the second's peak
+    /// commit exceeds the first's by more than max-extra-mb.
+    MemoryBudget {
+        exe: PathBuf,
+        #[arg(long, default_value_t = 12)]
+        big_files: usize,
+        #[arg(long, default_value_t = 8.0)]
+        big_mb: f64,
+        #[arg(long, default_value_t = 600.0)]
+        max_extra_mb: f64,
+    },
 }
 
 fn main() {
@@ -166,6 +220,72 @@ fn main() {
             &repo_root,
         )
         .map_err(|error| (error, 2)),
+        // Exit 1 is a failed check, so a gate that could not run exits 2.
+        Task::IndexSpeed {
+            old,
+            new,
+            source,
+            runs,
+            max_ratio,
+        } => (|| {
+            let (old, new) = (gate::binary(&old)?, gate::binary(&new)?);
+            index_speed::run(
+                &old,
+                &new,
+                &source,
+                runs as usize,
+                max_ratio,
+                &mut gate::index_copy,
+                &mut std::io::stdout(),
+            )
+        })()
+        .map_err(|error| (error, 2)),
+        Task::EfficiencyGate {
+            old,
+            new,
+            source,
+            runs,
+            max_wall,
+            max_cpu,
+            max_commit,
+            graph_also,
+            graph_only,
+            old_env,
+            new_env,
+        } => (|| {
+            let options = efficiency_gate::Options {
+                old: gate::binary(&old)?,
+                new: gate::binary(&new)?,
+                source,
+                runs: runs as usize,
+                max_wall,
+                max_cpu,
+                max_commit,
+                graph_also,
+                graph_only,
+                old_env: gate::parse_env(&old_env)?,
+                new_env: gate::parse_env(&new_env)?,
+            };
+            efficiency_gate::run(&options, &mut gate::index_copy, &mut std::io::stdout())
+        })()
+        .map_err(|error| (error, 2)),
+        Task::MemoryBudget {
+            exe,
+            big_files,
+            big_mb,
+            max_extra_mb,
+        } => gate::binary(&exe)
+            .and_then(|exe| {
+                memory_budget::run(
+                    &exe,
+                    big_files,
+                    big_mb,
+                    max_extra_mb,
+                    &mut gate::index_copy,
+                    &mut std::io::stdout(),
+                )
+            })
+            .map_err(|error| (error, 2)),
     };
     match result {
         Ok(code) => std::process::exit(code),
