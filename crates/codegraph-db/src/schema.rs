@@ -1,6 +1,7 @@
 //! `schema.sql` handling.
 //!
-//! The DDL is the TypeScript engine's own `src/db/schema.sql`, embedded verbatim
+//! The DDL is `schema.sql` beside this file (moved unchanged from the TypeScript engine's
+//! `src/db/schema.sql`), embedded verbatim
 //! so a Rust-created database and a TypeScript-created one are the same file
 //! format — either engine opens the other's index. Bulk-load windows recreate
 //! the indexes and triggers they drop by extracting their DDL from this text
@@ -13,7 +14,7 @@ use regex::Regex;
 use rusqlite::Connection;
 use std::sync::LazyLock;
 
-pub const SCHEMA_SQL: &str = include_str!("../../../src/db/schema.sql");
+pub const SCHEMA_SQL: &str = include_str!("schema.sql");
 
 const FTS5_MARKER: &str = "-- Full-text search index on node names, docstrings, and signatures";
 
