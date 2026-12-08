@@ -61,8 +61,11 @@ Everything runs on your machine. The rewrite keeps:
 - **The Claude Code search guard** (new in codegraphV): in an indexed project, a Grep, Glob
   or shell search for an indexed symbol is denied until the agent has asked codegraphV
   about it this session, and the denial names the exact `codegraphV_explore` call to make.
-  Plain-text searches, pipe filters, reads and edits always pass. `install` and every
-  `upgrade` write it; `CODEGRAPHV_GUARD=0` in Claude Code's environment turns it off.
+  A content search is denied only where the files it covers define or reference the symbol,
+  and it passes in files a `codegraphV_explore` call named this session. Plain-text
+  searches (quoted string literals and kebab-case words included), pipe filters, reads and
+  edits always pass. `install` and every `upgrade` write it; `CODEGRAPHV_GUARD=0` in Claude
+  Code's environment turns it off.
 - **The update notice and `codegraphV upgrade`.**
 
 ## Install
