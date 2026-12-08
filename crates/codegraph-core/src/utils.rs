@@ -61,8 +61,8 @@ pub fn validate_project_path(dir_path: &str) -> Option<String> {
 ///
 /// The path is checked both as spelled and as the folder it really names, so a link to `~/.ssh`,
 /// a case variant (`~/.SSH`) or a `\\?\` spelling is refused like the folder itself (#1930). It is
-/// kept to one real-path lookup per call, since the viewer calls this for every file it reads:
-/// the sensitive folders' own real paths are cached and re-read every couple of seconds.
+/// kept to one real-path lookup per call: the sensitive folders' own real paths are cached and
+/// re-read every couple of seconds.
 pub fn sensitive_directory_refusal(dir_path: &str) -> Option<String> {
     let resolved = nodepath::resolve(&[dir_path]);
     let lexical = nodepath::resolve(&[&strip_win32_namespace_prefix(dir_path)]);
@@ -99,9 +99,8 @@ pub fn sensitive_directory_refusal(dir_path: &str) -> Option<String> {
 /// them is refused too.
 const SENSITIVE_HOME_DIRS: [&str; 4] = [".ssh", ".gnupg", ".aws", ".config"];
 
-/// How long the real paths of the sensitive home folders are reused. The viewer re-checks its root
-/// on every file it reads, so they are not re-read per check, but a folder linked somewhere new
-/// while the process runs is noticed soon.
+/// How long the real paths of the sensitive home folders are reused: they are not re-read per
+/// check, but a folder linked somewhere new while the process runs is noticed soon.
 const SENSITIVE_HOME_TTL: Duration = Duration::from_secs(2);
 
 struct SensitiveHome {

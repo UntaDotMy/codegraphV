@@ -335,7 +335,7 @@ impl CodeGraph {
         &self.project_root
     }
 
-    /// The underlying store, for the query surfaces (CLI, MCP, viewer) that read it directly.
+    /// The underlying store, for the query surfaces (CLI, MCP) that read it directly.
     pub fn store(&self) -> &Rc<Store> {
         let store=if self.watcher.is_some(){self.watch_readers.get_or_init(||crate::watch::WatchReadView::new(self.store.clone())).current()}else{&self.store};
         let revision=self.watcher.as_ref().map(|w|w.revision()).unwrap_or(0);

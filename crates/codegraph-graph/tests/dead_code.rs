@@ -1,5 +1,5 @@
 //! Port of the derivation-level assertions in `__tests__/dead-code.test.ts`
-//! (CG-59). The HTTP endpoint and the viewer are not ported yet.
+//! (CG-59). The report's only other caller was the removed browser viewer.
 use codegraph_db::Store;
 use codegraph_graph::dead_code::{
     build_dead_code_report, is_header_file, is_implicit_entry_name, is_test_scope, is_vendored_path,

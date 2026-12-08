@@ -191,3 +191,23 @@ fn cli_explore_reads_the_index_as_is_and_the_server_catches_up() {
     let query = ok(&mut sandboxed(&["query", "later", "--json"]));
     assert!(query.contains("later.ts"), "the MCP server did not catch up on open: {query}");
 }
+
+/// The browser viewer was dropped: `ui` and its alias `web` are no longer commands, so clap turns
+/// them away (exit 2) instead of a handler that could start a server.
+#[test]
+fn ui_and_web_are_not_commands() {
+    for name in ["ui", "web"] {
+        let output = binary()
+            .env_remove("CODEGRAPHV_UI")
+            .arg(name)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "`{name}`: {stderr}");
+        assert!(
+            stderr.contains(&format!("unrecognized subcommand '{name}'")),
+            "`{name}`: {stderr}"
+        );
+    }
+}

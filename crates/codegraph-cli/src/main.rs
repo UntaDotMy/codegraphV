@@ -273,18 +273,6 @@ enum Command {
         #[arg(default_value = ".")]
         path: String,
     },
-    /// Open the local browser viewer (preview).
-    #[command(alias="web",hide=std::env::var("CODEGRAPHV_UI").as_deref()!=Ok("1"))]
-    Ui {
-        #[arg(default_value = ".")]
-        path: String,
-        #[arg(long)]
-        port: Option<u16>,
-        #[arg(long)]
-        no_open: bool,
-        #[arg(long)]
-        read_only: bool,
-    },
     /// Connect codegraphV to coding agents.
     Install {
         #[arg(short, long, default_value = "auto")]
@@ -1074,46 +1062,6 @@ fn run() -> Result<()> {
                 println!("Removed stale database lock.");
             }
         }
-        Command::Ui {
-            path,
-            port,
-            no_open,
-            read_only,
-        } => {
-            if std::env::var("CODEGRAPHV_UI").as_deref() != Ok("1") {
-                return Err(
-                    "The viewer is not released yet. Set CODEGRAPHV_UI=1 to use the preview.".into(),
-                );
-            }
-            // Sensitive-directory refusal before anything opens: the guard the MCP entry points
-            // use, so `codegraphV ui ~/.ssh` (or a link to it) is turned away here rather than
-            // becoming a browsable view of it.
-            if let Some(reason) = codegraph_core::utils::validate_project_path(&nodepath::resolve(&[&path])) {
-                return Err(reason.into());
-            }
-            let root = root(Some(&path))?;
-            if let Some(reason) = codegraph_core::utils::validate_project_path(&root) {
-                return Err(reason.into());
-            }
-            let viewer = codegraph_ui_server::server::viewer_directory()?;
-            let stop = Arc::new(AtomicBool::new(false));
-            let signal = stop.clone();
-            ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))?;
-            let options = codegraph_ui_server::Options {
-                root,
-                port: port.unwrap_or(4747),
-                port_fallback: port.is_none(),
-                viewer,
-                read_only,
-            };
-            codegraph_ui_server::serve(options, &stop, |port| {
-                let url = format!("http://127.0.0.1:{port}");
-                println!("CodeGraphV viewer: {url}\nPress Ctrl-C to stop.");
-                if !no_open {
-                    open_browser(&url);
-                }
-            })?;
-        }
         Command::Install {
             target,
             location,
@@ -1300,30 +1248,4 @@ fn confirm(message: &str) -> Result<bool> {
     let mut reply = String::new();
     io::stdin().read_line(&mut reply)?;
     Ok(matches!(reply.trim().to_lowercase().as_str(), "y" | "yes"))
-}
-fn open_browser(url: &str) {
-    let override_browser = std::env::var("CODEGRAPHV_BROWSER").ok();
-    if override_browser
-        .as_deref()
-        .is_some_and(|s| matches!(s, "" | "none" | "0" | "false" | "off"))
-    {
-        return;
-    }
-    let mut command = if let Some(browser) = override_browser {
-        std::process::Command::new(browser)
-    } else if cfg!(windows) {
-        std::process::Command::new("explorer.exe")
-    } else if cfg!(target_os = "macos") {
-        std::process::Command::new("open")
-    } else {
-        std::process::Command::new("xdg-open")
-    };
-    match command.arg(url).spawn() {
-        Ok(mut child) => {
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-        }
-        Err(e) => eprintln!("Could not open browser: {e}. Open {url} manually."),
-    }
 }
