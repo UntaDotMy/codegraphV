@@ -1,0 +1,840 @@
+{
+ "machine": {
+  "cpus": 12,
+  "platform": "win32"
+ },
+ "settings": {
+  "runs": 3,
+  "warmup": 1,
+  "arms": [
+   "rust",
+   "rg"
+  ]
+ },
+ "repos": {
+  "serde_json": {
+   "index": {
+    "rust": {
+     "wall_ms": 1314.8,
+     "cpu_ms": 1937.5,
+     "peak_rss_mb": 65.1,
+     "peak_commit_mb": 153.3,
+     "procs": 11,
+     "counts": {
+      "files": 69,
+      "nodes": 2100,
+      "edges": 6373
+     }
+    }
+   },
+   "arms": {
+    "rust": [
+     {
+      "id": "sj-01",
+      "query": "from_str Deserializer deserialize_any",
+      "wall_ms": 52.6,
+      "cpu_ms": 46.9,
+      "peak_rss_mb": 12.7,
+      "peak_commit_mb": 15.9,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 1539
+     },
+     {
+      "id": "sj-02",
+      "query": "parse_number parse_decimal parse_exponent f64_from_parts",
+      "wall_ms": 47.1,
+      "cpu_ms": 46.9,
+      "peak_rss_mb": 12.1,
+      "peak_commit_mb": 13.8,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 1231
+     },
+     {
+      "id": "sj-03",
+      "query": "to_string to_writer format_escaped_str",
+      "wall_ms": 48.4,
+      "cpu_ms": 46.9,
+      "peak_rss_mb": 12.1,
+      "peak_commit_mb": 15.8,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 481
+     },
+     {
+      "id": "sj-04",
+      "query": "parse_whitespace peek_error fix_position",
+      "wall_ms": 55.3,
+      "cpu_ms": 46.9,
+      "peak_rss_mb": 12.7,
+      "peak_commit_mb": 13.9,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 638
+     },
+     {
+      "id": "sj-05",
+      "query": "Value pointer index_into",
+      "wall_ms": 52.1,
+      "cpu_ms": 46.9,
+      "peak_rss_mb": 12.9,
+      "peak_commit_mb": 19.9,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 1288
+     },
+     {
+      "id": "sj-06",
+      "query": "to_value from_value Serializer",
+      "wall_ms": 50.0,
+      "cpu_ms": 31.2,
+      "peak_rss_mb": 12.4,
+      "peak_commit_mb": 15.9,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 541
+     },
+     {
+      "id": "sj-07",
+      "query": "StreamDeserializer byte_offset into_iter",
+      "wall_ms": 50.4,
+      "cpu_ms": 46.9,
+      "peak_rss_mb": 12.3,
+      "peak_commit_mb": 14.8,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 795
+     },
+     {
+      "id": "sj-08",
+      "query": "Map entry or_insert",
+      "wall_ms": 50.8,
+      "cpu_ms": 46.9,
+      "peak_rss_mb": 12.5,
+      "peak_commit_mb": 11.9,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 650
+     },
+     {
+      "id": "sj-09",
+      "query": "Error classify Category is_eof",
+      "wall_ms": 63.7,
+      "cpu_ms": 62.5,
+      "peak_rss_mb": 14.0,
+      "peak_commit_mb": 20.1,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 1180
+     },
+     {
+      "id": "sj-10",
+      "query": "SliceRead parse_str ignore_value",
+      "wall_ms": 48.3,
+      "cpu_ms": 31.2,
+      "peak_rss_mb": 12.4,
+      "peak_commit_mb": 15.9,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 1459
+     },
+     {
+      "id": "sj-11",
+      "query": "LineColIterator IoRead next_char",
+      "wall_ms": 47.8,
+      "cpu_ms": 31.2,
+      "peak_rss_mb": 12.1,
+      "peak_commit_mb": 15.8,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 577
+     }
+    ],
+    "rg": [
+     {
+      "id": "sj-01",
+      "query": "from_str Deserializer deserialize_any",
+      "wall_ms": 118.1,
+      "cpu_ms": 171.9,
+      "peak_rss_mb": 7.6,
+      "peak_commit_mb": null,
+      "procs": 3,
+      "error": "3 different outputs over 3 runs"
+     },
+     {
+      "id": "sj-02",
+      "query": "parse_number parse_decimal parse_exponent f64_from_parts",
+      "wall_ms": 144.6,
+      "cpu_ms": 265.6,
+      "peak_rss_mb": 7.7,
+      "peak_commit_mb": null,
+      "procs": 4,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 19024
+     },
+     {
+      "id": "sj-03",
+      "query": "to_string to_writer format_escaped_str",
+      "wall_ms": 112.7,
+      "cpu_ms": 234.4,
+      "peak_rss_mb": 7.7,
+      "peak_commit_mb": null,
+      "procs": 3,
+      "error": "3 different outputs over 3 runs"
+     },
+     {
+      "id": "sj-04",
+      "query": "parse_whitespace peek_error fix_position",
+      "wall_ms": 111.7,
+      "cpu_ms": 171.9,
+      "peak_rss_mb": 7.6,
+      "peak_commit_mb": null,
+      "procs": 3,
+      "error": "2 different outputs over 3 runs"
+     },
+     {
+      "id": "sj-05",
+      "query": "Value pointer index_into",
+      "wall_ms": 116.1,
+      "cpu_ms": 93.8,
+      "peak_rss_mb": 7.7,
+      "peak_commit_mb": null,
+      "procs": 3,
+      "error": "3 different outputs over 3 runs"
+     },
+     {
+      "id": "sj-06",
+      "query": "to_value from_value Serializer",
+      "wall_ms": 107.5,
+      "cpu_ms": 46.9,
+      "peak_rss_mb": 7.7,
+      "peak_commit_mb": null,
+      "procs": 3,
+      "error": "3 different outputs over 3 runs"
+     },
+     {
+      "id": "sj-07",
+      "query": "StreamDeserializer byte_offset into_iter",
+      "wall_ms": 118.1,
+      "cpu_ms": 171.9,
+      "peak_rss_mb": 7.6,
+      "peak_commit_mb": null,
+      "procs": 3,
+      "error": "3 different outputs over 3 runs"
+     },
+     {
+      "id": "sj-08",
+      "query": "Map entry or_insert",
+      "wall_ms": 108.0,
+      "cpu_ms": 171.9,
+      "peak_rss_mb": 7.7,
+      "peak_commit_mb": null,
+      "procs": 3,
+      "error": "3 different outputs over 3 runs"
+     },
+     {
+      "id": "sj-09",
+      "query": "Error classify Category is_eof",
+      "wall_ms": 155.4,
+      "cpu_ms": 281.2,
+      "peak_rss_mb": 7.7,
+      "peak_commit_mb": null,
+      "procs": 4,
+      "error": "3 different outputs over 3 runs"
+     },
+     {
+      "id": "sj-10",
+      "query": "SliceRead parse_str ignore_value",
+      "wall_ms": 108.7,
+      "cpu_ms": 109.4,
+      "peak_rss_mb": 7.6,
+      "peak_commit_mb": null,
+      "procs": 3,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 28501
+     },
+     {
+      "id": "sj-11",
+      "query": "LineColIterator IoRead next_char",
+      "wall_ms": 113.0,
+      "cpu_ms": 156.2,
+      "peak_rss_mb": 7.7,
+      "peak_commit_mb": null,
+      "procs": 3,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 28970
+     }
+    ]
+   }
+  },
+  "tokio": {
+   "index": {
+    "rust": {
+     "wall_ms": 6373.8,
+     "cpu_ms": 10812.5,
+     "peak_rss_mb": 172.9,
+     "peak_commit_mb": 336.5,
+     "procs": 11,
+     "counts": {
+      "files": 555,
+      "nodes": 10537,
+      "edges": 31251
+     }
+    }
+   },
+   "arms": {
+    "rust": [
+     {
+      "id": "tk-01",
+      "query": "Builder enable_all build Runtime",
+      "wall_ms": 65.3,
+      "cpu_ms": 46.9,
+      "peak_rss_mb": 15.8,
+      "peak_commit_mb": 20.4,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 2863
+     },
+     {
+      "id": "tk-02",
+      "query": "sleep Sleep poll_elapsed reset",
+      "wall_ms": 60.6,
+      "cpu_ms": 46.9,
+      "peak_rss_mb": 13.8,
+      "peak_commit_mb": 16.4,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 2836
+     },
+     {
+      "id": "tk-03",
+      "query": "timeout Timeout",
+      "wall_ms": 66.9,
+      "cpu_ms": 46.9,
+      "peak_rss_mb": 12.8,
+      "peak_commit_mb": 16.4,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 935
+     },
+     {
+      "id": "tk-04",
+      "query": "interval Interval tick",
+      "wall_ms": 57.9,
+      "cpu_ms": 46.9,
+      "peak_rss_mb": 13.4,
+      "peak_commit_mb": 16.4,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 1558
+     },
+     {
+      "id": "tk-05",
+      "query": "broadcast channel Sender send Receiver recv",
+      "wall_ms": 74.7,
+      "cpu_ms": 62.5,
+      "peak_rss_mb": 15.7,
+      "peak_commit_mb": 20.5,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 2515
+     },
+     {
+      "id": "tk-06",
+      "query": "TcpListener bind accept TcpStream connect",
+      "wall_ms": 54.8,
+      "cpu_ms": 46.9,
+      "peak_rss_mb": 13.7,
+      "peak_commit_mb": 20.4,
+      "procs": 1,
+      "recall": 0.5,
+      "located": 0.5,
+      "out_tokens": 1932
+     },
+     {
+      "id": "tk-07",
+      "query": "Semaphore acquire Acquire",
+      "wall_ms": 54.0,
+      "cpu_ms": 46.9,
+      "peak_rss_mb": 14.3,
+      "peak_commit_mb": 16.4,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 1309
+     },
+     {
+      "id": "tk-08",
+      "query": "spawn_blocking Spawner spawn_blocking_inner",
+      "wall_ms": 56.0,
+      "cpu_ms": 46.9,
+      "peak_rss_mb": 13.5,
+      "peak_commit_mb": 20.4,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 1314
+     },
+     {
+      "id": "tk-09",
+      "query": "mpsc channel Sender send Receiver recv",
+      "wall_ms": 73.8,
+      "cpu_ms": 46.9,
+      "peak_rss_mb": 16.8,
+      "peak_commit_mb": 23.1,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 2725
+     },
+     {
+      "id": "tk-10",
+      "query": "Notify notified notify_one",
+      "wall_ms": 56.8,
+      "cpu_ms": 46.9,
+      "peak_rss_mb": 14.1,
+      "peak_commit_mb": 16.4,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 1327
+     },
+     {
+      "id": "tk-11",
+      "query": "Runtime block_on CurrentThread spawn_inner",
+      "wall_ms": 63.5,
+      "cpu_ms": 46.9,
+      "peak_rss_mb": 16.1,
+      "peak_commit_mb": 21.1,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 2371
+     }
+    ],
+    "rg": [
+     {
+      "id": "tk-01",
+      "query": "Builder enable_all build Runtime",
+      "wall_ms": 241.2,
+      "cpu_ms": 796.9,
+      "peak_rss_mb": 8.4,
+      "peak_commit_mb": null,
+      "procs": 4,
+      "error": "3 different outputs over 3 runs"
+     },
+     {
+      "id": "tk-02",
+      "query": "sleep Sleep poll_elapsed reset",
+      "wall_ms": 293.6,
+      "cpu_ms": 1000.0,
+      "peak_rss_mb": 8.2,
+      "peak_commit_mb": null,
+      "procs": 4,
+      "error": "3 different outputs over 3 runs"
+     },
+     {
+      "id": "tk-03",
+      "query": "timeout Timeout",
+      "wall_ms": 154.4,
+      "cpu_ms": 500.0,
+      "peak_rss_mb": 8.2,
+      "peak_commit_mb": null,
+      "procs": 2,
+      "error": "3 different outputs over 3 runs"
+     },
+     {
+      "id": "tk-04",
+      "query": "interval Interval tick",
+      "wall_ms": 178.5,
+      "cpu_ms": 609.4,
+      "peak_rss_mb": 8.4,
+      "peak_commit_mb": null,
+      "procs": 3,
+      "error": "3 different outputs over 3 runs"
+     },
+     {
+      "id": "tk-05",
+      "query": "broadcast channel Sender send Receiver recv",
+      "wall_ms": 355.6,
+      "cpu_ms": 1484.4,
+      "peak_rss_mb": 8.4,
+      "peak_commit_mb": null,
+      "procs": 6,
+      "recall": 0.0,
+      "located": 0.0,
+      "out_tokens": 116481
+     },
+     {
+      "id": "tk-06",
+      "query": "TcpListener bind accept TcpStream connect",
+      "wall_ms": 293.2,
+      "cpu_ms": 1015.6,
+      "peak_rss_mb": 8.5,
+      "peak_commit_mb": null,
+      "procs": 5,
+      "error": "3 different outputs over 3 runs"
+     },
+     {
+      "id": "tk-07",
+      "query": "Semaphore acquire Acquire",
+      "wall_ms": 181.4,
+      "cpu_ms": 671.9,
+      "peak_rss_mb": 8.3,
+      "peak_commit_mb": null,
+      "procs": 3,
+      "error": "3 different outputs over 3 runs"
+     },
+     {
+      "id": "tk-08",
+      "query": "spawn_blocking Spawner spawn_blocking_inner",
+      "wall_ms": 180.2,
+      "cpu_ms": 671.9,
+      "peak_rss_mb": 8.2,
+      "peak_commit_mb": null,
+      "procs": 3,
+      "error": "3 different outputs over 3 runs"
+     },
+     {
+      "id": "tk-09",
+      "query": "mpsc channel Sender send Receiver recv",
+      "wall_ms": 361.9,
+      "cpu_ms": 1562.5,
+      "peak_rss_mb": 8.3,
+      "peak_commit_mb": null,
+      "procs": 6,
+      "recall": 0.0,
+      "located": 0.0,
+      "out_tokens": 95293
+     },
+     {
+      "id": "tk-10",
+      "query": "Notify notified notify_one",
+      "wall_ms": 182.6,
+      "cpu_ms": 859.4,
+      "peak_rss_mb": 8.3,
+      "peak_commit_mb": null,
+      "procs": 3,
+      "error": "3 different outputs over 3 runs"
+     },
+     {
+      "id": "tk-11",
+      "query": "Runtime block_on CurrentThread spawn_inner",
+      "wall_ms": 237.4,
+      "cpu_ms": 765.6,
+      "peak_rss_mb": 8.4,
+      "peak_commit_mb": null,
+      "procs": 4,
+      "error": "3 different outputs over 3 runs"
+     }
+    ]
+   }
+  },
+  "codegraph": {
+   "index": {
+    "rust": {
+     "wall_ms": 43052.0,
+     "cpu_ms": 124703.1,
+     "peak_rss_mb": 1415.7,
+     "peak_commit_mb": 1590.3,
+     "procs": 11,
+     "counts": {
+      "files": 1878,
+      "nodes": 52331,
+      "edges": 192959
+     }
+    }
+   },
+   "arms": {
+    "rust": [
+     {
+      "id": "cg-01",
+      "query": "CodeGraph indexAll ExtractionOrchestrator",
+      "wall_ms": 125.6,
+      "cpu_ms": 109.4,
+      "peak_rss_mb": 32.0,
+      "peak_commit_mb": 35.8,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 4675
+     },
+     {
+      "id": "cg-02",
+      "query": "ToolHandler execute handleExplore",
+      "wall_ms": 87.8,
+      "cpu_ms": 78.1,
+      "peak_rss_mb": 21.5,
+      "peak_commit_mb": 31.4,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 3409
+     },
+     {
+      "id": "cg-03",
+      "query": "getExploreBudget getExploreOutputBudget",
+      "wall_ms": 60.2,
+      "cpu_ms": 46.9,
+      "peak_rss_mb": 17.3,
+      "peak_commit_mb": 27.0,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 1522
+     },
+     {
+      "id": "cg-04",
+      "query": "ReferenceResolver resolveAll",
+      "wall_ms": 55.1,
+      "cpu_ms": 46.9,
+      "peak_rss_mb": 15.8,
+      "peak_commit_mb": 23.0,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 2331
+     },
+     {
+      "id": "cg-05",
+      "query": "GraphTraverser traverseBFS getImpactRadius",
+      "wall_ms": 87.2,
+      "cpu_ms": 78.1,
+      "peak_rss_mb": 23.5,
+      "peak_commit_mb": 23.1,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 2453
+     },
+     {
+      "id": "cg-06",
+      "query": "QueryBuilder insertNode DatabaseConnection",
+      "wall_ms": 61.9,
+      "cpu_ms": 46.9,
+      "peak_rss_mb": 17.2,
+      "peak_commit_mb": 27.0,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 3746
+     },
+     {
+      "id": "cg-07",
+      "query": "upsertInstructionsEntry CODEGRAPH_INSTRUCTIONS_BLOCK",
+      "wall_ms": 51.8,
+      "cpu_ms": 31.2,
+      "peak_rss_mb": 13.3,
+      "peak_commit_mb": 19.0,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 758
+     },
+     {
+      "id": "cg-08",
+      "query": "SYNTH_PASSES enclosingFn",
+      "wall_ms": 56.1,
+      "cpu_ms": 46.9,
+      "peak_rss_mb": 15.0,
+      "peak_commit_mb": 23.0,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 2205
+     },
+     {
+      "id": "cg-09",
+      "query": "findAllSymbols findDynamicBoundaries buildDeadCodeReport",
+      "wall_ms": 78.0,
+      "cpu_ms": 46.9,
+      "peak_rss_mb": 19.1,
+      "peak_commit_mb": 27.1,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 3698
+     },
+     {
+      "id": "cg-10",
+      "query": "FileWatcher ContextBuilder buildContext",
+      "wall_ms": 101.3,
+      "cpu_ms": 78.1,
+      "peak_rss_mb": 27.1,
+      "peak_commit_mb": 33.0,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 4428
+     },
+     {
+      "id": "cg-11",
+      "query": "js_sort_by allocate_explore_budget build_flow_from_named_symbols",
+      "wall_ms": 54.9,
+      "cpu_ms": 46.9,
+      "peak_rss_mb": 14.1,
+      "peak_commit_mb": 19.1,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 1747
+     },
+     {
+      "id": "cg-12",
+      "query": "get_ambient_declaration_paths_among resolve_one index_all",
+      "wall_ms": 77.3,
+      "cpu_ms": 46.9,
+      "peak_rss_mb": 18.8,
+      "peak_commit_mb": 27.2,
+      "procs": 1,
+      "recall": 1.0,
+      "located": 1.0,
+      "out_tokens": 5313
+     }
+    ],
+    "rg": [
+     {
+      "id": "cg-01",
+      "query": "CodeGraph indexAll ExtractionOrchestrator",
+      "wall_ms": 518.1,
+      "cpu_ms": 2953.1,
+      "peak_rss_mb": 30.4,
+      "peak_commit_mb": null,
+      "procs": 3,
+      "error": "3 different outputs over 3 runs"
+     },
+     {
+      "id": "cg-02",
+      "query": "ToolHandler execute handleExplore",
+      "wall_ms": 518.4,
+      "cpu_ms": 2812.5,
+      "peak_rss_mb": 27.0,
+      "peak_commit_mb": null,
+      "procs": 3,
+      "error": "3 different outputs over 3 runs"
+     },
+     {
+      "id": "cg-03",
+      "query": "getExploreBudget getExploreOutputBudget",
+      "wall_ms": 334.0,
+      "cpu_ms": 1937.5,
+      "peak_rss_mb": 27.5,
+      "peak_commit_mb": null,
+      "procs": 2,
+      "error": "3 different outputs over 3 runs"
+     },
+     {
+      "id": "cg-04",
+      "query": "ReferenceResolver resolveAll",
+      "wall_ms": 338.3,
+      "cpu_ms": 1828.1,
+      "peak_rss_mb": 27.5,
+      "peak_commit_mb": null,
+      "procs": 2,
+      "error": "3 different outputs over 3 runs"
+     },
+     {
+      "id": "cg-05",
+      "query": "GraphTraverser traverseBFS getImpactRadius",
+      "wall_ms": 513.6,
+      "cpu_ms": 2796.9,
+      "peak_rss_mb": 27.9,
+      "peak_commit_mb": null,
+      "procs": 3,
+      "error": "3 different outputs over 3 runs"
+     },
+     {
+      "id": "cg-06",
+      "query": "QueryBuilder insertNode DatabaseConnection",
+      "wall_ms": 510.5,
+      "cpu_ms": 2843.8,
+      "peak_rss_mb": 28.0,
+      "peak_commit_mb": null,
+      "procs": 3,
+      "error": "3 different outputs over 3 runs"
+     },
+     {
+      "id": "cg-07",
+      "query": "upsertInstructionsEntry CODEGRAPH_INSTRUCTIONS_BLOCK",
+      "wall_ms": 334.9,
+      "cpu_ms": 1656.2,
+      "peak_rss_mb": 26.3,
+      "peak_commit_mb": null,
+      "procs": 2,
+      "error": "3 different outputs over 3 runs"
+     },
+     {
+      "id": "cg-08",
+      "query": "SYNTH_PASSES enclosingFn",
+      "wall_ms": 323.6,
+      "cpu_ms": 1859.4,
+      "peak_rss_mb": 26.4,
+      "peak_commit_mb": null,
+      "procs": 2,
+      "error": "3 different outputs over 3 runs"
+     },
+     {
+      "id": "cg-09",
+      "query": "findAllSymbols findDynamicBoundaries buildDeadCodeReport",
+      "wall_ms": 516.7,
+      "cpu_ms": 2843.8,
+      "peak_rss_mb": 27.5,
+      "peak_commit_mb": null,
+      "procs": 3,
+      "error": "3 different outputs over 3 runs"
+     },
+     {
+      "id": "cg-10",
+      "query": "FileWatcher ContextBuilder buildContext",
+      "wall_ms": 505.0,
+      "cpu_ms": 2765.6,
+      "peak_rss_mb": 27.9,
+      "peak_commit_mb": null,
+      "procs": 3,
+      "error": "3 different outputs over 3 runs"
+     },
+     {
+      "id": "cg-11",
+      "query": "js_sort_by allocate_explore_budget build_flow_from_named_symbols",
+      "wall_ms": 505.3,
+      "cpu_ms": 2890.6,
+      "peak_rss_mb": 28.0,
+      "peak_commit_mb": null,
+      "procs": 3,
+      "error": "3 different outputs over 3 runs"
+     },
+     {
+      "id": "cg-12",
+      "query": "get_ambient_declaration_paths_among resolve_one index_all",
+      "wall_ms": 497.2,
+      "cpu_ms": 2750.0,
+      "peak_rss_mb": 28.2,
+      "peak_commit_mb": null,
+      "procs": 3,
+      "error": "3 different outputs over 3 runs"
+     }
+    ]
+   }
+  }
+ }
+}
