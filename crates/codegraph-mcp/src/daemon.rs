@@ -100,6 +100,59 @@ pub fn stop(root: &str) -> Result<bool> {
     BufReader::new(stream).read_line(&mut line)?;
     Ok(serde_json::from_str::<Value>(&line)?["result"]["stopped"] == true)
 }
+/// Hand `codegraphV sync` to the daemon serving `root`, when one is, so its watcher stays the
+/// only writer and the command never fails on the lock that watcher holds (owner decision
+/// 2026-12-09). Connects only; never starts a daemon. `Some` only for the daemon's own answer:
+/// the result of a full sync that began after the request. An absent or stale endpoint, an older
+/// daemon, any other reply and a closed connection give `None`, and the caller syncs itself.
+/// There is no read timeout: the full sync can take minutes on a large project.
+pub fn sync(root: &str) -> Option<Value> {
+    let endpoint = read_endpoint(root)?;
+    let mut stream = connect(&endpoint).ok()?;
+    writeln!(stream, "{}", json!({"jsonrpc":"2.0","id":1,"method":"daemon/sync"})).ok()?;
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).ok()?;
+    let reply: Value = serde_json::from_str(&line).ok()?;
+    if reply["id"] != 1 {
+        return None;
+    }
+    let result = reply.get("result")?.get("sync")?;
+    result.is_object().then(|| result.clone())
+}
+/// The id of a well-formed `daemon/sync` request, validated as `control_response` validates.
+fn sync_request(line: &str) -> Option<Value> {
+    let request: Value = serde_json::from_str(line).ok()?;
+    let id = request.get("id")?.clone();
+    let valid = request["jsonrpc"] == "2.0"
+        && (id.is_string() || id.is_number())
+        && request.get("params").is_none_or(|p| p.is_object() || p.is_null());
+    (valid && request.get("method")? == "daemon/sync").then_some(id)
+}
+/// Answer a `daemon/sync` from the project's own watcher: it runs a full sync, and the reply
+/// carries that sync's result once it ends. The wait runs on its own thread, so the event loop
+/// keeps serving every other client. Nothing is opened for it: with the project not open and
+/// watching here, this daemon writes nothing, so "method not found" sends the CLI to sync itself.
+fn hand_off_sync(pool: &ToolHandler, root: &str, id: Value, client: &mut Client) {
+    let ticket = pool.projects.get(root).and_then(|cg| cg.full_sync_ticket());
+    let Some(ticket) = ticket else {
+        let reply = json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"No watched project to sync here"}});
+        let _writing = client.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = writeln!(client.stream, "{reply}");
+        return;
+    };
+    let Ok(mut stream) = client.stream.try_clone() else {
+        return;
+    };
+    let write_lock = client.write_lock.clone();
+    std::thread::spawn(move || {
+        let reply = match ticket.wait() {
+            Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":{"sync":result}}),
+            Err(message) => json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":message}}),
+        };
+        let _writing = write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = writeln!(stream, "{reply}");
+    });
+}
 /// Windows gives a child every inheritable handle of its parent, so the daemon would get the
 /// proxy's stdin/stdout pipes and hold the agent's pipes open after the proxy exits (BUG-89).
 #[cfg(windows)]
@@ -519,7 +572,10 @@ pub fn run(root: &str, stop: &AtomicBool, idle_timeout: Duration) -> Result<()> 
                 let Some(client) = clients.get_mut(&id) else {
                     continue;
                 };
-                let responses = {
+                let responses = if let Some(request_id) = sync_request(&frame.line) {
+                    hand_off_sync(&pool, &root, request_id, client);
+                    Vec::new()
+                } else {
                     pool.swap_projects(&mut client.session.handler);
                     let responses = client.session.process_frame(&frame);
                     pool.swap_projects(&mut client.session.handler);

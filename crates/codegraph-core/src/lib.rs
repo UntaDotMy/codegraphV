@@ -6,6 +6,7 @@ pub mod directory;
 pub mod errors;
 pub mod extract;
 pub mod file_limits;
+pub mod full_sync;
 pub mod orchestrator;
 pub mod prompt_hook;
 pub mod query;
