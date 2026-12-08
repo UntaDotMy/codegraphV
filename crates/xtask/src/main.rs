@@ -11,6 +11,7 @@ mod grep_arm;
 mod index_speed;
 mod measure;
 mod memory_budget;
+mod report_gate;
 mod truth;
 mod verify_identical;
 
@@ -140,6 +141,23 @@ enum Task {
         big_mb: f64,
         #[arg(long, default_value_t = 600.0)]
         max_extra_mb: f64,
+    },
+    /// Judge candidate `bench` reports against baseline ones: exit 1 when a repository's median
+    /// index wall, median query wall or index peak RSS is over max-ratio times the baseline's,
+    /// or its mean recall falls. CPU, peak commit and answer tokens are printed, never gated.
+    ReportGate {
+        /// A baseline report (repeat for each run).
+        #[arg(long, required = true)]
+        baseline: Vec<PathBuf>,
+        /// A candidate report (repeat for each run).
+        #[arg(long, required = true)]
+        candidate: Vec<PathBuf>,
+        /// 1.10 means at most 10% slower or larger.
+        #[arg(long, default_value_t = 1.10)]
+        max_ratio: f64,
+        /// Reports each side needs; single runs of one binary differ by up to about 13%.
+        #[arg(long, default_value_t = 3)]
+        min_reports: usize,
     },
 }
 
@@ -286,6 +304,21 @@ fn main() {
                 )
             })
             .map_err(|error| (error, 2)),
+        Task::ReportGate {
+            baseline,
+            candidate,
+            max_ratio,
+            min_reports,
+        } => report_gate::run(
+            &baseline,
+            &candidate,
+            &report_gate::Limits {
+                max_ratio,
+                min_reports,
+            },
+            &mut std::io::stdout(),
+        )
+        .map_err(|error| (error, 2)),
     };
     match result {
         Ok(code) => std::process::exit(code),

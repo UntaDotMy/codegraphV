@@ -74,8 +74,16 @@ Method, not part of the decision:
 - **What "slower" reads.** The two timings the table records: index wall and median query wall.
 - **What "peak RAM" reads.** The table's peak RSS column. Peak commit is recorded alongside it but
   is not gated: serde_json's ranged 131–157 MB across identical runs.
-- **Samples.** Take at least seven interleaved samples per binary for the index and query timings,
-  and report the raw variance (production-plan P01).
+- **Samples.** Run one warm-up `cargo xtask bench` per binary, then at least three reports per
+  binary, interleaved, and compare them with `cargo xtask report-gate`, which takes the median of
+  each side. Leave the warm-up report out of the gate but keep it with the others, and report the
+  raw variance (production-plan P01; its seven samples are for deterministic microbenchmarks,
+  which these whole-program runs are not). Of twelve reports of one binary, the first was
+  1.13–1.49x slower on index and query wall than the other eleven's median, with the same peak
+  RSS; its cause was not isolated. Without it, every disjoint split of the other eleven passed at
+  two a side (1,980 splits, worst 1.084x) and at three (9,240, worst 1.060x); three leaves a
+  margin. With it, two a side, where a median is the mean of the two, false-failed 495 of 2,970
+  splits, and three a side none of 18,480 (worst 1.076x).
 - **Spread.** Across identical runs here the spread was about ±4% for `codegraph` and up to about
   ±6% for serde_json's 1.3 s index. tokio's median query wall ranged 55–61 ms, about 11%. A single
   run can show neither a regression nor an improvement.
