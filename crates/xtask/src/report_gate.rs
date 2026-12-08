@@ -2,8 +2,9 @@
 //! reports, with the rules the owner set on 2026-12-08 (`audit/2026-11-30-baseline/README.md`).
 //!
 //! For every repository, the median over each side's reports of the index wall time, the median
-//! query wall time and the index peak RSS may be at most `max_ratio` times the baseline's, and
-//! the mean recall may not fall. CPU time, peak commit and answer tokens are printed but never
+//! query wall time, the index peak RSS and the median answer tokens (characters / 4 of the CLI
+//! `explore` answer; tokens joined the rules on 2026-12-09) may be at most `max_ratio` times the
+//! baseline's, and the mean recall may not fall. CPU time and peak commit are printed but never
 //! fail. Identical binaries differ by up to about 13% between single runs, so each side needs
 //! several reports, taken on the same machine.
 
@@ -231,10 +232,11 @@ fn judge_repo(
     let query_median = |key: &'static str| {
         move |n: &Numbers| median(&n.rows.iter().map(|row| num(&row[key])).collect::<Vec<_>>())
     };
-    let gated: [(&str, &str, &dyn Fn(&Numbers) -> f64); 3] = [
+    let gated: [(&str, &str, &dyn Fn(&Numbers) -> f64); 4] = [
         ("index wall", "ms", &index("wall_ms")),
         ("median query wall", "ms", &query_median("wall_ms")),
         ("index peak RSS", "MB", &index("peak_rss_mb")),
+        ("median answer", "tokens", &query_median("out_tokens")),
     ];
     for (label, unit, of) in gated {
         let (old, new) = (side(0, of), side(1, of));
@@ -276,12 +278,6 @@ fn judge_repo(
             "{repo}: index peak commit {new:.0} MB vs {old:.0} MB = {r:.2}x"
         ))?;
     }
-    let tokens = query_median("out_tokens");
-    let (old, new) = (side(0, &tokens), side(1, &tokens));
-    lines.info(&format!(
-        "{repo}: median answer tokens {new:.0} vs {old:.0} = {:.2}x",
-        ratio(new, old)
-    ))?;
     for row in &sides[0][0].rows {
         let id = &row["id"];
         let of = |n: &Numbers| {
@@ -383,9 +379,10 @@ mod tests {
     #[test]
     fn exactly_the_limit_passes_and_just_over_fails() {
         let base = three(|| vec![repo("serde_json")]);
-        // Index wall, median query wall and index peak RSS, each at 1.10x and just past it.
+        // Index wall, median query wall, index peak RSS and median answer tokens, each at 1.10x
+        // and just past it.
         type Bump = fn(&mut Repo, f64);
-        let bumps: [(Bump, &str); 3] = [
+        let bumps: [(Bump, &str); 4] = [
             (|r, k| r.wall *= k, "index wall"),
             (
                 |r, k| {
@@ -396,6 +393,14 @@ mod tests {
                 "median query wall",
             ),
             (|r, k| r.rss *= k, "index peak RSS"),
+            (
+                |r, k| {
+                    for row in &mut r.rows {
+                        row.3 *= k;
+                    }
+                },
+                "median answer",
+            ),
         ];
         for (bump, label) in bumps {
             let at = three(|| {
@@ -424,15 +429,12 @@ mod tests {
     }
 
     #[test]
-    fn cpu_commit_and_tokens_are_printed_but_never_fail() {
+    fn cpu_and_commit_are_printed_but_never_fail() {
         let base = three(|| vec![repo("tokio")]);
         let cand = three(|| {
             let mut r = repo("tokio");
             r.cpu *= 5.0;
             r.commit = Some(5000.0);
-            for row in &mut r.rows {
-                row.3 *= 5.0;
-            }
             vec![r]
         });
         let (code, text) = gate(&base, &cand);
@@ -443,10 +445,6 @@ mod tests {
         );
         assert!(
             text.contains("INFO tokio: index peak commit 5000 MB vs 150 MB = 33.33x"),
-            "{text}"
-        );
-        assert!(
-            text.contains("INFO tokio: median answer tokens 4500 vs 900 = 5.00x"),
             "{text}"
         );
         assert!(!text.contains("FAIL"), "{text}");
