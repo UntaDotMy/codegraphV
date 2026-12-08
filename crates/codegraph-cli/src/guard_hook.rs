@@ -425,8 +425,21 @@ fn expand_literal_vars(command: &str) -> String {
             vars.insert(c[1].to_owned(), (value.to_owned(), off));
         }
     }
+    // Names a used value can hand to the shell to set: a whole field of it, split as `read` and
+    // arithmetic's `,` split (`A=Q; read $A`, `A='x, Q'; (( $A = 1 ))`). `/x/logs` names nothing.
+    // (A `$name` test that also matches `$nameX` only drops more.)
+    let handed: HashSet<String> = vars
+        .iter()
+        .filter(|(name, _)| command.contains(&format!("${name}")) || command.contains(&format!("${{{name}")))
+        .flat_map(|(_, (value, _))| value.split(|c: char| c.is_whitespace() || c == ','))
+        .filter(|field| NAME.find(field).is_some_and(|m| m.range() == (0..field.len())))
+        .map(str::to_owned)
+        .collect();
     // Named once in the whole command outside the assigned values: only by its own assignment.
     vars.retain(|name, _| {
+        if handed.contains(name) {
+            return false;
+        }
         let bare = NAME.find_iter(command).filter(|m| m.as_str() == name).filter(|m| {
             let before = &command[..m.start()];
             !(before.ends_with('$') || before.ends_with("${")) && !values.iter().any(|v| v.contains(&m.start()))
