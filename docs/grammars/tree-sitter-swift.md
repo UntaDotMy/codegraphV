@@ -1,6 +1,6 @@
 # tree-sitter-swift — provenance & the kernel's scanner patch
 
-The kernel's vendored C (`codegraph-kernel/grammars/swift/`) is the `src/` of
+The vendored C (`crates/codegraph-extract/grammars/swift/`) is the `src/` of
 the [alex-pinkus/tree-sitter-swift](https://github.com/alex-pinkus/tree-sitter-swift)
 (MIT) **0.7.3 crates.io tarball** — the same files
 `src/extraction/wasm/tree-sitter-swift.wasm` is built from (see
@@ -48,8 +48,8 @@ error-free files, every one at a `try!`.
 curl -sL https://crates.io/api/v1/crates/tree-sitter-swift/0.7.3/download -o ts-swift-0.7.3.crate
 tar xzf ts-swift-0.7.3.crate && cd tree-sitter-swift-0.7.3
 git apply /path/to/codegraph/docs/grammars/tree-sitter-swift.patch
-cp src/parser.c src/scanner.c /path/to/codegraph/codegraph-kernel/grammars/swift/
-cp src/tree_sitter/*.h /path/to/codegraph/codegraph-kernel/grammars/swift/tree_sitter/
+cp src/parser.c src/scanner.c /path/to/codegraph/crates/codegraph-extract/grammars/swift/
+cp src/tree_sitter/*.h /path/to/codegraph/crates/codegraph-extract/grammars/swift/tree_sitter/
 ```
 
 Then rebuild the kernel (`npm run build:kernel`) and run
