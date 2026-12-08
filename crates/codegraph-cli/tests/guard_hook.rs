@@ -325,3 +325,59 @@ fn a_filter_over_a_listing_reads_names_not_files() {
     ]);
 }
 
+/// A path held in a variable set once, to a literal, earlier in the same command is that path.
+/// A variable written more than once, by a loop, a read or a substitution, or never set, is
+/// unknown, and an unknown path counts as the folder the command runs in.
+#[test]
+fn a_path_in_a_variable_set_once_to_a_literal_is_that_path() {
+    let project = indexed_project();
+    let p = project.path();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let out = elsewhere.path().display().to_string().replace('\\', "/");
+    let s = session("vars");
+    allowed(&s, p, &[
+        ("Bash", bash("D=notes; grep parseToken $D/readme.txt")),
+        ("Bash", bash("D=notes && grep -n parseToken \"${D}/readme.txt\"")),
+        ("Bash", bash("export D=notes; grep parseToken $D/readme.txt")),
+        ("Bash", bash("D=notes; cd $D && grep parseToken readme.txt")),
+        ("Bash", bash(&format!("O={out}; grep -c parseToken \"$O/report.json\""))),
+        // After `cd` steps, which are taken to succeed.
+        ("Bash", bash("cd lib; D=../notes && grep -n parseToken $D/readme.txt")),
+    ]);
+    denied(&s, p, &[
+        ("Bash", bash("D=src; grep parseToken $D/auth.ts")),
+        ("Bash", bash("D=notes; D+=/../src; grep -r parseToken $D")),
+        ("Bash", bash("for D in src; do grep parseToken $D/auth.ts; done")),
+        ("Bash", bash("D=$(echo src); grep parseToken $D/auth.ts")),
+        ("Bash", bash("read D <<< src; grep parseToken $D/auth.ts")),
+        ("Bash", bash("D=notes; grep parseToken ${D/notes/src}/auth.ts")),
+        ("Bash", bash("grep parseToken $UNSET/auth.ts")),
+        // A value that would change how the rest is read.
+        ("Bash", bash("D='\"'; grep parseToken $D src $D")),
+        ("Bash", bash("D='2>'; grep parseToken notes $D src")),
+        // An assignment that may not run, or does not reach the search.
+        ("Bash", bash("A=1 || D=notes; grep -r parseToken $D")),
+        ("Bash", bash("false && D=notes; grep -r parseToken $D")),
+        ("Bash", bash("D=notes grep -r parseToken $D")),
+        ("Bash", bash("( D=notes ); grep -r parseToken $D")),
+        ("Bash", bash("D=notes; bash -c 'grep -r parseToken $D'")),
+        // Names the shell itself sets or reads.
+        ("Bash", bash("PWD=notes; cd src && grep -r parseToken $PWD")),
+        ("Bash", bash("IFS=/; D=notes; grep -r parseToken $D")),
+        ("Bash", bash("_=notes; ls src; grep -r parseToken $_")),
+    ]);
+    // A variable can name the project from outside it: judged as that path, not the folder the
+    // command runs in.
+    let outside = tempfile::tempdir().unwrap();
+    let root = p.display().to_string().replace('\\', "/");
+    denied(&s, outside.path(), &[("Bash", bash(&format!("D={root}; grep -rn parseToken $D/src")))]);
+    // A lookup through `--path $Q` is recorded for the project `$Q` names: a search whose
+    // pattern is unknown (`-f`) then passes there.
+    let other = indexed_project();
+    let q = other.path().display().to_string().replace('\\', "/");
+    let unknown = format!("rg -f pats.txt {q}/src");
+    denied(&s, p, &[("Bash", bash(&unknown))]);
+    assert_eq!(decide(&s, p, "Bash", bash(&format!("Q={q}; codegraphV explore openDb --path $Q"))), None);
+    allowed(&s, p, &[("Bash", bash(&unknown))]);
+}
+

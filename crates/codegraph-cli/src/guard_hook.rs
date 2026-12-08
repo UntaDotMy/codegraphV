@@ -361,6 +361,107 @@ fn tokenize(s: &str) -> Vec<String> {
     toks
 }
 
+/// Bash `$N` and `${N}` replaced by the literal value the command gives `N` before it, so a path
+/// held in a variable (`S=/tmp/out; grep x $S/a.txt`) is judged as that path.
+///
+/// Only assignments in the command's leading run count: `N=value` or `export N=value` steps, and
+/// `cd` steps (taken to succeed, as everywhere here), joined by `;`, `&&` or a newline. Those
+/// always run, unlike one after `||`, inside `( )`, in a pipe, or as a prefix of another command.
+/// A name is used only when the whole command names it once, so a loop, `read`, `+=`, a second
+/// assignment or `unset` leaves it unknown; `PWD`, `OLDPWD` and `_`, which the shell sets itself,
+/// are never used, and nothing is when
+/// the command names `IFS`. A value is letters, digits and `_ . / : ~ + @ , -` (spaces inside
+/// quotes), so the text it yields reads as the shell reads it. Uses inside single quotes, escaped,
+/// or before the assignment stay as written; an unknown `$` path keeps its own rule.
+fn expand_literal_vars(command: &str) -> String {
+    static ASSIGN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(?:'([A-Za-z0-9_.:/~+@, -]*)'|"([A-Za-z0-9_.:/~+@, -]*)"|([A-Za-z0-9_.:/~+@,-]*))$"#)
+            .unwrap()
+    });
+    static CD_STEP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(cd|pushd)(\s|$)").unwrap());
+    static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z_][A-Za-z0-9_]*").unwrap());
+    if NAME.find_iter(command).any(|m| m.as_str() == "IFS") {
+        return command.to_owned();
+    }
+    // Name → (value, where its assignment ends).
+    let mut vars: HashMap<String, (String, usize)> = HashMap::new();
+    let mut off = 0;
+    for part in split_top(command, &["&&", ";", "\r\n", "\n"]) {
+        let Some(at) = command[off..].find(part.as_str()) else { break };
+        off += at + part.len();
+        let step = part.trim();
+        if step.is_empty() {
+            continue;
+        }
+        if split_top(&part, &["||", "|", "&"]).len() > 1 {
+            break;
+        }
+        if CD_STEP.is_match(step) {
+            continue;
+        }
+        let Some(c) = ASSIGN.captures(step) else { break };
+        let value = c.get(2).or_else(|| c.get(3)).or_else(|| c.get(4)).map_or("", |m| m.as_str());
+        if !matches!(&c[1], "PWD" | "OLDPWD" | "_") {
+            vars.insert(c[1].to_owned(), (value.to_owned(), off));
+        }
+    }
+    // Named once in the whole command: only by its own assignment.
+    vars.retain(|name, _| {
+        let bare = NAME.find_iter(command).filter(|m| m.as_str() == name).filter(|m| {
+            let before = &command[..m.start()];
+            !(before.ends_with('$') || before.ends_with("${"))
+        });
+        bare.count() == 1
+    });
+    if vars.is_empty() {
+        return command.to_owned();
+    }
+    let mut out = String::with_capacity(command.len());
+    let (mut single, mut double) = (false, false);
+    let mut chars = command.char_indices().peekable();
+    while let Some((pos, c)) = chars.next() {
+        if single {
+            single = c != '\'';
+            out.push(c);
+            continue;
+        }
+        match c {
+            '\'' if !double => single = true,
+            '"' => double = !double,
+            // An escaped character, and `$$` (the shell's process id), are never a use.
+            '\\' => {
+                out.push(c);
+                if let Some((_, next)) = chars.next() {
+                    out.push(next);
+                }
+                continue;
+            }
+            '$' if command[pos + 1..].starts_with('$') => {
+                out.push_str("$$");
+                chars.next();
+                continue;
+            }
+            '$' => {
+                let rest = &command[pos + 1..];
+                let (name, len) = match rest.strip_prefix('{') {
+                    Some(braced) => braced.find('}').map_or(("", 0), |end| (&braced[..end], end + 2)),
+                    None => NAME.find(rest).filter(|m| m.start() == 0).map_or(("", 0), |m| (m.as_str(), m.len())),
+                };
+                if let Some((value, _)) = vars.get(name).filter(|(_, end)| len > 0 && pos >= *end) {
+                    out.push_str(value);
+                    while chars.peek().is_some_and(|(at, _)| *at <= pos + len) {
+                        chars.next();
+                    }
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Split on `seps` outside quotes and `$( )`/`( )`/`{ }` nesting.
 fn split_top(s: &str, seps: &[&str]) -> Vec<String> {
     let (mut parts, mut cur, mut quote, mut depth) = (Vec::new(), String::new(), None::<char>, 0usize);
@@ -854,6 +955,7 @@ impl Guard {
             }
             "Bash" | "PowerShell" => {
                 let command = text("command");
+                let command = if tool == "Bash" { expand_literal_vars(&command) } else { command };
                 self.record_shell_lookups(&command, &cwd);
                 self.check_shell(&command, &cwd)
             }
