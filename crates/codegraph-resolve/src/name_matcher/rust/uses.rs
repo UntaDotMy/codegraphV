@@ -15,7 +15,7 @@ use codegraph_jsre::{re, Re};
 use codegraph_types::jscompat::js_trim;
 use codegraph_types::nodepath::posix;
 use codegraph_types::{Node, NodeKind, Visibility};
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -2070,12 +2070,14 @@ pub(crate) fn rust_enum_variants(e: &Node, name: &str, ctx: &Ctx) -> Vec<Rc<Node
         .collect()
 }
 
-memo_map!(RustUseItemsMemo, String, Option<Rc<HashSet<String>>>);
-memo_map!(RustVisibleItemsMemo, String, Option<Rc<HashSet<String>>>);
+// Ordered as the items are found (as the reference's `Set` iterates): callers that take the
+// first item must not depend on a hash seed, or a cfg alternative changes from run to run.
+memo_map!(RustUseItemsMemo, String, Option<Rc<IndexSet<String>>>);
+memo_map!(RustVisibleItemsMemo, String, Option<Rc<IndexSet<String>>>);
 memo_map!(RustGlobItemsMemo, String, Option<Rc<HashSet<String>>>);
 
 /// The ids of the items the file's `use`s of `name` import, or `None` when that can't be known.
-pub fn rust_use_items(name: &str, file_path: &str, ctx: &Ctx) -> Option<Rc<HashSet<String>>> {
+pub fn rust_use_items(name: &str, file_path: &str, ctx: &Ctx) -> Option<Rc<IndexSet<String>>> {
     memoized::<RustUseItemsMemo>(ctx, format!("{file_path}\0{name}"), || {
         let uses = rust_uses_of(file_path, ctx);
         let paths = if uses.balanced {
@@ -2109,7 +2111,7 @@ pub fn rust_paths_nodes(
 }
 
 /// The ids of what `use` paths of `file_path` name ([`rust_paths_nodes`]).
-fn rust_paths_items(paths: &[RustUsePath], file_path: &str, ctx: &Ctx) -> Option<HashSet<String>> {
+fn rust_paths_items(paths: &[RustUsePath], file_path: &str, ctx: &Ctx) -> Option<IndexSet<String>> {
     rust_paths_nodes(paths, file_path, ctx)
         .map(|nodes| nodes.iter().map(|n| n.id.clone()).collect())
 }
@@ -2183,13 +2185,13 @@ pub fn rust_visible_use(
 /// `use crate::a::take;` a's. Empty for a name only the standard library's `use` binds there.
 /// Where no `use` binds it, those of the whole file ([`rust_use_items`]), as a reference no scope
 /// reads.
-pub fn rust_use_items_at(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<Rc<HashSet<String>>> {
+pub fn rust_use_items_at(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<Rc<IndexSet<String>>> {
     let Some(visible) = rust_visible_use(name, &r.file_path, rust_use_ref_offset(r, ctx), ctx)
     else {
         return rust_use_items(name, &r.file_path, ctx);
     };
     if visible.paths.is_empty() {
-        return Some(Rc::new(HashSet::new()));
+        return Some(Rc::new(IndexSet::new()));
     }
     let key = format!(
         "{}\0{name}\0{}\0{}",

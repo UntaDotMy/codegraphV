@@ -1,9 +1,8 @@
 //! Compiles the vendored tree-sitter grammars that have no usable crate.
 //!
-//! The C sources live in `codegraph-kernel/grammars/` for now (the napi kernel
-//! this crate absorbs) and move here when the kernel is retired. Revision and
-//! sha provenance for each is recorded in `codegraph-kernel/build.rs` and
-//! `docs/design/rust-kernel-migration-plan.md`.
+//! The C sources live in this crate's `grammars/`, moved unchanged from the napi kernel's
+//! `codegraph-kernel/grammars/`. Revision and sha provenance for each is recorded in
+//! `codegraph-kernel/build.rs` and `docs/design/rust-kernel-migration-plan.md`.
 
 use std::path::PathBuf;
 
@@ -37,7 +36,7 @@ fn compile(root: &PathBuf, name: &str, c11: bool, silence_unused_function: bool)
 
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    let root = manifest.join("..").join("..").join("codegraph-kernel").join("grammars");
+    let root = manifest.join("grammars");
     // kotlin: fwcd 0.3.8 (patched scanner); lua: v0.4.1; scala: v0.26.2;
     // dart: UserNobody14 d4d8f3e; swift: crate 0.7.3 src/ with the `try!` scanner fix.
     compile(&root, "kotlin", false, false);
