@@ -13,6 +13,7 @@ mod mcp_session;
 mod measure;
 mod memory_budget;
 mod report_gate;
+mod retrieval_audit;
 mod session_audit;
 mod truth;
 mod verify_identical;
@@ -177,6 +178,26 @@ enum Task {
         /// Comma list of fixture sizes in files, each 2 to 50000.
         #[arg(long, value_delimiter = ',', default_value = "50,500,5000")]
         sizes: Vec<usize>,
+    },
+    /// Compare two `retrieval_bench` builds (the codegraph-mcp example) on one indexed project:
+    /// warm query-path extraction and explore timings. Exit 1 when the two builds did different
+    /// work (changed cases, query-path answers or source line counts).
+    RetrievalAudit {
+        /// The retrieval_bench executable before the change.
+        #[arg(long)]
+        before: PathBuf,
+        /// The retrieval_bench executable after the change.
+        #[arg(long)]
+        after: PathBuf,
+        /// An indexed project; use a frozen copy, since a live index can change between runs.
+        #[arg(long)]
+        project: PathBuf,
+        /// An explore query (repeat) [default: a flow and two ranges in this repository].
+        #[arg(long = "query")]
+        queries: Vec<String>,
+        /// Report path (JSON); without it only the table is printed.
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
 }
 
@@ -345,6 +366,31 @@ fn main() {
             sizes,
         } => session_audit::run(&before, &after, &out, &sizes, &mut std::io::stdout())
             .map_err(|error| (error, 2)),
+        Task::RetrievalAudit {
+            before,
+            after,
+            project,
+            queries,
+            out,
+        } => {
+            let queries = if queries.is_empty() {
+                retrieval_audit::QUERIES
+                    .iter()
+                    .map(|q| q.to_string())
+                    .collect()
+            } else {
+                queries
+            };
+            retrieval_audit::run(
+                &before,
+                &after,
+                &project,
+                &queries,
+                out.as_deref(),
+                &mut std::io::stdout(),
+            )
+            .map_err(|error| (error, 2))
+        }
     };
     match result {
         Ok(code) => std::process::exit(code),
