@@ -173,7 +173,7 @@ fn literals(src: &str) -> Result<Vec<(usize, usize)>, String> {
 }
 
 /// Python's `repr()` of a `str`, as the script printed each finding.
-fn py_repr(s: &str) -> String {
+pub(crate) fn py_repr(s: &str) -> String {
     use unicode_general_category::{get_general_category, GeneralCategory as G};
     let quote = if s.contains('\'') && !s.contains('"') {
         '"'

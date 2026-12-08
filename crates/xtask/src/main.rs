@@ -2,11 +2,13 @@
 
 mod bench;
 mod check_names;
+mod compare_index;
 mod corpus;
 mod coverage;
 mod grep_arm;
 mod measure;
 mod truth;
+mod verify_identical;
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -63,12 +65,49 @@ enum Task {
         #[arg(long)]
         root: Option<PathBuf>,
     },
+    /// Diff two index databases (nodes, edges, unresolved references as multisets); exit 1 when
+    /// they differ.
+    CompareIndex {
+        base: PathBuf,
+        new: PathBuf,
+        /// Distinct rows listed each way per table.
+        #[arg(long, default_value_t = compare_index::DEFAULT_SHOW)]
+        show: usize,
+    },
+    /// Index benchmark repositories fresh and diff each against BASELINE_DIR/<repo>.db; exit 1
+    /// when any differs.
+    VerifyIdentical {
+        baseline: PathBuf,
+        /// `repo` or `repo@rev` names from the queries file [default: all].
+        targets: Vec<String>,
+        /// The codegraphV binary [default: target/release/codegraphV].
+        #[arg(long)]
+        bin: Option<PathBuf>,
+        /// Repositories [default: scripts/bench/queries.json].
+        #[arg(long)]
+        queries: Option<PathBuf>,
+    },
 }
 
 fn main() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..");
+    let default_bin = repo_root
+        .join("target")
+        .join("release")
+        .join(if cfg!(windows) {
+            "codegraphV.exe"
+        } else {
+            "codegraphV"
+        });
+    let default_queries = repo_root.join("scripts").join("bench").join("queries.json");
+    // The binary runs inside the copies, where a relative path would name another file (and
+    // Rust leaves a relative program with a changed directory platform-specific).
+    let binary = |given: Option<PathBuf>| {
+        let bin = given.unwrap_or_else(|| default_bin.clone());
+        std::path::absolute(&bin).unwrap_or(bin)
+    };
     let result = match Cli::parse().task {
         Task::Bench {
             arms,
@@ -82,18 +121,11 @@ fn main() {
             reuse_index,
             check_queries,
         } => {
-            let exe = if cfg!(windows) {
-                "codegraphV.exe"
-            } else {
-                "codegraphV"
-            };
             let (runs, warmup) = if quick { (1, 0) } else { (runs as usize, 1) };
             bench::run(&bench::Options {
                 arms,
-                bin: bin.unwrap_or_else(|| repo_root.join("target").join("release").join(exe)),
-                queries: queries.unwrap_or_else(|| {
-                    repo_root.join("scripts").join("bench").join("queries.json")
-                }),
+                bin: binary(bin),
+                queries: queries.unwrap_or(default_queries),
                 work: work.unwrap_or_else(|| std::env::temp_dir().join("cg-bench")),
                 out,
                 repos,
@@ -110,6 +142,30 @@ fn main() {
         Task::CheckNames { fix, root } => {
             check_names::run(&root.unwrap_or(repo_root), fix).map_err(|error| (error, 2))
         }
+        // Exit 1 means the indexes differ, so a compare that could not run exits 2.
+        Task::CompareIndex { base, new, show } => compare_index::report(&base, &new, show)
+            .map(|(text, same)| {
+                print!("{text}");
+                if same {
+                    0
+                } else {
+                    1
+                }
+            })
+            .map_err(|error| (error, 2)),
+        Task::VerifyIdentical {
+            baseline,
+            targets,
+            bin,
+            queries,
+        } => verify_identical::run(
+            &binary(bin),
+            &baseline,
+            &targets,
+            &queries.unwrap_or(default_queries),
+            &repo_root,
+        )
+        .map_err(|error| (error, 2)),
     };
     match result {
         Ok(code) => std::process::exit(code),
