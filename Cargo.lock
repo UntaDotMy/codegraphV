@@ -2838,10 +2838,12 @@ version = "0.0.13"
 dependencies = [
  "clap",
  "libc",
+ "pcre2",
  "regex",
  "rusqlite",
  "serde_json",
  "tempfile",
+ "unicode-general-category",
  "windows-sys 0.61.2",
 ]
 

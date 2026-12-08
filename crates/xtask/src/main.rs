@@ -1,6 +1,7 @@
 //! `cargo xtask <task>`: this repository's development tasks, in Rust.
 
 mod bench;
+mod check_names;
 mod corpus;
 mod coverage;
 mod grep_arm;
@@ -52,6 +53,16 @@ enum Task {
         #[arg(long)]
         check_queries: bool,
     },
+    /// Check that no string literal or embedded asset still uses the original's names; exit 1
+    /// when one does.
+    CheckNames {
+        /// Rename them in place instead (string literals only).
+        #[arg(long)]
+        fix: bool,
+        /// The repository to check [default: this one].
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
 }
 
 fn main() {
@@ -92,10 +103,19 @@ fn main() {
                 check_queries,
                 repo_root: repo_root.clone(),
             })
+            .map(|()| 0)
+            .map_err(|error| (error, 1))
+        }
+        // Exit 1 means names were found, so a check that could not run exits 2.
+        Task::CheckNames { fix, root } => {
+            check_names::run(&root.unwrap_or(repo_root), fix).map_err(|error| (error, 2))
         }
     };
-    if let Err(error) = result {
-        eprintln!("error: {error}");
-        std::process::exit(1);
+    match result {
+        Ok(code) => std::process::exit(code),
+        Err((error, code)) => {
+            eprintln!("error: {error}");
+            std::process::exit(code);
+        }
     }
 }
