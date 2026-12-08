@@ -277,7 +277,7 @@ fn grep_row(
     Ok(())
 }
 
-fn platform() -> &'static str {
+pub(crate) fn platform() -> &'static str {
     // Python's sys.platform names, as earlier reports carry them.
     if cfg!(windows) {
         "win32"
