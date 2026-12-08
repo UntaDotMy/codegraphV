@@ -399,6 +399,8 @@ fn expand_literal_vars(command: &str) -> String {
     }
     // Name → (value, where its assignment ends).
     let mut vars: HashMap<String, (String, usize)> = HashMap::new();
+    // Where the run's assigned values lie: text there (`src=…/src`, `D=D:/…`) names nothing.
+    let mut values: Vec<std::ops::Range<usize>> = Vec::new();
     let mut off = 0;
     for part in split_top(command, &["&&", ";", "\r\n", "\n"]) {
         let Some(at) = command[off..].find(part.as_str()) else { break };
@@ -415,15 +417,19 @@ fn expand_literal_vars(command: &str) -> String {
         }
         let Some(c) = ASSIGN.captures(step) else { break };
         let value = c.get(2).or_else(|| c.get(3)).or_else(|| c.get(4)).map_or("", |m| m.as_str());
+        if let Some(m) = c.get(2).or_else(|| c.get(3)).or_else(|| c.get(4)) {
+            let step_at = off - part.len() + (part.len() - part.trim_start().len());
+            values.push(step_at + m.start()..step_at + m.end());
+        }
         if !matches!(&c[1], "PWD" | "OLDPWD" | "_") {
             vars.insert(c[1].to_owned(), (value.to_owned(), off));
         }
     }
-    // Named once in the whole command: only by its own assignment.
+    // Named once in the whole command outside the assigned values: only by its own assignment.
     vars.retain(|name, _| {
         let bare = NAME.find_iter(command).filter(|m| m.as_str() == name).filter(|m| {
             let before = &command[..m.start()];
-            !(before.ends_with('$') || before.ends_with("${"))
+            !(before.ends_with('$') || before.ends_with("${")) && !values.iter().any(|v| v.contains(&m.start()))
         });
         bare.count() == 1
     });

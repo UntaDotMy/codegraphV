@@ -380,6 +380,16 @@ fn a_path_in_a_variable_set_once_to_a_literal_is_that_path() {
     let outside = tempfile::tempdir().unwrap();
     let root = p.display().to_string().replace('\\', "/");
     denied(&s, outside.path(), &[("Bash", bash(&format!("D={root}; grep -rn parseToken $D/src")))]);
+    // A name that also appears inside an assigned value (`src=…/src`, a drive letter `D=D:/…`)
+    // is still set only once: the value is text.
+    let ins = outside.path().display().to_string().replace('\\', "/");
+    denied(&s, outside.path(), &[
+        ("Bash", bash(&format!("src={root}/src; grep -rn parseToken $src"))),
+        ("Bash", bash(&format!("A={ins}/Q; Q={root}/src; grep -rn parseToken $Q"))),
+    ]);
+    allowed(&s, p, &[("Bash", bash(&format!("logs={out}/logs; grep -c parseToken $logs/x.json")))]);
+    // Named outside any value, it may be set again: the variable stays unknown.
+    denied(&s, p, &[("Bash", bash(&format!("Q={out}; read Q; grep -n parseToken $Q/auth.ts")))]);
     // A lookup through `--path $Q` is recorded for the project `$Q` names: a search whose
     // pattern is unknown (`-f`) then passes there.
     let other = indexed_project();
