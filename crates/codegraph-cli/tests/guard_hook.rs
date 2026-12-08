@@ -10,10 +10,16 @@ use std::{
 };
 
 fn run(cwd: &Path, stdin: &str, env: &[(&str, &str)]) -> Output {
+    // The guard keeps session logs in the system temp folder; the tests' go under `target/`.
+    let state = Path::new(env!("CARGO_TARGET_TMPDIR")).join("guard-state");
+    std::fs::create_dir_all(&state).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_codegraphV"));
     command
         .arg("guard-hook")
         .current_dir(cwd)
+        .env("TMP", &state)
+        .env("TEMP", &state)
+        .env("TMPDIR", &state)
         .env("CODEGRAPHV_NO_UPDATE_CHECK", "1")
         .env_remove("CODEGRAPHV_GUARD")
         .stdin(Stdio::piped())
