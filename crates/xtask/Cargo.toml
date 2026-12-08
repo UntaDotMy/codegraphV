@@ -1,6 +1,6 @@
 [package]
 name = "xtask"
-description = "Development tasks for this repository: the retrieval benchmark (cargo xtask bench)."
+description = "Development tasks for this repository: the retrieval benchmark (cargo xtask bench) and the name check (cargo xtask check-names)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,9 +8,11 @@ publish = false
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
+pcre2 = "0.2"
 regex.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true
+unicode-general-category.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
