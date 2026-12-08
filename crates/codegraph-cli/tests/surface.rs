@@ -19,6 +19,8 @@ fn binary(project: &Path) -> Command {
         .current_dir(project)
         .env("CODEGRAPHV_NO_UPDATE_CHECK", "1")
         .env("DO_NOT_TRACK", "1")
+        // Direct mode, as in `cycles.rs`: nothing is left running. `autosync.rs` covers the daemon.
+        .env("CODEGRAPHV_DAEMON", "0")
         .env_remove("CODEGRAPHV_MCP_TOOLS")
         .stdin(Stdio::null());
     command
@@ -30,9 +32,10 @@ fn project() -> tempfile::TempDir {
     dir
 }
 
-/// Left out: `cycles` exits 1 by design when it finds any (`cycles.rs`), and `daemon`, `unlock`,
+/// Left out: `cycles` exits 1 by design when it finds any (`cycles.rs`); `daemon`, `unlock`,
 /// `install`, `uninstall`, `upgrade` and `migrate` act on processes, locks, the install or agent
-/// configuration rather than read the index.
+/// configuration rather than read the index; the hidden `serve` is driven by the MCP test below
+/// and `__daemon` by `autosync.rs`; `prompt-hook` and `guard-hook` have their own tests.
 #[test]
 fn index_and_read_commands_exit_zero_on_a_fresh_project() {
     let dir = project();
@@ -80,6 +83,7 @@ fn index_and_read_commands_exit_zero_on_a_fresh_project() {
 }
 
 #[test]
+/// In direct mode; through the daemon, `autosync.rs` checks `codegraphV_search` only.
 fn one_mcp_session_answers_every_tool() {
     let dir = project();
     let init = binary(dir.path()).args(["init", "."]).output().unwrap();
