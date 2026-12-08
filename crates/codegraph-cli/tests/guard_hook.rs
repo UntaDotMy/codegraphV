@@ -381,3 +381,35 @@ fn a_path_in_a_variable_set_once_to_a_literal_is_that_path() {
     allowed(&s, p, &[("Bash", bash(&unknown))]);
 }
 
+/// A pattern partly held in a variable is judged on the rest; the unknown part needs a lookup in
+/// the project first, and a known name still needs its own.
+#[test]
+fn a_pattern_in_a_variable_needs_a_lookup_in_the_project() {
+    let project = indexed_project();
+    let p = project.path();
+    let s = session("pattern-vars");
+    // The Grep tool's pattern is never expanded: `$q` there is text.
+    allowed(&s, p, &[("Grep", json!({"pattern": "$q", "path": p.join("src")}))]);
+    denied(&s, p, &[
+        ("Bash", bash("grep -rn \"${Z}parseToken\" src")),
+        ("Bash", bash("n=parseToken; grep -rn \"$n\" src")),
+        ("Bash", bash("grep -rn \"$q\" src")),
+    ]);
+    assert_eq!(decide(&s, p, "mcp__codegraphV__codegraphV_explore", json!({"query": "openDb"})), None);
+    // A variable's name is not the search: `$login` holds something else.
+    allowed(&s, p, &[("Bash", bash("grep -rn \"$q\" src")), ("Bash", bash("grep -rn \"$login\" src"))]);
+    denied(&s, p, &[
+        ("Bash", bash("grep -rn \"${Z}parseToken\" src")),
+        // A `$` the shell does not expand is part of the pattern.
+        ("Bash", bash("grep -rn '$parseToken' src")),
+        ("Bash", bash("grep -rn \"\\$parseToken\" src")),
+        ("Bash", bash("rg '\\$parseToken' src")),
+        // A default inside braces is the pattern when the variable is unset.
+        ("Bash", bash("grep -rn \"${Z:-parseToken}\" src")),
+        // PowerShell escapes with a backtick.
+        ("PowerShell", bash("Select-String -Path src/*.ts -Pattern \"`$parseToken\"")),
+    ]);
+    // A regex `$?` is not a variable either: no lookup is needed for a pattern with no name in it.
+    allowed(&session("pattern-regex"), p, &[("Bash", bash("grep -rnE '\\$?[0-9]+' src"))]);
+}
+

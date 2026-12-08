@@ -462,6 +462,40 @@ fn expand_literal_vars(command: &str) -> String {
     out
 }
 
+/// A plain shell variable reference: `$name` or exactly `${name}`. Other brace forms
+/// (`${Z:-text}`, `${x%.*}`) can yield text of their own, so they stay part of the pattern.
+static SHELL_VAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*").unwrap());
+
+/// The variable references the shell expands in `command`: those outside single quotes and not
+/// escaped with `\` (Bash) or a backtick (PowerShell; in Bash this only gives up `` `$cmd` ``).
+fn expanded_vars(command: &str) -> HashSet<String> {
+    let mut found = HashSet::new();
+    let (mut single, mut double, mut escaped) = (false, false, false);
+    for (pos, c) in command.char_indices() {
+        if !single && !escaped && c == '$' && command[..pos].ends_with('`') {
+            continue;
+        }
+        if single {
+            single = c != '\'';
+        } else if escaped {
+            escaped = false;
+        } else {
+            match c {
+                '\\' => escaped = true,
+                '\'' if !double => single = true,
+                '"' => double = !double,
+                '$' => {
+                    if let Some(m) = SHELL_VAR.find(&command[pos..]).filter(|m| m.start() == 0) {
+                        found.insert(m.as_str().to_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
 /// Split on `seps` outside quotes and `$( )`/`( )`/`{ }` nesting.
 fn split_top(s: &str, seps: &[&str]) -> Vec<String> {
     let (mut parts, mut cur, mut quote, mut depth) = (Vec::new(), String::new(), None::<char>, 0usize);
@@ -840,7 +874,39 @@ impl Guard {
         }
     }
 
+    /// A search a shell runs. A part of its pattern held in a variable the shell expands (`"$q"`,
+    /// `"${p}x"`; `vars` holds those of the command) is unknown, so it needs a lookup in the project
+    /// first, and the rest is judged as any pattern. A `$` the shell leaves alone (`'$x'`, `\$x`,
+    /// a regex `$?`) stays part of the pattern. The Grep tool's patterns never expand, so it uses
+    /// `check_search` directly.
+    fn check_shell_search(
+        &mut self,
+        pattern: Option<&str>,
+        vars: &HashSet<String>,
+        scopes: &[PathBuf],
+        globs: &[String],
+        exts: &[String],
+    ) -> Result<(), Deny> {
+        if let Some(p) = pattern {
+            let mut held = false;
+            let rest = SHELL_VAR.replace_all(p, |m: &regex::Captures| {
+                if vars.contains(&m[0]) {
+                    held = true;
+                    " ".to_owned()
+                } else {
+                    m[0].to_owned()
+                }
+            });
+            if held {
+                self.check_search(Some(&rest), scopes, globs, exts)?;
+                return self.check_search(None, scopes, globs, exts);
+            }
+        }
+        self.check_search(pattern, scopes, globs, exts)
+    }
+
     fn check_shell(&mut self, command: &str, cwd: &Path) -> Result<(), Deny> {
+        let vars = expanded_vars(command);
         let mut all = Vec::new();
         stages(command, cwd, 0, &mut all);
         let mut first_name = String::new();
@@ -862,15 +928,15 @@ impl Guard {
                 let listed = matches!(first_name.as_str(), "find" | "fd" | "fdfind" | "git-ls-files" | "locate") || LISTERS.contains(&first_name.as_str());
                 if pos == 0 {
                     let scopes = if s.paths.is_empty() { vec![eff.clone()] } else { paths(&s.paths) };
-                    self.check_search(s.pattern.as_deref(), &scopes, &s.globs, &s.exts)?;
+                    self.check_shell_search(s.pattern.as_deref(), &vars, &scopes, &s.globs, &s.exts)?;
                 } else if !s.paths.is_empty() {
                     // A searcher after a pipe that names its own files reads them, not the pipe.
-                    self.check_search(s.pattern.as_deref(), &paths(&s.paths), &s.globs, &s.exts)?;
+                    self.check_shell_search(s.pattern.as_deref(), &vars, &paths(&s.paths), &s.globs, &s.exts)?;
                 } else if listed && (pos > 1 || xargs || n == "select-string" || n == "sls" || recursive(&args)) {
                     // `find … | xargs grep sym`, `gci -r | sls sym`: searching the listed files.
                     // Directly after the listing, `ls | grep sym` filters names; `ls | grep -r sym`
                     // reads the folder, and a stage in between (`| xargs cat |`) may read the files.
-                    self.check_search(s.pattern.as_deref(), &[eff.clone()], &[], &[])?;
+                    self.check_shell_search(s.pattern.as_deref(), &vars, &[eff.clone()], &[], &[])?;
                 }
                 continue;
             }
@@ -887,7 +953,7 @@ impl Guard {
                                 args[j + 2..].iter().filter(|a| !matches!(a.as_str(), "{}" | ";" | "\\;" | "+")).cloned().collect();
                             let s = parse_search(&cmd_name(&args[j + 1]), &rest);
                             let (ps, globs) = parse_finder("find", &args[..j]).unwrap_or_default();
-                            self.check_search(s.pattern.as_deref(), &paths(&ps), &globs, &[])?;
+                            self.check_shell_search(s.pattern.as_deref(), &vars, &paths(&ps), &globs, &[])?;
                         }
                     }
                 }
