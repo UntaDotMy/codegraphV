@@ -260,6 +260,39 @@ impl Store {
         Ok(found)
     }
 
+    /// The files holding an unresolved reference to any of `names`, matched as
+    /// [`Self::get_unresolved_names_among`] matches: by the exact name, by the
+    /// tail a failed reference is parked under (`o.get` → `get`), and by the
+    /// member of a module-parked reference. A pending reference matches by its
+    /// exact name only. A reference with no `file_path` is skipped.
+    pub fn get_unresolved_files_named(&self, names: &[String]) -> Result<HashSet<String>> {
+        let unique = unique(names.iter().cloned());
+        let mut found = HashSet::new();
+        for chunk in unique.chunks(SQLITE_PARAM_CHUNK_SIZE / 3) {
+            let marks = placeholders(chunk.len());
+            // Each clause is spelled as its index's WHERE, so SQLite uses it.
+            let sql = format!(
+                "SELECT file_path FROM unresolved_refs WHERE reference_name IN ({marks})
+                  UNION
+                 SELECT file_path FROM unresolved_refs WHERE status = 'failed' AND name_tail IN ({marks})
+                  UNION
+                 SELECT file_path FROM unresolved_refs WHERE {MODULE_PARKED_SQL} AND {MEMBER_TAIL_SQL} IN ({marks})"
+            );
+            let mut stmt = self.conn().prepare_cached(&sql)?;
+            let params: Vec<&dyn rusqlite::ToSql> = chunk
+                .iter()
+                .chain(chunk.iter())
+                .chain(chunk.iter())
+                .map(|s| s as &dyn rusqlite::ToSql)
+                .collect();
+            let rows = stmt.query_map(params_from_iter(params), |row| row.get::<_, Option<String>>(0))?;
+            for row in rows {
+                found.extend(row?);
+            }
+        }
+        Ok(found)
+    }
+
     /// Every node holding an unresolved reference of `kinds` to each of
     /// `names` — the mirror, keyed by the name.
     pub fn get_unresolved_reference_sources_named(
