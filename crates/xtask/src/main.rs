@@ -3,6 +3,7 @@
 mod bench;
 mod corpus;
 mod coverage;
+mod grep_arm;
 mod measure;
 mod truth;
 
@@ -20,6 +21,9 @@ struct Cli {
 enum Task {
     /// Index the benchmark repositories and measure explore answers against source-text truth.
     Bench {
+        /// Comma list of the ways to answer each query.
+        #[arg(long, value_enum, value_delimiter = ',', default_value = "rust")]
+        arms: Vec<bench::Arm>,
         /// The codegraphV binary to measure [default: target/release/codegraphV].
         #[arg(long)]
         bin: Option<PathBuf>,
@@ -56,6 +60,7 @@ fn main() {
         .join("..");
     let result = match Cli::parse().task {
         Task::Bench {
+            arms,
             bin,
             queries,
             work,
@@ -73,6 +78,7 @@ fn main() {
             };
             let (runs, warmup) = if quick { (1, 0) } else { (runs as usize, 1) };
             bench::run(&bench::Options {
+                arms,
                 bin: bin.unwrap_or_else(|| repo_root.join("target").join("release").join(exe)),
                 queries: queries.unwrap_or_else(|| {
                     repo_root.join("scripts").join("bench").join("queries.json")
