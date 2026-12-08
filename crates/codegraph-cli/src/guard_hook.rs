@@ -797,7 +797,7 @@ impl Guard {
                 return Ok(());
             }
             "Bash" | "PowerShell" => {
-                if let Some(reason) = tamper_reason(&text("command")) {
+                if let Some(reason) = tamper_reason(&text("command"), tool == "Bash") {
                     return Err(reason);
                 }
             }
@@ -850,14 +850,18 @@ fn strings_in(v: &Value) -> Vec<String> {
 // it is how a text rule turns into an obstacle. Shell commands keep the text rules, because a
 // command's effect cannot be applied and read back here.
 
-/// What a shell command's text may not do to the hook wiring.
-fn tamper_reason(text: &str) -> Option<Deny> {
+/// What a shell command's text may not do to the hook wiring. In Bash, the body of a heredoc a
+/// lone `cat` writes out is data, not commands, so it is left out first (`drop_cat_heredocs`).
+fn tamper_reason(text: &str, bash: bool) -> Option<Deny> {
+    // A file only named like a settings file (`hook-settings.json`) is not one.
+    static SETTINGS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(^|[^\w.-])settings(\.local)?\.json").unwrap());
+    let text = if bash { drop_cat_heredocs(text) } else { text.to_owned() };
     let lower = text.to_lowercase();
     if lower.contains("disableallhooks") {
         return Some("codegraphV guard: turning every hook off is blocked; ask the user.".into());
     }
     let names_guard = lower.contains("guard-hook") || lower.contains("guard_hook");
-    let settings = lower.contains(".claude") && (lower.contains("settings.json") || lower.contains("settings.local.json"));
+    let settings = lower.contains(".claude") && SETTINGS.is_match(&lower);
     if names_guard && settings {
         return Some("codegraphV guard: changing the guard's own hook entry in Claude's settings is blocked; ask the user.".into());
     }
@@ -872,6 +876,194 @@ fn tamper_reason(text: &str) -> Option<Deny> {
         return Some("codegraphV guard: rewriting Claude's settings through a shell is blocked; ask the user to change settings.".into());
     }
     None
+}
+
+/// A heredoc opened on one line: its closing word, whether `<<-` lets tabs precede it, and whether
+/// its body is only data.
+struct Heredoc {
+    delim: String,
+    strip_tabs: bool,
+    data: bool,
+}
+
+/// `text` without the bodies of quoted-delimiter heredocs read by a `cat` whose only other words
+/// are one `>` or `>>` to a literal file: those bodies are written out unexpanded, and nothing
+/// runs them. Judging where the output goes, not what encloses the command, keeps `eval $(cat …)`,
+/// `cat … > >(bash)` and `{ cat …; } | bash` checked. Every other heredoc stays, and so does all of
+/// `text` when a body never closes or its opening line ends inside quotes or with a line
+/// continuation, since its commands could then not be told apart. Like every text rule here, this
+/// stops accidents, not evasion: a file written now and run later (as with the Write tool) or a
+/// shell function named `cat` is not followed.
+fn drop_cat_heredocs(text: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out: Vec<&str> = Vec::with_capacity(lines.len());
+    let mut quote = None;
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        out.push(line);
+        i += 1;
+        let docs = heredocs_in(line, &mut quote);
+        if docs.is_empty() {
+            continue;
+        }
+        if quote.is_some() || line.trim_end_matches('\r').ends_with('\\') {
+            return text.to_owned();
+        }
+        for doc in docs {
+            let closes = |l: &&str| {
+                let l = l.trim_end_matches('\r');
+                (if doc.strip_tabs { l.trim_start_matches('\t') } else { l }) == doc.delim
+            };
+            let Some(end) = lines[i..].iter().position(closes).map(|k| i + k) else {
+                return text.to_owned();
+            };
+            if !doc.data {
+                out.extend(&lines[i..end]);
+            }
+            out.push(lines[end]);
+            i = end + 1;
+        }
+    }
+    out.join("\n")
+}
+
+/// The heredocs `line` opens, in order. `quote` carries an open quote across lines. Quoted text,
+/// here-strings (`<<<`) and comments open none.
+fn heredocs_in(line: &str, quote: &mut Option<char>) -> Vec<Heredoc> {
+    let chars: Vec<char> = line.chars().collect();
+    let n = chars.len();
+    let mut docs = Vec::new();
+    // `cat`, then one `>` or `>>` to a literal file, once the heredoc words are taken out.
+    static CAT_TO_FILE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"^\s*cat\s*>>?\s*("[^"$`]+"|'[^']+'|[^\s"'$`()&|;<>]+)\s*$"#).unwrap());
+    // The command being read: where it starts, whether a pipe feeds it, the heredocs it opens as
+    // (delimiter, tabs stripped, delimiter quoted, the characters their words span).
+    let mut start = 0;
+    let mut piped_in = false;
+    let mut open: Vec<(String, bool, bool, std::ops::Range<usize>)> = Vec::new();
+    let mut finish = |start: usize, end: usize, piped_in: bool, piped_out: bool, open: &mut Vec<(String, bool, bool, std::ops::Range<usize>)>| {
+        let rest: String = (start..end).filter(|i| !open.iter().any(|d| d.3.contains(i))).map(|i| chars[i]).collect();
+        let to_file = !piped_in
+            && !piped_out
+            && CAT_TO_FILE.captures(&rest).is_some_and(|c| {
+                // A device or process path (`//dev/stdout`, `../proc/self/fd/1`) feeds the output on.
+                let path = c[1].trim_matches(|q| q == '"' || q == '\'');
+                !path.split(['/', '\\']).any(|part| part.eq_ignore_ascii_case("dev") || part.eq_ignore_ascii_case("proc"))
+            });
+        for (delim, strip_tabs, quoted, _) in open.drain(..) {
+            docs.push(Heredoc { delim, strip_tabs, data: to_file && quoted });
+        }
+    };
+    let mut k = 0;
+    while k < n {
+        let c = chars[k];
+        match *quote {
+            Some('\'') => {
+                if c == '\'' {
+                    *quote = None;
+                }
+                k += 1;
+                continue;
+            }
+            // `"…"` and `$'…'` (held as `$`) both take backslash escapes.
+            Some(q) => {
+                if c == '\\' {
+                    k += 2;
+                    continue;
+                }
+                if (q == '"' && c == '"') || (q == '$' && c == '\'') {
+                    *quote = None;
+                }
+                k += 1;
+                continue;
+            }
+            None => {}
+        }
+        let prev = if k > 0 { chars[k - 1] } else { ' ' };
+        match c {
+            '\\' => {
+                k += 2;
+                continue;
+            }
+            '\'' if prev == '$' => *quote = Some('$'),
+            '\'' => *quote = Some('\''),
+            '"' => *quote = Some('"'),
+            '#' if prev.is_whitespace() || matches!(prev, ';' | '&' | '|' | '(' | ')') => break,
+            '|' if prev != '>' => {
+                let or = chars.get(k + 1) == Some(&'|');
+                finish(start, k, piped_in, !or, &mut open);
+                piped_in = !or;
+                k += if or { 2 } else { 1 };
+                start = k;
+                continue;
+            }
+            '&' if !matches!(prev, '>' | '<') && chars.get(k + 1) != Some(&'>') => {
+                finish(start, k, piped_in, false, &mut open);
+                piped_in = false;
+                k += if chars.get(k + 1) == Some(&'&') { 2 } else { 1 };
+                start = k;
+                continue;
+            }
+            ';' | '(' | ')' => {
+                finish(start, k, piped_in, false, &mut open);
+                piped_in = false;
+                k += 1;
+                start = k;
+                continue;
+            }
+            '<' if chars.get(k + 1) == Some(&'<') => {
+                if chars.get(k + 2) == Some(&'<') {
+                    k += 3;
+                    continue;
+                }
+                let at = k;
+                k += 2;
+                let strip_tabs = chars.get(k) == Some(&'-');
+                if strip_tabs {
+                    k += 1;
+                }
+                while k < n && matches!(chars[k], ' ' | '\t') {
+                    k += 1;
+                }
+                // The delimiter word: any quoting in it makes the body literal.
+                let (mut delim, mut quoted) = (String::new(), false);
+                while k < n && !chars[k].is_whitespace() && !matches!(chars[k], ';' | '|' | '&' | '<' | '>' | '(' | ')') {
+                    match chars[k] {
+                        '\'' | '"' => {
+                            quoted = true;
+                            let q = chars[k];
+                            k += 1;
+                            while k < n && chars[k] != q {
+                                delim.push(chars[k]);
+                                k += 1;
+                            }
+                            k += 1;
+                        }
+                        '\\' => {
+                            quoted = true;
+                            if let Some(&e) = chars.get(k + 1) {
+                                delim.push(e);
+                            }
+                            k += 2;
+                        }
+                        ch => {
+                            delim.push(ch);
+                            k += 1;
+                        }
+                    }
+                }
+                if !delim.is_empty() {
+                    open.push((delim, strip_tabs, quoted, at..k));
+                }
+                continue;
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    finish(start, n.min(k), piped_in, false, &mut open);
+    docs
 }
 
 /// The PreToolUse entries in `settings` that are the guard. A text that does not parse holds no

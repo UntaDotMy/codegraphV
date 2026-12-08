@@ -49,6 +49,17 @@ fn indexed_project() -> tempfile::TempDir {
         "export function parseToken(raw: string) { return raw; }\nexport function login(u: string) { return parseToken(u); }\n",
     )
     .unwrap();
+    // A second folder that only calls the symbol, a second file that defines others, and a file
+    // the index skips.
+    std::fs::create_dir_all(project.path().join("lib")).unwrap();
+    std::fs::write(
+        project.path().join("lib/use.ts"),
+        "import { parseToken } from '../src/auth';\nexport function useToken(raw: string) { return parseToken(raw); }\n",
+    )
+    .unwrap();
+    std::fs::write(project.path().join("src/db.ts"), "export function openDb(path: string) { return path; }\n").unwrap();
+    std::fs::create_dir_all(project.path().join("notes")).unwrap();
+    std::fs::write(project.path().join("notes/readme.txt"), "parseToken and openDb, in prose.\n").unwrap();
     let init = Command::new(env!("CARGO_BIN_EXE_codegraphV"))
         .args(["init", "."])
         .current_dir(project.path())
@@ -196,3 +207,61 @@ fn edits_and_commands_that_remove_the_guard_are_denied() {
     assert_eq!(decide(&s, plain.path(), "PowerShell", bash(&format!("Get-Content {}", settings.display()))), None);
     assert_eq!(decide(&s, plain.path(), "Grep", json!({"pattern": "args guard-hook", "path": dir})), None);
 }
+
+/// Text that only mentions the settings or the guard is not a rewrite of them: a file named like
+/// a settings file, and a quoted heredoc body that `cat` writes to a literal file. Any other
+/// heredoc (run, piped, substituted, unquoted, sent to a variable path), a here-string, `tee`,
+/// and PowerShell keep the check.
+#[test]
+fn text_that_mentions_the_settings_is_not_a_rewrite_of_them() {
+    let plain = tempfile::tempdir().unwrap();
+    let p = plain.path();
+    let s = session("tamper-text");
+    let mut wrong = Vec::new();
+    for command in [
+        "ls scripts/hook-settings.json .claude/skills 2>/dev/null",
+        "T=crates/codegraph-cli/tests/guard_hook.rs; cat > notes/new.rs <<'EOF'\nfor c in [\"echo x > ~/.claude/settings.json\"] { /* guard-hook */ }\nEOF",
+        "cat <<\"EOF\" > notes/new.txt\nguard-hook in ~/.claude/settings.local.json\nEOF\necho done",
+    ] {
+        if let Some(reason) = decide(&s, p, "Bash", bash(command)) {
+            wrong.push(format!("should pass: {command:?} ({reason})"));
+        }
+    }
+    let rewrites = [
+        ("Bash", "echo x > ~/.claude/settings.json"),
+        ("Bash", "cd ~/.claude && echo x > settings.local.json"),
+        ("Bash", "sed -i 's/guard-hook//' ~/.claude/settings.json"),
+        ("Bash", "cat > ~/.claude/settings.json <<'EOF'\n{}\nEOF"),
+        ("Bash", "bash <<'EOF'\necho x > ~/.claude/settings.json\nEOF"),
+        ("Bash", "python - <<'PY'\nimport json; p = '/h/.claude/settings.json'; json.load(open(p)).pop('guard-hook')\nPY"),
+        ("Bash", "cat <<'EOF' | bash\necho x > ~/.claude/settings.json\nEOF"),
+        ("Bash", "cat > notes/x.txt <<EOF\n$(echo x > ~/.claude/settings.json)\nEOF"),
+        ("Bash", "cat <<< 'guard-hook' > notes/x.txt\necho x > ~/.claude/settings.json"),
+        ("Bash", "cat > notes/x.txt <<'EOF'\nguard-hook\nEOF\necho x > ~/.claude/settings.json"),
+        ("Bash", "echo '<<EOF' > notes/x.txt\necho x > ~/.claude/settings.json\nEOF"),
+        ("Bash", "tee ~/.claude/settings.json <<'EOF'\nguard-hook\nEOF"),
+        // `cat` whose output something runs, or goes somewhere not literal.
+        ("Bash", "eval $(cat <<'EOF'\necho x > ~/.claude/settings.json\nEOF\n)"),
+        ("Bash", "cat <<'EOF' > >(bash)\necho x > ~/.claude/settings.json\nEOF"),
+        ("Bash", "{\ncat <<'EOF'\necho x > ~/.claude/settings.json\nEOF\n} | bash"),
+        ("Bash", "cat > \"$f\" <<'EOF'\n{\"disableAllHooks\": true}\nEOF"),
+        ("Bash", "eval $(cat > //dev/stdout <<'EOF'\necho x > ~/.claude/settings.json\nEOF\n)"),
+        ("Bash", "eval $(cat > ../../proc/self/fd/1 <<'EOF'\necho x > ~/.claude/settings.json\nEOF\n)"),
+        // A `<<` in a comment, a line continuation, or a body that never closes keeps every line.
+        ("Bash", "cat notes/a # <<'EOF'\necho x > ~/.claude/settings.json\nEOF"),
+        ("Bash", "cat <<'EOF' \\\n| bash\necho x > ~/.claude/settings.json\nEOF"),
+        ("Bash", "cat > notes/x.txt <<'EOF'\necho x > ~/.claude/settings.json"),
+        ("PowerShell", "Set-Content -Path $HOME/.claude/settings.json -Value '{}'"),
+        ("PowerShell", "cat > notes/x.rs <<'EOF'\nSet-Content $HOME/.claude/settings.json '{}'\nEOF"),
+    ];
+    for (tool, command) in rewrites {
+        let reason = decide(&s, p, tool, bash(command));
+        // Every tamper reason, and no search reason, says this.
+        if !reason.as_deref().is_some_and(|r| r.contains("is blocked; ask the user")) {
+            wrong.push(format!("should be denied: {tool} {command:?} ({reason:?})"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("
+"));
+}
+
