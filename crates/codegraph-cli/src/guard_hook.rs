@@ -483,11 +483,14 @@ struct Search {
     paths: Vec<String>,
     globs: Vec<String>,
     exts: Vec<String>,
+    /// Asked for its version or help (`--version`, `-V`, `--help`) with nothing to search: no
+    /// pattern, no pattern file, no path. A flag beside those may be an unknown option's value.
+    info: bool,
 }
 
 /// A search command's argv (after its name).
 fn parse_search(name: &str, args: &[String]) -> Search {
-    let mut s = Search { pattern: None, paths: Vec::new(), globs: Vec::new(), exts: Vec::new() };
+    let mut s = Search { pattern: None, paths: Vec::new(), globs: Vec::new(), exts: Vec::new(), info: false };
     if name == "findstr" {
         for a in args {
             if let Some(opt) = a.strip_prefix('/') {
@@ -536,6 +539,8 @@ fn parse_search(name: &str, args: &[String]) -> Search {
                 "-g" | "--glob" | "--iglob" | "--include" | "-include" => s.globs.push(val),
                 "-t" | "--type" => s.exts.extend(rg_type_exts(&val.to_lowercase())),
                 "-path" | "-literalpath" => s.paths.push(val),
+                // Only as an option: a pattern (`-e --version`) or a path after `--` never reaches here.
+                "--version" | "-V" | "--help" if !ps => s.info = true,
                 _ => {}
             }
         } else if s.pattern.is_none() && !from_opt {
@@ -545,6 +550,7 @@ fn parse_search(name: &str, args: &[String]) -> Search {
         }
         i += 1;
     }
+    s.info &= s.pattern.is_none() && !from_opt && s.paths.is_empty();
     s
 }
 
@@ -731,6 +737,9 @@ impl Guard {
             let n = name.as_str();
             if SEARCHERS.contains(&n) {
                 let s = parse_search(n, &args);
+                if s.info {
+                    continue;
+                }
                 let listed = matches!(first_name.as_str(), "find" | "fd" | "fdfind" | "git-ls-files" | "locate") || LISTERS.contains(&first_name.as_str());
                 if pos == 0 {
                     let scopes = if s.paths.is_empty() { vec![eff.clone()] } else { paths(&s.paths) };

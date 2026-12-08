@@ -265,3 +265,42 @@ fn text_that_mentions_the_settings_is_not_a_rewrite_of_them() {
 "));
 }
 
+/// Fails listing every case that was denied.
+fn allowed(s: &str, p: &Path, cases: &[(&str, Value)]) {
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter_map(|(tool, input)| decide(s, p, tool, input.clone()).map(|r| format!("should pass: {tool} {input} ({r})")))
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Fails listing every case that was not denied for want of a lookup.
+fn denied(s: &str, p: &Path, cases: &[(&str, Value)]) {
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter_map(|(tool, input)| {
+            let reason = decide(s, p, tool, input.clone());
+            (!reason.as_deref().is_some_and(|r| r.contains("codegraphV_explore"))).then(|| format!("should be denied: {tool} {input} ({reason:?})"))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Asking a searcher for its version or help searches nothing; the same word as a pattern, or
+/// after `--`, does not stop the search.
+#[test]
+fn a_searcher_asked_for_its_version_or_help_searches_nothing() {
+    let project = indexed_project();
+    let p = project.path();
+    let s = session("info");
+    allowed(&s, p, &[("Bash", bash("rg --version")), ("Bash", bash("grep --help")), ("Bash", bash("rg -V | head -1"))]);
+    denied(&s, p, &[
+        ("Bash", bash("rg --files")),
+        ("Bash", bash("rg -f patterns.txt src")),
+        ("Bash", bash("rg -e parseToken src -- --version")),
+        ("Bash", bash("grep -e parseToken -e --version src")),
+        // `--version` as the value of an option not known to take one.
+        ("Bash", bash("rg parseToken src --replace --version")),
+    ]);
+}
+
