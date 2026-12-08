@@ -1,6 +1,6 @@
 # tree-sitter-vbnet.wasm — provenance & rebuild
 
-`src/extraction/wasm/tree-sitter-vbnet.wasm` is built from
+`crates/codegraph-extract/wasm/tree-sitter-vbnet.wasm` is built from
 [govindbanura/tree-sitter-vbnet](https://github.com/govindbanura/tree-sitter-vbnet)
 (MIT) at commit `538b7087bf80e86004531b392fe1186379c0a2b5` with the patch in
 `tree-sitter-vbnet.patch` applied. The patch carries two files: `grammar.js`
