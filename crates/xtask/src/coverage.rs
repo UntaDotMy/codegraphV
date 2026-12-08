@@ -32,7 +32,7 @@ impl Coverage {
 
 /// Python's `str.splitlines()`, which bench.py used to read an answer: it also breaks at the
 /// vertical tab, form feed, file/group/record separators, NEL and the Unicode line separators.
-fn py_splitlines(text: &str) -> Vec<&str> {
+pub(crate) fn py_splitlines(text: &str) -> Vec<&str> {
     let mut lines = Vec::new();
     let mut start = 0;
     let mut chars = text.char_indices().peekable();

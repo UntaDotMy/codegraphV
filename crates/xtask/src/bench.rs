@@ -2,14 +2,16 @@
 //! flow query of `scripts/bench/queries.json` through `codegraphV explore`, and report recall
 //! against definitions read from source text, answer size, time and memory.
 //!
-//! A port of the `rust` arm of `scripts/bench/bench.py`; its JSON report and Markdown table keep
-//! that tool's shape, so reports from either compare directly.
+//! A port of the `rust` and `rg` arms of `scripts/bench/bench.py`; its JSON report and Markdown
+//! table keep that tool's shape, so reports from either compare directly.
 
 use crate::corpus::{self, Source};
-use crate::coverage::{parse_explore_output, score, tokens};
+use crate::coverage::{parse_explore_output, score, tokens, Coverage};
+use crate::grep_arm;
 use crate::measure::{measure, Run, TIMEOUT};
 use crate::truth::{find_definitions, parse_target, Site};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// The engine this harness measures, as it names it in reports.
@@ -17,7 +19,26 @@ const ARM: &str = "rust";
 /// The folder the binary writes its index to, inside an indexed repository.
 const INDEX_DIR: &str = ".codegraphV";
 
+/// A way of answering the queries.
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Arm {
+    /// `codegraphV explore` over an index built first.
+    Rust,
+    /// `rg` for each identifier, then a Read of the files whose hits look like declarations.
+    Rg,
+}
+
+impl Arm {
+    fn name(self) -> &'static str {
+        match self {
+            Arm::Rust => ARM,
+            Arm::Rg => grep_arm::ARM,
+        }
+    }
+}
+
 pub struct Options {
+    pub arms: Vec<Arm>,
     pub bin: PathBuf,
     pub queries: PathBuf,
     pub work: PathBuf,
@@ -171,6 +192,32 @@ fn index_counts(repo: &Path) -> Value {
     Value::Object(counts)
 }
 
+/// Copies the repository and indexes it, or reuses an existing index when asked to.
+fn build_index(options: &Options, spec: &Repo, repo: &Path) -> Result<Value, String> {
+    if options.reuse_index && repo.join(INDEX_DIR).exists() {
+        return Ok(
+            json!({"reused": true, "wall_ms": 0, "cpu_ms": 0, "peak_rss_mb": 0, "peak_commit_mb": 0, "counts": index_counts(repo)}),
+        );
+    }
+    corpus::prepare(&spec.source, &options.repo_root, repo)
+        .map_err(|e| format!("{}: {e}", spec.name))?;
+    let r = measure(&options.bin, &["init", "."], repo, TIMEOUT)
+        .map_err(|e| format!("index {}: {e}", spec.name))?;
+    if r.code != 0 {
+        return Err(format!(
+            "{ARM} index failed on {} (exit {})",
+            spec.name, r.code
+        ));
+    }
+    println!(
+        "  index {ARM}: {:.0} ms wall, {:.0} ms cpu, {:.0} MB",
+        r.wall_ms, r.cpu_ms, r.peak_rss_mb
+    );
+    let mut ix = summary(std::slice::from_ref(&r));
+    ix.insert("counts".into(), index_counts(repo));
+    Ok(Value::Object(ix))
+}
+
 fn explore(
     options: &Options,
     repo: &Path,
@@ -193,6 +240,40 @@ fn explore(
     row.insert("located".into(), json!(located));
     row.insert("out_tokens".into(), json!(tokens(text)));
     Ok(Value::Object(row))
+}
+
+/// Measures the `rg` arm on one query into `row`. Every run must read the same text, or the
+/// score would describe whichever run came first: answers that differ are an error, reported
+/// with the measures already taken, as `bench.py` does.
+fn grep_row(
+    runs: usize,
+    warmup: usize,
+    repo: &Path,
+    query: &Query,
+    truth: &[Vec<Site>],
+    grep: &mut dyn FnMut(&str) -> std::io::Result<Run>,
+    row: &mut serde_json::Map<String, Value>,
+) -> Result<(), String> {
+    let mut answer = || grep_arm::answer(repo, &query.q, grep).map_err(|e| e.to_string());
+    for _ in 0..warmup {
+        answer()?;
+    }
+    let measured = (0..runs).map(|_| answer()).collect::<Result<Vec<_>, _>>()?;
+    let (answers, coverages): (Vec<Run>, Vec<Coverage>) = measured.into_iter().unzip();
+    row.extend(summary(&answers));
+    let distinct = answers
+        .iter()
+        .map(|a| &a.stdout)
+        .collect::<HashSet<_>>()
+        .len();
+    if distinct > 1 {
+        return Err(format!("{distinct} different outputs over {runs} runs"));
+    }
+    let (recall, located) = score(&coverages[0], truth);
+    row.insert("recall".into(), json!(recall));
+    row.insert("located".into(), json!(located));
+    row.insert("out_tokens".into(), json!(tokens(&answers[0].stdout)));
+    Ok(())
 }
 
 fn platform() -> &'static str {
@@ -241,7 +322,8 @@ pub fn run(options: &Options) -> Result<(), String> {
         return Ok(());
     }
 
-    if !options.bin.is_file() {
+    let indexed = options.arms.contains(&Arm::Rust);
+    if indexed && !options.bin.is_file() {
         return Err(format!("missing {}: build it with `cargo build --release --locked -p codegraph-cli`, or pass --bin", options.bin.display()));
     }
     let cpus = std::thread::available_parallelism()
@@ -250,65 +332,82 @@ pub fn run(options: &Options) -> Result<(), String> {
     let mut report_repos = serde_json::Map::new();
     for spec in &repos {
         println!("== {}", spec.name);
-        let repo = options.work.join(&spec.name).join(ARM);
-        let index = if options.reuse_index && repo.join(INDEX_DIR).exists() {
-            json!({"reused": true, "wall_ms": 0, "cpu_ms": 0, "peak_rss_mb": 0, "peak_commit_mb": 0, "counts": index_counts(&repo)})
+        let mut index = serde_json::Map::new();
+        // The indexed copy also serves as the ground truth and the grep arm's tree; without
+        // one, a plain copy does.
+        let repo = if indexed {
+            let repo = options.work.join(&spec.name).join(ARM);
+            index.insert(ARM.into(), build_index(options, spec, &repo)?);
+            repo
         } else {
+            let repo = options.work.join(&spec.name).join("src");
             corpus::prepare(&spec.source, &options.repo_root, &repo)
                 .map_err(|e| format!("{}: {e}", spec.name))?;
-            let r = measure(&options.bin, &["init", "."], &repo, TIMEOUT)
-                .map_err(|e| format!("index {}: {e}", spec.name))?;
-            if r.code != 0 {
-                return Err(format!(
-                    "{ARM} index failed on {} (exit {})",
-                    spec.name, r.code
-                ));
-            }
-            println!(
-                "  index {ARM}: {:.0} ms wall, {:.0} ms cpu, {:.0} MB",
-                r.wall_ms, r.cpu_ms, r.peak_rss_mb
-            );
-            let mut ix = summary(std::slice::from_ref(&r));
-            ix.insert("counts".into(), index_counts(&repo));
-            Value::Object(ix)
+            repo
         };
-        let mut rows = Vec::new();
+        let mut results: serde_json::Map<String, Value> = options
+            .arms
+            .iter()
+            .map(|arm| (arm.name().to_string(), json!([])))
+            .collect();
         for query in &spec.queries {
             let truth = ground_truth(&repo, query)?;
-            let mut row = serde_json::Map::new();
-            row.insert("id".into(), json!(query.id));
-            row.insert("query".into(), json!(query.q));
-            match explore(options, &repo, query, &truth) {
-                Ok(Value::Object(measured)) => row.extend(measured),
-                Ok(_) => unreachable!("explore returns an object"),
-                Err(error) => {
+            let mut progress = format!("  {}", query.id);
+            for &arm in &options.arms {
+                let mut row = serde_json::Map::new();
+                row.insert("id".into(), json!(query.id));
+                row.insert("query".into(), json!(query.q));
+                let outcome = match arm {
+                    Arm::Rust => explore(options, &repo, query, &truth).map(|measured| {
+                        if let Value::Object(measured) = measured {
+                            row.extend(measured);
+                        }
+                    }),
+                    Arm::Rg => {
+                        let mut grep = |ident: &str| {
+                            measure(Path::new("rg"), &grep_arm::rg_args(ident), &repo, TIMEOUT)
+                        };
+                        grep_row(
+                            options.runs,
+                            options.warmup,
+                            &repo,
+                            query,
+                            &truth,
+                            &mut grep,
+                            &mut row,
+                        )
+                    }
+                };
+                if let Err(error) = outcome {
                     row.insert("error".into(), json!(error));
                 }
+                let shown = |k: &str| {
+                    row.get(k)
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "-".into())
+                };
+                progress += &format!(
+                    " {}={}/{}t/{}ms",
+                    arm.name(),
+                    row.get("recall")
+                        .map(|v| format!("{:.4}", v.as_f64().unwrap_or(0.0)))
+                        .unwrap_or_else(|| "ERR".into()),
+                    shown("out_tokens"),
+                    shown("wall_ms")
+                );
+                results[arm.name()]
+                    .as_array_mut()
+                    .expect("an arm's rows are an array")
+                    .push(Value::Object(row));
             }
-            let shown = |k: &str| {
-                row.get(k)
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "-".into())
-            };
-            println!(
-                "  {} {ARM}={}/{}t/{}ms",
-                query.id,
-                row.get("recall")
-                    .map(|v| format!("{:.4}", v.as_f64().unwrap_or(0.0)))
-                    .unwrap_or_else(|| "ERR".into()),
-                shown("out_tokens"),
-                shown("wall_ms")
-            );
-            rows.push(Value::Object(row));
+            println!("{progress}");
         }
-        report_repos.insert(
-            spec.name.clone(),
-            json!({"index": {ARM: index}, "arms": {ARM: rows}}),
-        );
+        report_repos.insert(spec.name.clone(), json!({"index": index, "arms": results}));
     }
+    let arm_names: Vec<&str> = options.arms.iter().map(|a| a.name()).collect();
     let report = json!({
         "machine": {"cpus": cpus, "platform": platform()},
-        "settings": {"runs": options.runs, "warmup": options.warmup, "arms": [ARM]},
+        "settings": {"runs": options.runs, "warmup": options.warmup, "arms": arm_names},
         "repos": report_repos,
     });
     let out = options
@@ -411,6 +510,96 @@ mod tests {
         assert!(repos
             .iter()
             .all(|r| !r.queries.is_empty() && r.queries.iter().all(|q| !q.targets.is_empty())));
+    }
+
+    fn grep_run(stdout: &str) -> Run {
+        Run {
+            stdout: stdout.to_string(),
+            code: 0,
+            wall_ms: 2.0,
+            cpu_ms: 1.0,
+            peak_rss_mb: 3.0,
+            peak_commit_mb: None,
+            procs: 1,
+        }
+    }
+
+    fn query() -> Query {
+        Query {
+            id: "q-01".into(),
+            q: "alpha".into(),
+            targets: vec!["alpha".into()],
+        }
+    }
+
+    #[test]
+    fn a_grep_answer_is_scored_like_an_explore_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "fn alpha() {}\n").unwrap();
+        let mut grep = |_: &str| Ok(grep_run("a.rs:1:fn alpha() {}\n"));
+        let mut row = serde_json::Map::new();
+        let truth = vec![vec![("a.rs".to_string(), 1)]];
+        grep_row(3, 1, dir.path(), &query(), &truth, &mut grep, &mut row).unwrap();
+        let keys: Vec<&str> = row.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            [
+                "wall_ms",
+                "cpu_ms",
+                "peak_rss_mb",
+                "peak_commit_mb",
+                "procs",
+                "recall",
+                "located",
+                "out_tokens"
+            ]
+        );
+        assert_eq!(row["recall"], json!(1.0));
+        assert_eq!(row["peak_commit_mb"], Value::Null);
+    }
+
+    #[test]
+    fn grep_answers_that_differ_between_runs_are_an_error_with_their_measures() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut n = 0;
+        let mut grep = |_: &str| {
+            n += 1;
+            Ok(grep_run(&format!("a.rs:{n}:x\n")))
+        };
+        let mut row = serde_json::Map::new();
+        let error = grep_row(3, 1, dir.path(), &query(), &[], &mut grep, &mut row).unwrap_err();
+        assert_eq!(error, "3 different outputs over 3 runs");
+        assert!(row.contains_key("wall_ms") && row.contains_key("procs"));
+        assert!(!row.contains_key("recall"));
+    }
+
+    #[test]
+    fn a_grep_that_cannot_run_is_an_error_without_measures() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut grep = |_: &str| Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        let mut row = serde_json::Map::new();
+        assert!(grep_row(1, 0, dir.path(), &query(), &[], &mut grep, &mut row).is_err());
+        assert!(row.is_empty());
+    }
+
+    #[test]
+    fn the_table_lists_arms_in_report_order_and_a_grep_only_report_has_no_index_rows() {
+        let row = json!({"recall": 1.0, "located": 1.0, "wall_ms": 50.0, "cpu_ms": 40.0, "peak_rss_mb": 30.0, "out_tokens": 700});
+        let both = json!({"repos": {"r": {"index": {}, "arms": {"rust": [row], "rg": [row]}}}});
+        let table = table(&both);
+        let rust = table.find("| r | rust |").unwrap();
+        let rg = table.find("| r | rg |").unwrap();
+        assert!(rust < rg, "{table}");
+        let alone = json!({"repos": {"r": {"index": {}, "arms": {"rg": [{"error": "x"}]}}}});
+        let table = super::table(&alone);
+        assert!(
+            table.contains("| r | rg | 0 | - | - | - | - | - | - |"),
+            "{table}"
+        );
+        assert!(
+            table.ends_with("|---|---|---|---|---|---|---|---|---|---|"),
+            "{table}"
+        );
     }
 
     #[test]
