@@ -9,9 +9,11 @@ mod efficiency_gate;
 mod gate;
 mod grep_arm;
 mod index_speed;
+mod mcp_session;
 mod measure;
 mod memory_budget;
 mod report_gate;
+mod session_audit;
 mod truth;
 mod verify_identical;
 
@@ -158,6 +160,23 @@ enum Task {
         /// Reports each side needs; single runs of one binary differ by up to about 13%.
         #[arg(long, default_value_t = 3)]
         min_reports: usize,
+    },
+    /// Compare two codegraphV binaries over real MCP sessions on synthetic repositories: warm
+    /// explore round trips and returned characters. Exit 1 when an answer's source is missing or
+    /// differs between the binaries.
+    SessionAudit {
+        /// The binary before the change.
+        #[arg(long)]
+        before: PathBuf,
+        /// The binary after the change.
+        #[arg(long)]
+        after: PathBuf,
+        /// Report path (JSON).
+        #[arg(long)]
+        out: PathBuf,
+        /// Comma list of fixture sizes in files, each 2 to 50000.
+        #[arg(long, value_delimiter = ',', default_value = "50,500,5000")]
+        sizes: Vec<usize>,
     },
 }
 
@@ -319,6 +338,13 @@ fn main() {
             &mut std::io::stdout(),
         )
         .map_err(|error| (error, 2)),
+        Task::SessionAudit {
+            before,
+            after,
+            out,
+            sizes,
+        } => session_audit::run(&before, &after, &out, &sizes, &mut std::io::stdout())
+            .map_err(|error| (error, 2)),
     };
     match result {
         Ok(code) => std::process::exit(code),
