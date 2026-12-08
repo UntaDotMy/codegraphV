@@ -457,23 +457,26 @@ fn cmd_name(tok: &str) -> String {
     base
 }
 
-/// Without leading `VAR=value` assignments and wrappers (`sudo`, `env`, `xargs -0` …).
-fn strip_wrappers(mut toks: Vec<String>) -> Vec<String> {
+/// Without leading `VAR=value` assignments and wrappers (`sudo`, `env`, `xargs -0` …), and
+/// whether one was `xargs`, which turns what it reads into the command's arguments.
+fn strip_wrappers(mut toks: Vec<String>) -> (Vec<String>, bool) {
     static ASSIGN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*=").unwrap());
+    let mut xargs = false;
     loop {
-        let Some(first) = toks.first() else { return toks };
+        let Some(first) = toks.first() else { return (toks, xargs) };
         let name = cmd_name(first);
         if ASSIGN.is_match(first) {
             toks.remove(0);
         } else if WRAPPERS.contains(&name.as_str()) {
             toks.remove(0);
+            xargs |= name == "xargs";
             if name == "xargs" || name == "env" {
                 while toks.first().is_some_and(|t| t.starts_with('-')) {
                     toks.remove(0);
                 }
             }
         } else {
-            return toks;
+            return (toks, xargs);
         }
     }
 }
@@ -486,6 +489,19 @@ struct Search {
     /// Asked for its version or help (`--version`, `-V`, `--help`) with nothing to search: no
     /// pattern, no pattern file, no path. A flag beside those may be an unknown option's value.
     info: bool,
+}
+
+/// Whether a search's options ask it to walk folders (`-r`, `-R`, `-rn`, `--recursive`,
+/// `-d recurse`). With no path of its own such a search reads the folder it runs in, not its pipe.
+/// It errs toward yes (rg's `-r` is `--replace`), which only keeps the search checked.
+fn recursive(args: &[String]) -> bool {
+    args.iter().any(|a| {
+        a == "--recursive"
+            || a == "--dereference-recursive"
+            || a == "recurse"
+            || a.ends_with("=recurse")
+            || (a.starts_with('-') && !a.starts_with("--") && a.contains(['r', 'R']))
+    })
 }
 
 /// A search command's argv (after its name).
@@ -639,22 +655,22 @@ fn inline_code(args: &[String]) -> Option<String> {
     (at + 1 < args.len()).then(|| args[at + 1..].join(" "))
 }
 
-/// One parsed pipeline stage: its command name and arguments.
-fn stage(seg: &str) -> Option<(String, Vec<String>)> {
-    let mut toks = strip_wrappers(drop_redirects(tokenize(seg.trim())));
+/// One parsed pipeline stage: its command name, its arguments, and whether `xargs` runs it.
+fn stage(seg: &str) -> Option<(String, Vec<String>, bool)> {
+    let (mut toks, xargs) = strip_wrappers(drop_redirects(tokenize(seg.trim())));
     if toks.is_empty() {
         return None;
     }
     let name = cmd_name(&toks.remove(0));
     if name == "git" && toks.first().is_some_and(|s| s.eq_ignore_ascii_case("grep")) {
         toks.remove(0);
-        return Some(("grep".into(), toks));
+        return Some(("grep".into(), toks, xargs));
     }
     if name == "git" && toks.first().is_some_and(|s| s.eq_ignore_ascii_case("ls-files")) {
         toks.remove(0);
-        return Some(("git-ls-files".into(), toks));
+        return Some(("git-ls-files".into(), toks, xargs));
     }
-    Some((name, toks))
+    Some((name, toks, xargs))
 }
 
 /// One command a shell line runs.
@@ -665,6 +681,8 @@ struct Stage {
     pos: usize,
     name: String,
     args: Vec<String>,
+    /// Run by `xargs`: what it reads from the pipe become its arguments.
+    xargs: bool,
 }
 
 /// Every stage of every pipeline in `command`, with the folder it runs in and whether it reads
@@ -686,7 +704,7 @@ fn stages(command: &str, cwd: &Path, depth: usize, out: &mut Vec<Stage>) {
         }
         let segs: Vec<String> = split_top(&chain, &["|"]).into_iter().filter(|s| !s.trim().is_empty()).collect();
         for (pos, seg) in segs.iter().enumerate() {
-            let Some((name, args)) = stage(seg) else { continue };
+            let Some((name, args, xargs)) = stage(seg) else { continue };
             if CD.contains(&name.as_str()) && pos == 0 {
                 if let Some(dir) = args.last() {
                     eff = norm_path(dir, &eff);
@@ -699,7 +717,7 @@ fn stages(command: &str, cwd: &Path, depth: usize, out: &mut Vec<Stage>) {
                 }
                 continue;
             }
-            out.push(Stage { dir: eff.clone(), pos, name, args });
+            out.push(Stage { dir: eff.clone(), pos, name, args, xargs });
         }
     }
 }
@@ -725,7 +743,7 @@ impl Guard {
         let mut all = Vec::new();
         stages(command, cwd, 0, &mut all);
         let mut first_name = String::new();
-        for Stage { dir: eff, pos, name, args } in all {
+        for Stage { dir: eff, pos, name, args, xargs } in all {
             if pos == 0 {
                 first_name = name.clone();
             }
@@ -747,8 +765,10 @@ impl Guard {
                 } else if !s.paths.is_empty() {
                     // A searcher after a pipe that names its own files reads them, not the pipe.
                     self.check_search(s.pattern.as_deref(), &paths(&s.paths), &s.globs, &s.exts)?;
-                } else if listed {
+                } else if listed && (pos > 1 || xargs || n == "select-string" || n == "sls" || recursive(&args)) {
                     // `find … | xargs grep sym`, `gci -r | sls sym`: searching the listed files.
+                    // Directly after the listing, `ls | grep sym` filters names; `ls | grep -r sym`
+                    // reads the folder, and a stage in between (`| xargs cat |`) may read the files.
                     self.check_search(s.pattern.as_deref(), &[eff.clone()], &[], &[])?;
                 }
                 continue;

@@ -304,3 +304,24 @@ fn a_searcher_asked_for_its_version_or_help_searches_nothing() {
     ]);
 }
 
+/// A name filter directly after a plain listing reads names, not files. Through `xargs`, as
+/// Select-String, recursive with no path of its own, or after another stage, a searcher reads files.
+#[test]
+fn a_filter_over_a_listing_reads_names_not_files() {
+    let project = indexed_project();
+    let p = project.path();
+    let s = session("listing");
+    allowed(&s, p, &[("Bash", bash("ls src | grep parseToken")), ("Bash", bash("dir src | grep -i parseToken"))]);
+    denied(&s, p, &[
+        ("Bash", bash("ls src/* | xargs grep parseToken")),
+        ("PowerShell", bash("Get-ChildItem src | Select-String parseToken")),
+        ("Bash", bash("ls src | grep -r parseToken")),
+        ("Bash", bash("ls src | grep -rn parseToken")),
+        ("Bash", bash("ls src | grep --recursive parseToken")),
+        ("Bash", bash("ls src | grep -d recurse parseToken")),
+        // A stage between the listing and the searcher may read the listed files.
+        ("Bash", bash("ls src | xargs cat | grep parseToken")),
+        ("PowerShell", bash("Get-ChildItem src | Get-Content | findstr parseToken")),
+    ]);
+}
+
