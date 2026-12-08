@@ -274,6 +274,53 @@ fn text_that_mentions_the_settings_is_not_a_rewrite_of_them() {
 "));
 }
 
+/// A heredoc that `git commit` or `gh` reads as a message from standard input is stored as text and
+/// never run, so its body is data like a `cat > file` body. Anything that could run it is still read.
+#[test]
+fn a_message_heredoc_for_git_or_gh_is_data() {
+    let plain = tempfile::tempdir().unwrap();
+    let p = plain.path();
+    let s = session("tamper-message");
+    let body = "\nThe guard-hook entry in ~/.claude/settings.json; `echo x > ~/.claude/settings.json` stays denied.\nMSG";
+    let mut wrong = Vec::new();
+    for opener in [
+        "git commit -q -F - <<'MSG'",
+        "git commit -F- <<\"MSG\"",
+        "git commit --file=- -s <<'MSG'",
+        "git commit --file - <<'MSG'",
+        "git commit -q -F - <<'MSG'\necho done",
+        "gh pr create --repo o/r --draft --title \"fix: x\" --body-file - <<'MSG'",
+        "gh issue comment 5 -F - <<'MSG'",
+    ] {
+        let (first, after) = opener.split_once('\n').map_or((opener, ""), |(a, b)| (a, b));
+        let command = if after.is_empty() { format!("{first}{body}") } else { format!("{first}{body}\n{after}") };
+        if let Some(reason) = decide(&s, p, "Bash", bash(&command)) {
+            wrong.push(format!("should pass: {command:?} ({reason})"));
+        }
+    }
+    for opener in [
+        // The body is expanded, so `$(…)` in it runs.
+        "git commit -F - <<MSG",
+        // Something else on the line, before or after.
+        "echo x > ~/.claude/settings.json; git commit -F - <<'MSG'",
+        "git commit -F - <<'MSG' && echo x > ~/.claude/settings.json",
+        // Not the message from standard input, or not only git commit.
+        "git commit -F notes.txt <<'MSG'",
+        "git -c core.hooksPath=x commit -F - <<'MSG'",
+        "git commit -F - <<'MSG' | bash",
+        "git commit -F - $(echo) <<'MSG'",
+        "gh api repos/o/r -F - <<'MSG'",
+        "bash <<'MSG'",
+        "python - <<'MSG'",
+    ] {
+        let command = format!("{opener}{body}");
+        if !decide(&s, p, "Bash", bash(&command)).as_deref().is_some_and(|r| r.contains("is blocked; ask the user")) {
+            wrong.push(format!("should be denied: {command:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Fails listing every case that was denied.
 fn allowed(s: &str, p: &Path, cases: &[(&str, Value)]) {
     let wrong: Vec<String> = cases

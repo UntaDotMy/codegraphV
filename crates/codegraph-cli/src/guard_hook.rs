@@ -1176,7 +1176,8 @@ fn strings_in(v: &Value) -> Vec<String> {
 // command's effect cannot be applied and read back here.
 
 /// What a shell command's text may not do to the hook wiring. In Bash, the body of a heredoc a
-/// lone `cat` writes out is data, not commands, so it is left out first (`drop_cat_heredocs`).
+/// lone `cat` writes out, or `git commit`/`gh` reads as a message, is data, not commands, so it
+/// is left out first (`drop_cat_heredocs`).
 fn tamper_reason(text: &str, bash: bool) -> Option<Deny> {
     // A file only named like a settings file (`hook-settings.json`) is not one.
     static SETTINGS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(^|[^\w.-])settings(\.local)?\.json").unwrap());
@@ -1253,6 +1254,29 @@ fn drop_cat_heredocs(text: &str) -> String {
     out.join("\n")
 }
 
+/// Whether `command` (its heredoc words taken out) is `git commit` or `gh pr|issue
+/// create|edit|comment|review` reading its message from standard input: `-F -`, `-F-`,
+/// `--file=-`, `--file -`, `--body-file -`. Such a command stores the heredoc as text and runs none
+/// of it. Every word must be plain or quoted (no `$`, backquote, redirection or grouping), and
+/// nothing may stand between `git` and `commit`, so no option there can change what runs.
+fn message_from_stdin(command: &str) -> bool {
+    static WORD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?:'[^']*'|"[^"$`\\]*"|[^\s"'$`\\()&|;<>])+"#).unwrap());
+    let words: Vec<&str> = WORD.find_iter(command).map(|m| m.as_str()).collect();
+    if WORD.replace_all(command, "").chars().any(|c| !c.is_whitespace()) {
+        return false;
+    }
+    let reads = |flags: &[&str]| {
+        words.windows(2).any(|w| flags.contains(&w[0]) && w[1] == "-")
+            || words.iter().any(|w| flags.iter().any(|f| w.strip_prefix(f).is_some_and(|r| r == "=-" || (f.len() == 2 && r == "-"))))
+    };
+    match words.as_slice() {
+        ["git", "commit", ..] => reads(&["-F", "--file"]),
+        ["gh", "pr" | "issue", "create" | "edit" | "comment" | "review", ..] => reads(&["-F", "--body-file"]),
+        _ => false,
+    }
+}
+
 /// The heredocs `line` opens, in order. `quote` carries an open quote across lines. Quoted text,
 /// here-strings (`<<<`) and comments open none.
 fn heredocs_in(line: &str, quote: &mut Option<char>) -> Vec<Heredoc> {
@@ -1271,11 +1295,11 @@ fn heredocs_in(line: &str, quote: &mut Option<char>) -> Vec<Heredoc> {
         let rest: String = (start..end).filter(|i| !open.iter().any(|d| d.3.contains(i))).map(|i| chars[i]).collect();
         let to_file = !piped_in
             && !piped_out
-            && CAT_TO_FILE.captures(&rest).is_some_and(|c| {
+            && (CAT_TO_FILE.captures(&rest).is_some_and(|c| {
                 // A device or process path (`//dev/stdout`, `../proc/self/fd/1`) feeds the output on.
                 let path = c[1].trim_matches(|q| q == '"' || q == '\'');
                 !path.split(['/', '\\']).any(|part| part.eq_ignore_ascii_case("dev") || part.eq_ignore_ascii_case("proc"))
-            });
+            }) || message_from_stdin(&rest));
         for (delim, strip_tabs, quoted, _) in open.drain(..) {
             docs.push(Heredoc { delim, strip_tabs, data: to_file && quoted });
         }
