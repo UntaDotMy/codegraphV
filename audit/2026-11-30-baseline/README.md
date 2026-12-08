@@ -59,11 +59,13 @@ connect`) has recall 0.5. A later run that misses it again is not a regression.
 
 ## How later changes are judged against it
 
-The owner decided these rules on 2026-12-08.
+The owner decided these rules on 2026-12-08, and added the token rule on 2026-12-09.
 
 - **Speed.** A change fails if it is more than 10% slower than this baseline.
 - **Memory.** A change fails if it uses more than 10% more peak RAM than this baseline.
 - **Recall.** Recall on any repository must not fall below this table.
+- **Tokens.** A change fails if its median answer tokens on any repository are more than 10%
+  above this baseline's.
 - **CPU time.** CPU time is reported but not gated. Wall time wins over CPU time, so using more
   cores is acceptable.
 - **Comparator.** The baseline (`e9dca5dc`) and the candidate are rebuilt and measured side by
@@ -87,7 +89,10 @@ Method, not part of the decision:
 - **Spread.** Across identical runs here the spread was about ±4% for `codegraph` and up to about
   ±6% for serde_json's 1.3 s index. tokio's median query wall ranged 55–61 ms, about 11%. A single
   run can show neither a regression nor an improvement.
-- **Tokens.** A token saving is accepted only at equal or higher recall. For agent token claims,
+- **Tokens.** The token rule reads the table's median answer tokens: characters / 4 of the CLI
+  `explore` answer, not MCP answers. They were identical in every run of one binary, so any
+  change is real; 10% is the owner's allowance, not a noise margin. A token saving is accepted
+  only at equal or higher recall. For agent token claims,
   it is accepted only after repeated paired agent runs (production-plan P06 and the Tokens gate).
 
 ## Limits

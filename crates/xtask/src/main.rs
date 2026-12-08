@@ -143,8 +143,8 @@ enum Task {
         max_extra_mb: f64,
     },
     /// Judge candidate `bench` reports against baseline ones: exit 1 when a repository's median
-    /// index wall, median query wall or index peak RSS is over max-ratio times the baseline's,
-    /// or its mean recall falls. CPU, peak commit and answer tokens are printed, never gated.
+    /// index wall, median query wall, index peak RSS or median answer tokens is over max-ratio
+    /// times the baseline's, or its mean recall falls. CPU and peak commit are printed, never gated.
     ReportGate {
         /// A baseline report (repeat for each run).
         #[arg(long, required = true)]
