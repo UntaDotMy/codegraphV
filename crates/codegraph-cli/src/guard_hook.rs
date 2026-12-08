@@ -74,12 +74,14 @@ fn rg_type_exts(t: &str) -> Vec<String> {
 
 // ---------------------------------------------------------------- session state
 
-/// What this session asked codegraphV: one line per lookup, `root \t token token …`, appended so
-/// parallel tool calls never lose each other's writes.
+/// What this session asked codegraphV: one line per lookup, `root \t token token … [\t file]…`,
+/// appended so parallel tool calls never lose each other's writes.
 struct Session {
     file: Option<PathBuf>,
     roots: HashSet<String>,
     tokens: HashSet<String>,
+    /// Per root, the indexed files a lookup named, whose source it returned.
+    explored: HashMap<String, HashSet<String>>,
 }
 
 fn state_dir() -> PathBuf {
@@ -90,32 +92,37 @@ impl Session {
     fn load(id: &str) -> Self {
         let safe: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
         let file = (!safe.is_empty()).then(|| state_dir().join(format!("{safe}.log")));
-        let mut session = Session { file, roots: HashSet::new(), tokens: HashSet::new() };
+        let mut session = Session { file, roots: HashSet::new(), tokens: HashSet::new(), explored: HashMap::new() };
         if let Some(text) = session.file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()) {
             for line in text.lines() {
-                let (root, toks) = line.split_once('\t').unwrap_or((line, ""));
+                let mut fields = line.split('\t');
+                let root = fields.next().unwrap_or_default();
+                session.tokens.extend(fields.next().unwrap_or_default().split(' ').filter(|t| !t.is_empty()).map(str::to_owned));
                 if !root.is_empty() {
                     session.roots.insert(root.to_owned());
+                    session.explored.entry(root.to_owned()).or_default().extend(fields.filter(|f| !f.is_empty()).map(str::to_owned));
                 }
-                session.tokens.extend(toks.split(' ').filter(|t| !t.is_empty()).map(str::to_owned));
             }
         }
         session
     }
 
-    fn record(&mut self, root: Option<&str>, texts: &[String]) {
+    /// Records a lookup at `root`: its words, and `files`, the indexed files it named.
+    fn record(&mut self, root: Option<&str>, texts: &[String], files: &[String]) {
         let tokens: Vec<String> =
             texts.iter().flat_map(|t| ANY_IDENT.find_iter(t).map(|m| m.as_str().to_lowercase()).collect::<Vec<_>>()).collect();
         let root = root.unwrap_or_default();
         if !root.is_empty() {
             self.roots.insert(root.to_owned());
+            self.explored.entry(root.to_owned()).or_default().extend(files.iter().cloned());
         }
         self.tokens.extend(tokens.iter().cloned());
         let Some(file) = &self.file else { return };
         let _ = std::fs::create_dir_all(state_dir());
         prune_old_sessions();
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
-            let _ = writeln!(f, "{root}\t{}", tokens.join(" "));
+            let files: String = files.iter().map(|f| format!("\t{f}")).collect();
+            let _ = writeln!(f, "{root}\t{}{files}", tokens.join(" "));
         }
     }
 }
@@ -284,7 +291,8 @@ impl Guard {
         for scope in scopes {
             let Some(root) = find_root(scope) else { continue };
             let files = self.indexed_matches(&root, scope, globs, exts);
-            if files.is_empty() {
+            // A lookup already returned the source of every file searched.
+            if files.is_empty() || self.session.explored.get(&root).is_some_and(|seen| files.iter().all(|f| seen.contains(f))) {
                 continue;
             }
             let Some(pattern) = pattern else {
@@ -941,8 +949,51 @@ impl Guard {
                 args.iter().find_map(|a| a.strip_prefix("--path=").map(str::to_owned))
             });
             let root = find_root(&path.map(|p| norm_path(&p, &eff)).unwrap_or(eff));
-            self.session.record(root.as_deref(), &args[1..]);
+            let explore = args[0].eq_ignore_ascii_case("explore");
+            self.record_lookup(root.as_deref(), &args[1..], explore);
         }
+    }
+
+    /// Records a lookup at `root`. Only an explore returns the source of the files it names, so
+    /// only an explore (`explore`) records them; a lookup that takes a file and returns its
+    /// callers, a listing or one symbol's code does not.
+    fn record_lookup(&mut self, root: Option<&str>, texts: &[String], explore: bool) {
+        let files = root.filter(|_| explore).map(|r| self.named_files(r, texts)).unwrap_or_default();
+        self.session.record(root, texts, &files);
+    }
+
+    /// The indexed files under `root` that words in `texts` name: a path, relative to the root or
+    /// absolute under it, with an optional `:LINE` or `:LINE-LINE` suffix; or a file name, or
+    /// trailing part of a path, that only one indexed file ends with. Only a word with a dot in its
+    /// last segment can name a file, and the index is opened only for one.
+    fn named_files(&mut self, root: &str, texts: &[String]) -> Vec<String> {
+        static LINES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r":\d+(-\d+)?$").unwrap());
+        let words: Vec<String> = texts
+            .iter()
+            .flat_map(|t| t.split_whitespace())
+            .map(|w| LINES.replace(w.trim_matches(|c| matches!(c, '"' | '\'' | '`' | ',')), "").into_owned())
+            .filter(|w| w.rsplit(['/', '\\']).next().is_some_and(|last| last.contains('.')))
+            .collect();
+        if words.is_empty() {
+            return Vec::new();
+        }
+        let Some((_, files)) = self.index(root) else { return Vec::new() };
+        let mut named = Vec::new();
+        for word in words {
+            let path = Path::new(&word);
+            let rel = if path.is_absolute() {
+                let Ok(rel) = path.strip_prefix(root) else { continue };
+                rel.to_string_lossy().replace('\\', "/")
+            } else {
+                word.replace('\\', "/").trim_start_matches("./").to_owned()
+            };
+            let tail = format!("/{rel}");
+            let mut matches = files.iter().filter(|f| **f == rel || f.ends_with(&tail));
+            if let (Some(only), None) = (matches.next(), matches.next()) {
+                named.push(only.clone());
+            }
+        }
+        named
     }
 
     /// A search a shell runs. A part of its pattern held in a variable the shell expands (`"$q"`,
@@ -1075,7 +1126,7 @@ impl Guard {
                 Some(p) => find_root(&norm_path(p, &cwd)),
                 None => find_root(&cwd),
             };
-            self.session.record(root.as_deref(), &strings_in(input));
+            self.record_lookup(root.as_deref(), &strings_in(input), tool == "mcp__codegraphV__codegraphV_explore");
             return Ok(());
         }
         match tool {

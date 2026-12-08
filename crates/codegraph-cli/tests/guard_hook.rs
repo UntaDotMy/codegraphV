@@ -65,6 +65,8 @@ fn indexed_project() -> tempfile::TempDir {
     .unwrap();
     std::fs::write(project.path().join("lib/any.ts"), "export function viaAny(o: any) { return o.parseToken(1); }\n").unwrap();
     std::fs::write(project.path().join("src/db.ts"), "export function openDb(path: string) { return path; }\n").unwrap();
+    // A second file of the same name: `db.ts` alone names neither.
+    std::fs::write(project.path().join("lib/db.ts"), "export function closeDb() { return 0; }\n").unwrap();
     std::fs::create_dir_all(project.path().join("notes")).unwrap();
     std::fs::write(project.path().join("notes/readme.txt"), "parseToken and openDb, in prose.\n").unwrap();
     let init = Command::new(env!("CARGO_BIN_EXE_codegraphV"))
@@ -469,3 +471,39 @@ fn a_search_is_judged_by_the_files_it_covers() {
     ]);
 }
 
+/// A file whose path a lookup named had its source returned: searching inside it passes. A lookup
+/// by symbol, a folder holding other files, or the same path in another project does not count.
+#[test]
+fn a_file_a_lookup_named_may_be_searched() {
+    let project = indexed_project();
+    let other = indexed_project();
+    let (p, q) = (project.path(), other.path());
+    let s = session("explored");
+    assert_eq!(decide(&s, p, "mcp__codegraphV__codegraphV_explore", json!({"query": "parseToken"})), None);
+    denied(&s, p, &[("Bash", bash("grep -n login src/auth.ts"))]);
+    assert_eq!(decide(&s, p, "mcp__codegraphV__codegraphV_explore", json!({"query": "src/auth.ts:1-2"})), None);
+    allowed(&s, p, &[
+        ("Bash", bash("grep -n login src/auth.ts")),
+        ("Grep", json!({"pattern": "login", "path": p.join("src/auth.ts")})),
+    ]);
+    denied(&s, p, &[("Bash", bash("rg -n login src"))]);
+    denied(&s, q, &[("Bash", bash("grep -n login src/auth.ts"))]);
+    // Through the CLI, by absolute path and by a name only one indexed file has.
+    let s = session("explored-cli");
+    let db = p.join("src/db.ts").display().to_string().replace('\\', "/");
+    assert_eq!(decide(&s, p, "Bash", bash(&format!("codegraphV explore {db}"))), None);
+    assert_eq!(decide(&s, p, "Bash", bash("codegraphV explore use.ts")), None);
+    allowed(&s, p, &[("Bash", bash("grep -n openDb src/db.ts")), ("Bash", bash("grep -n parseToken lib/use.ts"))]);
+    denied(&s, p, &[("Bash", bash("grep -n login src/auth.ts"))]);
+    // A name two indexed files end with names neither; a lookup that takes a file but does not
+    // return its source (a listing, its callers) does not count.
+    let s = session("explored-not");
+    assert_eq!(decide(&s, p, "Bash", bash("codegraphV explore db.ts")), None);
+    assert_eq!(decide(&s, p, "mcp__codegraphV__codegraphV_files", json!({"path": "src/auth.ts"})), None);
+    assert_eq!(decide(&s, p, "Bash", bash("codegraphV files --path . src/auth.ts")), None);
+    denied(&s, p, &[
+        ("Bash", bash("grep -n openDb src/db.ts")),
+        ("Bash", bash("grep -n closeDb lib/db.ts")),
+        ("Bash", bash("grep -n login src/auth.ts")),
+    ]);
+}
