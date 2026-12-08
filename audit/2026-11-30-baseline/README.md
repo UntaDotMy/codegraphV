@@ -57,31 +57,30 @@ varies, as shown.
 tokio's one miss is present at this baseline: `tk-06` (`TcpListener bind accept TcpStream
 connect`) has recall 0.5. A later run that misses it again is not a regression.
 
-## How later changes are judged against it (proposed)
+## How later changes are judged against it
 
-These rules are a proposal for the owner. They reuse the gates that
-`audit/2026-11-03-overall/production-plan.md` already proposes, applied to these numbers, and
-add no new thresholds.
+The owner decided these rules on 2026-12-08.
 
-- **Comparator.** A later claim rebuilds `e9dca5dc` and the candidate on the same machine and runs
-  both interleaved, as `audit/2026-11-03-overall/bench-before-after.md` did. Comparing against
-  these numbers alone is not enough.
-- **Samples.** At least seven interleaved samples per binary for the deterministic index and
-  query timings, with raw variance reported (production-plan P01).
-- **Latency and speed.** A regression is a reproducible slowdown of more than 10%; an improvement
-  has to exceed the run-to-run variance (production-plan release gates). Across identical runs
-  here the spread was about ±4% for `codegraph` and up to about ±6% for serde_json's 1.3 s index,
-  so a single run cannot show either.
-- **Memory.** Peak RSS for the same corpora is recorded with each comparison. The production-plan
-  memory gate covers growth over a long session, not peak RSS, so a peak-RSS threshold is for the
-  owner to set.
-- **Recall and tokens.** Recall on any repository must not fall below this table. A token saving
-  is accepted only at equal or higher recall and, for agent token claims, only after repeated
-  paired agent runs (production-plan P06 and the Tokens gate).
-- **CPU budget.** `python scripts/bench/gate_index.py <report> --cpu-budget tokio=13141
-  --cpu-budget codegraph=138406` passes here, with only about 11% headroom for `codegraph`.
-- **Open question for the owner.** Using more cores lowers wall time but can raise CPU time past
-  that budget. Which of the two wins has not been decided.
+- **Speed.** A change fails if it is more than 10% slower than this baseline.
+- **Memory.** A change fails if it uses more than 10% more peak RAM than this baseline.
+- **Recall.** Recall on any repository must not fall below this table.
+- **CPU time.** CPU time is reported but not gated. Wall time wins over CPU time, so using more
+  cores is acceptable.
+- **Comparator.** The baseline (`e9dca5dc`) and the candidate are rebuilt and measured side by
+  side on the same machine. Comparing against the numbers above alone is not enough.
+
+Method, not part of the decision:
+
+- **What "slower" reads.** The two timings the table records: index wall and median query wall.
+- **What "peak RAM" reads.** The table's peak RSS column. Peak commit is recorded alongside it but
+  is not gated: serde_json's ranged 131–157 MB across identical runs.
+- **Samples.** Take at least seven interleaved samples per binary for the index and query timings,
+  and report the raw variance (production-plan P01).
+- **Spread.** Across identical runs here the spread was about ±4% for `codegraph` and up to about
+  ±6% for serde_json's 1.3 s index. tokio's median query wall ranged 55–61 ms, about 11%. A single
+  run can show neither a regression nor an improvement.
+- **Tokens.** A token saving is accepted only at equal or higher recall. For agent token claims,
+  it is accepted only after repeated paired agent runs (production-plan P06 and the Tokens gate).
 
 ## Limits
 
