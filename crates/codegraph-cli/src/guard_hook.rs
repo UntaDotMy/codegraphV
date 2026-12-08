@@ -247,8 +247,9 @@ impl Guard {
             .collect()
     }
 
-    /// Identifiers in a code-shaped `pattern` that name indexed symbols.
-    fn symbol_hits(&mut self, root: &str, pattern: &str) -> Vec<String> {
+    /// Identifiers in a code-shaped `pattern` that name indexed symbols defined in, or referenced
+    /// from, one of `files` (the indexed files the search covers).
+    fn symbol_hits(&mut self, root: &str, pattern: &str, files: &[String]) -> Vec<String> {
         static META: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\[bBwWsSdD]|\\.|[\^$*+?()\[\]{}|<>]").unwrap());
         static LEFTOVER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"[A-Za-z_][A-Za-z0-9_]*|[\s.:,;&#'"=-]"#).unwrap());
         static KEBAB: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)+").unwrap());
@@ -263,13 +264,14 @@ impl Guard {
         // `\bopen\b|close`); a phrase with spaces ("failed to open") is a text search.
         let only_idents = LEFTOVER.replace_all(&text, "").is_empty() && !pattern.trim().contains(char::is_whitespace);
         let Some((store, _)) = self.index(root) else { return Vec::new() };
+        let covered: HashSet<&str> = files.iter().map(String::as_str).collect();
         let mut hits: Vec<String> = Vec::new();
         for ident in &idents {
             if hits.iter().any(|h| h.eq_ignore_ascii_case(ident)) {
                 continue;
             }
             let code_shaped = ident.contains('_') || CODE_SHAPED.is_match(ident) || (only_idents && idents.len() <= 3);
-            if code_shaped && store.get_nodes_by_lower_name(ident).is_ok_and(|n| !n.is_empty()) {
+            if code_shaped && store.get_nodes_by_lower_name(ident).is_ok_and(|n| touches(store, &n, &covered)) {
                 hits.push((*ident).to_owned());
             }
         }
@@ -281,7 +283,8 @@ impl Guard {
     fn check_search(&mut self, pattern: Option<&str>, scopes: &[PathBuf], globs: &[String], exts: &[String]) -> Result<(), Deny> {
         for scope in scopes {
             let Some(root) = find_root(scope) else { continue };
-            if self.indexed_matches(&root, scope, globs, exts).is_empty() {
+            let files = self.indexed_matches(&root, scope, globs, exts);
+            if files.is_empty() {
                 continue;
             }
             let Some(pattern) = pattern else {
@@ -291,7 +294,7 @@ impl Guard {
                 continue;
             };
             let hits: Vec<String> =
-                self.symbol_hits(&root, pattern).into_iter().filter(|h| !self.session.tokens.contains(&h.to_lowercase())).collect();
+                self.symbol_hits(&root, pattern, &files).into_iter().filter(|h| !self.session.tokens.contains(&h.to_lowercase())).collect();
             if !hits.is_empty() {
                 return Err(deny_search(&root, &hits));
             }
@@ -463,6 +466,25 @@ fn expand_literal_vars(command: &str) -> String {
         out.push(c);
     }
     out
+}
+
+/// Whether any of `nodes` (one name's symbols) is defined in `files`, or referenced from them:
+/// by an unresolved reference to that name (exactly, or as the tail of `o.name`), or by an edge
+/// into the symbol. Cheapest first, and it stops at the first answer. A store error counts as no
+/// reference (the guard allows on failure).
+fn touches(store: &Store, nodes: &[codegraph_types::Node], files: &HashSet<&str>) -> bool {
+    if nodes.iter().any(|n| files.contains(n.file_path.as_str())) {
+        return true;
+    }
+    let names: Vec<String> = nodes.iter().map(|n| n.name.clone()).collect();
+    if store.get_unresolved_files_named(&names).is_ok_and(|from| from.iter().any(|f| files.contains(f.as_str()))) {
+        return true;
+    }
+    nodes.iter().any(|node| {
+        let Ok(edges) = store.get_incoming_edges(&node.id, &[]) else { return false };
+        let sources: Vec<&str> = edges.iter().map(|e| e.source.as_str()).collect();
+        store.get_nodes_by_ids(&sources).is_ok_and(|by_id| by_id.values().any(|s| files.contains(s.file_path.as_str())))
+    })
 }
 
 /// `pattern` with its string literals blanked: a `"…"` or `'…'` span whose quotes every match

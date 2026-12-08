@@ -57,6 +57,13 @@ fn indexed_project() -> tempfile::TempDir {
         "import { parseToken } from '../src/auth';\nexport function useToken(raw: string) { return parseToken(raw); }\n",
     )
     .unwrap();
+    // A member call through a namespace import, and one through an untyped receiver.
+    std::fs::write(
+        project.path().join("lib/ns.ts"),
+        "import * as auth from '../src/auth';\nexport function viaNs(raw: string) { return auth.parseToken(raw); }\n",
+    )
+    .unwrap();
+    std::fs::write(project.path().join("lib/any.ts"), "export function viaAny(o: any) { return o.parseToken(1); }\n").unwrap();
     std::fs::write(project.path().join("src/db.ts"), "export function openDb(path: string) { return path; }\n").unwrap();
     std::fs::create_dir_all(project.path().join("notes")).unwrap();
     std::fs::write(project.path().join("notes/readme.txt"), "parseToken and openDb, in prose.\n").unwrap();
@@ -440,6 +447,25 @@ fn string_literals_and_kebab_words_are_text() {
         ("Grep", json!({"pattern": "[\"']parseToken[\"']", "path": p.join("src")})),
         ("Bash", bash("grep -rnE 'x-?parseToken' src")),
         ("Grep", json!({"pattern": "\"x\" + parseToken", "path": p.join("src")})),
+    ]);
+}
+
+/// A name blocks only where the searched files define or reference it.
+#[test]
+fn a_search_is_judged_by_the_files_it_covers() {
+    let project = indexed_project();
+    let p = project.path();
+    let s = session("scope");
+    // `openDb` is neither defined nor used in lib/.
+    allowed(&s, p, &[("Bash", bash("grep -n openDb lib/use.ts")), ("Grep", json!({"pattern": "openDb", "path": p.join("lib")}))]);
+    denied(&s, p, &[
+        // lib/ calls it: a caller search.
+        ("Bash", bash("grep parseToken lib/use.ts")),
+        ("Bash", bash("grep parseToken lib/ns.ts")),
+        ("Bash", bash("grep parseToken lib/any.ts")),
+        ("Bash", bash("rg parseToken lib")),
+        ("Grep", json!({"pattern": "parseToken", "path": p.join("lib")})),
+        ("Bash", bash("rg parseToken src")),
     ]);
 }
 
