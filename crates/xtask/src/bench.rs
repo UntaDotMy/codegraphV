@@ -57,13 +57,14 @@ struct Query {
     targets: Vec<String>,
 }
 
-struct Repo {
-    name: String,
-    source: Source,
+pub(crate) struct Repo {
+    pub(crate) name: String,
+    pub(crate) source: Source,
     queries: Vec<Query>,
 }
 
-fn load(path: &Path) -> Result<Vec<Repo>, String> {
+/// The repositories and queries of `queries.json`.
+pub(crate) fn load(path: &Path) -> Result<Vec<Repo>, String> {
     let text =
         std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     let config: Value =
