@@ -1,0 +1,31 @@
+[package]
+name = "xtask"
+description = "Development tasks for this repository, run as `cargo xtask <task>`; `cargo xtask --help` lists them."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+pcre2 = "0.2"
+regex.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+unicode-general-category.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+sha2.workspace = true

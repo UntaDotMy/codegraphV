@@ -1,6 +1,6 @@
 # tree-sitter-cobol.wasm — provenance & rebuild
 
-`src/extraction/wasm/tree-sitter-cobol.wasm` is built from
+`crates/codegraph-extract/wasm/tree-sitter-cobol.wasm` is built from
 [yutaro-sakamoto/tree-sitter-cobol](https://github.com/yutaro-sakamoto/tree-sitter-cobol)
 at commit `e99dbdc3d800d5fa2796476efd60af91f6b43d93` with the patch in
 `tree-sitter-cobol.patch` applied (grammar.js + src/scanner.c; everything else
