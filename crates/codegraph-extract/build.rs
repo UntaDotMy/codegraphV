@@ -56,12 +56,12 @@ fn main() {
     deflate_wasm_grammars(&manifest);
 }
 
-/// The grammars the engine loads from the TypeScript engine's own `.wasm` files (see
+/// The grammars the engine loads from `.wasm` files kept in this crate's `wasm/` (see
 /// src/wasm_grammars.rs), deflated into OUT_DIR so the binary embeds them small: COBOL's 16 MB
 /// table is under 1 MB deflated.
 fn deflate_wasm_grammars(manifest: &std::path::Path) {
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    let shipped = manifest.join("..").join("..").join("src").join("extraction").join("wasm");
+    let shipped = manifest.join("wasm");
     for (dir, file) in [
         (&shipped, "tree-sitter-arkts.wasm"),
         (&shipped, "tree-sitter-pascal.wasm"),

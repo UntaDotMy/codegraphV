@@ -1,12 +1,12 @@
-//! Grammars loaded from the TypeScript engine's own `.wasm` files.
+//! Grammars loaded from `.wasm` files kept in this crate's `wasm/` folder.
 //!
 //! ArkTS, Pascal, VB.NET, COBOL, Erlang, Terraform and the three CFML grammars have
-//! no crate at the revision the TypeScript engine ships, and two of them are patched and
-//! regenerated (docs/grammars/). Loading the very `.wasm` files the TypeScript build ships makes
-//! the parse tables identical by construction. build.rs embeds them deflated; each is inflated and
-//! compiled by wasmtime once per process, the first time a file of its language is parsed
-//! (about 0.2–1.3 s), then shared by every thread. A parser that uses one needs a wasm store of its
-//! own: see `ts::with_parser`.
+//! no crate at the revision the TypeScript engine shipped, and two of them are patched and
+//! regenerated (docs/grammars/). These are the very `.wasm` files that build shipped, byte for
+//! byte, so the parse tables are identical by construction. build.rs embeds them deflated; each
+//! is inflated and compiled by wasmtime once per process, the first time a file of its language
+//! is parsed (about 0.2–1.3 s), then shared by every thread. A parser that uses one needs a wasm
+//! store of its own: see `ts::with_parser`.
 
 use std::sync::OnceLock;
 use tree_sitter::wasmtime::Engine;
