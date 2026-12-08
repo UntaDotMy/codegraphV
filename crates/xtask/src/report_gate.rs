@@ -498,7 +498,7 @@ mod tests {
             walls
                 .iter()
                 .map(|&w| {
-                    let mut r = repo("codegraph");
+                    let mut r = repo("large");
                     r.wall = w;
                     report(&[r])
                 })
@@ -507,7 +507,7 @@ mod tests {
         let (code, text) = gate(&side([100.0, 300.0, 110.0]), &side([120.0, 121.0, 50.0]));
         assert_eq!(code, 0, "{text}");
         assert!(
-            text.contains("PASS codegraph: index wall 120 ms vs 110 ms = 1.09x (limit 1.10x)"),
+            text.contains("PASS large: index wall 120 ms vs 110 ms = 1.09x (limit 1.10x)"),
             "{text}"
         );
     }
