@@ -8,3 +8,7 @@ PCRE2_SYS_STATIC = "1"
 # that the Rust side defines, and the MSVC linker warns LNK4217 in every binary and test. Empty
 # macros match the Rust definitions. cc reads CFLAGS_<target>, so only the MSVC target sees it.
 CFLAGS_x86_64_pc_windows_msvc = "-DWASM_API_EXTERN= -DWASI_API_EXTERN="
+
+[alias]
+# Development tasks in Rust (crates/xtask): `cargo xtask bench --help`.
+xtask = "run --locked --release -p xtask --"
