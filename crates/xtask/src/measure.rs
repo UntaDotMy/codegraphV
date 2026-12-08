@@ -1,0 +1,415 @@
+//! Running a command and measuring it: wall time, CPU of its whole process tree, peak memory.
+//!
+//! Windows runs the command in a Job Object, as `scripts/bench/bench.py` did: CPU and peak
+//! commit are exact for every process in the tree, and peak working set is the main process's,
+//! read from its handle after it exits. Unix waits for the child with `wait4`, whose usage
+//! covers the child and every descendant it waited for: exact CPU and the largest RSS among
+//! them. Peak commit has no Unix counterpart and is `None` there.
+
+use std::path::Path;
+use std::time::Duration;
+
+/// One measured run.
+#[derive(Debug, Clone)]
+pub struct Run {
+    pub stdout: String,
+    pub code: i32,
+    pub wall_ms: f64,
+    pub cpu_ms: f64,
+    pub peak_rss_mb: f64,
+    pub peak_commit_mb: Option<f64>,
+    /// Processes the run started, the command itself included (Windows); 1 elsewhere.
+    pub procs: u32,
+}
+
+/// Environment every measured command gets on top of this process's: no update check and no
+/// telemetry, so the network never enters a timing.
+pub const ENV: [(&str, &str); 2] = [("DO_NOT_TRACK", "1"), ("CODEGRAPHV_NO_UPDATE_CHECK", "1")];
+
+/// How long one command may run before it is killed and reported as failed.
+pub const TIMEOUT: Duration = Duration::from_secs(1800);
+
+/// Runs `program args` in `cwd` with stdin and stderr closed and stdout captured. A run past
+/// `timeout` is killed and returned as [`std::io::ErrorKind::TimedOut`].
+pub fn measure(
+    program: &Path,
+    args: &[&str],
+    cwd: &Path,
+    timeout: Duration,
+) -> std::io::Result<Run> {
+    let mut command = std::process::Command::new(program);
+    command
+        .args(args)
+        .current_dir(cwd)
+        .envs(ENV)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    platform::measure(command, timeout)
+}
+
+/// Reads a child's stdout to its end on a thread, so a full pipe never stalls the child.
+fn drain(stdout: std::process::ChildStdout) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let mut stdout = stdout;
+        let _ = std::io::Read::read_to_end(&mut stdout, &mut bytes);
+        let _ = sender.send(bytes);
+    });
+    receiver
+}
+
+/// The drained output, waited for until `deadline`. Past it, `kill` ends whatever still holds
+/// the pipe (a descendant can outlive the command) and the run is a timeout.
+fn collect(
+    output: std::sync::mpsc::Receiver<Vec<u8>>,
+    deadline: std::time::Instant,
+    kill: impl FnOnce(),
+) -> std::io::Result<Vec<u8>> {
+    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    match output.recv_timeout(left) {
+        Ok(bytes) => Ok(bytes),
+        Err(_) => {
+            kill();
+            let _ = output.recv();
+            Err(timed_out())
+        }
+    }
+}
+
+fn timed_out() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        "the command ran past its timeout and was killed",
+    )
+}
+
+#[cfg(windows)]
+mod platform {
+    use super::{collect, drain, timed_out, Run};
+    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::process::CommandExt;
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
+        JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+        TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+    use windows_sys::Win32::System::Threading::{WaitForSingleObject, CREATE_SUSPENDED};
+
+    // Resumes every thread of a process. Undocumented but long stable; scripts/bench/bench.py,
+    // which produced the v0.0.13 baseline, resumed its suspended child the same way. It is needed
+    // because std closes the main thread's handle, so `ResumeThread` has nothing to take.
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtResumeProcess(process: HANDLE) -> i32;
+    }
+
+    /// A job handle closed on every path; with kill-on-close, nothing in it outlives the run.
+    struct Job(HANDLE);
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: a handle this struct owns, closed once.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    fn last_error(what: &str) -> std::io::Error {
+        let error = std::io::Error::last_os_error();
+        std::io::Error::new(error.kind(), format!("{what}: {error}"))
+    }
+
+    fn size_of<T>() -> u32 {
+        std::mem::size_of::<T>() as u32
+    }
+
+    pub fn measure(mut command: std::process::Command, timeout: Duration) -> std::io::Result<Run> {
+        // SAFETY: plain Win32 calls on handles owned here; every struct is zero-initialized POD
+        // passed with its own size.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return Err(last_error("CreateJobObjectW"));
+            }
+            let job = Job(job);
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let limits_ptr = &limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION;
+            if SetInformationJobObject(
+                job.0,
+                JobObjectExtendedLimitInformation,
+                limits_ptr.cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>(),
+            ) == 0
+            {
+                return Err(last_error("SetInformationJobObject"));
+            }
+            let started = Instant::now();
+            let mut child = command.creation_flags(CREATE_SUSPENDED).spawn()?;
+            let process = child.as_raw_handle() as HANDLE;
+            if AssignProcessToJobObject(job.0, process) == 0 {
+                let error = last_error("AssignProcessToJobObject");
+                let _ = child.kill();
+                return Err(error);
+            }
+            let output = drain(child.stdout.take().expect("stdout is piped"));
+            if NtResumeProcess(process) < 0 {
+                TerminateJobObject(job.0, 1);
+                return Err(std::io::Error::other("NtResumeProcess failed"));
+            }
+            let deadline = started + timeout;
+            let millis = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
+            if WaitForSingleObject(process, millis) == WAIT_TIMEOUT {
+                TerminateJobObject(job.0, 1);
+                let _ = output.recv();
+                return Err(timed_out());
+            }
+            let stdout = collect(output, deadline, || {
+                TerminateJobObject(job.0, 1);
+            })?;
+            let wall_ms = started.elapsed().as_secs_f64() * 1000.0;
+            let code = child.wait()?.code().unwrap_or(-1);
+
+            let mut accounting: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
+            let accounting_ptr = &mut accounting as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION;
+            if QueryInformationJobObject(
+                job.0,
+                JobObjectBasicAccountingInformation,
+                accounting_ptr.cast(),
+                size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>(),
+                std::ptr::null_mut(),
+            ) == 0
+            {
+                return Err(last_error("QueryInformationJobObject(accounting)"));
+            }
+            let mut extended: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            let extended_ptr = &mut extended as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION;
+            if QueryInformationJobObject(
+                job.0,
+                JobObjectExtendedLimitInformation,
+                extended_ptr.cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>(),
+                std::ptr::null_mut(),
+            ) == 0
+            {
+                return Err(last_error("QueryInformationJobObject(limits)"));
+            }
+            let mut counters: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+            counters.cb = size_of::<PROCESS_MEMORY_COUNTERS>();
+            if GetProcessMemoryInfo(process, &mut counters, counters.cb) == 0 {
+                return Err(last_error("GetProcessMemoryInfo"));
+            }
+            const MB: f64 = 1024.0 * 1024.0;
+            Ok(Run {
+                stdout: String::from_utf8_lossy(&stdout).into_owned(),
+                code,
+                wall_ms,
+                // 100-nanosecond units.
+                cpu_ms: (accounting.TotalUserTime + accounting.TotalKernelTime) as f64 / 10_000.0,
+                peak_rss_mb: counters.PeakWorkingSetSize as f64 / MB,
+                peak_commit_mb: Some(extended.PeakJobMemoryUsed as f64 / MB),
+                procs: accounting.TotalProcesses,
+            })
+        }
+    }
+}
+
+#[cfg(unix)]
+mod platform {
+    use super::{collect, drain, timed_out, Run};
+    use std::os::unix::process::CommandExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    /// Kills the command's whole process group: the command and every descendant that stayed in
+    /// it, so none keeps the output pipe open.
+    fn kill_group(pid: libc::pid_t) {
+        // SAFETY: signals the process group this module created for the command.
+        unsafe { libc::kill(-pid, libc::SIGKILL) };
+    }
+
+    pub fn measure(mut command: std::process::Command, timeout: Duration) -> std::io::Result<Run> {
+        // Its own process group, so a timeout can end the tree and not only the command.
+        command.process_group(0);
+        let started = Instant::now();
+        let deadline = started + timeout;
+        let mut child = command.spawn()?;
+        let pid = child.id() as libc::pid_t;
+        let output = drain(child.stdout.take().expect("stdout is piped"));
+        // Kills the tree past the timeout; told to stand down once the command is reaped.
+        let (done, stand_down) = std::sync::mpsc::channel::<()>();
+        let killed = Arc::new(AtomicBool::new(false));
+        let watchdog = {
+            let killed = killed.clone();
+            std::thread::spawn(move || {
+                if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                    stand_down.recv_timeout(timeout)
+                {
+                    killed.store(true, Ordering::SeqCst);
+                    kill_group(pid);
+                }
+            })
+        };
+        let mut status = 0;
+        // SAFETY: zeroed rusage is valid; wait4 fills it for this child alone.
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        let waited = loop {
+            // SAFETY: waits for the child spawned above; std never reaps it, since `child.wait`
+            // is not called.
+            let r = unsafe { libc::wait4(pid, &mut status, 0, &mut usage) };
+            if r == -1 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                break Err(error);
+            }
+            break Ok(());
+        };
+        let _ = done.send(());
+        let _ = watchdog.join();
+        let stdout = collect(output, deadline, || kill_group(pid));
+        let wall_ms = started.elapsed().as_secs_f64() * 1000.0;
+        waited?;
+        if killed.load(Ordering::SeqCst) {
+            return Err(timed_out());
+        }
+        let stdout = stdout?;
+        // Like Python's returncode: the exit status, or minus the signal that ended it.
+        let code = if libc::WIFEXITED(status) {
+            libc::WEXITSTATUS(status)
+        } else {
+            -libc::WTERMSIG(status)
+        };
+        let seconds = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
+        // Linux reports ru_maxrss in KiB, macOS in bytes.
+        let peak_rss_mb = if cfg!(target_os = "macos") {
+            usage.ru_maxrss as f64 / (1024.0 * 1024.0)
+        } else {
+            usage.ru_maxrss as f64 / 1024.0
+        };
+        Ok(Run {
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            code,
+            wall_ms,
+            cpu_ms: (seconds(usage.ru_utime) + seconds(usage.ru_stime)) * 1000.0,
+            peak_rss_mb,
+            peak_commit_mb: None,
+            procs: 1,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A shell that starts a second shell, which prints: the grandchild's output must arrive and
+    /// the tree must be accounted for.
+    fn nested_echo() -> (std::path::PathBuf, Vec<&'static str>) {
+        if cfg!(windows) {
+            // Separate arguments: one quoted string would reach the inner shell with its quote.
+            ("cmd".into(), vec!["/C", "cmd", "/C", "echo", "nested"])
+        } else {
+            ("sh".into(), vec!["-c", "sh -c 'echo nested'"])
+        }
+    }
+
+    #[test]
+    fn a_grandchild_is_measured_with_its_parent() {
+        let (program, args) = nested_echo();
+        let dir = tempfile::tempdir().unwrap();
+        let run = measure(&program, &args, dir.path(), Duration::from_secs(60)).unwrap();
+        assert_eq!(run.code, 0);
+        assert_eq!(run.stdout.trim(), "nested");
+        assert!(run.wall_ms > 0.0);
+        assert!(run.cpu_ms >= 0.0);
+        assert!(run.peak_rss_mb > 0.0, "{run:?}");
+        if cfg!(windows) {
+            assert!(run.procs >= 2, "both shells run in the job: {run:?}");
+            assert!(run.peak_commit_mb.is_some_and(|c| c > 0.0), "{run:?}");
+        } else {
+            assert_eq!(run.procs, 1);
+            assert!(run.peak_commit_mb.is_none());
+        }
+    }
+
+    #[test]
+    fn the_exit_code_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let (program, args): (&str, Vec<&str>) = if cfg!(windows) {
+            ("cmd", vec!["/C", "exit 3"])
+        } else {
+            ("sh", vec!["-c", "exit 3"])
+        };
+        let run = measure(
+            Path::new(program),
+            &args,
+            dir.path(),
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        assert_eq!(run.code, 3);
+    }
+
+    #[test]
+    fn the_benchmark_environment_reaches_the_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let (program, args): (&str, Vec<&str>) = if cfg!(windows) {
+            ("cmd", vec!["/C", "echo %CODEGRAPHV_NO_UPDATE_CHECK%"])
+        } else {
+            ("sh", vec!["-c", "echo $CODEGRAPHV_NO_UPDATE_CHECK"])
+        };
+        let run = measure(
+            Path::new(program),
+            &args,
+            dir.path(),
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        assert_eq!(run.stdout.trim(), "1");
+    }
+
+    /// Runs a command expected to time out after 2 s and checks it was killed, not waited out.
+    fn assert_killed_at_deadline(program: &str, args: &[&str]) {
+        let dir = tempfile::tempdir().unwrap();
+        let started = std::time::Instant::now();
+        let error =
+            measure(Path::new(program), args, dir.path(), Duration::from_secs(2)).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "killed, not waited out"
+        );
+    }
+
+    #[test]
+    fn a_command_tree_past_its_timeout_is_killed() {
+        // The sleeper is a child of the shell, not the shell itself.
+        if cfg!(windows) {
+            assert_killed_at_deadline("cmd", &["/C", "ping", "-n", "30", "127.0.0.1"]);
+        } else {
+            assert_killed_at_deadline("sh", &["-c", "sleep 30; true"]);
+        }
+    }
+
+    #[test]
+    fn a_descendant_holding_the_output_past_the_timeout_is_killed() {
+        // The command exits at once; what it started keeps the output pipe open.
+        if cfg!(windows) {
+            assert_killed_at_deadline(
+                "cmd",
+                &["/C", "start", "/b", "ping", "-n", "30", "127.0.0.1"],
+            );
+        } else {
+            assert_killed_at_deadline("sh", &["-c", "sleep 30 & echo started"]);
+        }
+    }
+}

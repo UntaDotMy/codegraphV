@@ -1,0 +1,95 @@
+//! `cargo xtask <task>`: this repository's development tasks, in Rust.
+
+mod bench;
+mod corpus;
+mod coverage;
+mod measure;
+mod truth;
+
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(about = "Development tasks for this repository")]
+struct Cli {
+    #[command(subcommand)]
+    task: Task,
+}
+
+#[derive(Subcommand)]
+enum Task {
+    /// Index the benchmark repositories and measure explore answers against source-text truth.
+    Bench {
+        /// The codegraphV binary to measure [default: target/release/codegraphV].
+        #[arg(long)]
+        bin: Option<PathBuf>,
+        /// Repositories and queries [default: scripts/bench/queries.json].
+        #[arg(long)]
+        queries: Option<PathBuf>,
+        /// Work folder for the copies and the report [default: <temp>/cg-bench].
+        #[arg(long)]
+        work: Option<PathBuf>,
+        /// Report path [default: <work>/bench-report.json]; the table goes beside it as .md.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Comma list of repository names [default: all].
+        #[arg(long, value_delimiter = ',')]
+        repos: Option<Vec<String>>,
+        /// Measured runs per query, after one warm-up run.
+        #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
+        runs: u32,
+        /// One run and no warm-up.
+        #[arg(long)]
+        quick: bool,
+        /// Keep an existing index instead of copying and indexing again.
+        #[arg(long)]
+        reuse_index: bool,
+        /// Print each query target's definition sites and exit.
+        #[arg(long)]
+        check_queries: bool,
+    },
+}
+
+fn main() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..");
+    let result = match Cli::parse().task {
+        Task::Bench {
+            bin,
+            queries,
+            work,
+            out,
+            repos,
+            runs,
+            quick,
+            reuse_index,
+            check_queries,
+        } => {
+            let exe = if cfg!(windows) {
+                "codegraphV.exe"
+            } else {
+                "codegraphV"
+            };
+            let (runs, warmup) = if quick { (1, 0) } else { (runs as usize, 1) };
+            bench::run(&bench::Options {
+                bin: bin.unwrap_or_else(|| repo_root.join("target").join("release").join(exe)),
+                queries: queries.unwrap_or_else(|| {
+                    repo_root.join("scripts").join("bench").join("queries.json")
+                }),
+                work: work.unwrap_or_else(|| std::env::temp_dir().join("cg-bench")),
+                out,
+                repos,
+                runs,
+                warmup,
+                reuse_index,
+                check_queries,
+                repo_root: repo_root.clone(),
+            })
+        }
+    };
+    if let Err(error) = result {
+        eprintln!("error: {error}");
+        std::process::exit(1);
+    }
+}
