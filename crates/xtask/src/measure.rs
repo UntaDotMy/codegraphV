@@ -45,16 +45,101 @@ pub fn measure(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
-    platform::measure(command, timeout)
+    let m = platform::measure(command, Pipe::Stdout, timeout)?;
+    Ok(Run {
+        stdout: String::from_utf8_lossy(&m.output).into_owned(),
+        code: m.code,
+        wall_ms: m.wall_ms,
+        cpu_ms: m.cpu_ms,
+        peak_rss_mb: m.peak_rss_mb,
+        peak_commit_mb: m.peak_commit_mb,
+        procs: m.procs,
+    })
 }
 
-/// Reads a child's stdout to its end on a thread, so a full pipe never stalls the child.
-fn drain(stdout: std::process::ChildStdout) -> std::sync::mpsc::Receiver<Vec<u8>> {
+/// The command's own process, without what it started: what `scripts/bench/proc_measure.py`
+/// read, and what the index gates compare. Windows reads the process handle (`GetProcessTimes`,
+/// peak commit as `PeakPagefileUsage`, peak working set). Unix has only `wait4`'s usage, which
+/// also covers the descendants the command waited for; peak commit and working set are both
+/// its largest RSS there.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Main {
+    pub cpu_ms: f64,
+    pub peak_commit_mb: f64,
+    pub peak_ws_mb: f64,
+}
+
+/// One run of an index gate: stdout discarded, stderr kept for the failure message.
+#[derive(Debug, Clone)]
+pub struct Gated {
+    pub code: i32,
+    pub wall_ms: f64,
+    pub stderr: String,
+    pub main: Main,
+}
+
+/// Runs `program args` in `cwd` as the index gates do: stdin and stdout closed, stderr
+/// captured, [`ENV`] and then `env` added to this process's environment. A run past `timeout`
+/// is killed, its whole tree with it, and returned as [`std::io::ErrorKind::TimedOut`].
+pub fn measure_main(
+    program: &Path,
+    args: &[&str],
+    cwd: &Path,
+    env: &[(String, String)],
+    timeout: Duration,
+) -> std::io::Result<Gated> {
+    let mut command = std::process::Command::new(program);
+    command
+        .args(args)
+        .current_dir(cwd)
+        .envs(ENV)
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let m = platform::measure(command, Pipe::Stderr, timeout)?;
+    Ok(Gated {
+        code: m.code,
+        wall_ms: m.wall_ms,
+        stderr: String::from_utf8_lossy(&m.output).into_owned(),
+        main: m.main,
+    })
+}
+
+/// The one output a run captures; the other is closed.
+#[derive(Clone, Copy)]
+enum Pipe {
+    Stdout,
+    Stderr,
+}
+
+/// What the platform layer measured: the captured output, the tree's numbers and the main
+/// process's.
+struct Measured {
+    output: Vec<u8>,
+    code: i32,
+    wall_ms: f64,
+    cpu_ms: f64,
+    peak_rss_mb: f64,
+    peak_commit_mb: Option<f64>,
+    procs: u32,
+    main: Main,
+}
+
+/// The captured output of a child spawned with that pipe.
+fn take(child: &mut std::process::Child, pipe: Pipe) -> Box<dyn std::io::Read + Send> {
+    match pipe {
+        Pipe::Stdout => Box::new(child.stdout.take().expect("stdout is piped")),
+        Pipe::Stderr => Box::new(child.stderr.take().expect("stderr is piped")),
+    }
+}
+
+/// Reads a child's output to its end on a thread, so a full pipe never stalls the child.
+fn drain(mut pipe: Box<dyn std::io::Read + Send>) -> std::sync::mpsc::Receiver<Vec<u8>> {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        let mut stdout = stdout;
-        let _ = std::io::Read::read_to_end(&mut stdout, &mut bytes);
+        let _ = pipe.read_to_end(&mut bytes);
         let _ = sender.send(bytes);
     });
     receiver
@@ -87,11 +172,11 @@ fn timed_out() -> std::io::Error {
 
 #[cfg(windows)]
 mod platform {
-    use super::{collect, drain, timed_out, Run};
+    use super::{collect, drain, take, timed_out, Main, Measured, Pipe};
     use std::os::windows::io::AsRawHandle;
     use std::os::windows::process::CommandExt;
     use std::time::{Duration, Instant};
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_TIMEOUT};
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_TIMEOUT};
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
         JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
@@ -101,7 +186,9 @@ mod platform {
     use windows_sys::Win32::System::ProcessStatus::{
         GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
     };
-    use windows_sys::Win32::System::Threading::{WaitForSingleObject, CREATE_SUSPENDED};
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, WaitForSingleObject, CREATE_SUSPENDED,
+    };
 
     // Resumes every thread of a process. Undocumented but long stable; scripts/bench/bench.py,
     // which produced the v0.0.13 baseline, resumed its suspended child the same way. It is needed
@@ -129,7 +216,11 @@ mod platform {
         std::mem::size_of::<T>() as u32
     }
 
-    pub fn measure(mut command: std::process::Command, timeout: Duration) -> std::io::Result<Run> {
+    pub fn measure(
+        mut command: std::process::Command,
+        pipe: Pipe,
+        timeout: Duration,
+    ) -> std::io::Result<Measured> {
         // SAFETY: plain Win32 calls on handles owned here; every struct is zero-initialized POD
         // passed with its own size.
         unsafe {
@@ -158,7 +249,7 @@ mod platform {
                 let _ = child.kill();
                 return Err(error);
             }
-            let output = drain(child.stdout.take().expect("stdout is piped"));
+            let output = drain(take(&mut child, pipe));
             if NtResumeProcess(process) < 0 {
                 TerminateJobObject(job.0, 1);
                 return Err(std::io::Error::other("NtResumeProcess failed"));
@@ -170,7 +261,7 @@ mod platform {
                 let _ = output.recv();
                 return Err(timed_out());
             }
-            let stdout = collect(output, deadline, || {
+            let output = collect(output, deadline, || {
                 TerminateJobObject(job.0, 1);
             })?;
             let wall_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -205,16 +296,27 @@ mod platform {
             if GetProcessMemoryInfo(process, &mut counters, counters.cb) == 0 {
                 return Err(last_error("GetProcessMemoryInfo"));
             }
+            let mut times: [FILETIME; 4] = std::mem::zeroed();
+            let [created, exited, kernel, user] = &mut times;
+            if GetProcessTimes(process, created, exited, kernel, user) == 0 {
+                return Err(last_error("GetProcessTimes"));
+            }
+            // 100-nanosecond units.
+            let ticks = |t: &FILETIME| (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64;
             const MB: f64 = 1024.0 * 1024.0;
-            Ok(Run {
-                stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            Ok(Measured {
+                output,
                 code,
                 wall_ms,
-                // 100-nanosecond units.
                 cpu_ms: (accounting.TotalUserTime + accounting.TotalKernelTime) as f64 / 10_000.0,
                 peak_rss_mb: counters.PeakWorkingSetSize as f64 / MB,
                 peak_commit_mb: Some(extended.PeakJobMemoryUsed as f64 / MB),
                 procs: accounting.TotalProcesses,
+                main: Main {
+                    cpu_ms: (ticks(&times[2]) + ticks(&times[3])) as f64 / 10_000.0,
+                    peak_commit_mb: counters.PeakPagefileUsage as f64 / MB,
+                    peak_ws_mb: counters.PeakWorkingSetSize as f64 / MB,
+                },
             })
         }
     }
@@ -222,7 +324,7 @@ mod platform {
 
 #[cfg(unix)]
 mod platform {
-    use super::{collect, drain, timed_out, Run};
+    use super::{collect, drain, take, timed_out, Main, Measured, Pipe};
     use std::os::unix::process::CommandExt;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -235,14 +337,18 @@ mod platform {
         unsafe { libc::kill(-pid, libc::SIGKILL) };
     }
 
-    pub fn measure(mut command: std::process::Command, timeout: Duration) -> std::io::Result<Run> {
+    pub fn measure(
+        mut command: std::process::Command,
+        pipe: Pipe,
+        timeout: Duration,
+    ) -> std::io::Result<Measured> {
         // Its own process group, so a timeout can end the tree and not only the command.
         command.process_group(0);
         let started = Instant::now();
         let deadline = started + timeout;
         let mut child = command.spawn()?;
         let pid = child.id() as libc::pid_t;
-        let output = drain(child.stdout.take().expect("stdout is piped"));
+        let output = drain(take(&mut child, pipe));
         // Kills the tree past the timeout; told to stand down once the command is reaped.
         let (done, stand_down) = std::sync::mpsc::channel::<()>();
         let killed = Arc::new(AtomicBool::new(false));
@@ -275,13 +381,13 @@ mod platform {
         };
         let _ = done.send(());
         let _ = watchdog.join();
-        let stdout = collect(output, deadline, || kill_group(pid));
+        let output = collect(output, deadline, || kill_group(pid));
         let wall_ms = started.elapsed().as_secs_f64() * 1000.0;
         waited?;
         if killed.load(Ordering::SeqCst) {
             return Err(timed_out());
         }
-        let stdout = stdout?;
+        let output = output?;
         // Like Python's returncode: the exit status, or minus the signal that ended it.
         let code = if libc::WIFEXITED(status) {
             libc::WEXITSTATUS(status)
@@ -295,14 +401,20 @@ mod platform {
         } else {
             usage.ru_maxrss as f64 / 1024.0
         };
-        Ok(Run {
-            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        let cpu_ms = (seconds(usage.ru_utime) + seconds(usage.ru_stime)) * 1000.0;
+        Ok(Measured {
+            output,
             code,
             wall_ms,
-            cpu_ms: (seconds(usage.ru_utime) + seconds(usage.ru_stime)) * 1000.0,
+            cpu_ms,
             peak_rss_mb,
             peak_commit_mb: None,
             procs: 1,
+            main: Main {
+                cpu_ms,
+                peak_commit_mb: peak_rss_mb,
+                peak_ws_mb: peak_rss_mb,
+            },
         })
     }
 }
@@ -339,6 +451,115 @@ mod tests {
             assert_eq!(run.procs, 1);
             assert!(run.peak_commit_mb.is_none());
         }
+    }
+
+    /// A gate's measuring of `program args`, with a 60 s timeout and no extra environment.
+    fn gated(program: &str, args: &[&str]) -> Gated {
+        let dir = tempfile::tempdir().unwrap();
+        measure_main(
+            Path::new(program),
+            args,
+            dir.path(),
+            &[],
+            Duration::from_secs(60),
+        )
+        .unwrap()
+    }
+
+    /// A shell command line that keeps its shell busy for a moment.
+    fn busy_loop() -> (&'static str, Vec<&'static str>) {
+        if cfg!(windows) {
+            ("cmd", vec!["/C", "for /L %i in (1,1,300000) do @rem"])
+        } else {
+            (
+                "sh",
+                vec!["-c", "i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done"],
+            )
+        }
+    }
+
+    #[test]
+    fn cpu_burned_in_the_main_process_is_counted_as_its_own() {
+        let (program, args) = busy_loop();
+        let run = gated(program, &args);
+        assert_eq!(run.code, 0, "{run:?}");
+        assert!(run.main.cpu_ms > 0.0, "{run:?}");
+        assert!(run.main.peak_commit_mb > 0.0, "{run:?}");
+        assert!(run.main.peak_ws_mb > 0.0, "{run:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cpu_burned_in_a_grandchild_is_not_the_main_process_s() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = ["/C", "cmd", "/C", "for /L %i in (1,1,300000) do @rem"];
+        let program = Path::new("cmd");
+        let tree = measure(program, &args, dir.path(), Duration::from_secs(60)).unwrap();
+        let main = measure_main(program, &args, dir.path(), &[], Duration::from_secs(60)).unwrap();
+        assert!(tree.cpu_ms > 50.0, "the loop burns CPU: {tree:?}");
+        assert!(main.main.cpu_ms < tree.cpu_ms / 4.0, "{main:?} vs {tree:?}");
+    }
+
+    #[test]
+    fn a_gate_captures_stderr_and_discards_stdout() {
+        let (program, args): (&str, Vec<&str>) = if cfg!(windows) {
+            ("cmd", vec!["/C", "echo out& echo err 1>&2& exit 3"])
+        } else {
+            ("sh", vec!["-c", "echo out; echo err >&2; exit 3"])
+        };
+        let run = gated(program, &args);
+        assert_eq!(run.code, 3);
+        assert_eq!(run.stderr.trim(), "err", "{run:?}");
+    }
+
+    #[test]
+    fn a_gate_s_environment_reaches_the_command_over_the_benchmark_s() {
+        let dir = tempfile::tempdir().unwrap();
+        let (program, args): (&str, Vec<&str>) = if cfg!(windows) {
+            ("cmd", vec!["/C", "echo %CG_GATE_TEST% %DO_NOT_TRACK% 1>&2"])
+        } else {
+            ("sh", vec!["-c", "echo $CG_GATE_TEST $DO_NOT_TRACK >&2"])
+        };
+        let env = [
+            ("CG_GATE_TEST".to_string(), "a=b".to_string()),
+            ("DO_NOT_TRACK".to_string(), "0".to_string()),
+        ];
+        let run = measure_main(
+            Path::new(program),
+            &args,
+            dir.path(),
+            &env,
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        assert_eq!(run.stderr.trim(), "a=b 0");
+    }
+
+    #[test]
+    fn a_descendant_holding_stderr_past_the_timeout_is_killed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (program, args): (&str, Vec<&str>) = if cfg!(windows) {
+            (
+                "cmd",
+                vec!["/C", "start", "/b", "ping", "-n", "30", "127.0.0.1"],
+            )
+        } else {
+            ("sh", vec!["-c", "sleep 30 & echo started >&2"])
+        };
+        let started = std::time::Instant::now();
+        let error = measure_main(
+            Path::new(program),
+            &args,
+            dir.path(),
+            &[],
+            Duration::from_secs(2),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "killed, not waited out"
+        );
     }
 
     #[test]

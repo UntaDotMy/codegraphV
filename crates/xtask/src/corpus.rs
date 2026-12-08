@@ -56,7 +56,7 @@ pub fn prepare(source: &Source, repo_root: &Path, dest: &Path) -> std::io::Resul
                         ),
                     )
                 })?;
-            copy_tree(&found, dest)
+            copy_tree(&found, dest, &SKIP_DIRS)
         }
         Source::Git { rev } => extract_revision(repo_root, rev, dest),
     }
@@ -98,17 +98,21 @@ fn tempfile_path(dest: &Path) -> PathBuf {
     dest.with_file_name(format!(".{name}.xtask-index-{}", std::process::id()))
 }
 
-/// Copies a folder, following links, and leaves out every entry named in [`SKIP_DIRS`].
-fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+/// What the index gates leave out of their copies, as `scripts/bench/proc_measure.py` did:
+/// build output stays, since it is part of what an index of the tree reads.
+pub const GATE_SKIP: [&str; 3] = [".git", ".codegraphV", "node_modules"];
+
+/// Copies a folder, following links, and leaves out every entry named in `skip` at any depth.
+pub fn copy_tree(from: &Path, to: &Path, skip: &[&str]) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
-        if SKIP_DIRS.contains(&entry.file_name().to_string_lossy().as_ref()) {
+        if skip.contains(&entry.file_name().to_string_lossy().as_ref()) {
             continue;
         }
         let (source, target) = (entry.path(), to.join(entry.file_name()));
         if std::fs::metadata(&source)?.is_dir() {
-            copy_tree(&source, &target)?;
+            copy_tree(&source, &target, skip)?;
         } else {
             std::fs::copy(&source, &target)?;
         }
@@ -207,10 +211,33 @@ mod tests {
         }
         let dest = tempfile::tempdir().unwrap();
         let out = dest.path().join("copy");
-        copy_tree(src.path(), &out).unwrap();
+        copy_tree(src.path(), &out, &SKIP_DIRS).unwrap();
         assert!(out.join("src/nested/lib.rs").is_file());
         assert!(out.join("Cargo.toml").is_file());
         for skipped in SKIP_DIRS {
+            assert!(!out.join("src").join(skipped).exists(), "{skipped}");
+        }
+    }
+
+    #[test]
+    fn a_gate_copy_keeps_build_folders() {
+        let src = tempfile::tempdir().unwrap();
+        for folder in [".git", ".codegraphV", "node_modules", "target", "dist"] {
+            std::fs::create_dir_all(src.path().join("src").join(folder)).unwrap();
+            std::fs::write(
+                src.path().join("src").join(folder).join("x.rs"),
+                "fn y() {}
+",
+            )
+            .unwrap();
+        }
+        let dest = tempfile::tempdir().unwrap();
+        let out = dest.path().join("copy");
+        copy_tree(src.path(), &out, &GATE_SKIP).unwrap();
+        for kept in ["target", "dist"] {
+            assert!(out.join("src").join(kept).join("x.rs").is_file(), "{kept}");
+        }
+        for skipped in GATE_SKIP {
             assert!(!out.join("src").join(skipped).exists(), "{skipped}");
         }
     }

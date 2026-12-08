@@ -8,7 +8,7 @@ use std::path::Path;
 pub const DEFAULT_SHOW: usize = 5;
 
 /// The compared tables and their columns, as the script lists them.
-const TABLES: [(&str, &str); 3] = [
+pub(crate) const TABLES: [(&str, &str); 3] = [
     (
         "nodes",
         "id, kind, name, qualified_name, file_path, language, start_line, end_line, start_column, end_column, \
