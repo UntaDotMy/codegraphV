@@ -496,9 +496,10 @@ fn expand_literal_vars(command: &str) -> String {
 }
 
 /// Whether any of `nodes` (one name's symbols) is defined in `files`, or referenced from them:
-/// by an unresolved reference to that name (exactly, or as the tail of `o.name`), or by an edge
-/// into the symbol. Cheapest first, and it stops at the first answer. A store error counts as no
-/// reference (the guard allows on failure).
+/// by an unresolved reference to that name (exactly, or as the tail of `o.name`), by an edge into
+/// the symbol, or by a reference it qualifies (`name.member`, resolved or not). Cheapest first,
+/// and it stops at the first answer. A store error counts as no reference (the guard allows on
+/// failure).
 fn touches(store: &Store, nodes: &[codegraph_types::Node], files: &HashSet<&str>) -> bool {
     if nodes.iter().any(|n| files.contains(n.file_path.as_str())) {
         return true;
@@ -507,11 +508,37 @@ fn touches(store: &Store, nodes: &[codegraph_types::Node], files: &HashSet<&str>
     if store.get_unresolved_files_named(&names).is_ok_and(|from| from.iter().any(|f| files.contains(f.as_str()))) {
         return true;
     }
-    nodes.iter().any(|node| {
+    let from_files = |sources: &[&str]| {
+        store.get_nodes_by_ids(sources).is_ok_and(|by_id| by_id.values().any(|s| files.contains(s.file_path.as_str())))
+    };
+    if nodes.iter().any(|node| {
         let Ok(edges) = store.get_incoming_edges(&node.id, &[]) else { return false };
-        let sources: Vec<&str> = edges.iter().map(|e| e.source.as_str()).collect();
-        store.get_nodes_by_ids(&sources).is_ok_and(|by_id| by_id.values().any(|s| files.contains(s.file_path.as_str())))
+        from_files(&edges.iter().map(|e| e.source.as_str()).collect::<Vec<_>>())
+    }) {
+        return true;
+    }
+    // A qualified reference (`Util.helper()`) resolves its qualifier first, so it references the
+    // qualifier too; the index keeps the qualifier only in the reference's text.
+    if store.get_unresolved_files_qualified_by(&names).is_ok_and(|from| from.iter().any(|f| files.contains(f.as_str()))) {
+        return true;
+    }
+    nodes.iter().any(|node| {
+        let Ok(members) = store.get_outgoing_edges(&node.id, &[codegraph_types::EdgeKind::Contains], None) else { return false };
+        members.iter().any(|member| {
+            let Ok(edges) = store.get_incoming_edges(&member.target, &[]) else { return false };
+            let qualified: Vec<&str> =
+                edges.iter().filter(|e| qualifies(e, &node.name)).map(|e| e.source.as_str()).collect();
+            !qualified.is_empty() && from_files(&qualified)
+        })
     })
+}
+
+/// Whether `edge`'s reference text (`refName`, as `Util.helper` or `Util::helper`) names `name`
+/// as a qualifier: any segment but the last.
+fn qualifies(edge: &codegraph_types::Edge, name: &str) -> bool {
+    let Some(text) = edge.metadata.as_ref().and_then(|m| m.get("refName")).and_then(|v| v.as_str()) else { return false };
+    let segments: Vec<&str> = text.split(['.', ':']).flat_map(|s| s.split("->")).filter(|s| !s.is_empty()).collect();
+    segments.split_last().is_some_and(|(_, qualifiers)| qualifiers.contains(&name))
 }
 
 /// `pattern` with its string literals blanked: a `"…"` or `'…'` span whose quotes every match

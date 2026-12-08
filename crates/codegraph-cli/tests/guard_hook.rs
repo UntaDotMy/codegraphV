@@ -67,6 +67,10 @@ fn indexed_project() -> tempfile::TempDir {
     std::fs::write(project.path().join("src/db.ts"), "export function openDb(path: string) { return path; }\n").unwrap();
     // A second file of the same name: `db.ts` alone names neither.
     std::fs::write(project.path().join("lib/db.ts"), "export function closeDb() { return 0; }\n").unwrap();
+    // A class used only as a call's qualifier, within its package (no import).
+    std::fs::write(project.path().join("src/Util.java"), "package app;\npublic class Util {\n  public static int helper() { return 1; }\n}\n").unwrap();
+    std::fs::write(project.path().join("lib/Caller.java"), "package app;\npublic class Caller {\n  int f() { return Util.helper(); }\n}\n").unwrap();
+    std::fs::write(project.path().join("lib/Late.java"), "package app;\npublic class Late {\n  int g() { return Util.missing(); }\n}\n").unwrap();
     std::fs::create_dir_all(project.path().join("notes")).unwrap();
     std::fs::write(project.path().join("notes/readme.txt"), "parseToken and openDb, in prose.\n").unwrap();
     let init = Command::new(env!("CARGO_BIN_EXE_codegraphV"))
@@ -533,6 +537,10 @@ fn a_search_is_judged_by_the_files_it_covers() {
         ("Grep", json!({"pattern": "parseToken", "path": p.join("lib")})),
         ("Bash", bash("rg parseToken src")),
     ]);
+    // A class named only as a call's qualifier, resolved (`Util.helper()`) or not (`Util.missing()`),
+    // is referenced there too: Java needs no import within a package.
+    allowed(&s, p, &[("Bash", bash("grep -n Util lib/use.ts"))]);
+    denied(&s, p, &[("Bash", bash("grep -n Util lib/Caller.java")), ("Bash", bash("grep -n Util lib/Late.java"))]);
 }
 
 /// A file whose path a lookup named had its source returned: searching inside it passes. A lookup
