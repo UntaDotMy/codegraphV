@@ -348,9 +348,8 @@ deliberately not advanced on its own.
   `CODEGRAPHV_RESOLVE_WORKERS` and `CODEGRAPHV_PARSE_WORKERS` to trade speed for memory.
 - **The binary is large:** about 77 MB on Windows, because tree-sitter grammars for every language
   are compiled in, plus a WebAssembly runtime for some grammars. Shrinking it is open work.
-- **Fewer surfaces than the original:** no npm package and no JavaScript library API; the browser
-  viewer (`codegraphV ui`) is a preview behind `CODEGRAPHV_UI=1` and does not have every view the
-  original has; `codegraphV init` does not yet offer to index the other repositories it finds under
+- **Fewer surfaces than the original:** no npm package, no JavaScript library API and no browser
+  viewer; `codegraphV init` does not yet offer to index the other repositories it finds under
   the folder.
 - **This is an early release.** Parity was checked on serde_json, tokio, this repo and one public
   repo for each of 15 languages, plus the workspace test suite. That is a lot of code, but not every

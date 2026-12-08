@@ -7,8 +7,7 @@
 //! shortlists the candidate runtime targets for a statically-visible dispatch
 //! key, and collects the continuations out of the stopping symbol.
 //!
-//! The verdict lives here once so explore's prose and the viewer's end cap read
-//! one answer. Everything is query-time and read-only: the graph is never
+//! The verdict lives here once, for explore's prose. Everything is query-time and read-only: the graph is never
 //! mutated, no edge is ever guessed, and a fully connected flow never reaches
 //! this module — silence beats a wrong edge (#687).
 
