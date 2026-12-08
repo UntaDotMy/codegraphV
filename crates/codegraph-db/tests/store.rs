@@ -253,6 +253,38 @@ fn files_referencing_a_name_are_found_by_name_tail_and_module_member() {
 }
 
 #[test]
+fn files_qualifying_a_reference_by_a_name_are_found() {
+    let (_d, db) = tmp();
+    let store = Store::initialize(&db).unwrap();
+    for (id, name, file) in [
+        ("function:a", "Util.missing", "src/a.ts"),
+        ("function:b", "Util::missing", "src/b.rs"),
+        ("function:c", "Util->missing", "src/c.php"),
+        ("function:d", "Utility.missing", "src/d.ts"),
+        ("function:e", "x.Util", "src/e.ts"),
+        ("function:f", "Util", "src/f.ts"),
+    ] {
+        let node = func(id, "caller", file, 1);
+        let refs = [UnresolvedReference {
+            from_node_id: id.into(),
+            reference_name: name.into(),
+            reference_kind: ReferenceKind::Edge(EdgeKind::Calls),
+            line: 1,
+            column: 1,
+            file_path: Some(file.into()),
+            language: Some(Language::TypeScript),
+            candidates: None,
+            row_id: None,
+        }];
+        store.store_file_bundle(&FileBundle { nodes: std::slice::from_ref(&node), edges: &[], refs: &refs, file: &file_rec(file, 1) }).unwrap();
+    }
+    // Qualified by `Util` in three spellings; not `Utility.`, not `Util` as the last segment or alone.
+    let found = store.get_unresolved_files_qualified_by(&["Util".to_string()]).unwrap();
+    assert_eq!(found, HashSet::from(["src/a.ts".to_string(), "src/b.rs".to_string(), "src/c.php".to_string()]));
+    assert!(store.get_unresolved_files_qualified_by(&[]).unwrap().is_empty());
+}
+
+#[test]
 fn deleting_a_file_cascades_to_edges_and_refs() {
     let (_d, db) = tmp();
     let store = Store::initialize(&db).unwrap();
