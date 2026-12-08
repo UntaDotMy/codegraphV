@@ -294,3 +294,45 @@ fn background_sync_and_reader_follow_a_replaced_database() {
     assert!(!server.reopen_if_replaced());
     server.close();
 }
+
+// The hand-off's wait, end to end through a real watcher. "Began after the ticket", every end
+// state and close are pinned by the unit tests in src/full_sync.rs.
+#[test]
+fn a_ticket_returns_the_full_sync_that_began_after_it() {
+    let d = fixture();
+    let root = d.path().to_str().unwrap();
+    let mut cg = CodeGraph::init_and_index(root, None).unwrap();
+    // Inert: no OS events, so only the requested full sync can find the new file.
+    assert!(cg.watch(WatchOptions { inert: true, debounce_ms: 100, ..Default::default() }).unwrap());
+    fs::write(d.path().join("src/b.ts"), "export function bravo(){return 2;}\n").unwrap();
+    let ticket = cg.full_sync_ticket().expect("an active watcher takes the request");
+    let result = ticket.wait().expect("the full sync succeeds");
+    assert_eq!(result.files_added, 1, "{result:?}");
+    assert!(!cg.get_nodes_by_name("bravo").unwrap().is_empty());
+    cg.close();
+}
+
+#[test]
+fn a_failed_full_sync_comes_back_as_an_error() {
+    let d = fixture();
+    let root = d.path().to_str().unwrap();
+    let mut cg = CodeGraph::init_and_index(root, None).unwrap();
+    assert!(cg.watch(WatchOptions { inert: true, debounce_ms: 100, ..Default::default() }).unwrap());
+    // Another writer: this process's PID in the lock, held by a separate lock object, so the
+    // watcher's own engine cannot take it.
+    let lock = Path::new(root).join(".codegraphV/codegraph.lock");
+    let mut other = codegraph_core::utils::FileLock::new(&lock);
+    other.acquire().unwrap();
+    let error = cg.full_sync_ticket().unwrap().wait().expect_err("the lock is held");
+    assert!(error.contains("lock"), "{error}");
+    other.release();
+    cg.close();
+}
+
+#[test]
+fn no_watcher_means_no_ticket() {
+    let d = fixture();
+    let cg = CodeGraph::init_and_index(d.path().to_str().unwrap(), None).unwrap();
+    assert!(cg.full_sync_ticket().is_none());
+    cg.close();
+}

@@ -9,7 +9,7 @@ use codegraph_db::{OpenOptions as DbOptions, Store};
 use codegraph_sync::watcher::{
     FileWatcher, PendingFile, SyncError, WatchOptions, WatchSnapshot, WatchSyncResult,
 };
-use std::{cell::OnceCell, path::Path, rc::Rc, time::Duration};
+use std::{cell::OnceCell, path::Path, rc::Rc, sync::Arc, time::Duration};
 
 /// Borrowed read APIs may outlive a later read, so a replacement connection
 /// remains alive until the facade next mutably reconciles/adopts it. This
@@ -45,7 +45,7 @@ impl WatchReadView {
 }
 
 impl CodeGraph {
-    pub fn watch(&mut self, options: WatchOptions) -> Result<bool> {
+    pub fn watch(&mut self, mut options: WatchOptions) -> Result<bool> {
         if self.is_watching() {
             return Ok(true);
         }
@@ -57,13 +57,25 @@ impl CodeGraph {
         }
         let root = self.project_root().to_string();
         let sync_root = root.clone();
+        let full_syncs = crate::full_sync::FullSyncSlot::new();
+        let runs = full_syncs.clone();
         let factory = Box::new(move || {
             let mut engine: Option<CodeGraph> = None;
             Box::new(move |paths: Option<Vec<String>>| {
+                // A full sync (no paths) reports its outcome to whoever asked for one. The guard
+                // records an early return or a panic as a failure, so no waiter is left behind.
+                let run = paths.is_none().then(|| runs.begin());
                 if engine.is_none() {
-                    engine = Some(
-                        CodeGraph::open(&sync_root, OpenOptions::default()).map_err(map_error)?,
-                    );
+                    match CodeGraph::open(&sync_root, OpenOptions::default()) {
+                        Ok(opened) => engine = Some(opened),
+                        Err(error) => {
+                            let error = map_error(error);
+                            if let Some(run) = run {
+                                run.finish(Err(error.to_string()));
+                            }
+                            return Err(error);
+                        }
+                    }
                 }
                 let engine = engine.as_mut().unwrap();
                 // No paths: the sync thread's re-run for a synthesis a sync held under
@@ -90,7 +102,11 @@ impl CodeGraph {
                         },
                         None,
                     )
-                    .map_err(map_error)?;
+                    .map_err(map_error);
+                if let Some(run) = run {
+                    run.finish(result.as_ref().map(Clone::clone).map_err(ToString::to_string));
+                }
+                let result = result?;
                 Ok(WatchSyncResult {
                     files_changed: result.files_added
                         + result.files_modified
@@ -128,9 +144,20 @@ impl CodeGraph {
         } else {
             None
         };
+        // A watcher that gives up ends the waits for a full sync; the caller's own callback
+        // still runs.
+        let closing = full_syncs.clone();
+        let caller = options.on_degraded.take();
+        options.on_degraded = Some(Arc::new(move |reason: String| {
+            closing.close(&reason);
+            if let Some(callback) = &caller {
+                callback(reason);
+            }
+        }));
         let watcher = FileWatcher::with_factories(&root, factory, guard, options)?;
         let started = watcher.start();
         self.watcher = Some(watcher);
+        self.full_syncs = Some(crate::full_sync::CloseOnDrop(full_syncs));
         self.last_watch_revision.set(0);
         Ok(started)
     }
@@ -140,12 +167,26 @@ impl CodeGraph {
             watcher.stop();
             drop(watcher);
         }
+        // Dropping the holder ends any wait for a full sync the stopped watcher will not run.
+        self.full_syncs.take();
         if had_watcher {
             self.reopen_if_replaced();
         }
         self.watch_readers.take();
         self.last_watch_revision.set(0);
         self.store().clear_cache();
+    }
+    /// The outcome of a full sync that begins after this call, for a caller that must know
+    /// the index is fresh (the daemon's `codegraphV sync`). None when not watching or the
+    /// watcher refused the request; the caller then syncs itself.
+    pub fn full_sync_ticket(
+        &self,
+    ) -> Option<crate::full_sync::Ticket<crate::orchestrator::SyncResult>> {
+        let slot = &self.full_syncs.as_ref()?.0;
+        let watcher = self.watcher.as_ref().filter(|w| w.is_active())?;
+        // Taken before the request, so the full sync it asks for numbers above the ticket.
+        let ticket = slot.ticket();
+        watcher.request_full_sync().then_some(ticket)
     }
     /// Reconcile the index with the files on disk once, for edits made while nothing watched
     /// (the MCP server's post-open catch-up). Watching: the watcher runs a full sync on its own

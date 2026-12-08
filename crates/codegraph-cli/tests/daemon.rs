@@ -277,3 +277,211 @@ fn an_idle_client_keeps_its_connection() {
     let ping = send(&mut client, json!({"jsonrpc":"2.0","id":2,"method":"ping"}));
     assert_eq!(ping["id"], 2, "{ping}");
 }
+
+fn start_daemon(root: &std::path::Path) -> (Daemon, Value) {
+    let daemon = Daemon {
+        child: Command::new(env!("CARGO_BIN_EXE_codegraphV"))
+            .args([
+                "__daemon",
+                "--path",
+                root.to_str().unwrap(),
+                "--idle-timeout",
+                "30",
+            ])
+            .env("CODEGRAPHV_NO_UPDATE_CHECK", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    };
+    let path = root.join(".codegraphV/native-daemon.json");
+    let begin = Instant::now();
+    let endpoint: Value = loop {
+        if let Some(v) = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+        {
+            break v;
+        }
+        assert!(begin.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    (daemon, endpoint)
+}
+
+fn has_symbol(root: &std::path::Path, name: &str) -> bool {
+    let cg = codegraph_core::CodeGraph::open(
+        root.to_str().unwrap(),
+        codegraph_core::OpenOptions {
+            read_only: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let found = !cg.get_nodes_by_name(name).unwrap().is_empty();
+    cg.close();
+    found
+}
+
+fn json_keys(value: &Value) -> Vec<String> {
+    let mut keys: Vec<String> = value.as_object().unwrap().keys().cloned().collect();
+    keys.sort();
+    keys
+}
+
+/// `codegraphV sync` handed to the daemon (owner decision 2026-12-09). Red before the change:
+/// the daemon answered "method not found" even with its project open and watched. Before any
+/// tool call nothing is open, so it still says that and the CLI syncs itself.
+#[test]
+fn a_sync_hand_off_answers_with_a_full_sync_of_the_watched_project() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("app.ts"),
+        "export function start(){return 1;}\n",
+    )
+    .unwrap();
+    let cg = codegraph_core::CodeGraph::init_and_index(dir.path().to_str().unwrap(), None).unwrap();
+    cg.close();
+    let (_daemon, endpoint) = start_daemon(dir.path());
+    let mut client = connect(&endpoint);
+    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}});
+    assert!(send(&mut client, init).get("result").is_some());
+    let early = send(
+        &mut client,
+        json!({"jsonrpc":"2.0","id":2,"method":"daemon/sync"}),
+    );
+    assert_eq!(early["error"]["code"], -32601, "{early}");
+
+    // A tool call opens and watches the project.
+    let explore = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"codegraphV_explore","arguments":{"query":"start"}}});
+    assert!(send(&mut client, explore).get("result").is_some());
+    std::fs::write(
+        dir.path().join("added.ts"),
+        "export function freshlyAdded(){return 2;}\n",
+    )
+    .unwrap();
+    let reply = send(
+        &mut client,
+        json!({"jsonrpc":"2.0","id":4,"method":"daemon/sync"}),
+    );
+    assert!(
+        reply["result"]["sync"]["filesChecked"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 2,
+        "{reply}"
+    );
+    // The full sync began after the edit, so the new file is in the index when it answers.
+    assert!(has_symbol(dir.path(), "freshlyAdded"));
+}
+
+/// Guard: while a hand-off waits for a long full sync, the event loop still answers another
+/// client's query (the wait runs on its own thread).
+#[test]
+fn a_pending_sync_hand_off_does_not_hold_up_other_clients() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..400 {
+        std::fs::write(
+            dir.path().join(format!("m{i}.ts")),
+            format!("export function f{i}(){{return {i};}}\n"),
+        )
+        .unwrap();
+    }
+    let cg = codegraph_core::CodeGraph::init_and_index(dir.path().to_str().unwrap(), None).unwrap();
+    cg.close();
+    let (_daemon, endpoint) = start_daemon(dir.path());
+    let mut syncing = connect(&endpoint);
+    let mut other = connect(&endpoint);
+    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}});
+    assert!(send(&mut syncing, init.clone()).get("result").is_some());
+    assert!(send(&mut other, init).get("result").is_some());
+    let explore = |id: u32| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"codegraphV_explore","arguments":{"query":"f1 f2"}}});
+    assert!(send(&mut syncing, explore(2)).get("result").is_some());
+    // Every file changes, so the full sync re-extracts all of them.
+    for i in 0..400 {
+        std::fs::write(
+            dir.path().join(format!("m{i}.ts")),
+            format!("export function g{i}(){{return {i};}}\n"),
+        )
+        .unwrap();
+    }
+    writeln!(
+        syncing.get_mut(),
+        "{}",
+        json!({"jsonrpc":"2.0","id":3,"method":"daemon/sync"})
+    )
+    .unwrap();
+    syncing
+        .get_mut()
+        .set_read_timeout(Some(Duration::from_millis(1)))
+        .unwrap();
+    let mut probe = [0u8; 1];
+    assert!(
+        syncing.get_ref().peek(&mut probe).is_err(),
+        "the full sync ended before the probe"
+    );
+    let answer = send(&mut other, explore(4));
+    assert_eq!(answer["id"], 4, "{answer}");
+    assert!(
+        syncing.get_ref().peek(&mut probe).is_err(),
+        "the other client waited for the full sync"
+    );
+    syncing
+        .get_mut()
+        .set_read_timeout(Some(Duration::from_secs(60)))
+        .unwrap();
+    let mut line = String::new();
+    syncing.read_line(&mut line).unwrap();
+    let reply: Value = serde_json::from_str(&line).unwrap();
+    assert!(reply["result"]["sync"].is_object(), "{reply}");
+    assert!(has_symbol(dir.path(), "g399"));
+}
+
+/// Guard: a hand-off answers with what a local sync prints (the fake-daemon tests pin that the CLI
+/// prints the answer unchanged). Compared with the daemon's own reply, so a CLI that silently
+/// synced itself cannot make this pass.
+#[test]
+fn a_handed_off_sync_prints_the_same_keys_as_a_local_one() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("app.ts"),
+        "export function start(){return 1;}\n",
+    )
+    .unwrap();
+    let cg = codegraph_core::CodeGraph::init_and_index(dir.path().to_str().unwrap(), None).unwrap();
+    cg.close();
+    let cli_sync = || {
+        let home = tempfile::tempdir().unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_codegraphV"))
+            .arg("sync")
+            .current_dir(dir.path())
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("LOCALAPPDATA", home.path())
+            .env("CODEGRAPHV_NO_UPDATE_CHECK", "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let local = cli_sync();
+    let (_daemon, endpoint) = start_daemon(dir.path());
+    let mut client = connect(&endpoint);
+    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}});
+    assert!(send(&mut client, init).get("result").is_some());
+    let explore = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"codegraphV_explore","arguments":{"query":"start"}}});
+    assert!(send(&mut client, explore).get("result").is_some());
+    let reply = send(&mut client, json!({"jsonrpc":"2.0","id":3,"method":"daemon/sync"}));
+    let handed_off = reply["result"]["sync"].clone();
+    assert!(handed_off.is_object(), "{reply}");
+    assert_eq!(
+        json_keys(&handed_off),
+        json_keys(&local),
+        "local {local}\nhanded off {handed_off}"
+    );
+}

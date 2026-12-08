@@ -407,6 +407,14 @@ Circular imports: {} group{}, {files} files
     }
     Ok(out)
 }
+/// Sync re-reads changed files only, so files left alone keep what an older engine extracted.
+/// Warn and carry on: the git hooks discard this output, so refusing would quietly stop them
+/// after every upgrade (upstream 0603ad9e).
+fn warn_if_built_by_older_engine(cg: &CodeGraph) {
+    if cg.is_index_stale() {
+        eprintln!("Warning: this index was built by an older CodeGraphV engine, and sync only re-reads changed files. Run \"codegraphV index\" for a full rebuild.");
+    }
+}
 fn print_json(value: &impl serde::Serialize) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(value)?);
     Ok(())
@@ -489,8 +497,17 @@ fn sync_current_index(root: &str) -> Result<bool> {
         && matches!(cg.get_index_state(), Some(codegraph_core::codegraph::IndexState::Complete))
         && !cg.is_index_stale();
     if current {
-        let result = cg.sync(&IndexOptions::default(), None)?;
-        let changed = result.files_added + result.files_modified + result.files_removed;
+        // As `sync` does: a daemon serving the project syncs it, so this never races its watcher.
+        let changed = match codegraph_mcp::daemon::sync(root) {
+            Some(result) => ["filesAdded", "filesModified", "filesRemoved"]
+                .iter()
+                .map(|key| result[*key].as_u64().unwrap_or(0))
+                .sum::<u64>() as usize,
+            None => {
+                let result = cg.sync(&IndexOptions::default(), None)?;
+                result.files_added + result.files_modified + result.files_removed
+            }
+        };
         println!("Already indexed; synced {changed} changed file(s). Run \"codegraphV index\" for a full rebuild.");
     }
     cg.close();
@@ -616,16 +633,23 @@ fn run() -> Result<()> {
             verbose,
         } => index_project(&path, force, verbose, quiet)?,
         Command::Sync { path, quiet } => {
+            // A daemon serving the project syncs it with its own watcher: one writer, nothing
+            // waiting on the lock. Without one (or an older one), sync here as before.
+            let project = root(Some(&path))?;
+            if let Some(result) = codegraph_mcp::daemon::sync(&project) {
+                if !quiet {
+                    print_json(&result)?;
+                    let cg = CodeGraph::open(&project, OpenOptions { read_only: true, ..OpenOptions::default() })?;
+                    warn_if_built_by_older_engine(&cg);
+                    cg.close();
+                }
+                return Ok(());
+            }
             let mut cg = open(&Project { path: Some(path) })?;
             let result = cg.sync(&IndexOptions::default(), None)?;
             if !quiet {
                 print_json(&result)?;
-                // Sync re-reads changed files only, so files left alone keep what an older engine
-                // extracted. Warn and carry on: the git hooks discard this output, so refusing
-                // would quietly stop them after every upgrade (upstream 0603ad9e).
-                if cg.is_index_stale() {
-                    eprintln!("Warning: this index was built by an older CodeGraphV engine, and sync only re-reads changed files. Run \"codegraphV index\" for a full rebuild.");
-                }
+                warn_if_built_by_older_engine(&cg);
             }
             cg.close();
         }

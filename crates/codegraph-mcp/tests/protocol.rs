@@ -200,3 +200,15 @@ fn missing_project_is_guidance() {
             .is_error
     );
 }
+
+/// Guard: `daemon/sync` is answered by the shared daemon only; a session of its own (stdio, or
+/// `CODEGRAPHV_DAEMON=0`) does not know it, so the CLI syncs itself.
+#[test]
+fn a_session_of_its_own_does_not_take_a_sync_hand_off() {
+    let mut session = Session::new(None, false);
+    request(&mut session, 1, "initialize", json!({}));
+    assert_eq!(
+        request(&mut session, 2, "daemon/sync", json!({}))["error"]["code"],
+        -32601
+    );
+}

@@ -177,6 +177,9 @@ impl Drop for IndexingGuard<'_> {
 /// Main CodeGraph type: the primary interface for interacting with the code knowledge graph.
 pub struct CodeGraph {
     pub(crate) watcher:Option<codegraph_sync::watcher::FileWatcher>,
+    /// Where the watcher's full syncs report their outcome (`full_sync_ticket`). Declared after
+    /// `watcher`, so a dropped instance stops the watcher before it ends the waits.
+    pub(crate) full_syncs:Option<crate::full_sync::CloseOnDrop<crate::orchestrator::SyncResult>>,
     pub(crate) watch_readers:std::cell::OnceCell<crate::watch::WatchReadView>,
     pub(crate) last_watch_revision:Cell<u64>,
     project_root: String,
@@ -216,7 +219,7 @@ impl CodeGraph {
         let file_lock = FileLock::new(Path::new(&crate::directory::get_code_graph_dir(&project_root)).join("codegraph.lock"));
         let orchestrator = Self::wire_layers(&store, &project_root);
         CodeGraph {
-            watcher:None,watch_readers:std::cell::OnceCell::new(),last_watch_revision:Cell::new(0),
+            watcher:None,full_syncs:None,watch_readers:std::cell::OnceCell::new(),last_watch_revision:Cell::new(0),
             project_root,
             store,
             orchestrator,
