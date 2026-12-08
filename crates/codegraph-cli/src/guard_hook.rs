@@ -651,9 +651,19 @@ fn stage(seg: &str) -> Option<(String, Vec<String>)> {
     Some((name, toks))
 }
 
+/// One command a shell line runs.
+struct Stage {
+    /// The folder it runs in.
+    dir: PathBuf,
+    /// Its place in its pipeline: 0 reads no pipe.
+    pos: usize,
+    name: String,
+    args: Vec<String>,
+}
+
 /// Every stage of every pipeline in `command`, with the folder it runs in and whether it reads
 /// a pipe; substitutions and `bash -c` bodies included.
-fn stages(command: &str, cwd: &Path, depth: usize, out: &mut Vec<(PathBuf, usize, String, Vec<String>)>) {
+fn stages(command: &str, cwd: &Path, depth: usize, out: &mut Vec<Stage>) {
     if depth > 3 {
         return;
     }
@@ -683,7 +693,7 @@ fn stages(command: &str, cwd: &Path, depth: usize, out: &mut Vec<(PathBuf, usize
                 }
                 continue;
             }
-            out.push((eff.clone(), pos, name, args));
+            out.push(Stage { dir: eff.clone(), pos, name, args });
         }
     }
 }
@@ -693,7 +703,7 @@ impl Guard {
     fn record_shell_lookups(&mut self, command: &str, cwd: &Path) {
         let mut all = Vec::new();
         stages(command, cwd, 0, &mut all);
-        for (eff, _, name, args) in all {
+        for Stage { dir: eff, name, args, .. } in all {
             if name != "codegraphv" || !args.first().is_some_and(|s| LOOKUPS.contains(&s.to_lowercase().as_str())) {
                 continue;
             }
@@ -709,7 +719,7 @@ impl Guard {
         let mut all = Vec::new();
         stages(command, cwd, 0, &mut all);
         let mut first_name = String::new();
-        for (eff, pos, name, args) in all {
+        for Stage { dir: eff, pos, name, args } in all {
             if pos == 0 {
                 first_name = name.clone();
             }
@@ -978,7 +988,7 @@ mod tests {
     fn names(command: &str) -> Vec<(usize, String)> {
         let mut out = Vec::new();
         stages(command, Path::new("/w"), 0, &mut out);
-        out.into_iter().map(|(_, pos, name, _)| (pos, name)).collect()
+        out.into_iter().map(|s| (s.pos, s.name)).collect()
     }
 
     #[test]
