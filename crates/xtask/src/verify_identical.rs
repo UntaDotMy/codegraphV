@@ -12,7 +12,7 @@ use crate::measure::{measure, TIMEOUT};
 use std::path::Path;
 
 /// `name` or `name@rev`: a repository of `queries.json`, optionally at another revision.
-fn parse_target(target: &str) -> (&str, Option<&str>) {
+pub(crate) fn parse_target(target: &str) -> (&str, Option<&str>) {
     match target.split_once('@') {
         Some((name, rev)) if !rev.is_empty() => (name, Some(rev)),
         Some((name, _)) => (name, None),
@@ -22,7 +22,7 @@ fn parse_target(target: &str) -> (&str, Option<&str>) {
 
 /// The source a target indexes: a revision overrides a git repository's; a crate from the
 /// registry has one version and ignores it, as the script did.
-fn source_for(source: &Source, rev: Option<&str>) -> Source {
+pub(crate) fn source_for(source: &Source, rev: Option<&str>) -> Source {
     match (source, rev) {
         (Source::Git { .. }, Some(rev)) => Source::Git {
             rev: rev.to_string(),

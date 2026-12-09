@@ -15,6 +15,7 @@ mod memory_budget;
 mod report_gate;
 mod retrieval_audit;
 mod session_audit;
+mod sync_equivalence;
 mod truth;
 mod verify_identical;
 
@@ -81,6 +82,27 @@ enum Task {
         /// Distinct rows listed each way per table.
         #[arg(long, default_value_t = compare_index::DEFAULT_SHOW)]
         show: usize,
+    },
+    /// Index each benchmark repository with two binaries, then append a comment to one file and
+    /// sync, ROUNDS times; exit 1 unless every sync reran synthesis and both builds leave the same
+    /// nodes, edges, unresolved references and synthesis inputs. Times and memory are reported.
+    SyncEquivalence {
+        base: PathBuf,
+        head: PathBuf,
+        /// Comma list of `repo` or `repo@rev` names [default: all].
+        #[arg(long, value_delimiter = ',')]
+        repos: Vec<String>,
+        #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
+        rounds: u32,
+        /// Work folder for the copies [default: <temp>/sync-equivalence].
+        #[arg(long)]
+        work: Option<PathBuf>,
+        /// Append the Markdown report to this file.
+        #[arg(long)]
+        summary: Option<PathBuf>,
+        /// Repositories [default: scripts/bench/queries.json].
+        #[arg(long)]
+        queries: Option<PathBuf>,
     },
     /// Index benchmark repositories fresh and diff each against BASELINE_DIR/<repo>.db; exit 1
     /// when any differs.
@@ -265,6 +287,26 @@ fn main() {
                 }
             })
             .map_err(|error| (error, 2)),
+        // Exit 1 means a build failed or the graphs differ, so a run that could not start exits 2.
+        Task::SyncEquivalence {
+            base,
+            head,
+            repos,
+            rounds,
+            work,
+            summary,
+            queries,
+        } => sync_equivalence::run(&sync_equivalence::Options {
+            base: binary(Some(base)),
+            head: binary(Some(head)),
+            queries: queries.unwrap_or_else(|| default_queries.clone()),
+            repos,
+            rounds: rounds as usize,
+            work: work.unwrap_or_else(|| std::env::temp_dir().join("sync-equivalence")),
+            summary,
+            repo_root: repo_root.clone(),
+        })
+        .map_err(|error| (error, 2)),
         Task::VerifyIdentical {
             baseline,
             targets,
