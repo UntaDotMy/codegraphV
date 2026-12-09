@@ -375,8 +375,23 @@ fn parse_struct_fields_raw(inner: &str) -> Vec<RawFieldDecl> {
 
 // ── The pass ──────────────────────────────────────────────────────────────────
 
+/// The parts of a sweep, in the order the timing line names them.
+const SWEEP_PARTS: [&str; 12] =
+    ["read", "strip", "typedefs", "fields", "inline", "init", "array", "alias", "assign", "dispatch", "array-dispatch", "includes"];
+
+/// Add the time since `at` to sweep part `part`, and restart the clock.
+fn lap(parts: &mut [std::time::Duration; 12], part: usize, at: &mut std::time::Instant) {
+    let now = std::time::Instant::now();
+    parts[part] += now - *at;
+    *at = now;
+}
+
 struct Pass<'a> {
     ctx: &'a Ctx,
+    /// Time in each of [`SWEEP_PARTS`], over every file swept.
+    sweep_parts: [std::time::Duration; 12],
+    /// Time `src` spent reading files, for the sweep's split of its first part.
+    read_time: std::cell::Cell<std::time::Duration>,
     src_cache: RefCell<Memo<Rc<str>>>,
     fn_macro_cache: RefCell<Memo<Rc<HashMap<String, MacroDef>>>>,
     obj_macro_cache: RefCell<Memo<Rc<HashMap<String, String>>>>,
@@ -413,7 +428,10 @@ impl<'a> Pass<'a> {
         if let Some(hit) = self.src_cache.borrow().get(file) {
             return hit;
         }
-        let s: Rc<str> = match self.ctx.read_file(file) {
+        let reading = std::time::Instant::now();
+        let read = self.ctx.read_file(file);
+        self.read_time.set(self.read_time.get() + reading.elapsed());
+        let s: Rc<str> = match read {
             Some(r) => Rc::from(codegraph_text::strip_comments_for_regex(&r, "c")),
             None => Rc::from(""),
         };
@@ -520,7 +538,13 @@ impl<'a> Pass<'a> {
     }
 
     fn sweep_file(&mut self, file: &str) {
+        let mut at = std::time::Instant::now();
+        let read_before = self.read_time.get();
         let s = self.src(file);
+        let read = self.read_time.get() - read_before;
+        self.sweep_parts[0] += read;
+        at += read;
+        lap(&mut self.sweep_parts, 1, &mut at);
         if s.is_empty() {
             return;
         }
@@ -543,6 +567,7 @@ impl<'a> Pass<'a> {
                 }
             }
         }
+        lap(&mut self.sweep_parts, 2, &mut at);
 
         // Struct-node field declarations (registered later in kind-scan order).
         let file_nodes = self.ctx.get_nodes_in_file(file);
@@ -557,6 +582,7 @@ impl<'a> Pass<'a> {
             let Some(close) = match_brace(&body, open) else { continue };
             self.raw_fields_by_node.insert(st.id.clone(), parse_struct_fields_raw(&body[open + 1..close]));
         }
+        lap(&mut self.sweep_parts, 3, &mut at);
 
         // Registration filters: full-file, NO-SKIP scans — a superset of what the registration
         // pass can act on.
@@ -589,6 +615,7 @@ impl<'a> Pass<'a> {
                     }
                 }
             }
+            lap(&mut self.sweep_parts, 4, &mut at);
             if s.contains('=') {
                 let re = Re::cached(INIT, "g");
                 let mut pos = 0;
@@ -596,12 +623,14 @@ impl<'a> Pass<'a> {
                     pos = m.get(0).unwrap().end();
                     init_tokens.insert(m.text(1).unwrap_or("").to_string());
                 }
+                lap(&mut self.sweep_parts, 5, &mut at);
                 let re = Re::cached(ARRAY_TABLE, "g");
                 let mut pos = 0;
                 while let Some(m) = re.captures_at(&s, pos) {
                     pos = m.get(0).unwrap().end();
                     array_elems.insert(format!("{}{}", if m.text(2).is_some() { "*" } else { "" }, m.text(1).unwrap_or("")));
                 }
+                lap(&mut self.sweep_parts, 6, &mut at);
             }
         }
 
@@ -612,6 +641,7 @@ impl<'a> Pass<'a> {
                 self.alias_names.insert(m.text(1).unwrap_or("").to_string());
             }
         }
+        lap(&mut self.sweep_parts, 7, &mut at);
 
         // Propagation + dispatch filters.
         let mut d_pairs: HashSet<(String, String)> = HashSet::new();
@@ -620,10 +650,14 @@ impl<'a> Pass<'a> {
                 d_pairs.insert((m.text(2).unwrap_or("").to_string(), m.text(4).unwrap_or("").to_string()));
             }
         }
+        lap(&mut self.sweep_parts, 8, &mut at);
         let dispatch_fields: HashSet<String> = Re::cached(DISPATCH, "g").captures_iter(&s).map(|m| m.text(2).unwrap_or("").to_string()).collect();
+        lap(&mut self.sweep_parts, 9, &mut at);
         let array_names: HashSet<String> = Re::cached(ARRAY_DISPATCH, "g").captures_iter(&s).map(|m| m.text(1).unwrap_or("").to_string()).collect();
+        lap(&mut self.sweep_parts, 10, &mut at);
 
         let includes = self.scan_includes(file);
+        lap(&mut self.sweep_parts, 11, &mut at);
         if !init_tokens.is_empty()
             || !array_elems.is_empty()
             || inline_ptr
@@ -1229,6 +1263,8 @@ pub fn c_fn_pointer_dispatch_edges(ctx: &Ctx) -> Vec<Edge> {
     let cache_cap = if files.len() <= 8192 { full_cache_cap } else { 128 };
     let mut pass = Pass {
         ctx,
+        sweep_parts: Default::default(),
+        read_time: Default::default(),
         src_cache: RefCell::new(Memo::new(cache_cap)),
         fn_macro_cache: RefCell::new(Memo::new(256)),
         obj_macro_cache: RefCell::new(Memo::new(256)),
@@ -1296,11 +1332,17 @@ pub fn c_fn_pointer_dispatch_edges(ctx: &Ctx) -> Vec<Edge> {
         let root = std::path::Path::new(ctx.project_root());
         let bytes: u64 = files.iter().filter_map(|f| std::fs::metadata(root.join(f)).ok()).map(|m| m.len()).sum();
         eprintln!(
-            "[phase-timing]       cFnPtrEdges: {} c/c++ files ({} KB), sweep {}ms, layouts {}ms, register {}ms, propagate {}ms, \
-             dispatch {}ms; {} registrations, {} array registrations, {} edges",
+            "[phase-timing]       cFnPtrEdges: {} c/c++ files ({} KB), sweep {}ms ({}), layouts {}ms, register {}ms, \
+             propagate {}ms, dispatch {}ms; {} registrations, {} array registrations, {} edges",
             files.len(),
             bytes >> 10,
             stage_ms[0],
+            SWEEP_PARTS
+                .iter()
+                .zip(pass.sweep_parts)
+                .map(|(name, time)| format!("{name} {}", time.as_millis()))
+                .collect::<Vec<_>>()
+                .join(", "),
             stage_ms[1],
             stage_ms[2],
             stage_ms[3],
