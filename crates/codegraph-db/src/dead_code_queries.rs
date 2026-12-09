@@ -293,6 +293,27 @@ impl Store {
         Ok(found)
     }
 
+    /// The files holding an unresolved reference qualified by any of `names`:
+    /// `Util.missing`, `Util::missing` or `Util->missing` for `Util`. A qualified
+    /// reference resolves its qualifier first, so it references the qualifier
+    /// too. Each lookup is a range search on the name index.
+    pub fn get_unresolved_files_qualified_by(&self, names: &[String]) -> Result<HashSet<String>> {
+        let mut found = HashSet::new();
+        let mut stmt = self.conn().prepare_cached(
+            "SELECT file_path FROM unresolved_refs WHERE reference_name >= ? AND reference_name < ?",
+        )?;
+        for name in unique(names.iter().cloned()) {
+            // `.` → `/`, `::` → `:;`, `->` → `-?`: the next character up closes each range.
+            for (from, to) in [(".", "/"), ("::", ":;"), ("->", "-?")] {
+                let rows = stmt.query_map([format!("{name}{from}"), format!("{name}{to}")], |row| row.get::<_, Option<String>>(0))?;
+                for row in rows {
+                    found.extend(row?);
+                }
+            }
+        }
+        Ok(found)
+    }
+
     /// Every node holding an unresolved reference of `kinds` to each of
     /// `names` — the mirror, keyed by the name.
     pub fn get_unresolved_reference_sources_named(

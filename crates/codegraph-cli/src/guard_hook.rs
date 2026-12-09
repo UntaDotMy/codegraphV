@@ -425,8 +425,21 @@ fn expand_literal_vars(command: &str) -> String {
             vars.insert(c[1].to_owned(), (value.to_owned(), off));
         }
     }
+    // Names a used value can hand to the shell to set: a whole field of it, split as `read` and
+    // arithmetic's `,` split (`A=Q; read $A`, `A='x, Q'; (( $A = 1 ))`). `/x/logs` names nothing.
+    // (A `$name` test that also matches `$nameX` only drops more.)
+    let handed: HashSet<String> = vars
+        .iter()
+        .filter(|(name, _)| command.contains(&format!("${name}")) || command.contains(&format!("${{{name}")))
+        .flat_map(|(_, (value, _))| value.split(|c: char| c.is_whitespace() || c == ','))
+        .filter(|field| NAME.find(field).is_some_and(|m| m.range() == (0..field.len())))
+        .map(str::to_owned)
+        .collect();
     // Named once in the whole command outside the assigned values: only by its own assignment.
     vars.retain(|name, _| {
+        if handed.contains(name) {
+            return false;
+        }
         let bare = NAME.find_iter(command).filter(|m| m.as_str() == name).filter(|m| {
             let before = &command[..m.start()];
             !(before.ends_with('$') || before.ends_with("${")) && !values.iter().any(|v| v.contains(&m.start()))
@@ -483,9 +496,10 @@ fn expand_literal_vars(command: &str) -> String {
 }
 
 /// Whether any of `nodes` (one name's symbols) is defined in `files`, or referenced from them:
-/// by an unresolved reference to that name (exactly, or as the tail of `o.name`), or by an edge
-/// into the symbol. Cheapest first, and it stops at the first answer. A store error counts as no
-/// reference (the guard allows on failure).
+/// by an unresolved reference to that name (exactly, or as the tail of `o.name`), by an edge into
+/// the symbol, or by a reference it qualifies (`name.member`, resolved or not). Cheapest first,
+/// and it stops at the first answer. A store error counts as no reference (the guard allows on
+/// failure).
 fn touches(store: &Store, nodes: &[codegraph_types::Node], files: &HashSet<&str>) -> bool {
     if nodes.iter().any(|n| files.contains(n.file_path.as_str())) {
         return true;
@@ -494,11 +508,37 @@ fn touches(store: &Store, nodes: &[codegraph_types::Node], files: &HashSet<&str>
     if store.get_unresolved_files_named(&names).is_ok_and(|from| from.iter().any(|f| files.contains(f.as_str()))) {
         return true;
     }
-    nodes.iter().any(|node| {
+    let from_files = |sources: &[&str]| {
+        store.get_nodes_by_ids(sources).is_ok_and(|by_id| by_id.values().any(|s| files.contains(s.file_path.as_str())))
+    };
+    if nodes.iter().any(|node| {
         let Ok(edges) = store.get_incoming_edges(&node.id, &[]) else { return false };
-        let sources: Vec<&str> = edges.iter().map(|e| e.source.as_str()).collect();
-        store.get_nodes_by_ids(&sources).is_ok_and(|by_id| by_id.values().any(|s| files.contains(s.file_path.as_str())))
+        from_files(&edges.iter().map(|e| e.source.as_str()).collect::<Vec<_>>())
+    }) {
+        return true;
+    }
+    // A qualified reference (`Util.helper()`) resolves its qualifier first, so it references the
+    // qualifier too; the index keeps the qualifier only in the reference's text.
+    if store.get_unresolved_files_qualified_by(&names).is_ok_and(|from| from.iter().any(|f| files.contains(f.as_str()))) {
+        return true;
+    }
+    nodes.iter().any(|node| {
+        let Ok(members) = store.get_outgoing_edges(&node.id, &[codegraph_types::EdgeKind::Contains], None) else { return false };
+        members.iter().any(|member| {
+            let Ok(edges) = store.get_incoming_edges(&member.target, &[]) else { return false };
+            let qualified: Vec<&str> =
+                edges.iter().filter(|e| qualifies(e, &node.name)).map(|e| e.source.as_str()).collect();
+            !qualified.is_empty() && from_files(&qualified)
+        })
     })
+}
+
+/// Whether `edge`'s reference text (`refName`, as `Util.helper` or `Util::helper`) names `name`
+/// as a qualifier: any segment but the last.
+fn qualifies(edge: &codegraph_types::Edge, name: &str) -> bool {
+    let Some(text) = edge.metadata.as_ref().and_then(|m| m.get("refName")).and_then(|v| v.as_str()) else { return false };
+    let segments: Vec<&str> = text.split(['.', ':']).flat_map(|s| s.split("->")).filter(|s| !s.is_empty()).collect();
+    segments.split_last().is_some_and(|(_, qualifiers)| qualifiers.contains(&name))
 }
 
 /// `pattern` with its string literals blanked: a `"…"` or `'…'` span whose quotes every match
@@ -1176,7 +1216,8 @@ fn strings_in(v: &Value) -> Vec<String> {
 // command's effect cannot be applied and read back here.
 
 /// What a shell command's text may not do to the hook wiring. In Bash, the body of a heredoc a
-/// lone `cat` writes out is data, not commands, so it is left out first (`drop_cat_heredocs`).
+/// lone `cat` writes out, or `git commit`/`gh` reads as a message, is data, not commands, so it
+/// is left out first (`drop_cat_heredocs`).
 fn tamper_reason(text: &str, bash: bool) -> Option<Deny> {
     // A file only named like a settings file (`hook-settings.json`) is not one.
     static SETTINGS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(^|[^\w.-])settings(\.local)?\.json").unwrap());
@@ -1253,6 +1294,29 @@ fn drop_cat_heredocs(text: &str) -> String {
     out.join("\n")
 }
 
+/// Whether `command` (its heredoc words taken out) is `git commit` or `gh pr|issue
+/// create|edit|comment|review` reading its message from standard input: `-F -`, `-F-`,
+/// `--file=-`, `--file -`, `--body-file -`. Such a command stores the heredoc as text and runs none
+/// of it. Every word must be plain or quoted (no `$`, backquote, redirection or grouping), and
+/// nothing may stand between `git` and `commit`, so no option there can change what runs.
+fn message_from_stdin(command: &str) -> bool {
+    static WORD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?:'[^']*'|"[^"$`\\]*"|[^\s"'$`\\()&|;<>])+"#).unwrap());
+    let words: Vec<&str> = WORD.find_iter(command).map(|m| m.as_str()).collect();
+    if WORD.replace_all(command, "").chars().any(|c| !c.is_whitespace()) {
+        return false;
+    }
+    let reads = |flags: &[&str]| {
+        words.windows(2).any(|w| flags.contains(&w[0]) && w[1] == "-")
+            || words.iter().any(|w| flags.iter().any(|f| w.strip_prefix(f).is_some_and(|r| r == "=-" || (f.len() == 2 && r == "-"))))
+    };
+    match words.as_slice() {
+        ["git", "commit", ..] => reads(&["-F", "--file"]),
+        ["gh", "pr" | "issue", "create" | "edit" | "comment" | "review", ..] => reads(&["-F", "--body-file"]),
+        _ => false,
+    }
+}
+
 /// The heredocs `line` opens, in order. `quote` carries an open quote across lines. Quoted text,
 /// here-strings (`<<<`) and comments open none.
 fn heredocs_in(line: &str, quote: &mut Option<char>) -> Vec<Heredoc> {
@@ -1271,11 +1335,11 @@ fn heredocs_in(line: &str, quote: &mut Option<char>) -> Vec<Heredoc> {
         let rest: String = (start..end).filter(|i| !open.iter().any(|d| d.3.contains(i))).map(|i| chars[i]).collect();
         let to_file = !piped_in
             && !piped_out
-            && CAT_TO_FILE.captures(&rest).is_some_and(|c| {
+            && (CAT_TO_FILE.captures(&rest).is_some_and(|c| {
                 // A device or process path (`//dev/stdout`, `../proc/self/fd/1`) feeds the output on.
                 let path = c[1].trim_matches(|q| q == '"' || q == '\'');
                 !path.split(['/', '\\']).any(|part| part.eq_ignore_ascii_case("dev") || part.eq_ignore_ascii_case("proc"))
-            });
+            }) || message_from_stdin(&rest));
         for (delim, strip_tabs, quoted, _) in open.drain(..) {
             docs.push(Heredoc { delim, strip_tabs, data: to_file && quoted });
         }

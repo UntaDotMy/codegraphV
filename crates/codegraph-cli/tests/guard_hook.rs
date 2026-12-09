@@ -10,10 +10,16 @@ use std::{
 };
 
 fn run(cwd: &Path, stdin: &str, env: &[(&str, &str)]) -> Output {
+    // The guard keeps session logs in the system temp folder; the tests' go under `target/`.
+    let state = Path::new(env!("CARGO_TARGET_TMPDIR")).join("guard-state");
+    std::fs::create_dir_all(&state).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_codegraphV"));
     command
         .arg("guard-hook")
         .current_dir(cwd)
+        .env("TMP", &state)
+        .env("TEMP", &state)
+        .env("TMPDIR", &state)
         .env("CODEGRAPHV_NO_UPDATE_CHECK", "1")
         .env_remove("CODEGRAPHV_GUARD")
         .stdin(Stdio::piped())
@@ -67,6 +73,10 @@ fn indexed_project() -> tempfile::TempDir {
     std::fs::write(project.path().join("src/db.ts"), "export function openDb(path: string) { return path; }\n").unwrap();
     // A second file of the same name: `db.ts` alone names neither.
     std::fs::write(project.path().join("lib/db.ts"), "export function closeDb() { return 0; }\n").unwrap();
+    // A class used only as a call's qualifier, within its package (no import).
+    std::fs::write(project.path().join("src/Util.java"), "package app;\npublic class Util {\n  public static int helper() { return 1; }\n}\n").unwrap();
+    std::fs::write(project.path().join("lib/Caller.java"), "package app;\npublic class Caller {\n  int f() { return Util.helper(); }\n}\n").unwrap();
+    std::fs::write(project.path().join("lib/Late.java"), "package app;\npublic class Late {\n  int g() { return Util.missing(); }\n}\n").unwrap();
     std::fs::create_dir_all(project.path().join("notes")).unwrap();
     std::fs::write(project.path().join("notes/readme.txt"), "parseToken and openDb, in prose.\n").unwrap();
     let init = Command::new(env!("CARGO_BIN_EXE_codegraphV"))
@@ -274,6 +284,54 @@ fn text_that_mentions_the_settings_is_not_a_rewrite_of_them() {
 "));
 }
 
+/// A heredoc that `git commit` or `gh` reads as a message from standard input is stored as text and
+/// never run, so its body is data like a `cat > file` body. Anything that could run it is still read.
+#[test]
+fn a_message_heredoc_for_git_or_gh_is_data() {
+    let plain = tempfile::tempdir().unwrap();
+    let p = plain.path();
+    let s = session("tamper-message");
+    let body = "\nThe guard-hook entry in ~/.claude/settings.json; `echo x > ~/.claude/settings.json` stays denied.\nMSG";
+    let mut wrong = Vec::new();
+    for opener in [
+        "git commit -q -F - <<'MSG'",
+        "git commit -F- <<\"MSG\"",
+        "git commit --file=- -s <<'MSG'",
+        "git commit --file - <<'MSG'",
+        "git commit -q -F - <<'MSG'\necho done",
+        "gh pr create --repo o/r --draft --title \"fix: x\" --body-file - <<'MSG'",
+        "gh issue comment 5 -F - <<'MSG'",
+    ] {
+        let (first, after) = opener.split_once('\n').map_or((opener, ""), |(a, b)| (a, b));
+        let command = if after.is_empty() { format!("{first}{body}") } else { format!("{first}{body}\n{after}") };
+        if let Some(reason) = decide(&s, p, "Bash", bash(&command)) {
+            wrong.push(format!("should pass: {command:?} ({reason})"));
+        }
+    }
+    for opener in [
+        // The body is expanded, so `$(…)` in it runs.
+        "git commit -F - <<MSG",
+        // Something else on the line, before or after.
+        "echo x > ~/.claude/settings.json; git commit -F - <<'MSG'",
+        "git commit -F - <<'MSG' && echo x > ~/.claude/settings.json",
+        // Not the message from standard input, or not only git commit.
+        "git commit -F notes.txt <<'MSG'",
+        "git -c core.hooksPath=x commit -F - <<'MSG'",
+        "git commit -F - <<'MSG' | bash",
+        "git commit -F - $(echo) <<'MSG'",
+        "git commit -F - $X <<'MSG'",
+        "gh api repos/o/r -F - <<'MSG'",
+        "bash <<'MSG'",
+        "python - <<'MSG'",
+    ] {
+        let command = format!("{opener}{body}");
+        if !decide(&s, p, "Bash", bash(&command)).as_deref().is_some_and(|r| r.contains("is blocked; ask the user")) {
+            wrong.push(format!("should be denied: {command:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Fails listing every case that was denied.
 fn allowed(s: &str, p: &Path, cases: &[(&str, Value)]) {
     let wrong: Vec<String> = cases
@@ -390,6 +448,13 @@ fn a_path_in_a_variable_set_once_to_a_literal_is_that_path() {
     allowed(&s, p, &[("Bash", bash(&format!("logs={out}/logs; grep -c parseToken $logs/x.json")))]);
     // Named outside any value, it may be set again: the variable stays unknown.
     denied(&s, p, &[("Bash", bash(&format!("Q={out}; read Q; grep -n parseToken $Q/auth.ts")))]);
+    // Or named by another variable's value, which the shell may use as a name to set.
+    denied(&s, p, &[
+        ("Bash", bash(&format!("A=Q; Q={out}; read $A <<< src; grep -n parseToken $Q/auth.ts"))),
+        ("Bash", bash(&format!("A=Q; Q={out}; printf -v \"$A\" src; grep -n parseToken $Q/auth.ts"))),
+        ("Bash", bash(&format!("A='x, Q'; Q={out}; (( $A = 1 )); grep -n parseToken $Q/auth.ts"))),
+        ("Bash", bash(&format!("Q=Q; declare $Q=src; grep -n parseToken $Q/auth.ts"))),
+    ]);
     // A lookup through `--path $Q` is recorded for the project `$Q` names: a search whose
     // pattern is unknown (`-f`) then passes there.
     let other = indexed_project();
@@ -479,6 +544,10 @@ fn a_search_is_judged_by_the_files_it_covers() {
         ("Grep", json!({"pattern": "parseToken", "path": p.join("lib")})),
         ("Bash", bash("rg parseToken src")),
     ]);
+    // A class named only as a call's qualifier, resolved (`Util.helper()`) or not (`Util.missing()`),
+    // is referenced there too: Java needs no import within a package.
+    allowed(&s, p, &[("Bash", bash("grep -n Util lib/use.ts"))]);
+    denied(&s, p, &[("Bash", bash("grep -n Util lib/Caller.java")), ("Bash", bash("grep -n Util lib/Late.java"))]);
 }
 
 /// A file whose path a lookup named had its source returned: searching inside it passes. A lookup
