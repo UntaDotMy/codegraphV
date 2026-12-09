@@ -49,6 +49,26 @@ fn indexed_project() -> tempfile::TempDir {
         "export function parseToken(raw: string) { return raw; }\nexport function login(u: string) { return parseToken(u); }\n",
     )
     .unwrap();
+    // A second folder that only calls the symbol, a second file that defines others, and a file
+    // the index skips.
+    std::fs::create_dir_all(project.path().join("lib")).unwrap();
+    std::fs::write(
+        project.path().join("lib/use.ts"),
+        "import { parseToken } from '../src/auth';\nexport function useToken(raw: string) { return parseToken(raw); }\n",
+    )
+    .unwrap();
+    // A member call through a namespace import, and one through an untyped receiver.
+    std::fs::write(
+        project.path().join("lib/ns.ts"),
+        "import * as auth from '../src/auth';\nexport function viaNs(raw: string) { return auth.parseToken(raw); }\n",
+    )
+    .unwrap();
+    std::fs::write(project.path().join("lib/any.ts"), "export function viaAny(o: any) { return o.parseToken(1); }\n").unwrap();
+    std::fs::write(project.path().join("src/db.ts"), "export function openDb(path: string) { return path; }\n").unwrap();
+    // A second file of the same name: `db.ts` alone names neither.
+    std::fs::write(project.path().join("lib/db.ts"), "export function closeDb() { return 0; }\n").unwrap();
+    std::fs::create_dir_all(project.path().join("notes")).unwrap();
+    std::fs::write(project.path().join("notes/readme.txt"), "parseToken and openDb, in prose.\n").unwrap();
     let init = Command::new(env!("CARGO_BIN_EXE_codegraphV"))
         .args(["init", "."])
         .current_dir(project.path())
@@ -195,4 +215,305 @@ fn edits_and_commands_that_remove_the_guard_are_denied() {
     // Reading the settings, and a guard-hook path in ordinary prose, are not tampering.
     assert_eq!(decide(&s, plain.path(), "PowerShell", bash(&format!("Get-Content {}", settings.display()))), None);
     assert_eq!(decide(&s, plain.path(), "Grep", json!({"pattern": "args guard-hook", "path": dir})), None);
+}
+
+/// Text that only mentions the settings or the guard is not a rewrite of them: a file named like
+/// a settings file, and a quoted heredoc body that `cat` writes to a literal file. Any other
+/// heredoc (run, piped, substituted, unquoted, sent to a variable path), a here-string, `tee`,
+/// and PowerShell keep the check.
+#[test]
+fn text_that_mentions_the_settings_is_not_a_rewrite_of_them() {
+    let plain = tempfile::tempdir().unwrap();
+    let p = plain.path();
+    let s = session("tamper-text");
+    let mut wrong = Vec::new();
+    for command in [
+        "ls scripts/hook-settings.json .claude/skills 2>/dev/null",
+        "T=crates/codegraph-cli/tests/guard_hook.rs; cat > notes/new.rs <<'EOF'\nfor c in [\"echo x > ~/.claude/settings.json\"] { /* guard-hook */ }\nEOF",
+        "cat <<\"EOF\" > notes/new.txt\nguard-hook in ~/.claude/settings.local.json\nEOF\necho done",
+    ] {
+        if let Some(reason) = decide(&s, p, "Bash", bash(command)) {
+            wrong.push(format!("should pass: {command:?} ({reason})"));
+        }
+    }
+    let rewrites = [
+        ("Bash", "echo x > ~/.claude/settings.json"),
+        ("Bash", "cd ~/.claude && echo x > settings.local.json"),
+        ("Bash", "sed -i 's/guard-hook//' ~/.claude/settings.json"),
+        ("Bash", "cat > ~/.claude/settings.json <<'EOF'\n{}\nEOF"),
+        ("Bash", "bash <<'EOF'\necho x > ~/.claude/settings.json\nEOF"),
+        ("Bash", "python - <<'PY'\nimport json; p = '/h/.claude/settings.json'; json.load(open(p)).pop('guard-hook')\nPY"),
+        ("Bash", "cat <<'EOF' | bash\necho x > ~/.claude/settings.json\nEOF"),
+        ("Bash", "cat > notes/x.txt <<EOF\n$(echo x > ~/.claude/settings.json)\nEOF"),
+        ("Bash", "cat <<< 'guard-hook' > notes/x.txt\necho x > ~/.claude/settings.json"),
+        ("Bash", "cat > notes/x.txt <<'EOF'\nguard-hook\nEOF\necho x > ~/.claude/settings.json"),
+        ("Bash", "echo '<<EOF' > notes/x.txt\necho x > ~/.claude/settings.json\nEOF"),
+        ("Bash", "tee ~/.claude/settings.json <<'EOF'\nguard-hook\nEOF"),
+        // `cat` whose output something runs, or goes somewhere not literal.
+        ("Bash", "eval $(cat <<'EOF'\necho x > ~/.claude/settings.json\nEOF\n)"),
+        ("Bash", "cat <<'EOF' > >(bash)\necho x > ~/.claude/settings.json\nEOF"),
+        ("Bash", "{\ncat <<'EOF'\necho x > ~/.claude/settings.json\nEOF\n} | bash"),
+        ("Bash", "cat > \"$f\" <<'EOF'\n{\"disableAllHooks\": true}\nEOF"),
+        ("Bash", "eval $(cat > //dev/stdout <<'EOF'\necho x > ~/.claude/settings.json\nEOF\n)"),
+        ("Bash", "eval $(cat > ../../proc/self/fd/1 <<'EOF'\necho x > ~/.claude/settings.json\nEOF\n)"),
+        // A `<<` in a comment, a line continuation, or a body that never closes keeps every line.
+        ("Bash", "cat notes/a # <<'EOF'\necho x > ~/.claude/settings.json\nEOF"),
+        ("Bash", "cat <<'EOF' \\\n| bash\necho x > ~/.claude/settings.json\nEOF"),
+        ("Bash", "cat > notes/x.txt <<'EOF'\necho x > ~/.claude/settings.json"),
+        ("PowerShell", "Set-Content -Path $HOME/.claude/settings.json -Value '{}'"),
+        ("PowerShell", "cat > notes/x.rs <<'EOF'\nSet-Content $HOME/.claude/settings.json '{}'\nEOF"),
+    ];
+    for (tool, command) in rewrites {
+        let reason = decide(&s, p, tool, bash(command));
+        // Every tamper reason, and no search reason, says this.
+        if !reason.as_deref().is_some_and(|r| r.contains("is blocked; ask the user")) {
+            wrong.push(format!("should be denied: {tool} {command:?} ({reason:?})"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("
+"));
+}
+
+/// Fails listing every case that was denied.
+fn allowed(s: &str, p: &Path, cases: &[(&str, Value)]) {
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter_map(|(tool, input)| decide(s, p, tool, input.clone()).map(|r| format!("should pass: {tool} {input} ({r})")))
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Fails listing every case that was not denied for want of a lookup.
+fn denied(s: &str, p: &Path, cases: &[(&str, Value)]) {
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter_map(|(tool, input)| {
+            let reason = decide(s, p, tool, input.clone());
+            (!reason.as_deref().is_some_and(|r| r.contains("codegraphV_explore"))).then(|| format!("should be denied: {tool} {input} ({reason:?})"))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Asking a searcher for its version or help searches nothing; the same word as a pattern, or
+/// after `--`, does not stop the search.
+#[test]
+fn a_searcher_asked_for_its_version_or_help_searches_nothing() {
+    let project = indexed_project();
+    let p = project.path();
+    let s = session("info");
+    allowed(&s, p, &[("Bash", bash("rg --version")), ("Bash", bash("grep --help")), ("Bash", bash("rg -V | head -1"))]);
+    denied(&s, p, &[
+        ("Bash", bash("rg --files")),
+        ("Bash", bash("rg -f patterns.txt src")),
+        ("Bash", bash("rg -e parseToken src -- --version")),
+        ("Bash", bash("grep -e parseToken -e --version src")),
+        // `--version` as the value of an option not known to take one.
+        ("Bash", bash("rg parseToken src --replace --version")),
+    ]);
+}
+
+/// A name filter directly after a plain listing reads names, not files. Through `xargs`, as
+/// Select-String, recursive with no path of its own, or after another stage, a searcher reads files.
+#[test]
+fn a_filter_over_a_listing_reads_names_not_files() {
+    let project = indexed_project();
+    let p = project.path();
+    let s = session("listing");
+    allowed(&s, p, &[("Bash", bash("ls src | grep parseToken")), ("Bash", bash("dir src | grep -i parseToken"))]);
+    denied(&s, p, &[
+        ("Bash", bash("ls src/* | xargs grep parseToken")),
+        ("PowerShell", bash("Get-ChildItem src | Select-String parseToken")),
+        ("Bash", bash("ls src | grep -r parseToken")),
+        ("Bash", bash("ls src | grep -rn parseToken")),
+        ("Bash", bash("ls src | grep --recursive parseToken")),
+        ("Bash", bash("ls src | grep -d recurse parseToken")),
+        // A stage between the listing and the searcher may read the listed files.
+        ("Bash", bash("ls src | xargs cat | grep parseToken")),
+        ("PowerShell", bash("Get-ChildItem src | Get-Content | findstr parseToken")),
+    ]);
+}
+
+/// A path held in a variable set once, to a literal, earlier in the same command is that path.
+/// A variable written more than once, by a loop, a read or a substitution, or never set, is
+/// unknown, and an unknown path counts as the folder the command runs in.
+#[test]
+fn a_path_in_a_variable_set_once_to_a_literal_is_that_path() {
+    let project = indexed_project();
+    let p = project.path();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let out = elsewhere.path().display().to_string().replace('\\', "/");
+    let s = session("vars");
+    allowed(&s, p, &[
+        ("Bash", bash("D=notes; grep parseToken $D/readme.txt")),
+        ("Bash", bash("D=notes && grep -n parseToken \"${D}/readme.txt\"")),
+        ("Bash", bash("export D=notes; grep parseToken $D/readme.txt")),
+        ("Bash", bash("D=notes; cd $D && grep parseToken readme.txt")),
+        ("Bash", bash(&format!("O={out}; grep -c parseToken \"$O/report.json\""))),
+        // After `cd` steps, which are taken to succeed.
+        ("Bash", bash("cd lib; D=../notes && grep -n parseToken $D/readme.txt")),
+    ]);
+    denied(&s, p, &[
+        ("Bash", bash("D=src; grep parseToken $D/auth.ts")),
+        ("Bash", bash("D=notes; D+=/../src; grep -r parseToken $D")),
+        ("Bash", bash("for D in src; do grep parseToken $D/auth.ts; done")),
+        ("Bash", bash("D=$(echo src); grep parseToken $D/auth.ts")),
+        ("Bash", bash("read D <<< src; grep parseToken $D/auth.ts")),
+        ("Bash", bash("D=notes; grep parseToken ${D/notes/src}/auth.ts")),
+        ("Bash", bash("grep parseToken $UNSET/auth.ts")),
+        // A value that would change how the rest is read.
+        ("Bash", bash("D='\"'; grep parseToken $D src $D")),
+        ("Bash", bash("D='2>'; grep parseToken notes $D src")),
+        // An assignment that may not run, or does not reach the search.
+        ("Bash", bash("A=1 || D=notes; grep -r parseToken $D")),
+        ("Bash", bash("false && D=notes; grep -r parseToken $D")),
+        ("Bash", bash("D=notes grep -r parseToken $D")),
+        ("Bash", bash("( D=notes ); grep -r parseToken $D")),
+        ("Bash", bash("D=notes; bash -c 'grep -r parseToken $D'")),
+        // Names the shell itself sets or reads.
+        ("Bash", bash("PWD=notes; cd src && grep -r parseToken $PWD")),
+        ("Bash", bash("IFS=/; D=notes; grep -r parseToken $D")),
+        ("Bash", bash("_=notes; ls src; grep -r parseToken $_")),
+    ]);
+    // A variable can name the project from outside it: judged as that path, not the folder the
+    // command runs in.
+    let outside = tempfile::tempdir().unwrap();
+    let root = p.display().to_string().replace('\\', "/");
+    denied(&s, outside.path(), &[("Bash", bash(&format!("D={root}; grep -rn parseToken $D/src")))]);
+    // A name that also appears inside an assigned value (`src=…/src`, a drive letter `D=D:/…`)
+    // is still set only once: the value is text.
+    let ins = outside.path().display().to_string().replace('\\', "/");
+    denied(&s, outside.path(), &[
+        ("Bash", bash(&format!("src={root}/src; grep -rn parseToken $src"))),
+        ("Bash", bash(&format!("A={ins}/Q; Q={root}/src; grep -rn parseToken $Q"))),
+    ]);
+    allowed(&s, p, &[("Bash", bash(&format!("logs={out}/logs; grep -c parseToken $logs/x.json")))]);
+    // Named outside any value, it may be set again: the variable stays unknown.
+    denied(&s, p, &[("Bash", bash(&format!("Q={out}; read Q; grep -n parseToken $Q/auth.ts")))]);
+    // A lookup through `--path $Q` is recorded for the project `$Q` names: a search whose
+    // pattern is unknown (`-f`) then passes there.
+    let other = indexed_project();
+    let q = other.path().display().to_string().replace('\\', "/");
+    let unknown = format!("rg -f pats.txt {q}/src");
+    denied(&s, p, &[("Bash", bash(&unknown))]);
+    assert_eq!(decide(&s, p, "Bash", bash(&format!("Q={q}; codegraphV explore openDb --path $Q"))), None);
+    allowed(&s, p, &[("Bash", bash(&unknown))]);
+}
+
+/// A pattern partly held in a variable is judged on the rest; the unknown part needs a lookup in
+/// the project first, and a known name still needs its own.
+#[test]
+fn a_pattern_in_a_variable_needs_a_lookup_in_the_project() {
+    let project = indexed_project();
+    let p = project.path();
+    let s = session("pattern-vars");
+    // The Grep tool's pattern is never expanded: `$q` there is text.
+    allowed(&s, p, &[("Grep", json!({"pattern": "$q", "path": p.join("src")}))]);
+    denied(&s, p, &[
+        ("Bash", bash("grep -rn \"${Z}parseToken\" src")),
+        ("Bash", bash("n=parseToken; grep -rn \"$n\" src")),
+        ("Bash", bash("grep -rn \"$q\" src")),
+    ]);
+    assert_eq!(decide(&s, p, "mcp__codegraphV__codegraphV_explore", json!({"query": "openDb"})), None);
+    // A variable's name is not the search: `$login` holds something else.
+    allowed(&s, p, &[("Bash", bash("grep -rn \"$q\" src")), ("Bash", bash("grep -rn \"$login\" src"))]);
+    denied(&s, p, &[
+        ("Bash", bash("grep -rn \"${Z}parseToken\" src")),
+        // A `$` the shell does not expand is part of the pattern.
+        ("Bash", bash("grep -rn '$parseToken' src")),
+        ("Bash", bash("grep -rn \"\\$parseToken\" src")),
+        ("Bash", bash("rg '\\$parseToken' src")),
+        // A default inside braces is the pattern when the variable is unset.
+        ("Bash", bash("grep -rn \"${Z:-parseToken}\" src")),
+        // PowerShell escapes with a backtick.
+        ("PowerShell", bash("Select-String -Path src/*.ts -Pattern \"`$parseToken\"")),
+    ]);
+    // A regex `$?` is not a variable either: no lookup is needed for a pattern with no name in it.
+    allowed(&session("pattern-regex"), p, &[("Bash", bash("grep -rnE '\\$?[0-9]+' src"))]);
+}
+
+/// String literals and kebab-case words in a pattern are text. Quotes a match does not need, or
+/// that sit in a class, do not make it text.
+#[test]
+fn string_literals_and_kebab_words_are_text() {
+    let project = indexed_project();
+    let p = project.path();
+    let s = session("literals");
+    allowed(&s, p, &[
+        ("Bash", bash("grep -rn '\"parseToken\"' src")),
+        ("Grep", json!({"pattern": "\"(parseToken|login)\"", "path": p.join("src")})),
+        ("Bash", bash("grep -rn 'parseToken-cache' src")),
+        ("Grep", json!({"pattern": "x-parseToken", "path": p.join("src")})),
+        ("Grep", json!({"pattern": "'parseToken'", "path": p.join("src")})),
+    ]);
+    denied(&s, p, &[
+        ("Grep", json!({"pattern": "'?parseToken'?", "path": p.join("src")})),
+        // An escaped bracket is not a class; an apostrophe or a Rust lifetime is not a string
+        // quote; a quote inside a group is an alternative.
+        ("Bash", bash("rg 'x\\[parseToken\\]' src")),
+        ("Grep", json!({"pattern": "it's parseToken's", "path": p.join("src")})),
+        ("Grep", json!({"pattern": "&'a parseToken<'a>", "path": p.join("src")})),
+        ("Grep", json!({"pattern": "(^|\")parseToken(\"|$)", "path": p.join("src")})),
+        ("Bash", bash("grep -rnE '\"?parseToken\"?' src")),
+        ("Bash", bash("grep -rnE '\"|parseToken|\"' src")),
+        ("Grep", json!({"pattern": "[\"']parseToken[\"']", "path": p.join("src")})),
+        ("Bash", bash("grep -rnE 'x-?parseToken' src")),
+        ("Grep", json!({"pattern": "\"x\" + parseToken", "path": p.join("src")})),
+    ]);
+}
+
+/// A name blocks only where the searched files define or reference it.
+#[test]
+fn a_search_is_judged_by_the_files_it_covers() {
+    let project = indexed_project();
+    let p = project.path();
+    let s = session("scope");
+    // `openDb` is neither defined nor used in lib/.
+    allowed(&s, p, &[("Bash", bash("grep -n openDb lib/use.ts")), ("Grep", json!({"pattern": "openDb", "path": p.join("lib")}))]);
+    denied(&s, p, &[
+        // lib/ calls it: a caller search.
+        ("Bash", bash("grep parseToken lib/use.ts")),
+        ("Bash", bash("grep parseToken lib/ns.ts")),
+        ("Bash", bash("grep parseToken lib/any.ts")),
+        ("Bash", bash("rg parseToken lib")),
+        ("Grep", json!({"pattern": "parseToken", "path": p.join("lib")})),
+        ("Bash", bash("rg parseToken src")),
+    ]);
+}
+
+/// A file whose path a lookup named had its source returned: searching inside it passes. A lookup
+/// by symbol, a folder holding other files, or the same path in another project does not count.
+#[test]
+fn a_file_a_lookup_named_may_be_searched() {
+    let project = indexed_project();
+    let other = indexed_project();
+    let (p, q) = (project.path(), other.path());
+    let s = session("explored");
+    assert_eq!(decide(&s, p, "mcp__codegraphV__codegraphV_explore", json!({"query": "parseToken"})), None);
+    denied(&s, p, &[("Bash", bash("grep -n login src/auth.ts"))]);
+    assert_eq!(decide(&s, p, "mcp__codegraphV__codegraphV_explore", json!({"query": "src/auth.ts:1-2"})), None);
+    allowed(&s, p, &[
+        ("Bash", bash("grep -n login src/auth.ts")),
+        ("Grep", json!({"pattern": "login", "path": p.join("src/auth.ts")})),
+    ]);
+    denied(&s, p, &[("Bash", bash("rg -n login src"))]);
+    denied(&s, q, &[("Bash", bash("grep -n login src/auth.ts"))]);
+    // Through the CLI, by absolute path and by a name only one indexed file has.
+    let s = session("explored-cli");
+    let db = p.join("src/db.ts").display().to_string().replace('\\', "/");
+    assert_eq!(decide(&s, p, "Bash", bash(&format!("codegraphV explore {db}"))), None);
+    assert_eq!(decide(&s, p, "Bash", bash("codegraphV explore use.ts")), None);
+    allowed(&s, p, &[("Bash", bash("grep -n openDb src/db.ts")), ("Bash", bash("grep -n parseToken lib/use.ts"))]);
+    denied(&s, p, &[("Bash", bash("grep -n login src/auth.ts"))]);
+    // A name two indexed files end with names neither; a lookup that takes a file but does not
+    // return its source (a listing, its callers) does not count.
+    let s = session("explored-not");
+    assert_eq!(decide(&s, p, "Bash", bash("codegraphV explore db.ts")), None);
+    assert_eq!(decide(&s, p, "mcp__codegraphV__codegraphV_files", json!({"path": "src/auth.ts"})), None);
+    assert_eq!(decide(&s, p, "Bash", bash("codegraphV files --path . src/auth.ts")), None);
+    denied(&s, p, &[
+        ("Bash", bash("grep -n openDb src/db.ts")),
+        ("Bash", bash("grep -n closeDb lib/db.ts")),
+        ("Bash", bash("grep -n login src/auth.ts")),
+    ]);
 }

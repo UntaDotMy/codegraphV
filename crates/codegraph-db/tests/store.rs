@@ -213,6 +213,46 @@ fn edges_are_deduped_and_filtered_to_existing_endpoints() {
 }
 
 #[test]
+fn files_referencing_a_name_are_found_by_name_tail_and_module_member() {
+    let (_d, db) = tmp();
+    let store = Store::initialize(&db).unwrap();
+    let reference = |from: &str, name: &str, file: &str| UnresolvedReference {
+        from_node_id: from.into(),
+        reference_name: name.into(),
+        reference_kind: ReferenceKind::Edge(EdgeKind::Calls),
+        line: 1,
+        column: 1,
+        file_path: Some(file.into()),
+        language: Some(Language::TypeScript),
+        candidates: None,
+        row_id: None,
+    };
+    for (id, name, file) in [
+        ("function:a", "parseToken", "src/a.ts"),
+        ("function:b", "o.parseToken", "src/b.ts"),
+        ("function:c", "auth.parseToken", "src/c.ts"),
+        ("function:d", "other.thing", "src/d.ts"),
+    ] {
+        let node = func(id, "caller", file, 1);
+        let refs = [reference(id, name, file)];
+        store.store_file_bundle(&FileBundle { nodes: std::slice::from_ref(&node), edges: &[], refs: &refs, file: &file_rec(file, 1) }).unwrap();
+    }
+    // What the resolver could not resolve is parked: by its tail, or under the module it waits for.
+    let parked = store
+        .mark_references_failed(&[
+            ("function:b".into(), "o.parseToken".into(), "calls".into(), None),
+            ("function:c".into(), "auth.parseToken".into(), "calls".into(), Some("module:auth".into())),
+            ("function:d".into(), "other.thing".into(), "calls".into(), None),
+        ])
+        .unwrap();
+    assert_eq!(parked, 3);
+    // a: the exact name (still pending); b: the tail; c: the module-parked member; d: no match.
+    let found = store.get_unresolved_files_named(&["parseToken".to_string()]).unwrap();
+    assert_eq!(found, HashSet::from(["src/a.ts".to_string(), "src/b.ts".to_string(), "src/c.ts".to_string()]));
+    assert!(store.get_unresolved_files_named(&[]).unwrap().is_empty());
+}
+
+#[test]
 fn deleting_a_file_cascades_to_edges_and_refs() {
     let (_d, db) = tmp();
     let store = Store::initialize(&db).unwrap();

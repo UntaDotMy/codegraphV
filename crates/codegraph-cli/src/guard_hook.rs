@@ -74,12 +74,14 @@ fn rg_type_exts(t: &str) -> Vec<String> {
 
 // ---------------------------------------------------------------- session state
 
-/// What this session asked codegraphV: one line per lookup, `root \t token token …`, appended so
-/// parallel tool calls never lose each other's writes.
+/// What this session asked codegraphV: one line per lookup, `root \t token token … [\t file]…`,
+/// appended so parallel tool calls never lose each other's writes.
 struct Session {
     file: Option<PathBuf>,
     roots: HashSet<String>,
     tokens: HashSet<String>,
+    /// Per root, the indexed files a lookup named, whose source it returned.
+    explored: HashMap<String, HashSet<String>>,
 }
 
 fn state_dir() -> PathBuf {
@@ -90,32 +92,37 @@ impl Session {
     fn load(id: &str) -> Self {
         let safe: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
         let file = (!safe.is_empty()).then(|| state_dir().join(format!("{safe}.log")));
-        let mut session = Session { file, roots: HashSet::new(), tokens: HashSet::new() };
+        let mut session = Session { file, roots: HashSet::new(), tokens: HashSet::new(), explored: HashMap::new() };
         if let Some(text) = session.file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()) {
             for line in text.lines() {
-                let (root, toks) = line.split_once('\t').unwrap_or((line, ""));
+                let mut fields = line.split('\t');
+                let root = fields.next().unwrap_or_default();
+                session.tokens.extend(fields.next().unwrap_or_default().split(' ').filter(|t| !t.is_empty()).map(str::to_owned));
                 if !root.is_empty() {
                     session.roots.insert(root.to_owned());
+                    session.explored.entry(root.to_owned()).or_default().extend(fields.filter(|f| !f.is_empty()).map(str::to_owned));
                 }
-                session.tokens.extend(toks.split(' ').filter(|t| !t.is_empty()).map(str::to_owned));
             }
         }
         session
     }
 
-    fn record(&mut self, root: Option<&str>, texts: &[String]) {
+    /// Records a lookup at `root`: its words, and `files`, the indexed files it named.
+    fn record(&mut self, root: Option<&str>, texts: &[String], files: &[String]) {
         let tokens: Vec<String> =
             texts.iter().flat_map(|t| ANY_IDENT.find_iter(t).map(|m| m.as_str().to_lowercase()).collect::<Vec<_>>()).collect();
         let root = root.unwrap_or_default();
         if !root.is_empty() {
             self.roots.insert(root.to_owned());
+            self.explored.entry(root.to_owned()).or_default().extend(files.iter().cloned());
         }
         self.tokens.extend(tokens.iter().cloned());
         let Some(file) = &self.file else { return };
         let _ = std::fs::create_dir_all(state_dir());
         prune_old_sessions();
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
-            let _ = writeln!(f, "{root}\t{}", tokens.join(" "));
+            let files: String = files.iter().map(|f| format!("\t{f}")).collect();
+            let _ = writeln!(f, "{root}\t{}{files}", tokens.join(" "));
         }
     }
 }
@@ -247,11 +254,15 @@ impl Guard {
             .collect()
     }
 
-    /// Identifiers in a code-shaped `pattern` that name indexed symbols.
-    fn symbol_hits(&mut self, root: &str, pattern: &str) -> Vec<String> {
+    /// Identifiers in a code-shaped `pattern` that name indexed symbols defined in, or referenced
+    /// from, one of `files` (the indexed files the search covers).
+    fn symbol_hits(&mut self, root: &str, pattern: &str, files: &[String]) -> Vec<String> {
         static META: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\[bBwWsSdD]|\\.|[\^$*+?()\[\]{}|<>]").unwrap());
         static LEFTOVER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"[A-Za-z_][A-Za-z0-9_]*|[\s.:,;&#'"=-]"#).unwrap());
-        let text = META.replace_all(pattern, " ");
+        static KEBAB: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)+").unwrap());
+        // String literals and kebab-case words (`"login"`, `x-parse-token`) are text, not names.
+        let text = META.replace_all(&blank_literals(pattern), " ").into_owned();
+        let text = KEBAB.replace_all(&text, " ");
         let idents: Vec<&str> = IDENT.find_iter(&text).map(|m| m.as_str()).collect();
         if idents.is_empty() {
             return Vec::new();
@@ -260,13 +271,14 @@ impl Guard {
         // `\bopen\b|close`); a phrase with spaces ("failed to open") is a text search.
         let only_idents = LEFTOVER.replace_all(&text, "").is_empty() && !pattern.trim().contains(char::is_whitespace);
         let Some((store, _)) = self.index(root) else { return Vec::new() };
+        let covered: HashSet<&str> = files.iter().map(String::as_str).collect();
         let mut hits: Vec<String> = Vec::new();
         for ident in &idents {
             if hits.iter().any(|h| h.eq_ignore_ascii_case(ident)) {
                 continue;
             }
             let code_shaped = ident.contains('_') || CODE_SHAPED.is_match(ident) || (only_idents && idents.len() <= 3);
-            if code_shaped && store.get_nodes_by_lower_name(ident).is_ok_and(|n| !n.is_empty()) {
+            if code_shaped && store.get_nodes_by_lower_name(ident).is_ok_and(|n| touches(store, &n, &covered)) {
                 hits.push((*ident).to_owned());
             }
         }
@@ -278,7 +290,9 @@ impl Guard {
     fn check_search(&mut self, pattern: Option<&str>, scopes: &[PathBuf], globs: &[String], exts: &[String]) -> Result<(), Deny> {
         for scope in scopes {
             let Some(root) = find_root(scope) else { continue };
-            if self.indexed_matches(&root, scope, globs, exts).is_empty() {
+            let files = self.indexed_matches(&root, scope, globs, exts);
+            // A lookup already returned the source of every file searched.
+            if files.is_empty() || self.session.explored.get(&root).is_some_and(|seen| files.iter().all(|f| seen.contains(f))) {
                 continue;
             }
             let Some(pattern) = pattern else {
@@ -288,7 +302,7 @@ impl Guard {
                 continue;
             };
             let hits: Vec<String> =
-                self.symbol_hits(&root, pattern).into_iter().filter(|h| !self.session.tokens.contains(&h.to_lowercase())).collect();
+                self.symbol_hits(&root, pattern, &files).into_iter().filter(|h| !self.session.tokens.contains(&h.to_lowercase())).collect();
             if !hits.is_empty() {
                 return Err(deny_search(&root, &hits));
             }
@@ -359,6 +373,212 @@ fn tokenize(s: &str) -> Vec<String> {
         toks.push(cur);
     }
     toks
+}
+
+/// Bash `$N` and `${N}` replaced by the literal value the command gives `N` before it, so a path
+/// held in a variable (`S=/tmp/out; grep x $S/a.txt`) is judged as that path.
+///
+/// Only assignments in the command's leading run count: `N=value` or `export N=value` steps, and
+/// `cd` steps (taken to succeed, as everywhere here), joined by `;`, `&&` or a newline. Those
+/// always run, unlike one after `||`, inside `( )`, in a pipe, or as a prefix of another command.
+/// A name is used only when the whole command names it once, so a loop, `read`, `+=`, a second
+/// assignment or `unset` leaves it unknown; `PWD`, `OLDPWD` and `_`, which the shell sets itself,
+/// are never used, and nothing is when
+/// the command names `IFS`. A value is letters, digits and `_ . / : ~ + @ , -` (spaces inside
+/// quotes), so the text it yields reads as the shell reads it. Uses inside single quotes, escaped,
+/// or before the assignment stay as written; an unknown `$` path keeps its own rule.
+fn expand_literal_vars(command: &str) -> String {
+    static ASSIGN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(?:'([A-Za-z0-9_.:/~+@, -]*)'|"([A-Za-z0-9_.:/~+@, -]*)"|([A-Za-z0-9_.:/~+@,-]*))$"#)
+            .unwrap()
+    });
+    static CD_STEP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(cd|pushd)(\s|$)").unwrap());
+    static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z_][A-Za-z0-9_]*").unwrap());
+    if NAME.find_iter(command).any(|m| m.as_str() == "IFS") {
+        return command.to_owned();
+    }
+    // Name → (value, where its assignment ends).
+    let mut vars: HashMap<String, (String, usize)> = HashMap::new();
+    // Where the run's assigned values lie: text there (`src=…/src`, `D=D:/…`) names nothing.
+    let mut values: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut off = 0;
+    for part in split_top(command, &["&&", ";", "\r\n", "\n"]) {
+        let Some(at) = command[off..].find(part.as_str()) else { break };
+        off += at + part.len();
+        let step = part.trim();
+        if step.is_empty() {
+            continue;
+        }
+        if split_top(&part, &["||", "|", "&"]).len() > 1 {
+            break;
+        }
+        if CD_STEP.is_match(step) {
+            continue;
+        }
+        let Some(c) = ASSIGN.captures(step) else { break };
+        let value = c.get(2).or_else(|| c.get(3)).or_else(|| c.get(4)).map_or("", |m| m.as_str());
+        if let Some(m) = c.get(2).or_else(|| c.get(3)).or_else(|| c.get(4)) {
+            let step_at = off - part.len() + (part.len() - part.trim_start().len());
+            values.push(step_at + m.start()..step_at + m.end());
+        }
+        if !matches!(&c[1], "PWD" | "OLDPWD" | "_") {
+            vars.insert(c[1].to_owned(), (value.to_owned(), off));
+        }
+    }
+    // Named once in the whole command outside the assigned values: only by its own assignment.
+    vars.retain(|name, _| {
+        let bare = NAME.find_iter(command).filter(|m| m.as_str() == name).filter(|m| {
+            let before = &command[..m.start()];
+            !(before.ends_with('$') || before.ends_with("${")) && !values.iter().any(|v| v.contains(&m.start()))
+        });
+        bare.count() == 1
+    });
+    if vars.is_empty() {
+        return command.to_owned();
+    }
+    let mut out = String::with_capacity(command.len());
+    let (mut single, mut double) = (false, false);
+    let mut chars = command.char_indices().peekable();
+    while let Some((pos, c)) = chars.next() {
+        if single {
+            single = c != '\'';
+            out.push(c);
+            continue;
+        }
+        match c {
+            '\'' if !double => single = true,
+            '"' => double = !double,
+            // An escaped character, and `$$` (the shell's process id), are never a use.
+            '\\' => {
+                out.push(c);
+                if let Some((_, next)) = chars.next() {
+                    out.push(next);
+                }
+                continue;
+            }
+            '$' if command[pos + 1..].starts_with('$') => {
+                out.push_str("$$");
+                chars.next();
+                continue;
+            }
+            '$' => {
+                let rest = &command[pos + 1..];
+                let (name, len) = match rest.strip_prefix('{') {
+                    Some(braced) => braced.find('}').map_or(("", 0), |end| (&braced[..end], end + 2)),
+                    None => NAME.find(rest).filter(|m| m.start() == 0).map_or(("", 0), |m| (m.as_str(), m.len())),
+                };
+                if let Some((value, _)) = vars.get(name).filter(|(_, end)| len > 0 && pos >= *end) {
+                    out.push_str(value);
+                    while chars.peek().is_some_and(|(at, _)| *at <= pos + len) {
+                        chars.next();
+                    }
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Whether any of `nodes` (one name's symbols) is defined in `files`, or referenced from them:
+/// by an unresolved reference to that name (exactly, or as the tail of `o.name`), or by an edge
+/// into the symbol. Cheapest first, and it stops at the first answer. A store error counts as no
+/// reference (the guard allows on failure).
+fn touches(store: &Store, nodes: &[codegraph_types::Node], files: &HashSet<&str>) -> bool {
+    if nodes.iter().any(|n| files.contains(n.file_path.as_str())) {
+        return true;
+    }
+    let names: Vec<String> = nodes.iter().map(|n| n.name.clone()).collect();
+    if store.get_unresolved_files_named(&names).is_ok_and(|from| from.iter().any(|f| files.contains(f.as_str()))) {
+        return true;
+    }
+    nodes.iter().any(|node| {
+        let Ok(edges) = store.get_incoming_edges(&node.id, &[]) else { return false };
+        let sources: Vec<&str> = edges.iter().map(|e| e.source.as_str()).collect();
+        store.get_nodes_by_ids(&sources).is_ok_and(|by_id| by_id.values().any(|s| files.contains(s.file_path.as_str())))
+    })
+}
+
+/// `pattern` with its string literals blanked: a `"…"` or `'…'` span whose quotes every match
+/// must contain. These do not make text: quotes a match may skip (`"?x"?`, `"*`, `"{0,1}`);
+/// quotes that are alternatives (`"|x|"`) or inside a group they do not open (`(^|")x("|$)`);
+/// quotes in a character class (`["']x["']`; an escaped bracket, `\[x\]`, is no class); and a `'`
+/// that would open after a word character or close before one (an apostrophe or a Rust
+/// lifetime: `it's`, `&'a T<'a>`).
+fn blank_literals(pattern: &str) -> String {
+    static CLASS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\.|\[[^\]]*\]").unwrap());
+    let unescaped = pattern.replace("\\\"", "\"").replace("\\'", "'");
+    let classless = CLASS.replace_all(&unescaped, |m: &regex::Captures| {
+        if m[0].starts_with('\\') {
+            m[0].to_owned()
+        } else {
+            m[0].replace(['"', '\''], " ")
+        }
+    });
+    let chars: Vec<char> = classless.chars().collect();
+    let word = |at: Option<usize>| at.and_then(|k| chars.get(k)).is_some_and(|c| c.is_alphanumeric() || *c == '_');
+    let optional = |at: usize| chars.get(at).is_some_and(|c| matches!(c, '?' | '*' | '{'));
+    let mut out = chars.clone();
+    let mut i = 0;
+    while i < chars.len() {
+        let q = chars[i];
+        let opens = q == '"' || (q == '\'' && !word(i.checked_sub(1)));
+        let close = opens.then(|| (i + 1..chars.len()).find(|&k| chars[k] == q && (q == '"' || !word(Some(k + 1))))).flatten();
+        let Some(j) = close else {
+            i += 1;
+            continue;
+        };
+        let mut depth = 0i32;
+        let alternative = chars[i + 1..j].iter().any(|&c| {
+            depth += match c {
+                '(' => 1,
+                ')' => -1,
+                _ => 0,
+            };
+            depth < 0 || (c == '|' && depth == 0)
+        });
+        if !optional(i + 1) && !optional(j + 1) && !alternative {
+            out[i..=j].fill(' ');
+        }
+        i = j + 1;
+    }
+    out.into_iter().collect()
+}
+
+/// A plain shell variable reference: `$name` or exactly `${name}`. Other brace forms
+/// (`${Z:-text}`, `${x%.*}`) can yield text of their own, so they stay part of the pattern.
+static SHELL_VAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*").unwrap());
+
+/// The variable references the shell expands in `command`: those outside single quotes and not
+/// escaped with `\` (Bash) or a backtick (PowerShell; in Bash this only gives up `` `$cmd` ``).
+fn expanded_vars(command: &str) -> HashSet<String> {
+    let mut found = HashSet::new();
+    let (mut single, mut double, mut escaped) = (false, false, false);
+    for (pos, c) in command.char_indices() {
+        if !single && !escaped && c == '$' && command[..pos].ends_with('`') {
+            continue;
+        }
+        if single {
+            single = c != '\'';
+        } else if escaped {
+            escaped = false;
+        } else {
+            match c {
+                '\\' => escaped = true,
+                '\'' if !double => single = true,
+                '"' => double = !double,
+                '$' => {
+                    if let Some(m) = SHELL_VAR.find(&command[pos..]).filter(|m| m.start() == 0) {
+                        found.insert(m.as_str().to_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    found
 }
 
 /// Split on `seps` outside quotes and `$( )`/`( )`/`{ }` nesting.
@@ -457,23 +677,26 @@ fn cmd_name(tok: &str) -> String {
     base
 }
 
-/// Without leading `VAR=value` assignments and wrappers (`sudo`, `env`, `xargs -0` …).
-fn strip_wrappers(mut toks: Vec<String>) -> Vec<String> {
+/// Without leading `VAR=value` assignments and wrappers (`sudo`, `env`, `xargs -0` …), and
+/// whether one was `xargs`, which turns what it reads into the command's arguments.
+fn strip_wrappers(mut toks: Vec<String>) -> (Vec<String>, bool) {
     static ASSIGN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*=").unwrap());
+    let mut xargs = false;
     loop {
-        let Some(first) = toks.first() else { return toks };
+        let Some(first) = toks.first() else { return (toks, xargs) };
         let name = cmd_name(first);
         if ASSIGN.is_match(first) {
             toks.remove(0);
         } else if WRAPPERS.contains(&name.as_str()) {
             toks.remove(0);
+            xargs |= name == "xargs";
             if name == "xargs" || name == "env" {
                 while toks.first().is_some_and(|t| t.starts_with('-')) {
                     toks.remove(0);
                 }
             }
         } else {
-            return toks;
+            return (toks, xargs);
         }
     }
 }
@@ -483,11 +706,27 @@ struct Search {
     paths: Vec<String>,
     globs: Vec<String>,
     exts: Vec<String>,
+    /// Asked for its version or help (`--version`, `-V`, `--help`) with nothing to search: no
+    /// pattern, no pattern file, no path. A flag beside those may be an unknown option's value.
+    info: bool,
+}
+
+/// Whether a search's options ask it to walk folders (`-r`, `-R`, `-rn`, `--recursive`,
+/// `-d recurse`). With no path of its own such a search reads the folder it runs in, not its pipe.
+/// It errs toward yes (rg's `-r` is `--replace`), which only keeps the search checked.
+fn recursive(args: &[String]) -> bool {
+    args.iter().any(|a| {
+        a == "--recursive"
+            || a == "--dereference-recursive"
+            || a == "recurse"
+            || a.ends_with("=recurse")
+            || (a.starts_with('-') && !a.starts_with("--") && a.contains(['r', 'R']))
+    })
 }
 
 /// A search command's argv (after its name).
 fn parse_search(name: &str, args: &[String]) -> Search {
-    let mut s = Search { pattern: None, paths: Vec::new(), globs: Vec::new(), exts: Vec::new() };
+    let mut s = Search { pattern: None, paths: Vec::new(), globs: Vec::new(), exts: Vec::new(), info: false };
     if name == "findstr" {
         for a in args {
             if let Some(opt) = a.strip_prefix('/') {
@@ -536,6 +775,8 @@ fn parse_search(name: &str, args: &[String]) -> Search {
                 "-g" | "--glob" | "--iglob" | "--include" | "-include" => s.globs.push(val),
                 "-t" | "--type" => s.exts.extend(rg_type_exts(&val.to_lowercase())),
                 "-path" | "-literalpath" => s.paths.push(val),
+                // Only as an option: a pattern (`-e --version`) or a path after `--` never reaches here.
+                "--version" | "-V" | "--help" if !ps => s.info = true,
                 _ => {}
             }
         } else if s.pattern.is_none() && !from_opt {
@@ -545,6 +786,7 @@ fn parse_search(name: &str, args: &[String]) -> Search {
         }
         i += 1;
     }
+    s.info &= s.pattern.is_none() && !from_opt && s.paths.is_empty();
     s
 }
 
@@ -633,27 +875,39 @@ fn inline_code(args: &[String]) -> Option<String> {
     (at + 1 < args.len()).then(|| args[at + 1..].join(" "))
 }
 
-/// One parsed pipeline stage: its command name and arguments.
-fn stage(seg: &str) -> Option<(String, Vec<String>)> {
-    let mut toks = strip_wrappers(drop_redirects(tokenize(seg.trim())));
+/// One parsed pipeline stage: its command name, its arguments, and whether `xargs` runs it.
+fn stage(seg: &str) -> Option<(String, Vec<String>, bool)> {
+    let (mut toks, xargs) = strip_wrappers(drop_redirects(tokenize(seg.trim())));
     if toks.is_empty() {
         return None;
     }
     let name = cmd_name(&toks.remove(0));
     if name == "git" && toks.first().is_some_and(|s| s.eq_ignore_ascii_case("grep")) {
         toks.remove(0);
-        return Some(("grep".into(), toks));
+        return Some(("grep".into(), toks, xargs));
     }
     if name == "git" && toks.first().is_some_and(|s| s.eq_ignore_ascii_case("ls-files")) {
         toks.remove(0);
-        return Some(("git-ls-files".into(), toks));
+        return Some(("git-ls-files".into(), toks, xargs));
     }
-    Some((name, toks))
+    Some((name, toks, xargs))
+}
+
+/// One command a shell line runs.
+struct Stage {
+    /// The folder it runs in.
+    dir: PathBuf,
+    /// Its place in its pipeline: 0 reads no pipe.
+    pos: usize,
+    name: String,
+    args: Vec<String>,
+    /// Run by `xargs`: what it reads from the pipe become its arguments.
+    xargs: bool,
 }
 
 /// Every stage of every pipeline in `command`, with the folder it runs in and whether it reads
 /// a pipe; substitutions and `bash -c` bodies included.
-fn stages(command: &str, cwd: &Path, depth: usize, out: &mut Vec<(PathBuf, usize, String, Vec<String>)>) {
+fn stages(command: &str, cwd: &Path, depth: usize, out: &mut Vec<Stage>) {
     if depth > 3 {
         return;
     }
@@ -670,7 +924,7 @@ fn stages(command: &str, cwd: &Path, depth: usize, out: &mut Vec<(PathBuf, usize
         }
         let segs: Vec<String> = split_top(&chain, &["|"]).into_iter().filter(|s| !s.trim().is_empty()).collect();
         for (pos, seg) in segs.iter().enumerate() {
-            let Some((name, args)) = stage(seg) else { continue };
+            let Some((name, args, xargs)) = stage(seg) else { continue };
             if CD.contains(&name.as_str()) && pos == 0 {
                 if let Some(dir) = args.last() {
                     eff = norm_path(dir, &eff);
@@ -683,7 +937,7 @@ fn stages(command: &str, cwd: &Path, depth: usize, out: &mut Vec<(PathBuf, usize
                 }
                 continue;
             }
-            out.push((eff.clone(), pos, name, args));
+            out.push(Stage { dir: eff.clone(), pos, name, args, xargs });
         }
     }
 }
@@ -693,7 +947,7 @@ impl Guard {
     fn record_shell_lookups(&mut self, command: &str, cwd: &Path) {
         let mut all = Vec::new();
         stages(command, cwd, 0, &mut all);
-        for (eff, _, name, args) in all {
+        for Stage { dir: eff, name, args, .. } in all {
             if name != "codegraphv" || !args.first().is_some_and(|s| LOOKUPS.contains(&s.to_lowercase().as_str())) {
                 continue;
             }
@@ -701,15 +955,90 @@ impl Guard {
                 args.iter().find_map(|a| a.strip_prefix("--path=").map(str::to_owned))
             });
             let root = find_root(&path.map(|p| norm_path(&p, &eff)).unwrap_or(eff));
-            self.session.record(root.as_deref(), &args[1..]);
+            let explore = args[0].eq_ignore_ascii_case("explore");
+            self.record_lookup(root.as_deref(), &args[1..], explore);
         }
     }
 
+    /// Records a lookup at `root`. Only an explore returns the source of the files it names, so
+    /// only an explore (`explore`) records them; a lookup that takes a file and returns its
+    /// callers, a listing or one symbol's code does not.
+    fn record_lookup(&mut self, root: Option<&str>, texts: &[String], explore: bool) {
+        let files = root.filter(|_| explore).map(|r| self.named_files(r, texts)).unwrap_or_default();
+        self.session.record(root, texts, &files);
+    }
+
+    /// The indexed files under `root` that words in `texts` name: a path, relative to the root or
+    /// absolute under it, with an optional `:LINE` or `:LINE-LINE` suffix; or a file name, or
+    /// trailing part of a path, that only one indexed file ends with. Only a word with a dot in its
+    /// last segment can name a file, and the index is opened only for one.
+    fn named_files(&mut self, root: &str, texts: &[String]) -> Vec<String> {
+        static LINES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r":\d+(-\d+)?$").unwrap());
+        let words: Vec<String> = texts
+            .iter()
+            .flat_map(|t| t.split_whitespace())
+            .map(|w| LINES.replace(w.trim_matches(|c| matches!(c, '"' | '\'' | '`' | ',')), "").into_owned())
+            .filter(|w| w.rsplit(['/', '\\']).next().is_some_and(|last| last.contains('.')))
+            .collect();
+        if words.is_empty() {
+            return Vec::new();
+        }
+        let Some((_, files)) = self.index(root) else { return Vec::new() };
+        let mut named = Vec::new();
+        for word in words {
+            let path = Path::new(&word);
+            let rel = if path.is_absolute() {
+                let Ok(rel) = path.strip_prefix(root) else { continue };
+                rel.to_string_lossy().replace('\\', "/")
+            } else {
+                word.replace('\\', "/").trim_start_matches("./").to_owned()
+            };
+            let tail = format!("/{rel}");
+            let mut matches = files.iter().filter(|f| **f == rel || f.ends_with(&tail));
+            if let (Some(only), None) = (matches.next(), matches.next()) {
+                named.push(only.clone());
+            }
+        }
+        named
+    }
+
+    /// A search a shell runs. A part of its pattern held in a variable the shell expands (`"$q"`,
+    /// `"${p}x"`; `vars` holds those of the command) is unknown, so it needs a lookup in the project
+    /// first, and the rest is judged as any pattern. A `$` the shell leaves alone (`'$x'`, `\$x`,
+    /// a regex `$?`) stays part of the pattern. The Grep tool's patterns never expand, so it uses
+    /// `check_search` directly.
+    fn check_shell_search(
+        &mut self,
+        pattern: Option<&str>,
+        vars: &HashSet<String>,
+        scopes: &[PathBuf],
+        globs: &[String],
+        exts: &[String],
+    ) -> Result<(), Deny> {
+        if let Some(p) = pattern {
+            let mut held = false;
+            let rest = SHELL_VAR.replace_all(p, |m: &regex::Captures| {
+                if vars.contains(&m[0]) {
+                    held = true;
+                    " ".to_owned()
+                } else {
+                    m[0].to_owned()
+                }
+            });
+            if held {
+                self.check_search(Some(&rest), scopes, globs, exts)?;
+                return self.check_search(None, scopes, globs, exts);
+            }
+        }
+        self.check_search(pattern, scopes, globs, exts)
+    }
+
     fn check_shell(&mut self, command: &str, cwd: &Path) -> Result<(), Deny> {
+        let vars = expanded_vars(command);
         let mut all = Vec::new();
         stages(command, cwd, 0, &mut all);
         let mut first_name = String::new();
-        for (eff, pos, name, args) in all {
+        for Stage { dir: eff, pos, name, args, xargs } in all {
             if pos == 0 {
                 first_name = name.clone();
             }
@@ -721,16 +1050,21 @@ impl Guard {
             let n = name.as_str();
             if SEARCHERS.contains(&n) {
                 let s = parse_search(n, &args);
+                if s.info {
+                    continue;
+                }
                 let listed = matches!(first_name.as_str(), "find" | "fd" | "fdfind" | "git-ls-files" | "locate") || LISTERS.contains(&first_name.as_str());
                 if pos == 0 {
                     let scopes = if s.paths.is_empty() { vec![eff.clone()] } else { paths(&s.paths) };
-                    self.check_search(s.pattern.as_deref(), &scopes, &s.globs, &s.exts)?;
+                    self.check_shell_search(s.pattern.as_deref(), &vars, &scopes, &s.globs, &s.exts)?;
                 } else if !s.paths.is_empty() {
                     // A searcher after a pipe that names its own files reads them, not the pipe.
-                    self.check_search(s.pattern.as_deref(), &paths(&s.paths), &s.globs, &s.exts)?;
-                } else if listed {
+                    self.check_shell_search(s.pattern.as_deref(), &vars, &paths(&s.paths), &s.globs, &s.exts)?;
+                } else if listed && (pos > 1 || xargs || n == "select-string" || n == "sls" || recursive(&args)) {
                     // `find … | xargs grep sym`, `gci -r | sls sym`: searching the listed files.
-                    self.check_search(s.pattern.as_deref(), &[eff.clone()], &[], &[])?;
+                    // Directly after the listing, `ls | grep sym` filters names; `ls | grep -r sym`
+                    // reads the folder, and a stage in between (`| xargs cat |`) may read the files.
+                    self.check_shell_search(s.pattern.as_deref(), &vars, &[eff.clone()], &[], &[])?;
                 }
                 continue;
             }
@@ -747,7 +1081,7 @@ impl Guard {
                                 args[j + 2..].iter().filter(|a| !matches!(a.as_str(), "{}" | ";" | "\\;" | "+")).cloned().collect();
                             let s = parse_search(&cmd_name(&args[j + 1]), &rest);
                             let (ps, globs) = parse_finder("find", &args[..j]).unwrap_or_default();
-                            self.check_search(s.pattern.as_deref(), &paths(&ps), &globs, &[])?;
+                            self.check_shell_search(s.pattern.as_deref(), &vars, &paths(&ps), &globs, &[])?;
                         }
                     }
                 }
@@ -787,7 +1121,7 @@ impl Guard {
                 return Ok(());
             }
             "Bash" | "PowerShell" => {
-                if let Some(reason) = tamper_reason(&text("command")) {
+                if let Some(reason) = tamper_reason(&text("command"), tool == "Bash") {
                     return Err(reason);
                 }
             }
@@ -798,7 +1132,7 @@ impl Guard {
                 Some(p) => find_root(&norm_path(p, &cwd)),
                 None => find_root(&cwd),
             };
-            self.session.record(root.as_deref(), &strings_in(input));
+            self.record_lookup(root.as_deref(), &strings_in(input), tool == "mcp__codegraphV__codegraphV_explore");
             return Ok(());
         }
         match tool {
@@ -815,6 +1149,7 @@ impl Guard {
             }
             "Bash" | "PowerShell" => {
                 let command = text("command");
+                let command = if tool == "Bash" { expand_literal_vars(&command) } else { command };
                 self.record_shell_lookups(&command, &cwd);
                 self.check_shell(&command, &cwd)
             }
@@ -840,14 +1175,18 @@ fn strings_in(v: &Value) -> Vec<String> {
 // it is how a text rule turns into an obstacle. Shell commands keep the text rules, because a
 // command's effect cannot be applied and read back here.
 
-/// What a shell command's text may not do to the hook wiring.
-fn tamper_reason(text: &str) -> Option<Deny> {
+/// What a shell command's text may not do to the hook wiring. In Bash, the body of a heredoc a
+/// lone `cat` writes out is data, not commands, so it is left out first (`drop_cat_heredocs`).
+fn tamper_reason(text: &str, bash: bool) -> Option<Deny> {
+    // A file only named like a settings file (`hook-settings.json`) is not one.
+    static SETTINGS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(^|[^\w.-])settings(\.local)?\.json").unwrap());
+    let text = if bash { drop_cat_heredocs(text) } else { text.to_owned() };
     let lower = text.to_lowercase();
     if lower.contains("disableallhooks") {
         return Some("codegraphV guard: turning every hook off is blocked; ask the user.".into());
     }
     let names_guard = lower.contains("guard-hook") || lower.contains("guard_hook");
-    let settings = lower.contains(".claude") && (lower.contains("settings.json") || lower.contains("settings.local.json"));
+    let settings = lower.contains(".claude") && SETTINGS.is_match(&lower);
     if names_guard && settings {
         return Some("codegraphV guard: changing the guard's own hook entry in Claude's settings is blocked; ask the user.".into());
     }
@@ -862,6 +1201,194 @@ fn tamper_reason(text: &str) -> Option<Deny> {
         return Some("codegraphV guard: rewriting Claude's settings through a shell is blocked; ask the user to change settings.".into());
     }
     None
+}
+
+/// A heredoc opened on one line: its closing word, whether `<<-` lets tabs precede it, and whether
+/// its body is only data.
+struct Heredoc {
+    delim: String,
+    strip_tabs: bool,
+    data: bool,
+}
+
+/// `text` without the bodies of quoted-delimiter heredocs read by a `cat` whose only other words
+/// are one `>` or `>>` to a literal file: those bodies are written out unexpanded, and nothing
+/// runs them. Judging where the output goes, not what encloses the command, keeps `eval $(cat …)`,
+/// `cat … > >(bash)` and `{ cat …; } | bash` checked. Every other heredoc stays, and so does all of
+/// `text` when a body never closes or its opening line ends inside quotes or with a line
+/// continuation, since its commands could then not be told apart. Like every text rule here, this
+/// stops accidents, not evasion: a file written now and run later (as with the Write tool) or a
+/// shell function named `cat` is not followed.
+fn drop_cat_heredocs(text: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out: Vec<&str> = Vec::with_capacity(lines.len());
+    let mut quote = None;
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        out.push(line);
+        i += 1;
+        let docs = heredocs_in(line, &mut quote);
+        if docs.is_empty() {
+            continue;
+        }
+        if quote.is_some() || line.trim_end_matches('\r').ends_with('\\') {
+            return text.to_owned();
+        }
+        for doc in docs {
+            let closes = |l: &&str| {
+                let l = l.trim_end_matches('\r');
+                (if doc.strip_tabs { l.trim_start_matches('\t') } else { l }) == doc.delim
+            };
+            let Some(end) = lines[i..].iter().position(closes).map(|k| i + k) else {
+                return text.to_owned();
+            };
+            if !doc.data {
+                out.extend(&lines[i..end]);
+            }
+            out.push(lines[end]);
+            i = end + 1;
+        }
+    }
+    out.join("\n")
+}
+
+/// The heredocs `line` opens, in order. `quote` carries an open quote across lines. Quoted text,
+/// here-strings (`<<<`) and comments open none.
+fn heredocs_in(line: &str, quote: &mut Option<char>) -> Vec<Heredoc> {
+    let chars: Vec<char> = line.chars().collect();
+    let n = chars.len();
+    let mut docs = Vec::new();
+    // `cat`, then one `>` or `>>` to a literal file, once the heredoc words are taken out.
+    static CAT_TO_FILE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"^\s*cat\s*>>?\s*("[^"$`]+"|'[^']+'|[^\s"'$`()&|;<>]+)\s*$"#).unwrap());
+    // The command being read: where it starts, whether a pipe feeds it, the heredocs it opens as
+    // (delimiter, tabs stripped, delimiter quoted, the characters their words span).
+    let mut start = 0;
+    let mut piped_in = false;
+    let mut open: Vec<(String, bool, bool, std::ops::Range<usize>)> = Vec::new();
+    let mut finish = |start: usize, end: usize, piped_in: bool, piped_out: bool, open: &mut Vec<(String, bool, bool, std::ops::Range<usize>)>| {
+        let rest: String = (start..end).filter(|i| !open.iter().any(|d| d.3.contains(i))).map(|i| chars[i]).collect();
+        let to_file = !piped_in
+            && !piped_out
+            && CAT_TO_FILE.captures(&rest).is_some_and(|c| {
+                // A device or process path (`//dev/stdout`, `../proc/self/fd/1`) feeds the output on.
+                let path = c[1].trim_matches(|q| q == '"' || q == '\'');
+                !path.split(['/', '\\']).any(|part| part.eq_ignore_ascii_case("dev") || part.eq_ignore_ascii_case("proc"))
+            });
+        for (delim, strip_tabs, quoted, _) in open.drain(..) {
+            docs.push(Heredoc { delim, strip_tabs, data: to_file && quoted });
+        }
+    };
+    let mut k = 0;
+    while k < n {
+        let c = chars[k];
+        match *quote {
+            Some('\'') => {
+                if c == '\'' {
+                    *quote = None;
+                }
+                k += 1;
+                continue;
+            }
+            // `"…"` and `$'…'` (held as `$`) both take backslash escapes.
+            Some(q) => {
+                if c == '\\' {
+                    k += 2;
+                    continue;
+                }
+                if (q == '"' && c == '"') || (q == '$' && c == '\'') {
+                    *quote = None;
+                }
+                k += 1;
+                continue;
+            }
+            None => {}
+        }
+        let prev = if k > 0 { chars[k - 1] } else { ' ' };
+        match c {
+            '\\' => {
+                k += 2;
+                continue;
+            }
+            '\'' if prev == '$' => *quote = Some('$'),
+            '\'' => *quote = Some('\''),
+            '"' => *quote = Some('"'),
+            '#' if prev.is_whitespace() || matches!(prev, ';' | '&' | '|' | '(' | ')') => break,
+            '|' if prev != '>' => {
+                let or = chars.get(k + 1) == Some(&'|');
+                finish(start, k, piped_in, !or, &mut open);
+                piped_in = !or;
+                k += if or { 2 } else { 1 };
+                start = k;
+                continue;
+            }
+            '&' if !matches!(prev, '>' | '<') && chars.get(k + 1) != Some(&'>') => {
+                finish(start, k, piped_in, false, &mut open);
+                piped_in = false;
+                k += if chars.get(k + 1) == Some(&'&') { 2 } else { 1 };
+                start = k;
+                continue;
+            }
+            ';' | '(' | ')' => {
+                finish(start, k, piped_in, false, &mut open);
+                piped_in = false;
+                k += 1;
+                start = k;
+                continue;
+            }
+            '<' if chars.get(k + 1) == Some(&'<') => {
+                if chars.get(k + 2) == Some(&'<') {
+                    k += 3;
+                    continue;
+                }
+                let at = k;
+                k += 2;
+                let strip_tabs = chars.get(k) == Some(&'-');
+                if strip_tabs {
+                    k += 1;
+                }
+                while k < n && matches!(chars[k], ' ' | '\t') {
+                    k += 1;
+                }
+                // The delimiter word: any quoting in it makes the body literal.
+                let (mut delim, mut quoted) = (String::new(), false);
+                while k < n && !chars[k].is_whitespace() && !matches!(chars[k], ';' | '|' | '&' | '<' | '>' | '(' | ')') {
+                    match chars[k] {
+                        '\'' | '"' => {
+                            quoted = true;
+                            let q = chars[k];
+                            k += 1;
+                            while k < n && chars[k] != q {
+                                delim.push(chars[k]);
+                                k += 1;
+                            }
+                            k += 1;
+                        }
+                        '\\' => {
+                            quoted = true;
+                            if let Some(&e) = chars.get(k + 1) {
+                                delim.push(e);
+                            }
+                            k += 2;
+                        }
+                        ch => {
+                            delim.push(ch);
+                            k += 1;
+                        }
+                    }
+                }
+                if !delim.is_empty() {
+                    open.push((delim, strip_tabs, quoted, at..k));
+                }
+                continue;
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    finish(start, n.min(k), piped_in, false, &mut open);
+    docs
 }
 
 /// The PreToolUse entries in `settings` that are the guard. A text that does not parse holds no
@@ -978,7 +1505,7 @@ mod tests {
     fn names(command: &str) -> Vec<(usize, String)> {
         let mut out = Vec::new();
         stages(command, Path::new("/w"), 0, &mut out);
-        out.into_iter().map(|(_, pos, name, _)| (pos, name)).collect()
+        out.into_iter().map(|s| (s.pos, s.name)).collect()
     }
 
     #[test]
