@@ -15,10 +15,6 @@ on:
       - 'crates/codegraph-resolve/src/resolver/sync.rs'
       - 'crates/codegraph-core/src/codegraph.rs'
       - '.github/workflows/sync-equivalence.yml'
-      - 'scripts/bench/sync_equivalence.py'
-      - 'scripts/bench/test_sync_equivalence.py'
-      - 'scripts/bench/compare_index.py'
-      - 'scripts/bench/server_memory.py'
       - 'crates/xtask/src/sync_equivalence.rs'
       - 'crates/xtask/src/server_memory.rs'
       - 'crates/xtask/src/compare_index.rs'
@@ -53,11 +49,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install psutil
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq python3-psutil
-
-      - name: Negative control (the comparison catches a one-row difference)
-        run: python3 scripts/bench/test_sync_equivalence.py
+      # The negative controls (a one-row difference fails the comparison) are xtask unit tests that
+      # `rust-pr.yml` runs: sync_equivalence::tests::one_missing_synthesized_edge_fails and
+      # one_extra_synthesis_input_fails.
 
       - name: Fetch the pinned crate corpora
         run: |
@@ -87,7 +81,7 @@ jobs:
 
       - name: Compare one-file syncs on both builds
         run: >-
-          python3 scripts/bench/sync_equivalence.py "$RUNNER_TEMP/bin/base" "$RUNNER_TEMP/bin/head"
+          cargo xtask sync-equivalence "$RUNNER_TEMP/bin/base" "$RUNNER_TEMP/bin/head"
           --work "$RUNNER_TEMP/sync-equivalence" --summary "$GITHUB_STEP_SUMMARY"
 
       # Report only: the long-lived server's memory across watcher syncs, on both builds.
@@ -96,23 +90,5 @@ jobs:
         if: ${{ !cancelled() }}
         continue-on-error: true
         run: >-
-          python3 scripts/bench/server_memory.py "$RUNNER_TEMP/bin/base" "$RUNNER_TEMP/bin/head"
-          --work "$RUNNER_TEMP/server-memory" --summary "$GITHUB_STEP_SUMMARY"
-
-      # Side by side with the two Python steps above, until the Rust ports replace them: the same
-      # binaries, their own work folders. Report only.
-      - name: Compare one-file syncs on both builds (Rust port)
-        # Also after the Python gate fails: a DIFFERENT verdict is the case worth comparing.
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        run: >-
-          cargo xtask sync-equivalence "$RUNNER_TEMP/bin/base" "$RUNNER_TEMP/bin/head"
-          --work "$RUNNER_TEMP/xtask-sync-equivalence" --summary "$GITHUB_STEP_SUMMARY"
-
-      - name: Server memory across watcher syncs (Rust port)
-        # Also after the Python gate fails: a DIFFERENT verdict is the case worth comparing.
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        run: >-
           cargo xtask server-memory "$RUNNER_TEMP/bin/base" "$RUNNER_TEMP/bin/head"
-          --work "$RUNNER_TEMP/xtask-server-memory" --summary "$GITHUB_STEP_SUMMARY"
+          --work "$RUNNER_TEMP/server-memory" --summary "$GITHUB_STEP_SUMMARY"
