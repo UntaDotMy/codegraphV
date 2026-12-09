@@ -319,6 +319,7 @@ fn a_message_heredoc_for_git_or_gh_is_data() {
         "git -c core.hooksPath=x commit -F - <<'MSG'",
         "git commit -F - <<'MSG' | bash",
         "git commit -F - $(echo) <<'MSG'",
+        "git commit -F - $X <<'MSG'",
         "gh api repos/o/r -F - <<'MSG'",
         "bash <<'MSG'",
         "python - <<'MSG'",
