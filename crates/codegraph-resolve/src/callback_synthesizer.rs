@@ -313,6 +313,9 @@ pub fn refresh_staged(store: &Rc<Store>, ctx: &Rc<Ctx>) -> Option<codegraph_db::
         }
     };
     let anon_before = rss_anon_mb();
+    if std::env::var("CODEGRAPHV_SYNTH_TIMINGS").is_ok_and(|v| !v.is_empty()) {
+        eprintln!("[phase-timing]       before the passes: {}", memory_split());
+    }
     STAGE_SQLITE_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
     STAGE_ANON_PEAK_MB.store(0, std::sync::atomic::Ordering::Relaxed);
     let slots = on_threads(&db_path, &root, threads, &passes, &prepare, prefetch);
@@ -449,6 +452,30 @@ fn rss_anon_mb() -> Option<u64> {
     line.split_whitespace().nth(1)?.parse::<u64>().ok().map(|kb| kb >> 10)
 }
 
+/// Resident memory split for the timing line, in one reading (Linux only): `RssAnon` and
+/// `RssFile` from `status`, and `Pss_Anon` / `Pss_File` from `smaps_rollup`, which count a page
+/// mapped several times once. "n/a" for a figure this kernel doesn't report.
+fn memory_split() -> String {
+    if !cfg!(target_os = "linux") || !std::env::var("CODEGRAPHV_SYNTH_TIMINGS").is_ok_and(|v| !v.is_empty()) {
+        return "n/a".to_string();
+    }
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let rollup = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default();
+    let field = |text: &str, key: &str| {
+        text.lines()
+            .find(|l| l.starts_with(key))
+            .and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
+            .map_or("n/a".to_string(), |kb| format!("{} MB", kb >> 10))
+    };
+    format!(
+        "RssAnon {}, RssFile {}, Pss_Anon {}, Pss_File {}",
+        field(&status, "RssAnon:"),
+        field(&status, "RssFile:"),
+        field(&rollup, "Pss_Anon:"),
+        field(&rollup, "Pss_File:"),
+    )
+}
+
 /// Run `passes` on `threads` threads, each with its own read-only connection to `db_path` that
 /// `prepare` readies first (a thread whose connection does not open or prepare runs nothing),
 /// while the calling thread runs `while_waiting`. Each pass's edges and time, in `passes` order;
@@ -500,9 +527,10 @@ fn on_threads(
                         STAGE_SQLITE_BYTES.fetch_add(store.sqlite_heap_bytes(), Ordering::Relaxed);
                         STAGE_ANON_PEAK_MB.fetch_max(rss_anon_mb().unwrap_or(0), Ordering::Relaxed);
                         eprintln!(
-                            "[phase-timing]       pass thread {n} caches: {}; released after each pass in {}ms",
+                            "[phase-timing]       pass thread {n} caches: {}; released after each pass in {}ms; at its end: {}",
                             ctx.cache_census(),
-                            releasing.as_millis()
+                            releasing.as_millis(),
+                            memory_split()
                         );
                     }
                     store.rollback_batch(); // read-only: ends the transaction, nothing to undo
