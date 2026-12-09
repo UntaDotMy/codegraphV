@@ -67,5 +67,30 @@ class PassThreads(unittest.TestCase):
         self.assertEqual(sync_equivalence.pass_threads(line), [12])
 
 
+
+class Breakdown(unittest.TestCase):
+    STDERR = (
+        'Synced 1 file\n'
+        '[phase-timing] sync-ref-load: 12ms (40 refs)\n'
+        '[phase-timing] sync-failed-ref-retry: 300ms (9 refs)\n'
+        '[phase-timing]     synthesis passes on 4 threads, slowest: cFnPtr 900ms\n'
+    )
+
+    def test_the_phase_lines_are_kept_in_order(self):
+        self.assertEqual(sync_equivalence.phase_lines(self.STDERR), [
+            '[phase-timing] sync-ref-load: 12ms (40 refs)',
+            '[phase-timing] sync-failed-ref-retry: 300ms (9 refs)',
+            '[phase-timing]     synthesis passes on 4 threads, slowest: cFnPtr 900ms',
+        ])
+
+    def test_only_top_level_phases_add_up(self):
+        lines = sync_equivalence.phase_lines(self.STDERR)
+        self.assertEqual(sync_equivalence.top_level_ms(lines), 312)
+
+    def test_proc_status_gives_the_memory_fields_in_mb(self):
+        status = 'Name:\tcodegraphV\nVmHWM:\t  204800 kB\nRssAnon:\t  102400 kB\nRssFile:\t   51200 kB\n'
+        self.assertEqual(sync_equivalence.proc_status_mb(status), {'VmHWM': 200.0, 'RssAnon': 100.0, 'RssFile': 50.0})
+
+
 if __name__ == '__main__':
     unittest.main()
