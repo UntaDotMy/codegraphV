@@ -1205,12 +1205,16 @@ fn pair_events(dispatches: &[Dispatch], handlers: &[Handler], edges: &mut Vec<Ed
 
 // ── The pass ──────────────────────────────────────────────────────────────────
 
-const HTTP_GATE: &str = r"\b(?:fetch|\$fetch|ofetch|axios|ky|got|useFetch|useSWR)\b|\.\s*(?:get|post|put|patch|delete|head|options|request|\$get|\$post)\s*[<(]";
+/// A file the HTTP scans can find a call in: a bare client word, or a member call's verb (the
+/// verbs the member scan accepts, from the same constant).
+fn http_gate() -> String {
+    format!(r"\b(?:fetch|\$fetch|ofetch|axios|ky|got|useFetch|useSWR)\b|\.\s*{HTTP_MEMBER_VERB}\s*[<(]")
+}
 const QUEUE_GATE: &str = r"\.\s*add\s*\(|@Processor\s*\(|\bnew\s+Worker\s*[<(]|\.\s*process\s*\(";
 const EVENT_GATE: &str = r"\.\s*(?:emit|emitAsync|on|once)\s*\(|@OnEvent\s*\(|@SubscribeMessage\s*\(";
 
 pub fn has_cross_tier_pattern(content: &str) -> bool {
-    Re::cached(HTTP_GATE, "").is_match(content) || Re::cached(QUEUE_GATE, "").is_match(content) || Re::cached(EVENT_GATE, "").is_match(content)
+    Re::cached(&http_gate(), "").is_match(content) || Re::cached(QUEUE_GATE, "").is_match(content) || Re::cached(EVENT_GATE, "").is_match(content)
 }
 
 /// Where `cross_tier_edges` spends its time, printed under `CODEGRAPHV_SYNTH_TIMINGS`.
@@ -1249,7 +1253,7 @@ pub fn cross_tier_edges(ctx: &Ctx) -> Vec<Edge> {
     let mut cache: FactsCache = HashMap::new();
 
     let js_file = re!(r"\.(?:[cm]?[jt]sx?)$");
-    let (http_gate, queue_gate, event_gate) = (Re::cached(HTTP_GATE, ""), Re::cached(QUEUE_GATE, ""), Re::cached(EVENT_GATE, ""));
+    let (http_gate, queue_gate, event_gate) = (Re::cached(&http_gate(), ""), Re::cached(QUEUE_GATE, ""), Re::cached(EVENT_GATE, ""));
     for file in ctx.get_all_files() {
         if !js_file.is_match(&file) || is_test_path(&file) || is_generated_file(&file) {
             continue;
@@ -1966,5 +1970,26 @@ mod tests {
     #[test]
     fn runs_ended_too_early_are_caught() {
         assert!(first_differing_scan(|b| ends_chain_run(b) || b.is_ascii_whitespace()).is_some());
+    }
+
+    /// The file gate keeps every text the member scan finds a call in: a verb the scan accepts
+    /// and the gate lacks leaves such a file unread.
+    fn first_text_the_gate_leaves_unread(gate: &str) -> Option<String> {
+        let (scan, gate) = (Re::cached(&http_member_src(), "g"), Re::cached(gate, ""));
+        let cases = member_cases();
+        assert!(cases.iter().filter(|t| scan.is_match(t)).count() > 5_000);
+        cases.into_iter().find(|t| scan.is_match(t) && !gate.is_match(t))
+    }
+
+    #[test]
+    fn the_http_gate_passes_every_text_a_member_call_is_found_in() {
+        assert_eq!(first_text_the_gate_leaves_unread(&http_gate()), None);
+    }
+
+    /// The control: the gate as it was, without `$put`, `$patch` and `$delete`, is caught.
+    #[test]
+    fn a_gate_missing_a_verb_the_scan_accepts_is_caught() {
+        let old = r"\b(?:fetch|\$fetch|ofetch|axios|ky|got|useFetch|useSWR)\b|\.\s*(?:get|post|put|patch|delete|head|options|request|\$get|\$post)\s*[<(]";
+        assert!(first_text_the_gate_leaves_unread(old).is_some());
     }
 }
