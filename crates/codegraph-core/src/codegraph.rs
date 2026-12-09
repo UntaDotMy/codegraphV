@@ -157,6 +157,25 @@ fn timings() -> bool {
     std::env::var("CODEGRAPHV_SYNTH_TIMINGS").map(|v| !v.is_empty()).unwrap_or(false)
 }
 
+/// Return what a sync or synthesis freed to the OS: a long-lived process (the MCP server, a
+/// watcher) otherwise keeps it in the allocator's heaps between edits.
+fn release_after(work: &str) {
+    let before = if timings() { codegraph_types::memory::rss_anon_mb() } else { None };
+    let started = Instant::now();
+    let released = codegraph_types::memory::release_memory();
+    if timings() {
+        let mb = |v: Option<u64>| v.map_or("n/a".to_string(), |mb| format!("{mb} MB"));
+        let thread = if std::thread::current().name() == Some("main") { "main" } else { "spawned" };
+        eprintln!(
+            "[phase-timing]   release after {work}: {} ({}ms, {thread} thread); RssAnon {} before, {} after",
+            if released { "ran" } else { "no hook" },
+            started.elapsed().as_millis(),
+            mb(before),
+            mb(codegraph_types::memory::rss_anon_mb()),
+        );
+    }
+}
+
 fn is_python_init(path: &str) -> bool {
     path == "__init__.py" || path.ends_with("/__init__.py") || path.ends_with("\\__init__.py")
 }
@@ -812,6 +831,10 @@ impl CodeGraph {
         let outcome = self.sync_inner(&options, &mut on_progress, started);
         self.indexing.set(false);
         self.file_lock.borrow_mut().release();
+        // A sync that found nothing changed (a tool call checking freshness) freed next to nothing.
+        if outcome.as_ref().is_ok_and(|r| r.files_added + r.files_modified + r.files_removed > 0) {
+            release_after("sync");
+        }
         outcome
     }
 
@@ -845,21 +868,24 @@ impl CodeGraph {
             return Ok(Some(retry_ms()));
         }
         self.indexing.set(true);
-        let outcome = (|| -> Result<()> {
+        let outcome = (|| -> Result<bool> {
             // A rebuild may have replaced the file meanwhile, as sync checks.
             self.reopen_replaced_database()?;
             if self.store().get_metadata("synthesis_pending")?.as_deref() != Some("1") {
-                return Ok(());
+                return Ok(false);
             }
             self.resolver().refresh_synthesis()?;
             self.store().set_metadata("synthesis_pending", "0")?;
             self.last_synthesis_at.set(Some(Instant::now()));
             self.store().run_maintenance();
-            Ok(())
+            Ok(true)
         })();
         self.indexing.set(false);
         self.file_lock.borrow_mut().release();
-        outcome.map(|()| None)
+        if matches!(outcome, Ok(true)) {
+            release_after("deferred synthesis");
+        }
+        outcome.map(|_| None)
     }
 
     fn sync_inner(&self, options: &IndexOptions, on_progress: &mut Option<ProgressFn<'_>>, started: Instant) -> Result<SyncResult> {
