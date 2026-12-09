@@ -1,0 +1,33 @@
+
+=== dupe.jsonl ===
+codegraph tools exposed: ?
+
+Tool calls (2):
+  by type: {"mcp__codegraph__codegraph_explore":1,"Read":1}
+  1. mcp__codegraph__codegraph_explore ""
+  2. Read 
+
+Result: success | duration 1s | turns 3
+  tokens processed: 40,006 | cost $0.100
+
+  Residual context occupancy at end of run:
+    final context       16,000 tok    8.0% of 200k window
+      of which fixed    10,000 tok  system + tool schemas + question, before any tool answered
+    codegraph            4,000 tok   25.0% of ctx    2.0% of 200k win   (10,000 chars, 1 result)
+    Read                 2,000 tok   12.5% of ctx    1.0% of 200k win   (5,000 chars, 1 result)
+    Grep/Glob                0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    Bash                     0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    → file-access        2,000 tok   12.5% of ctx    1.0% of 200k win   (5,000 chars, 1 result)
+    other tools              0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    base (prompt+prose)  10,000 tok   62.5% of ctx    5.0% of 200k win
+    measure: 2.50 chars/tok measured ±0.0% · turns 3 · compactions 0
+
+  Explore sufficiency — what the agent did NEXT (1 answered call):
+      0   0%  explore again                  insufficient: did not answer
+      0   0%  Read a file we returned        allocation: right file, wrong bytes
+      1 100%  Read a file we did not return  recall: file never surfaced
+      0   0%  Grep/Glob                      recall (weak): still hunting for the file
+      0   0%  moved on / answered            sufficient
+    1. "" [0 files] → Read 
+
+  Explore allocation: no codegraph_explore responses with source sections

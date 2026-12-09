@@ -1,0 +1,8 @@
+{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":"codegraph explore foo"}}],"usage":{"input_tokens":10000,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":2}}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b1","content":[{"type":"text","text":"denied"}],"is_error":true}]}}
+{"type":"assistant","message":{"id":"m2","content":[{"type":"tool_use","id":"b2","name":"Bash","input":{"command":"cd x && codegraph query y"}}],"usage":{"input_tokens":10100,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":2}}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b2","content":[{"type":"text","text":"denied"}],"is_error":true}]}}
+{"type":"assistant","message":{"id":"m3","content":[{"type":"tool_use","id":"b3","name":"Bash","input":{"command":"codegraphV explore bar"}}],"usage":{"input_tokens":10200,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":2}}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b3","content":[{"type":"text","text":"out"}]}]}}
+{"type":"assistant","message":{"id":"m4","content":[{"type":"text","text":"done"}],"usage":{"input_tokens":10300,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":2}}}
+{"type":"result","subtype":"success","duration_ms":1000,"total_cost_usd":0.1,"usage":{}}

@@ -1,0 +1,23 @@
+basic	-	basic.jsonl
+dupe	-	dupe.jsonl
+compact	-	compact.jsonl
+micro	-	micro.jsonl
+stitched	-	seg1.jsonl seg2.jsonl
+alloc	-	alloc.jsonl
+alloc-v	-	alloc-v.jsonl
+nousage	-	nousage.jsonl
+meas	-	meas.jsonl
+window	1000000	basic.jsonl
+suff	-	suff.jsonl
+suff-brief	-	suff.jsonl --brief
+rust	-	rust.jsonl --envelope --answer src/a.rs --answer src/c/**
+unicode	-	unicode.jsonl --envelope
+cli	-	cli.jsonl
+nosub	-	nosub1.jsonl nosub2.jsonl
+junk	-	junk.jsonl
+blocked	-	blocked.jsonl
+many	-	many.jsonl --envelope
+noanswer	-	noanswer.jsonl
+lengths	-	lengths.jsonl
+noresult	-	noresult.jsonl
+empty	-	empty.jsonl

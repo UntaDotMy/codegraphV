@@ -1,0 +1,27 @@
+
+=== lengths.jsonl ===
+codegraph tools exposed: ?
+
+Tool calls (2):
+  by type: {"WebFetch":2}
+  1. WebFetch
+  2. WebFetch
+
+Result: success | duration 1s | turns 3
+  tokens processed: 3,050 | cost $0.100
+
+  Residual context occupancy at end of run:
+    final context        1,031 tok    0.5% of 200k window
+      of which fixed     1,000 tok  system + tool schemas + question, before any tool answered
+    codegraph                0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    Read                     0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    Grep/Glob                0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    Bash                     0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    → file-access            0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    other tools              7 tok    0.7% of ctx    0.0% of 200k win   (54 chars, 2 results)
+    base (prompt+prose)   1,024 tok   99.3% of ctx    0.5% of 200k win
+    measure: 7.45 chars/tok measured · turns 3 · compactions 0
+
+  Explore sufficiency: no answered codegraph_explore calls
+
+  Explore allocation: no codegraph_explore responses with source sections

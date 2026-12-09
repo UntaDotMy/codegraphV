@@ -1,0 +1,20 @@
+
+=== empty.jsonl ===
+codegraph tools exposed: ?
+
+Tool calls (0):
+  by type: {}
+
+  Residual context occupancy: NOT MEASURED — the host reported no token usage
+    (every assistant event carried input_tokens:0 / output_tokens:0, so no ctx figure is meaningful).
+    What the transcript still records:
+    codegraph                — tok   (0 chars, 0 results)
+    Read                     — tok   (0 chars, 0 results)
+    Grep/Glob                — tok   (0 chars, 0 results)
+    Bash                     — tok   (0 chars, 0 results)
+    → file-access            — tok   (0 chars, 0 results)
+    measure: turns 0 · compactions 0 · token occupancy unavailable
+
+  Explore sufficiency: no answered codegraph_explore calls
+
+  Explore allocation: no codegraph_explore responses with source sections

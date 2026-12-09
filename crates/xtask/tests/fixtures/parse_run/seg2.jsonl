@@ -1,0 +1,2 @@
+{"type":"assistant","message":{"id":"m3","content":[{"type":"text","text":"answer two, from what is already here"}],"usage":{"input_tokens":14600,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":2}}}
+{"type":"result","subtype":"success","duration_ms":1000,"total_cost_usd":0.1,"usage":{}}

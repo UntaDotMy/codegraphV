@@ -1,0 +1,34 @@
+
+=== nousage.jsonl ===
+codegraph tools exposed: ?
+
+Tool calls (1):
+  by type: {"mcp__codegraph__codegraph_explore":1}
+  1. mcp__codegraph__codegraph_explore "q"
+
+Result: success | duration 1s | turns 2
+  tokens processed: 0 | cost $0.100
+
+  Residual context occupancy: NOT MEASURED — the host reported no token usage
+    (every assistant event carried input_tokens:0 / output_tokens:0, so no ctx figure is meaningful).
+    What the transcript still records:
+    codegraph                — tok   (50 chars, 1 result)
+    Read                     — tok   (0 chars, 0 results)
+    Grep/Glob                — tok   (0 chars, 0 results)
+    Bash                     — tok   (0 chars, 0 results)
+    → file-access            — tok   (0 chars, 0 results)
+    measure: turns 2 · compactions 0 · token occupancy unavailable
+
+  Explore sufficiency — what the agent did NEXT (1 answered call):
+      0   0%  explore again                  insufficient: did not answer
+      0   0%  Read a file we returned        allocation: right file, wrong bytes
+      0   0%  Read a file we did not return  recall: file never surfaced
+      0   0%  Grep/Glob                      recall (weak): still hunting for the file
+      1 100%  moved on / answered            sufficient
+    1. "q" [1 file] → (final answer)
+
+  Explore allocation — share of returned bytes the answer used (1 call, 1 file):
+    efficiency   0.0%  0 of 50 chars   (0/1 files cited; path-cited alone 0.0%)
+    call 1:   0.0%  0/50 chars  0/1 files
+      100.0%     50  lib/response.js  —
+    note: relative metric — attribution is by citation, so compare builds on the same question, not absolutes.
