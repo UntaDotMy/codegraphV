@@ -1248,10 +1248,19 @@ pub fn c_fn_pointer_dispatch_edges(ctx: &Ctx) -> Vec<Edge> {
         global_var_type: HashMap::new(),
     };
 
+    let started = std::time::Instant::now();
+    let mut stage_ms = [0u128; 5];
+    let mut mark = |stage: usize, at: &mut std::time::Instant| {
+        stage_ms[stage] = at.elapsed().as_millis();
+        *at = std::time::Instant::now();
+    };
+    let mut at = started;
+
     // Stage A: ONE read + strip per file.
     for file in &files {
         pass.sweep_file(file);
     }
+    mark(0, &mut at);
 
     // Stage B: replay the struct kind-scan (rowid order): same-name layout precedence depends on it.
     for kind in [NodeKind::Struct, NodeKind::Union] {
@@ -1265,17 +1274,41 @@ pub fn c_fn_pointer_dispatch_edges(ctx: &Ctx) -> Vec<Edge> {
         });
     }
     pass.raw_fields_by_node.clear();
+    mark(1, &mut at);
 
     // Stage C: stream each surviving file (and every file's qualifying local includes) through process_unit.
     let indexed: HashSet<&str> = files.iter().map(|f| f.as_str()).collect();
     pass.register_all(&files, &indexed);
+    mark(2, &mut at);
 
     // Stage D: field←field propagation.
     pass.propagate(&files);
-    if pass.reg.is_empty() && pass.array_reg.is_empty() {
-        return Vec::new();
+    mark(3, &mut at);
+    let edges = if pass.reg.is_empty() && pass.array_reg.is_empty() {
+        Vec::new()
+    } else {
+        // Stage E: dispatch sites → edges.
+        pass.dispatch_edges(&files)
+    };
+    mark(4, &mut at);
+    if std::env::var("CODEGRAPHV_SYNTH_TIMINGS").is_ok_and(|v| !v.is_empty()) {
+        // From file metadata: reading the files here would add to the time reported.
+        let root = std::path::Path::new(ctx.project_root());
+        let bytes: u64 = files.iter().filter_map(|f| std::fs::metadata(root.join(f)).ok()).map(|m| m.len()).sum();
+        eprintln!(
+            "[phase-timing]       cFnPtrEdges: {} c/c++ files ({} KB), sweep {}ms, layouts {}ms, register {}ms, propagate {}ms, \
+             dispatch {}ms; {} registrations, {} array registrations, {} edges",
+            files.len(),
+            bytes >> 10,
+            stage_ms[0],
+            stage_ms[1],
+            stage_ms[2],
+            stage_ms[3],
+            stage_ms[4],
+            pass.reg.len(),
+            pass.array_reg.len(),
+            edges.len(),
+        );
     }
-
-    // Stage E: dispatch sites → edges.
-    pass.dispatch_edges(&files)
+    edges
 }
