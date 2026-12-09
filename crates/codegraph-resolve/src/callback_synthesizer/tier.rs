@@ -308,16 +308,46 @@ fn base_url_in(safe: &str, open: usize) -> Option<String> {
 thread_local! {
     /// Time `read_facts` spends stripping comments, for the pass's timing line.
     static STRIP_TIME: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
-    /// Time `collect_events` spends on its `emit` scan, its decorators and its socket `on` scan.
-    static EVENT_TIMES: std::cell::Cell<[Duration; 3]> = const { std::cell::Cell::new([Duration::ZERO; 3]) };
+    /// Time each scan of the `collect_*` functions takes, indexed by the `PART_*` constants.
+    static PART_TIMES: std::cell::Cell<[Duration; PARTS]> = const { std::cell::Cell::new([Duration::ZERO; PARTS]) };
+    /// Files whose stripped text holds a scan's required tail (`.add('`, `.process(`, `.verb(`),
+    /// and the time spent finding out.
+    static TAIL_FILES: std::cell::Cell<[usize; 3]> = const { std::cell::Cell::new([0; 3]) };
+    static TAIL_TIME: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
 }
 
-fn add_event_time(part: usize, since: Instant) {
-    EVENT_TIMES.with(|t| {
+const PART_EMIT: usize = 0;
+const PART_DECORATORS: usize = 1;
+const PART_SOCKET_ON: usize = 2;
+const PART_QUEUE_ADD: usize = 3;
+const PART_PROCESSOR: usize = 4;
+const PART_NEW_WORKER: usize = 5;
+const PART_QUEUE_PROCESS: usize = 6;
+const PART_HTTP_BARE: usize = 7;
+const PART_HTTP_MEMBER: usize = 8;
+const PARTS: usize = 9;
+
+fn add_part_time(part: usize, since: Instant) {
+    PART_TIMES.with(|t| {
         let mut times = t.get();
         times[part] += since.elapsed();
         t.set(times);
     });
+}
+
+/// Count `safe` toward each tail it holds (timing only: the scans run regardless).
+fn count_tails(safe: &str, tails: &[(usize, &str)]) {
+    let at = Instant::now();
+    for (slot, tail) in tails {
+        if Re::cached(tail, "").is_match(safe) {
+            TAIL_FILES.with(|t| {
+                let mut files = t.get();
+                files[*slot] += 1;
+                t.set(files);
+            });
+        }
+    }
+    TAIL_TIME.with(|t| t.set(t.get() + at.elapsed()));
 }
 
 fn read_facts(ctx: &Ctx, file: &str) -> Option<Rc<FileFacts>> {
@@ -646,6 +676,8 @@ fn collect_http_sites(ctx: &Ctx, facts: &FileFacts, sites: &mut Vec<HttpSite>, c
         });
     };
 
+    count_tails(safe, &[(2, format!(r"\.\s*(?:get|post|put|patch|delete|head|options|request|\$get|\$post|\$put|\$patch|\$delete)\s*{GENERIC}\s*\(").as_str())]);
+    let started = Instant::now();
     for m in bare_call.captures_iter(safe) {
         let whole = m.get(0).unwrap();
         // `this.fetch(…)` / `repo.fetch(…)` is a project method, not the platform's.
@@ -655,6 +687,8 @@ fn collect_http_sites(ctx: &Ctx, facts: &FileFacts, sites: &mut Vec<HttpSite>, c
         }
         add(whole.start(), whole.end() - 1, None, None);
     }
+    add_part_time(PART_HTTP_BARE, started);
+    let started = Instant::now();
     for m in member_call.captures_iter(safe) {
         let whole = m.get(0).unwrap();
         let Some(client) = client_for(ctx, facts, m.text(1).unwrap_or(""), cache) else { continue };
@@ -662,6 +696,7 @@ fn collect_http_sites(ctx: &Ctx, facts: &FileFacts, sites: &mut Vec<HttpSite>, c
         let verb = if verb == "REQUEST" { None } else { Some(verb) };
         add(whole.start(), whole.end() - 1, verb, client.base_url.as_deref());
     }
+    add_part_time(PART_HTTP_MEMBER, started);
 }
 
 // ── 2. Queue job → consumer ───────────────────────────────────────────────────
@@ -763,6 +798,8 @@ fn collect_queue(
     let safe = facts.safe.as_str();
     let queue_add = Re::cached(&format!(r#"{CHAIN_START}{RECEIVER_CHAIN}\s*\.\s*add\s*\(\s*(['"`])([^'"`]+)\2"#), "g");
     let queue_shaped = re!(r"queue|jobs?$|worker|bull|flow|producer", "i");
+    count_tails(safe, &[(0, r#"\s*\.\s*add\s*\(\s*(['"`])"#), (1, r"\s*\.\s*process\s*\(")]);
+    let started = Instant::now();
     for m in queue_add.captures_iter(safe) {
         let receiver = m.text(1).unwrap_or("");
         let queue = queue_for(ctx, facts, receiver, cache);
@@ -785,6 +822,8 @@ fn collect_queue(
         });
     }
 
+    add_part_time(PART_QUEUE_ADD, started);
+    let started = Instant::now();
     // Nest: `@Processor('email')` on a class; `@Process('welcome')` on its methods, or a
     // WorkerHost's `process(job)`.
     for proc in decorators(safe, "Processor") {
@@ -809,6 +848,8 @@ fn collect_queue(
         }
     }
 
+    add_part_time(PART_PROCESSOR, started);
+    let started = Instant::now();
     // BullMQ: `new Worker('email', handler)`.
     let new_worker = re!(r#"\bnew\s+Worker\s*(?:<[^>]*>)?\s*\(\s*(['"`])([^'"`]+)\1\s*,\s*"#, "g");
     for m in new_worker.captures_iter(safe) {
@@ -819,6 +860,8 @@ fn collect_queue(
         consumers.push(QueueConsumer { node, file: facts.file.clone(), line, queue: m.text(2).map(String::from), job: None });
     }
 
+    add_part_time(PART_NEW_WORKER, started);
+    let started = Instant::now();
     // Bull: `queue.process('welcome', handler)` / `queue.process(handler)`.
     let queue_process = Re::cached(&format!(r#"{CHAIN_START}{RECEIVER_CHAIN}\s*\.\s*process\s*\(\s*(?:(['"`])([^'"`]+)\2\s*,\s*)?(?:\d+\s*,\s*)?"#), "g");
     for m in queue_process.captures_iter(safe) {
@@ -835,6 +878,7 @@ fn collect_queue(
         let Some(node) = handler_node(ctx, facts, rest, line, cache) else { continue };
         consumers.push(QueueConsumer { node, file: facts.file.clone(), line, queue, job: m.text(3).map(String::from) });
     }
+    add_part_time(PART_QUEUE_PROCESS, started);
 }
 
 fn pair_queue(producers: &[QueueProducer], consumers: &[QueueConsumer], edges: &mut Vec<Edge>, seen: &mut HashSet<String>) {
@@ -966,7 +1010,7 @@ fn collect_events(ctx: &Ctx, facts: &FileFacts, dispatches: &mut Vec<Dispatch>, 
             side,
         });
     }
-    add_event_time(0, started);
+    add_part_time(PART_EMIT, started);
     let started = Instant::now();
     for d in decorators(safe, "OnEvent") {
         let Some(method) = decorated_method(ctx, facts, d.end, None) else { continue };
@@ -982,7 +1026,7 @@ fn collect_events(ctx: &Ctx, facts: &FileFacts, dispatches: &mut Vec<Dispatch>, 
         let (Some(method), Some(event)) = (method, event) else { continue };
         handlers.push(Handler { node: method, file: facts.file.clone(), line: facts.line_of(d.index), pattern: event, kind: Shape::Socket, side: Side::Server });
     }
-    add_event_time(1, started);
+    add_part_time(PART_DECORATORS, started);
     let started = Instant::now();
     let socket_on = re!(r#"(?<![\w$])((?:[\w$]+(?:\([^()]*\))?\s*\.\s*)*[\w$]+)\s*\.\s*(?:on|once)\s*\(\s*(['"`])([^'"`\n]+)\2\s*,\s*"#, "g");
     for m in socket_on.captures_iter(safe) {
@@ -996,7 +1040,7 @@ fn collect_events(ctx: &Ctx, facts: &FileFacts, dispatches: &mut Vec<Dispatch>, 
         let Some(node) = handler_node(ctx, facts, rest, line, cache) else { continue };
         handlers.push(Handler { node, file: facts.file.clone(), line, pattern: event.to_string(), kind: Shape::Socket, side });
     }
-    add_event_time(2, started);
+    add_part_time(PART_SOCKET_ON, started);
 }
 
 fn escape_re(s: &str) -> String {
@@ -1108,7 +1152,9 @@ struct TierTimes {
 pub fn cross_tier_edges(ctx: &Ctx) -> Vec<Edge> {
     let mut t = TierTimes::default();
     STRIP_TIME.with(|s| s.set(Duration::ZERO));
-    EVENT_TIMES.with(|s| s.set([Duration::ZERO; 3]));
+    PART_TIMES.with(|s| s.set([Duration::ZERO; PARTS]));
+    TAIL_FILES.with(|s| s.set([0; 3]));
+    TAIL_TIME.with(|s| s.set(Duration::ZERO));
     let at = Instant::now();
     let routes = http_routes(ctx);
     t.routes = at.elapsed();
@@ -1196,16 +1242,22 @@ pub fn cross_tier_edges(ctx: &Ctx) -> Vec<Edge> {
     t.pair = pairing.elapsed();
     if std::env::var("CODEGRAPHV_SYNTH_TIMINGS").is_ok_and(|v| !v.is_empty()) {
         let ms = |d: Duration| d.as_millis();
+        let part = |i: usize| PART_TIMES.with(|s| s.get())[i].as_millis();
+        let tails = TAIL_FILES.with(|s| s.get());
         eprintln!(
             "[phase-timing]       tierEdges: {} js files, read {}ms, gates {}ms (http {}, queue {}, events {} pass), \
-             facts {}ms ({} files, strip {}ms), collect http {}ms ({} sites, {} routes in {}ms), \
-             queue {}ms ({} producers, {} consumers), events {}ms (emit {}ms, decorators {}ms, socket on {}ms; {} dispatches, {} handlers), pair {}ms ({} edges)",
+             facts {}ms ({} files, strip {}ms), collect http {}ms (bare {}ms, member {}ms; {} sites, {} routes in {}ms), \
+             queue {}ms (add {}ms, @Processor {}ms, new Worker {}ms, process {}ms; {} producers, {} consumers), \
+             events {}ms (emit {}ms, decorators {}ms, socket on {}ms; {} dispatches, {} handlers), pair {}ms ({} edges); \
+             files holding a tail: .add('…) {}, .process( {}, .verb( {} (checked in {}ms)",
             t.js_files, ms(t.read), ms(t.gates), t.gate_http, t.gate_queue, t.gate_events,
             ms(t.facts), t.facts_files, ms(STRIP_TIME.with(|s| s.get())),
-            ms(t.http), http_sites.len(), routes.len(), ms(t.routes),
-            ms(t.queue), producers.len(), consumers.len(), ms(t.events), ms(EVENT_TIMES.with(|s| s.get())[0]), ms(EVENT_TIMES.with(|s| s.get())[1]),
-            ms(EVENT_TIMES.with(|s| s.get())[2]), dispatches.len(), handlers.len(),
+            ms(t.http), part(PART_HTTP_BARE), part(PART_HTTP_MEMBER), http_sites.len(), routes.len(), ms(t.routes),
+            ms(t.queue), part(PART_QUEUE_ADD), part(PART_PROCESSOR), part(PART_NEW_WORKER), part(PART_QUEUE_PROCESS),
+            producers.len(), consumers.len(),
+            ms(t.events), part(PART_EMIT), part(PART_DECORATORS), part(PART_SOCKET_ON), dispatches.len(), handlers.len(),
             ms(t.pair), edges.len(),
+            tails[0], tails[1], tails[2], ms(TAIL_TIME.with(|s| s.get())),
         );
     }
     edges
