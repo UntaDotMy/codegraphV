@@ -122,9 +122,19 @@ fn repr_row(row: &Row) -> String {
 /// The report of `base` against `new`, showing at most `show` distinct rows each way per table,
 /// and whether the two are identical. A database or table that cannot be read is an error.
 pub fn report(base: &Path, new: &Path, show: usize) -> Result<(String, bool), String> {
+    report_tables(base, new, show, &TABLES)
+}
+
+/// [`report`] over `tables` (name and compared columns) instead of the three it compares.
+pub fn report_tables(
+    base: &Path,
+    new: &Path,
+    show: usize,
+    tables: &[(&str, &str)],
+) -> Result<(String, bool), String> {
     let mut text = String::new();
     let mut same = true;
-    for (table, columns) in TABLES {
+    for &(table, columns) in tables {
         let a = rows(base, table, columns)?;
         let b = rows(new, table, columns)?;
         let missing = minus(&a, &b);
