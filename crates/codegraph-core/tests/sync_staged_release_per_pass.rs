@@ -3,10 +3,11 @@
 //! On codegraph's own tree this kept the pass threads' anonymous peak at 327 and 337 MB in two
 //! runs, against 356-413 MB releasing only once they had all ended.
 //!
-//! The releases run on the pass threads, so the count is process-wide; this file holds one test,
-//! so no other test's sync adds to it.
+//! Only releases on the pass threads (`codegraph-synth-*`) count: a sync also releases on its own
+//! thread once the threads end and once it is done. The count is process-wide; this file holds one
+//! test, so no other test's sync adds to it.
 use codegraph_core::{CodeGraph, IndexOptions};
-use codegraph_resolve::callback_synthesizer::{take_last_refresh, Refresh};
+use codegraph_resolve::callback_synthesizer::{fail_staging_on_this_thread, take_last_refresh, Refresh};
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,7 +15,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static RELEASES: AtomicUsize = AtomicUsize::new(0);
 
 fn count_release() {
-    RELEASES.fetch_add(1, Ordering::SeqCst);
+    if std::thread::current().name().is_some_and(|name| name.starts_with("codegraph-synth-")) {
+        RELEASES.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 fn write(root: &Path, rel: &str, content: &str) {
@@ -38,12 +41,19 @@ fn a_staged_refresh_releases_memory_after_each_pass_as_well_as_once_its_threads_
         write(dir.path(), rel, content);
     }
     let mut cg = CodeGraph::init_and_index(dir.path().to_str().unwrap(), None).unwrap();
-    write(dir.path(), "src/App.tsx", "import { Team } from './Team';\nimport { Crew } from './Crew';\n\nexport function App() {\n  return <main><Crew /></main>;\n}\n");
-    let before = RELEASES.load(Ordering::SeqCst);
-    let _ = take_last_refresh();
-    cg.sync(&IndexOptions::default(), None).unwrap();
-    assert_eq!(take_last_refresh(), Some(Refresh::Staged));
-    let released = RELEASES.load(Ordering::SeqCst) - before;
-    // Once after the threads end, plus once after every pass a thread ran.
-    assert!(released > 1, "a staged refresh released {released} time(s): only once its threads ended, never after a pass");
+    // The pass threads' releases for one edit, on the path `staged` picks.
+    let mut released = |tag: &str, staged: bool| {
+        write(dir.path(), "src/App.tsx", &format!("import {{ Team }} from './Team';\nimport {{ Crew }} from './Crew';\n\nexport function App() {{\n  return <main><{tag} /></main>;\n}}\n"));
+        let before = RELEASES.load(Ordering::SeqCst);
+        let _ = take_last_refresh();
+        fail_staging_on_this_thread(!staged);
+        cg.sync(&IndexOptions::default(), None).unwrap();
+        fail_staging_on_this_thread(false);
+        assert_eq!(take_last_refresh(), Some(if staged { Refresh::Staged } else { Refresh::InTransaction }));
+        RELEASES.load(Ordering::SeqCst) - before
+    };
+    // Control: refused, the pass threads run no pass, so they release nothing.
+    assert_eq!(released("Crew", false), 0, "pass threads that ran no pass released");
+    let staged = released("Team", true);
+    assert!(staged >= 1, "a staged refresh's pass threads released {staged} time(s): never after a pass");
 }
