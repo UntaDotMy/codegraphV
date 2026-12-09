@@ -2,6 +2,7 @@
 
 mod bench;
 mod check_names;
+mod compare_arms;
 mod compare_index;
 mod corpus;
 mod coverage;
@@ -247,6 +248,16 @@ enum Task {
         /// A glob for the files that answer the question (repeat); implies --envelope.
         #[arg(long = "answer")]
         answers: Vec<String>,
+    },
+    /// One side-by-side table of residual context occupancy, explore sufficiency and allocation
+    /// across the arms of one A/B output directory (`run-<label>-<i>.jsonl` runs, or one
+    /// `run-<label>.jsonl` session with `.tN` segments). Exit 2 when no arm has a run log.
+    CompareArms {
+        /// The A/B output directory.
+        dir: String,
+        /// The arms' labels, in column order.
+        #[arg(required = true)]
+        labels: Vec<String>,
     },
     /// Compare two `retrieval_bench` builds (the codegraph-mcp example) on one indexed project:
     /// warm query-path extraction and explore timings. Exit 1 when the two builds did different
@@ -501,6 +512,16 @@ fn main() {
                 out.as_deref(),
                 &mut std::io::stdout(),
             )
+            .map_err(|error| (error, 2))
+        }
+        Task::CompareArms { dir, labels } => {
+            compare_arms::report(&dir, &labels).map(|(text, warnings)| {
+                for warning in warnings {
+                    eprintln!("{warning}");
+                }
+                print!("{text}");
+                0
+            })
             .map_err(|error| (error, 2))
         }
         Task::ParseRun {
