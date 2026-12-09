@@ -45,7 +45,7 @@ pub fn measure(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
-    let m = platform::measure(command, Pipe::Stdout, timeout)?;
+    let m = platform::measure(command, Pipe::Stdout, timeout, &mut |_| {})?;
     Ok(Run {
         stdout: String::from_utf8_lossy(&m.output).into_owned(),
         code: m.code,
@@ -88,6 +88,19 @@ pub fn measure_main(
     env: &[(String, String)],
     timeout: Duration,
 ) -> std::io::Result<Gated> {
+    measure_main_with(program, args, cwd, env, timeout, &mut |_| {})
+}
+
+/// [`measure_main`], calling `on_spawn` with the command's process id once it runs (on
+/// Windows, once it is resumed), so the caller can watch the process while it lives.
+pub fn measure_main_with(
+    program: &Path,
+    args: &[&str],
+    cwd: &Path,
+    env: &[(String, String)],
+    timeout: Duration,
+    on_spawn: &mut dyn FnMut(u32),
+) -> std::io::Result<Gated> {
     let mut command = std::process::Command::new(program);
     command
         .args(args)
@@ -97,7 +110,7 @@ pub fn measure_main(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());
-    let m = platform::measure(command, Pipe::Stderr, timeout)?;
+    let m = platform::measure(command, Pipe::Stderr, timeout, on_spawn)?;
     Ok(Gated {
         code: m.code,
         wall_ms: m.wall_ms,
@@ -220,6 +233,7 @@ mod platform {
         mut command: std::process::Command,
         pipe: Pipe,
         timeout: Duration,
+        on_spawn: &mut dyn FnMut(u32),
     ) -> std::io::Result<Measured> {
         // SAFETY: plain Win32 calls on handles owned here; every struct is zero-initialized POD
         // passed with its own size.
@@ -254,6 +268,7 @@ mod platform {
                 TerminateJobObject(job.0, 1);
                 return Err(std::io::Error::other("NtResumeProcess failed"));
             }
+            on_spawn(child.id());
             let deadline = started + timeout;
             let millis = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
             if WaitForSingleObject(process, millis) == WAIT_TIMEOUT {
@@ -341,6 +356,7 @@ mod platform {
         mut command: std::process::Command,
         pipe: Pipe,
         timeout: Duration,
+        on_spawn: &mut dyn FnMut(u32),
     ) -> std::io::Result<Measured> {
         // Its own process group, so a timeout can end the tree and not only the command.
         command.process_group(0);
@@ -349,6 +365,7 @@ mod platform {
         let mut child = command.spawn()?;
         let pid = child.id() as libc::pid_t;
         let output = drain(take(&mut child, pipe));
+        on_spawn(child.id());
         // Kills the tree past the timeout; told to stand down once the command is reaped.
         let (done, stand_down) = std::sync::mpsc::channel::<()>();
         let killed = Arc::new(AtomicBool::new(false));
