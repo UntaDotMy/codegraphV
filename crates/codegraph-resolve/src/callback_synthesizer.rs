@@ -441,7 +441,6 @@ fn on_threads(
                     // they run): outside one, every statement takes SQLite's WAL read lock anew.
                     let _ = store.begin_batch();
                     ctx.warm_caches();
-                    let timed = std::env::var("CODEGRAPHV_SYNTH_TIMINGS").is_ok_and(|v| !v.is_empty());
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(pass) = passes.get(i) else { break };
@@ -449,9 +448,9 @@ fn on_threads(
                         if let Ok(edges) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (pass.run)(&ctx))) {
                             *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some((edges, start.elapsed()));
                         }
-                        if timed {
-                            release_memory();
-                        }
+                        // Hand back what the pass freed before the next one grows: otherwise this
+                        // thread's heap keeps every earlier pass's garbage until the thread ends.
+                        release_memory();
                     }
                     store.rollback_batch(); // read-only: ends the transaction, nothing to undo
                 };
