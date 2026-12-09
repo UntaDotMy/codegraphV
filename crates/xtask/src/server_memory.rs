@@ -1,5 +1,5 @@
 //! `cargo xtask server-memory BASE HEAD`: report the MCP server's resident memory across watcher
-//! syncs, on two builds. A port of `scripts/bench/server_memory.py`.
+//! syncs, on two builds. Ported from the former `scripts/bench/server_memory.py`.
 //!
 //! For each build it indexes a fresh copy of each repository, then starts `serve --mcp --path` in
 //! direct mode (`CODEGRAPHV_DAEMON=0`), so the measured process runs the watcher, as a long-lived

@@ -1,5 +1,6 @@
 //! `cargo xtask sync-equivalence BASE HEAD`: a one-file sync must leave the same graph on two
-//! builds. A port of `scripts/bench/sync_equivalence.py`.
+//! builds; the sync-equivalence workflow's gate. Ported from the former
+//! `scripts/bench/sync_equivalence.py`.
 //!
 //! For every repository of `queries.json` (or `--repos`, `name[@rev]`), each build indexes a
 //! fresh copy, then appends a comment to one file and syncs, `--rounds` times. Every sync must
@@ -362,8 +363,8 @@ mod tests {
 
     fn make_db(path: &Path, edges: &[(&str, &str, &str, Option<&str>)], inputs: &[&str]) {
         let connection = rusqlite::Connection::open(path).unwrap();
-        // Edges without their nodes, as the Python control built them: its sqlite3 leaves foreign
-        // keys off, and the bundled SQLite turns them on.
+        // Edges without their nodes, as the former Python control built them: its sqlite3 left
+        // foreign keys off, and the bundled SQLite turns them on.
         connection.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
         connection.execute_batch(SCHEMA).unwrap();
         for (source, target, kind, metadata) in edges {
