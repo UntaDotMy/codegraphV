@@ -1,0 +1,47 @@
+
+=== unicode.jsonl ===
+codegraph tools exposed: ?
+
+Tool calls (6):
+  by type: {"Read":2,"Bash":1,"mcp__codegraph__codegraph_explore":1,"Grep":1,"Task":1}
+  1. Read ﬁle😀.rs
+  2. Bash echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx�
+  3. Read über.rs
+  4. mcp__codegraph__codegraph_explore "say \"hi\" qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq�
+  5. Grep
+  6. Task [subagent_type=general-purpose] ddddddddddddddddddddddddddddddddddddddd�
+
+Result: success | duration 3s | turns 4
+  tokens processed: 47,508 | cost $0.063
+
+  Residual context occupancy at end of run:
+    final context       13,000 tok    6.5% of 200k window
+      of which fixed    10,000 tok  system + tool schemas + question, before any tool answered
+    codegraph              990 tok    7.6% of ctx    0.5% of 200k win   (2,476 chars, 1 result)
+    Read                   800 tok    6.2% of ctx    0.4% of 200k win   (7,000 chars, 2 results)
+    Grep/Glob              240 tok    1.8% of ctx    0.1% of 200k win   (600 chars, 1 result)
+    Bash                   470 tok    3.6% of ctx    0.2% of 200k win   (3,000 chars, 1 result)
+    → file-access        1,510 tok   11.6% of ctx    0.8% of 200k win   (10,600 chars, 4 results)
+    other tools             40 tok    0.3% of ctx    0.0% of 200k win   (100 chars, 1 result)
+    base (prompt+prose)  10,460 tok   80.5% of ctx    5.2% of 200k win
+    measure: 2.50 chars/tok measured ±0.0% · turns 4 · compactions 0 · evicted 2,730 tok
+
+  Explore sufficiency — what the agent did NEXT (1 answered call):
+      0   0%  explore again                  insufficient: did not answer
+      0   0%  Read a file we returned        allocation: right file, wrong bytes
+      0   0%  Read a file we did not return  recall: file never surfaced
+      0   0%  Grep/Glob                      recall (weak): still hunting for the file
+      1 100%  moved on / answered            sufficient
+    1. "say "hi" qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq…" [2 files] → Task
+    note: 1 file-access call in the SAME message as an explore (not a reaction)
+
+  Explore allocation — share of returned bytes the answer used (1 call, 2 files):
+    efficiency  50.0%  1,232 of 2,464 chars   (1/2 files cited; path-cited alone 50.0%)
+    call 1:  50.0%  1,232/2,464 chars  1/2 files
+    *  50.0%   1232  src/a1.rs  path
+       50.0%   1232  src/a2.rs  —
+    note: relative metric — attribution is by citation, so compare builds on the same question, not absolutes.
+
+  Explore envelope: 2,464 chars over 1 response(s)
+       50.0%   1232  src/a1.rs
+       50.0%   1232  src/a2.rs

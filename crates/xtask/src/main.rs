@@ -9,9 +9,11 @@ mod efficiency_gate;
 mod gate;
 mod grep_arm;
 mod index_speed;
+mod js;
 mod mcp_session;
 mod measure;
 mod memory_budget;
+mod parse_run;
 mod report_gate;
 mod retrieval_audit;
 mod server_memory;
@@ -228,6 +230,23 @@ enum Task {
         /// Comma list of fixture sizes in files, each 2 to 50000.
         #[arg(long, value_delimiter = ',', default_value = "50,500,5000")]
         sizes: Vec<usize>,
+    },
+    /// Report one Claude Code stream-json session: tool calls, token use, residual context
+    /// occupancy per tool family, explore sufficiency and allocation. `CG_WINDOW_TOKENS` sets the
+    /// nominal window [default: 200000].
+    ParseRun {
+        /// The session's segment files, in order (run.jsonl, run.t2.jsonl, …).
+        #[arg(required = true)]
+        files: Vec<String>,
+        /// Leave out the numbered tool-call list.
+        #[arg(long)]
+        brief: bool,
+        /// Also report how the explore responses divided across files.
+        #[arg(long)]
+        envelope: bool,
+        /// A glob for the files that answer the question (repeat); implies --envelope.
+        #[arg(long = "answer")]
+        answers: Vec<String>,
     },
     /// Compare two `retrieval_bench` builds (the codegraph-mcp example) on one indexed project:
     /// warm query-path extraction and explore timings. Exit 1 when the two builds did different
@@ -484,6 +503,18 @@ fn main() {
             )
             .map_err(|error| (error, 2))
         }
+        Task::ParseRun {
+            files,
+            brief,
+            envelope,
+            answers,
+        } => parse_run::window_tokens(std::env::var("CG_WINDOW_TOKENS").ok().as_deref())
+            .and_then(|window| parse_run::report(&files, brief, &answers, envelope, window))
+            .map(|text| {
+                print!("{text}");
+                0
+            })
+            .map_err(|error| (error, 2)),
     };
     match result {
         Ok(code) => std::process::exit(code),

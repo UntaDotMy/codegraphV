@@ -1,0 +1,35 @@
+
+=== noresult.jsonl ===
+codegraph tools exposed: ?
+
+Tool calls (2):
+  by type: {"mcp__codegraphV__codegraphV_explore":1,"Read":1}
+  1. mcp__codegraphV__codegraphV_explore "q"
+  2. Read a.js
+
+  Residual context occupancy at end of run:
+    final context       12,000 tok    6.0% of 200k window
+      of which fixed    10,000 tok  system + tool schemas + question, before any tool answered
+    codegraph              945 tok    7.9% of ctx    0.5% of 200k win   (43 chars, 1 result)
+    Read                     0 tok    0.0% of ctx    0.0% of 200k win   (900 chars, 1 result)
+    Grep/Glob                0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    Bash                     0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    → file-access            0 tok    0.0% of ctx    0.0% of 200k win   (900 chars, 1 result)
+    other tools              0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    base (prompt+prose)  11,055 tok   92.1% of ctx    5.5% of 200k win
+    measure: 0.05 chars/tok measured · turns 2 · compactions 0
+
+  Explore sufficiency — what the agent did NEXT (1 answered call):
+      0   0%  explore again                  insufficient: did not answer
+      1 100%  Read a file we returned        allocation: right file, wrong bytes
+      0   0%  Read a file we did not return  recall: file never surfaced
+      0   0%  Grep/Glob                      recall (weak): still hunting for the file
+      0   0%  moved on / answered            sufficient
+    1. "q" [1 file] → Read a.js
+
+  Explore allocation — share of returned bytes the answer used (1 call, 1 file):
+    efficiency   0.0%  0 of 43 chars   (0/1 files cited; path-cited alone 0.0%)
+    !! no final answer text found — efficiency is not meaningful for this run
+    call 1:   0.0%  0/43 chars  0/1 files
+      100.0%     43  lib/a.js  —
+    note: relative metric — attribution is by citation, so compare builds on the same question, not absolutes.

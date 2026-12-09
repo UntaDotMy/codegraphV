@@ -1,0 +1,4 @@
+{"type":"assistant","message":{"id":"n1","content":[{"type":"tool_use","id":"e1","name":"mcp__codegraph__codegraph_explore","input":{"query":"q"}}],"usage":{"input_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":0}}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"e1","content":[{"type":"text","text":"**`lib/response.js`** — fn(function)\n\n1\tcode here\n"}]}]}}
+{"type":"assistant","message":{"id":"n2","content":[{"type":"text","text":"done"}],"usage":{"input_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":0}}}
+{"type":"result","subtype":"success","duration_ms":1000,"total_cost_usd":0.1,"usage":{}}

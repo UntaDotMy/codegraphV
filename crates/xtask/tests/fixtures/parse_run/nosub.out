@@ -1,0 +1,25 @@
+
+=== nosub1.jsonl + nosub2.jsonl ===
+codegraph tools exposed: ?
+
+Tool calls (0):
+  by type: {}
+
+Result: undefined | duration 3s | turns 2 | 2 segments (error_max_turns,)
+  tokens processed: 20,404 | cost $0.001
+
+  Residual context occupancy at end of run:
+    final context       10,400 tok    5.2% of 200k window
+      of which fixed    10,000 tok  system + tool schemas + question, before any tool answered
+    codegraph                0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    Read                     0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    Grep/Glob                0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    Bash                     0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    → file-access            0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    other tools              0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    base (prompt+prose)  10,400 tok  100.0% of ctx    5.2% of 200k win
+    measure: 0.01 chars/tok measured · turns 2 · compactions 0
+
+  Explore sufficiency: no answered codegraph_explore calls
+
+  Explore allocation: no codegraph_explore responses with source sections

@@ -1,0 +1,2 @@
+{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"one"}],"usage":{"input_tokens":10000,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":2}}}
+{"type":"result","subtype":"error_max_turns","duration_ms":1500,"total_cost_usd":0.0005}

@@ -1,0 +1,26 @@
+
+=== junk.jsonl ===
+codegraph tools exposed: ?
+
+Tool calls (1):
+  by type: {"Read":1}
+  1. Read a.txt
+
+Result: success | duration 1s | turns 2
+  tokens processed: 20,604 | cost $0.100
+
+  Residual context occupancy at end of run:
+    final context       10,600 tok    5.3% of 200k window
+      of which fixed    10,000 tok  system + tool schemas + question, before any tool answered
+    codegraph                0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    Read                   218 tok    2.1% of ctx    0.1% of 200k win   (16 chars, 1 result)
+    Grep/Glob                0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    Bash                     0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    → file-access          218 tok    2.1% of ctx    0.1% of 200k win   (16 chars, 1 result)
+    other tools              0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    base (prompt+prose)  10,382 tok   97.9% of ctx    5.2% of 200k win
+    measure: 0.07 chars/tok measured · turns 2 · compactions 0
+
+  Explore sufficiency: no answered codegraph_explore calls
+
+  Explore allocation: no codegraph_explore responses with source sections

@@ -1,0 +1,63 @@
+
+=== many.jsonl ===
+codegraph tools exposed: ?
+
+Tool calls (1):
+  by type: {"mcp__codegraphV__codegraphV_explore":1}
+  1. mcp__codegraphV__codegraphV_explore "items"
+
+Result: success | duration 1s | turns 2
+  tokens processed: 24,004 | cost $0.100
+
+  Residual context occupancy at end of run:
+    final context       14,000 tok    7.0% of 200k window
+      of which fixed    10,000 tok  system + tool schemas + question, before any tool answered
+    codegraph            4,000 tok   28.6% of ctx    2.0% of 200k win   (5,667 chars, 1 result)
+    Read                     0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    Grep/Glob                0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    Bash                     0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    → file-access            0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    other tools              0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    base (prompt+prose)  10,000 tok   71.4% of ctx    5.0% of 200k win
+    measure: 1.42 chars/tok measured ±0.0% · turns 2 · compactions 0
+
+  Explore sufficiency — what the agent did NEXT (1 answered call):
+      0   0%  explore again                  insufficient: did not answer
+      0   0%  Read a file we returned        allocation: right file, wrong bytes
+      0   0%  Read a file we did not return  recall: file never surfaced
+      0   0%  Grep/Glob                      recall (weak): still hunting for the file
+      1 100%  moved on / answered            sufficient
+    1. "items" [14 files] → (final answer)
+
+  Explore allocation — share of returned bytes the answer used (1 call, 14 files):
+    efficiency  13.8%  778 of 5,655 chars   (2/14 files cited; path-cited alone 6.5%)
+    call 1:  13.8%  778/5,655 chars  2/14 files
+        8.3%    468  src/m13.rs  —
+        8.1%    459  src/m12.rs  —
+        7.9%    449  src/m11.rs  —
+        7.8%    439  src/m10.rs  —
+        7.6%    429  src/m09.rs  —
+        7.4%    419  src/m08.rs  —
+    *   7.2%    409  src/m07.rs  symbol `Item07`
+        7.1%    399  src/m06.rs  —
+        6.9%    389  src/m05.rs  —
+        6.7%    379  src/m04.rs  —
+    *   6.5%    369  src/m03.rs  path
+        6.3%    359  src/m02.rs  —
+      … 2 more files
+    note: relative metric — attribution is by citation, so compare builds on the same question, not absolutes.
+
+  Explore envelope: 5,655 chars over 1 response(s)
+        8.3%    468  src/m13.rs
+        8.1%    459  src/m12.rs
+        7.9%    449  src/m11.rs
+        7.8%    439  src/m10.rs
+        7.6%    429  src/m09.rs
+        7.4%    419  src/m08.rs
+        7.2%    409  src/m07.rs
+        7.1%    399  src/m06.rs
+        6.9%    389  src/m05.rs
+        6.7%    379  src/m04.rs
+        6.5%    369  src/m03.rs
+        6.3%    359  src/m02.rs
+      … 2 more files

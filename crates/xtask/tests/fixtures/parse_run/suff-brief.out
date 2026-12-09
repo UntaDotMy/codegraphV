@@ -1,0 +1,52 @@
+
+=== suff.jsonl ===
+codegraph tools exposed: ?
+
+Tool calls (14):
+  by type: {"mcp__codegraph__codegraph_explore":7,"Read":3,"TodoWrite":1,"Bash":1,"Agent":1,"Grep":1}
+
+Result: success | duration 1s | turns 14
+  tokens processed: 148,228 | cost $0.100
+
+  Residual context occupancy at end of run:
+    final context       16,000 tok    8.0% of 200k window
+      of which fixed    10,000 tok  system + tool schemas + question, before any tool answered
+    codegraph            2,373 tok   14.8% of ctx    1.2% of 200k win   (502 chars, 7 results)
+    Read                     0 tok    0.0% of ctx    0.0% of 200k win   (900 chars, 3 results)
+    Grep/Glob            2,613 tok   16.3% of ctx    1.3% of 200k win   (120 chars, 1 result)
+    Bash                     0 tok    0.0% of ctx    0.0% of 200k win   (250 chars, 1 result)
+    → file-access        2,613 tok   16.3% of ctx    1.3% of 200k win   (1,270 chars, 5 results)
+    other tools         10,887 tok   68.0% of ctx    5.4% of 200k win   (520 chars, 2 results)
+    base (prompt+prose)     127 tok    0.8% of ctx    0.1% of 200k win
+    measure: 0.05 chars/tok measured ±0.0% · turns 14 · compactions 0 · evicted 34,033 tok
+
+  Explore sufficiency — what the agent did NEXT (6 answered calls):
+      1  17%  explore again                  insufficient: did not answer
+      2  33%  Read a file we returned        allocation: right file, wrong bytes
+      1  17%  Read a file we did not return  recall: file never surfaced
+      1  17%  Grep/Glob                      recall (weak): still hunting for the file
+      1  17%  moved on / answered            sufficient
+    1. "first" [2 files] → codegraph_explore
+    2. "second" [1 file] → Read utils.js (returned by an earlier explore)
+    3. "third" [1 file] → Read index.js (named, not returned)
+    4. "fourth" [1 file] → Bash Read view.js (returned by an earlier explore)
+    5. "a long question about how the request reaches…" [2 files] → (final answer)
+    6. [subagent] "sub q" [1 file] → Grep
+    note: 1 errored/unanswered call (not bucketed) · 1 file-access call in the SAME message as an explore (not a reaction)
+
+  Explore allocation — share of returned bytes the answer used (6 calls, 7 files):
+    efficiency  38.9%  191 of 491 chars   (2/7 files cited; path-cited alone 38.9%)
+    call 1: 100.0%  141/141 chars  2/2 files
+    call 2: 100.0%  50/50 chars  1/1 files
+    call 3:   0.0%  0/89 chars  0/1 files
+    call 4:   0.0%  0/49 chars  0/1 files
+    call 5:   0.0%  0/53 chars  0/1 files
+    call 6:   0.0%  0/109 chars  0/2 files
+    *  20.6%    101  lib/response.js  path
+    *  18.3%     90  lib/utils.js  path
+       18.1%     89  lib/view.js  —
+       11.2%     55  lib/router/index.js  —
+       11.0%     54  lib/router/route.js  —
+       10.8%     53  lib/application.js  —
+       10.0%     49  lib/express.js  —
+    note: relative metric — attribution is by citation, so compare builds on the same question, not absolutes.

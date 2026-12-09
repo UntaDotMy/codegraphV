@@ -1,0 +1,10 @@
+{"type":"assistant","message":{"id":"m1","content":[{"type":"thinking","thinking":"think 😀 é"}],"usage":{"input_tokens":1000,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":2}}}
+{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"w1","name":"WebFetch","input":{"n":1.0,"o":{"k":[1,2.5,null,true]},"q":"a\"b","c":"\u0001"}}],"usage":{"input_tokens":1000,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":2}}}
+{"type":"assistant","message":{"id":"m1","content":[{"type":"server_tool_use","x":"é😀","n":3.0}],"usage":{"input_tokens":1000,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":2}}}
+{"type":"user","message":{"content":"plain 😀 text"}}
+{"type":"user","message":{"content":[{"type":"text","text":"note é"}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"w1","content":"result 😀"}]}}
+{"type":"assistant","message":{"id":"m2","content":[{"type":"tool_use","id":"w2","name":"WebFetch","input":{"url":"https://example.com/ü"}}],"usage":{"input_tokens":1013,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":2}}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"w2","content":[{"type":"image","source":{"data":"é"}},"tail 😀"]}]}}
+{"type":"assistant","message":{"id":"m3","content":[{"type":"text","text":"done"}],"usage":{"input_tokens":1031,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":2}}}
+{"type":"result","subtype":"success","duration_ms":1000,"total_cost_usd":0.1,"usage":{}}

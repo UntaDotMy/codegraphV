@@ -1,0 +1,29 @@
+
+=== blocked.jsonl ===
+codegraph tools exposed: ?
+   (2 codegraph CLI attempts blocked — no output entered the window)
+
+Tool calls (3):
+  by type: {"Bash":3}
+  1. Bash codegraph explore foo
+  2. Bash cd x && codegraph query y
+  3. Bash codegraphV explore bar
+
+Result: success | duration 1s | turns 4
+  tokens processed: 40,608 | cost $0.100
+
+  Residual context occupancy at end of run:
+    final context       10,300 tok    5.1% of 200k window
+      of which fixed    10,000 tok  system + tool schemas + question, before any tool answered
+    codegraph                0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    Read                     0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    Grep/Glob                0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    Bash                    33 tok    0.3% of ctx    0.0% of 200k win   (15 chars, 3 results)
+    → file-access           33 tok    0.3% of ctx    0.0% of 200k win   (15 chars, 3 results)
+    other tools              0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    base (prompt+prose)  10,267 tok   99.7% of ctx    5.1% of 200k win
+    measure: 0.46 chars/tok measured · turns 4 · compactions 0
+
+  Explore sufficiency: no answered codegraph_explore calls
+
+  Explore allocation: no codegraph_explore responses with source sections

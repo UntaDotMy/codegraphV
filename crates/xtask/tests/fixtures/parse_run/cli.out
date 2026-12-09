@@ -1,0 +1,31 @@
+
+=== cli.jsonl ===
+codegraph tools exposed: 2  [MCP COLD-START RACE — tool call hit "No such tool available"]
+!! 1 codegraph CLI call RETURNED OUTPUT via Bash — if this is a without-arm, the run is CONTAMINATED
+
+Tool calls (5):
+  by type: {"Bash":3,"mcp__codegraph__codegraph_explore":1,"Grep":1}
+  1. Bash codegraph explore foo
+  2. Bash FOO=1 ./bin/codegraph sync
+  3. Bash codegraphV explore bar
+  4. mcp__codegraph__codegraph_explore "q"
+  5. Grep
+
+Result: success | duration 1s | turns 6
+  tokens processed: 61,512 | cost $0.100
+
+  Residual context occupancy at end of run:
+    final context       10,500 tok    5.3% of 200k window
+      of which fixed    10,000 tok  system + tool schemas + question, before any tool answered
+    codegraph              144 tok    1.4% of ctx    0.1% of 200k win   (97 chars, 1 result)
+    Read                     0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    Grep/Glob               59 tok    0.6% of ctx    0.0% of 200k win   (40 chars, 1 result)
+    Bash                    18 tok    0.2% of ctx    0.0% of 200k win   (12 chars, 3 results)
+    → file-access           77 tok    0.7% of ctx    0.0% of 200k win   (52 chars, 4 results)
+    other tools              0 tok    0.0% of ctx    0.0% of 200k win   (0 chars, 0 results)
+    base (prompt+prose)  10,279 tok   97.9% of ctx    5.1% of 200k win
+    measure: 0.67 chars/tok measured · turns 6 · compactions 0
+
+  Explore sufficiency: no answered codegraph_explore calls (1 errored or never returned)
+
+  Explore allocation: no codegraph_explore responses with source sections
