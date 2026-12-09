@@ -220,11 +220,41 @@ pub fn take_last_start_order() -> Vec<&'static str> {
     LAST_START_ORDER.with(|o| std::mem::take(&mut *o.borrow_mut()))
 }
 
-/// The order the pass threads take `passes` in, recorded for [`take_last_start_order`].
-fn start_order(passes: &[SynthPass]) -> Vec<usize> {
-    let order: Vec<usize> = (0..passes.len()).collect();
+/// Each pass's time on this project's last run, as JSON `{name: ms}`.
+const PASS_MS_KEY: &str = "synthesis_pass_ms";
+
+/// The order the pass threads take `passes` in: slowest on this project's last run first, so the
+/// slowest doesn't start last and finish late. Recorded for [`take_last_start_order`].
+fn start_order(store: &Store, passes: &[SynthPass]) -> Vec<usize> {
+    let names: Vec<&str> = passes.iter().map(|pass| pass.name).collect();
+    let order = slowest_first(&names, store.get_metadata(PASS_MS_KEY).ok().flatten().as_deref());
     LAST_START_ORDER.with(|o| *o.borrow_mut() = order.iter().map(|&i| passes[i].name).collect());
     order
+}
+
+/// Indices into `names`, slowest in `stored` first. A pass with no time on record comes first of
+/// all (it may be slow); ties keep list order. Always a permutation of `0..names.len()`, whatever
+/// `stored` holds: unreadable text is no record at all.
+fn slowest_first(names: &[&str], stored: Option<&str>) -> Vec<usize> {
+    let times = stored.map(parse_pass_ms).unwrap_or_default();
+    let mut order: Vec<usize> = (0..names.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(times.get(names[i]).copied().unwrap_or(u64::MAX)));
+    order
+}
+
+fn parse_pass_ms(stored: &str) -> HashMap<String, u64> {
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str(stored) else { return HashMap::new() };
+    map.into_iter().filter_map(|(name, ms)| Some((name, ms.as_u64()?))).collect()
+}
+
+/// The stored pass times with this run's laid over them, as the JSON to store.
+fn pass_ms_json(store: &Store, passes: &[SynthPass], results: &[(Vec<Edge>, std::time::Duration)]) -> String {
+    let mut times: std::collections::BTreeMap<String, u64> =
+        store.get_metadata(PASS_MS_KEY).ok().flatten().as_deref().map(parse_pass_ms).unwrap_or_default().into_iter().collect();
+    for (pass, (_, took)) in passes.iter().zip(results) {
+        times.insert(pass.name.to_string(), u64::try_from(took.as_millis()).unwrap_or(u64::MAX));
+    }
+    serde_json::to_string(&times).unwrap_or_default()
 }
 
 /// The path the last refresh on this thread took; reading it clears it.
@@ -331,7 +361,7 @@ pub fn refresh_staged(store: &Rc<Store>, ctx: &Rc<Ctx>) -> Option<codegraph_db::
     let timed = std::env::var("CODEGRAPHV_SYNTH_TIMINGS").is_ok_and(|v| !v.is_empty());
     let anon = || if timed { rss_anon_mb() } else { None };
     let anon_before = anon();
-    let order = start_order(&passes);
+    let order = start_order(store, &passes);
     let slots = on_threads(&db_path, &root, threads, &passes, &order, &prepare, prefetch);
     let passes_done = std::time::Instant::now();
     let anon_after = anon();
@@ -342,7 +372,8 @@ pub fn refresh_staged(store: &Rc<Store>, ctx: &Rc<Ctx>) -> Option<codegraph_db::
     for slot in slots {
         results.push(slot?);
     }
-    report_timings(threads, &passes, &results);
+    report_timings(threads, &passes, &order, &results);
+    let pass_ms = pass_ms_json(store, &passes, &results);
     let merged = merge(ctx, results.into_iter().map(|(edges, _)| edges).collect());
     let merge_done = std::time::Instant::now();
 
@@ -356,6 +387,8 @@ pub fn refresh_staged(store: &Rc<Store>, ctx: &Rc<Ctx>) -> Option<codegraph_db::
         let inputs = collect_inputs(ctx);
         input_scan.set(scan.elapsed());
         store.replace_synthesis_inputs(&inputs)?;
+        // Best effort: a timing record never fails the refresh.
+        let _ = store.set_metadata(PASS_MS_KEY, &pass_ms);
         Ok(merged.len() + go_impl.len() + go_method_contains.len())
     });
     if timed {
@@ -406,8 +439,9 @@ fn run_passes(store: &Store, ctx: &Ctx, passes: &[SynthPass]) -> Vec<Vec<Edge>> 
     let nodes = store.get_node_and_edge_count().map_or(0, |(n, _)| n.max(0) as u64);
     let threads = if store.in_transaction() { 1 } else { synth_threads(cpus, passes.len(), nodes) };
     let db_path = store.path().to_path_buf();
-    let slots = if threads > 1 && db_path.is_file() {
-        let order = start_order(passes);
+    let threaded = threads > 1 && db_path.is_file();
+    let order = if threaded { start_order(store, passes) } else { (0..passes.len()).collect() };
+    let slots = if threaded {
         let slots = on_threads(&db_path, ctx.project_root(), threads, passes, &order, &|_: &Store| true, || {});
         release_memory();
         slots
@@ -424,7 +458,9 @@ fn run_passes(store: &Store, ctx: &Ctx, passes: &[SynthPass]) -> Vec<Vec<Edge>> 
             })
         })
         .collect();
-    report_timings(threads, passes, &results);
+    report_timings(threads, passes, &order, &results);
+    // Best effort: a store that cannot take the write still has its edges.
+    let _ = store.set_metadata(PASS_MS_KEY, &pass_ms_json(store, passes, &results));
     results.into_iter().map(|(edges, _)| edges).collect()
 }
 
@@ -484,14 +520,15 @@ fn on_threads(
     slots.into_iter().map(|slot| slot.into_inner().unwrap_or_else(|e| e.into_inner())).collect()
 }
 
-fn report_timings(threads: usize, passes: &[SynthPass], results: &[(Vec<Edge>, std::time::Duration)]) {
+fn report_timings(threads: usize, passes: &[SynthPass], order: &[usize], results: &[(Vec<Edge>, std::time::Duration)]) {
     if !std::env::var("CODEGRAPHV_SYNTH_TIMINGS").is_ok_and(|v| !v.is_empty()) {
         return;
     }
     let mut timings: Vec<(std::time::Duration, &str)> = results.iter().zip(passes).map(|((_, took), pass)| (*took, pass.name)).collect();
     timings.sort_by(|a, b| b.cmp(a));
     let top: Vec<String> = timings.iter().take(8).map(|(d, name)| format!("{name} {}ms", d.as_millis())).collect();
-    eprintln!("[phase-timing]     synthesis passes on {threads} threads, slowest: {}", top.join(", "));
+    let first: Vec<&str> = order.iter().take(3).map(|&i| passes[i].name).collect();
+    eprintln!("[phase-timing]     synthesis passes on {threads} threads, slowest: {}; started first: {}", top.join(", "), first.join(", "));
 }
 
 /// Files whose text could feed a pass (inputs that produce NO edges included, e.g. an over-cap
@@ -615,6 +652,30 @@ pub fn has_synthesis_pattern(file_path: &str, content: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod pass_order_tests {
+    use super::slowest_first;
+
+    const NAMES: [&str; 4] = ["a", "b", "c", "d"];
+
+    #[test]
+    fn the_slowest_on_record_starts_first_and_ties_keep_list_order() {
+        assert_eq!(slowest_first(&NAMES, Some(r#"{"a":5,"b":900,"c":5,"d":40}"#)), [1, 3, 0, 2]);
+    }
+
+    #[test]
+    fn a_pass_with_no_record_starts_before_every_recorded_one() {
+        assert_eq!(slowest_first(&NAMES, Some(r#"{"a":5,"c":900,"gone":7000}"#)), [1, 3, 2, 0]);
+    }
+
+    #[test]
+    fn no_record_or_an_unreadable_one_keeps_list_order() {
+        for stored in [None, Some(""), Some("not json"), Some("[1,2]"), Some(r#"{"a":"slow","b":-3,"c":1.5}"#)] {
+            assert_eq!(slowest_first(&NAMES, stored), [0, 1, 2, 3], "{stored:?}");
+        }
+    }
 }
 
 #[cfg(test)]
