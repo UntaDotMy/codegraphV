@@ -503,6 +503,14 @@ mod tests {
         }
     }
 
+    /// The fallback a release without its own script uses is the branch releases are cut from:
+    /// a stale branch would serve an installer missing later fixes.
+    #[test]
+    fn installer_url_falls_back_to_the_main_branch() {
+        assert_eq!(installer_url(false), "https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.sh");
+        assert_eq!(installer_url(true), "https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.ps1");
+    }
+
     #[test]
     fn latest_tag_from_redirect_location() {
         assert_eq!(
