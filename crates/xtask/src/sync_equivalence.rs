@@ -430,6 +430,19 @@ mod tests {
         assert_eq!(pass_threads(line), [12]);
     }
 
+    /// The pass line as a sync prints it since the passes start slowest first, and the stage
+    /// line cFnPtrEdges prints under it.
+    #[test]
+    fn the_current_pass_and_stage_lines_read_the_same() {
+        let stderr = "[phase-timing]     synthesis passes on 4 threads, slowest: cFnPtrEdges 990ms, tierEdges 828ms; \
+            started first: cFnPtrEdges, registryEdges, tierEdges\n\
+            [phase-timing]       cFnPtrEdges: 39 c/c++ files (121094 KB), sweep 796ms, layouts 2ms, register 171ms, \
+            propagate 0ms, dispatch 19ms; 2 registrations, 1 array registrations, 0 edges\n\
+            [phase-timing] sync-ref-load: 12ms (40 refs)\n";
+        assert_eq!(pass_threads(stderr), [4]);
+        assert_eq!(top_level_ms(&phase_lines(stderr)), 12);
+    }
+
     const STDERR: &str = "Synced 1 file\r\n\
         [phase-timing] sync-ref-load: 12ms (40 refs)\r\n\
         [phase-timing] sync-failed-ref-retry: 300ms (9 refs)\n\
