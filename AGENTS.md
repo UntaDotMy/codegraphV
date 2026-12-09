@@ -38,7 +38,7 @@ Goal: a flow question ("how does X reach Y", trace, impact, callers) resolves in
 ## House rules
 - Platform-specific behavior (paths, drive letters, sockets/pipes, watchers, process lifecycle) is gated per OS (`#[cfg]`/runtime checks) and validated on that OS, never assumed.
 - CodeGraphV gives code context, not requirements: ask the user about UX, edge cases and acceptance criteria.
-- Anchor issue/PR reports to a date and version (latest `release-notes/`, `git log -1 origin/main`, current branch) before calling something unfixed.
+- Anchor issue/PR reports to a date and version (the latest released notes: a `release-notes/v0.0.x.md` with its own `v0.0.x` tag, never a draft; `git log -1 origin/main`, current branch) before calling something unfixed.
 - README images carry `?v=N`; bump N when the asset bytes change.
 
 ## Owner rules
