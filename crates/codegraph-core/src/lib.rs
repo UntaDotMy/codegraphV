@@ -19,4 +19,5 @@ pub use codegraph_sync::watcher::{FileWatcher,WatchOptions,PendingFile,WatchSync
 pub use codegraph::{CodeGraph, FrameworkChanges, IndexOptions, IndexState, OpenOptions};
 pub use codegraph_context::{BuildOutput, ContextBuilder};
 pub use codegraph_sync as sync;
+pub use codegraph_resolve::callback_synthesizer::set_release_memory;
 pub use codegraph_types::*;

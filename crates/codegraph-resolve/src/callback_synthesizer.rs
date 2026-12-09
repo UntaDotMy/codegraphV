@@ -318,6 +318,17 @@ pub fn refresh_staged(store: &Rc<Store>, ctx: &Rc<Ctx>) -> Option<codegraph_db::
     let slots = on_threads(&db_path, &root, threads, &passes, &prepare, prefetch);
     let passes_done = std::time::Instant::now();
     let anon_after = rss_anon_mb();
+    // The pass threads have ended: memory they freed may still sit in their allocator's heaps.
+    let releasing = std::time::Instant::now();
+    let released = match RELEASE_MEMORY.get() {
+        Some(release) => {
+            release();
+            true
+        }
+        None => false,
+    };
+    let release_took = releasing.elapsed();
+    let anon_released = rss_anon_mb();
     let mut results = Vec::with_capacity(passes.len());
     for slot in slots {
         results.push(slot?);
@@ -341,8 +352,8 @@ pub fn refresh_staged(store: &Rc<Store>, ctx: &Rc<Ctx>) -> Option<codegraph_db::
     if std::env::var("CODEGRAPHV_SYNTH_TIMINGS").is_ok_and(|v| !v.is_empty()) {
         eprintln!(
             "[phase-timing]   staged synthesis: go {}ms, passes {}ms, merge {}ms, publish {}ms (input scan {}ms); \
-             memory: RssAnon {} MB before the passes, {} MB at the latest pass thread's end, {} MB after; \
-             SQLite heap in the pass threads {} MB",
+             memory: RssAnon {} MB before the passes, {} MB at the latest pass thread's end, {} MB after, \
+             {} after the release ({}ms), {} MB at the refresh's end; SQLite heap in the pass threads {} MB",
             (go_done - started).as_millis(),
             (passes_done - go_done).as_millis(),
             (merge_done - passes_done).as_millis(),
@@ -351,6 +362,12 @@ pub fn refresh_staged(store: &Rc<Store>, ctx: &Rc<Ctx>) -> Option<codegraph_db::
             anon_before.map_or("n/a".to_string(), |mb| mb.to_string()),
             Some(STAGE_ANON_PEAK_MB.load(std::sync::atomic::Ordering::Relaxed)).filter(|&mb| mb > 0).map_or("n/a".to_string(), |mb| mb.to_string()),
             anon_after.map_or("n/a".to_string(), |mb| mb.to_string()),
+            match (released, anon_released) {
+                (false, _) => "no release hook".to_string(),
+                (true, mb) => format!("{} MB", mb.map_or("n/a".to_string(), |mb| mb.to_string())),
+            },
+            release_took.as_millis(),
+            rss_anon_mb().map_or("n/a".to_string(), |mb| mb.to_string()),
             STAGE_SQLITE_BYTES.load(std::sync::atomic::Ordering::Relaxed) >> 20,
         );
     }
@@ -404,6 +421,16 @@ fn run_passes(store: &Store, ctx: &Ctx, passes: &[SynthPass]) -> Vec<Vec<Edge>> 
         .collect();
     report_timings(threads, passes, &results);
     results.into_iter().map(|(edges, _)| edges).collect()
+}
+
+/// How this process hands memory its ended threads freed back to the OS: the binary's allocator
+/// knows, the resolver does not. Unset, nothing is released.
+static RELEASE_MEMORY: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Set once, by the binary, before the first sync: what releases memory after the pass threads
+/// of a staged synthesis end.
+pub fn set_release_memory(release: fn()) {
+    let _ = RELEASE_MEMORY.set(release);
 }
 
 /// SQLite heap the pass threads' connections held as they finished, for the timing line.

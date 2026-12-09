@@ -207,3 +207,22 @@ export function App() {{
     assert!(reads > 0, "the reader never ran");
     assert!(fewest > 0, "a reader saw {fewest} synthesized edges outside the edited file during a sync ({reads} reads)");
 }
+
+thread_local! {
+    /// Releases the hook ran on this thread: a sync's staged refresh runs on the syncing thread.
+    static RELEASES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn count_release() {
+    RELEASES.with(|n| n.set(n.get() + 1));
+}
+
+#[test]
+fn a_staged_refresh_releases_memory_once_its_pass_threads_end() {
+    codegraph_core::set_release_memory(count_release);
+    let (dir, mut cg) = index(JSX);
+    let before = RELEASES.with(std::cell::Cell::get);
+    write(dir.path(), "src/App.tsx", "import { Crew } from './Crew';\n\nexport function App() {\n  return <main><Crew /></main>;\n}\n");
+    assert_eq!(sync(&mut cg), Some(Refresh::Staged));
+    assert_eq!(RELEASES.with(std::cell::Cell::get) - before, 1, "one release per staged refresh");
+}

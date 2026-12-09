@@ -13,6 +13,18 @@ mod wire;
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+// mimalloc's own collect, in the C library `mimalloc` links (its Rust binding needs a feature).
+extern "C" {
+    fn mi_collect(force: bool);
+}
+
+/// Hand back to the OS the memory threads that have ended freed: mimalloc keeps it in their
+/// abandoned heaps otherwise.
+fn release_memory() {
+    // SAFETY: mi_collect takes a bool and only frees memory no allocation still holds.
+    unsafe { mi_collect(true) }
+}
+
 use codegraph_core::{directory, CodeGraph, IndexOptions, OpenOptions};
 use codegraph_mcp::{render, tools::ToolHandler};
 use codegraph_types::*;
@@ -340,6 +352,7 @@ enum Command {
     Version,
 }
 fn main() {
+    codegraph_core::set_release_memory(release_memory);
     if let Err(error) = run() {
         eprintln!("Error: {error}");
         std::process::exit(1);
