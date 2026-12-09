@@ -19,6 +19,12 @@ on:
       - 'scripts/bench/test_sync_equivalence.py'
       - 'scripts/bench/compare_index.py'
       - 'scripts/bench/server_memory.py'
+      - 'crates/xtask/src/sync_equivalence.rs'
+      - 'crates/xtask/src/server_memory.rs'
+      - 'crates/xtask/src/compare_index.rs'
+      - 'crates/xtask/src/measure.rs'
+      - 'crates/xtask/src/verify_identical.rs'
+      - 'crates/xtask/src/bench.rs'
   workflow_dispatch:
     inputs:
       base:
@@ -86,7 +92,27 @@ jobs:
 
       # Report only: the long-lived server's memory across watcher syncs, on both builds.
       - name: Server memory across watcher syncs
+        # Also after the comparison fails: it measures memory, not the graph.
+        if: ${{ !cancelled() }}
         continue-on-error: true
         run: >-
           python3 scripts/bench/server_memory.py "$RUNNER_TEMP/bin/base" "$RUNNER_TEMP/bin/head"
           --work "$RUNNER_TEMP/server-memory" --summary "$GITHUB_STEP_SUMMARY"
+
+      # Side by side with the two Python steps above, until the Rust ports replace them: the same
+      # binaries, their own work folders. Report only.
+      - name: Compare one-file syncs on both builds (Rust port)
+        # Also after the Python gate fails: a DIFFERENT verdict is the case worth comparing.
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: >-
+          cargo xtask sync-equivalence "$RUNNER_TEMP/bin/base" "$RUNNER_TEMP/bin/head"
+          --work "$RUNNER_TEMP/xtask-sync-equivalence" --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Server memory across watcher syncs (Rust port)
+        # Also after the Python gate fails: a DIFFERENT verdict is the case worth comparing.
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: >-
+          cargo xtask server-memory "$RUNNER_TEMP/bin/base" "$RUNNER_TEMP/bin/head"
+          --work "$RUNNER_TEMP/xtask-server-memory" --summary "$GITHUB_STEP_SUMMARY"
