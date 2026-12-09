@@ -15,3 +15,17 @@ fn memory_statistics_are_off_once_a_store_opens() {
     assert_eq!(used, 0, "SQLite still counts its memory use (statistics on)");
     drop(store);
 }
+
+#[test]
+fn a_connection_counts_its_own_heap_with_statistics_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("codegraph.db");
+    drop(Store::initialize(&path).unwrap());
+    let store = Store::open(&path, OpenOptions { read_only: true }).unwrap();
+    store.conn().query_row("SELECT count(*) FROM nodes", [], |r| r.get::<_, i64>(0)).unwrap();
+    let before = store.sqlite_heap_bytes();
+    // TEMP tables live in memory (temp_store = MEMORY), in the connection's own page cache.
+    store.conn().execute_batch("CREATE TEMP TABLE filler(b); INSERT INTO filler VALUES (randomblob(1048576));").unwrap();
+    let grown = store.sqlite_heap_bytes() - before;
+    assert!(grown >= 512 << 10, "1 MB in a TEMP table grew the counted heap by only {grown} bytes");
+}

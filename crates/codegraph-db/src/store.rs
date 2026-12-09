@@ -264,6 +264,24 @@ impl Store {
         Ok(store)
     }
 
+    /// Heap bytes this connection's page caches (its TEMP database's included), schemas and
+    /// prepared statements hold now, from `sqlite3_db_status`, which counts without the global
+    /// memory statistics `configure_sqlite` turns off. A measurement hook for timing output.
+    #[doc(hidden)]
+    pub fn sqlite_heap_bytes(&self) -> i64 {
+        use rusqlite::ffi;
+        let mut total = 0;
+        for op in [ffi::SQLITE_DBSTATUS_CACHE_USED, ffi::SQLITE_DBSTATUS_SCHEMA_USED, ffi::SQLITE_DBSTATUS_STMT_USED] {
+            let (mut now, mut peak) = (0, 0);
+            // SAFETY: the handle is this open connection's, and the call only reads its counters.
+            let rc = unsafe { ffi::sqlite3_db_status(self.conn().handle(), op, &mut now, &mut peak, 0) };
+            if rc == ffi::SQLITE_OK {
+                total += i64::from(now);
+            }
+        }
+        total
+    }
+
     /// The underlying SQLite connection.
     pub fn conn(&self) -> &Connection {
         &self.conn

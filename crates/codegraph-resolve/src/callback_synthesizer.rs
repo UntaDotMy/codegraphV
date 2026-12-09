@@ -312,8 +312,12 @@ pub fn refresh_staged(store: &Rc<Store>, ctx: &Rc<Ctx>) -> Option<codegraph_db::
             let _ = ctx.read_file(&file);
         }
     };
+    let anon_before = rss_anon_mb();
+    STAGE_SQLITE_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
+    STAGE_ANON_PEAK_MB.store(0, std::sync::atomic::Ordering::Relaxed);
     let slots = on_threads(&db_path, &root, threads, &passes, &prepare, prefetch);
     let passes_done = std::time::Instant::now();
+    let anon_after = rss_anon_mb();
     let mut results = Vec::with_capacity(passes.len());
     for slot in slots {
         results.push(slot?);
@@ -336,12 +340,18 @@ pub fn refresh_staged(store: &Rc<Store>, ctx: &Rc<Ctx>) -> Option<codegraph_db::
     });
     if std::env::var("CODEGRAPHV_SYNTH_TIMINGS").is_ok_and(|v| !v.is_empty()) {
         eprintln!(
-            "[phase-timing]   staged synthesis: go {}ms, passes {}ms, merge {}ms, publish {}ms (input scan {}ms)",
+            "[phase-timing]   staged synthesis: go {}ms, passes {}ms, merge {}ms, publish {}ms (input scan {}ms); \
+             memory: RssAnon {} MB before the passes, {} MB at the latest pass thread's end, {} MB after; \
+             SQLite heap in the pass threads {} MB",
             (go_done - started).as_millis(),
             (passes_done - go_done).as_millis(),
             (merge_done - passes_done).as_millis(),
             merge_done.elapsed().as_millis(),
             input_scan.get().as_millis(),
+            anon_before.map_or("n/a".to_string(), |mb| mb.to_string()),
+            Some(STAGE_ANON_PEAK_MB.load(std::sync::atomic::Ordering::Relaxed)).filter(|&mb| mb > 0).map_or("n/a".to_string(), |mb| mb.to_string()),
+            anon_after.map_or("n/a".to_string(), |mb| mb.to_string()),
+            STAGE_SQLITE_BYTES.load(std::sync::atomic::Ordering::Relaxed) >> 20,
         );
     }
     Some(result)
@@ -396,6 +406,21 @@ fn run_passes(store: &Store, ctx: &Ctx, passes: &[SynthPass]) -> Vec<Vec<Edge>> 
     results.into_iter().map(|(edges, _)| edges).collect()
 }
 
+/// SQLite heap the pass threads' connections held as they finished, for the timing line.
+static STAGE_SQLITE_BYTES: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+/// The most RssAnon a pass thread saw as it finished, its context and connection still live.
+static STAGE_ANON_PEAK_MB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// This process's anonymous resident memory, in MB, for the timing line (Linux only).
+fn rss_anon_mb() -> Option<u64> {
+    if !cfg!(target_os = "linux") || !std::env::var("CODEGRAPHV_SYNTH_TIMINGS").is_ok_and(|v| !v.is_empty()) {
+        return None;
+    }
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|l| l.starts_with("RssAnon:"))?;
+    line.split_whitespace().nth(1)?.parse::<u64>().ok().map(|kb| kb >> 10)
+}
+
 /// Run `passes` on `threads` threads, each with its own read-only connection to `db_path` that
 /// `prepare` readies first (a thread whose connection does not open or prepare runs nothing),
 /// while the calling thread runs `while_waiting`. Each pass's edges and time, in `passes` order;
@@ -433,6 +458,10 @@ fn on_threads(
                         if let Ok(edges) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (pass.run)(&ctx))) {
                             *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some((edges, start.elapsed()));
                         }
+                    }
+                    if std::env::var("CODEGRAPHV_SYNTH_TIMINGS").is_ok_and(|v| !v.is_empty()) {
+                        STAGE_SQLITE_BYTES.fetch_add(store.sqlite_heap_bytes(), Ordering::Relaxed);
+                        STAGE_ANON_PEAK_MB.fetch_max(rss_anon_mb().unwrap_or(0), Ordering::Relaxed);
                     }
                     store.rollback_batch(); // read-only: ends the transaction, nothing to undo
                 };
