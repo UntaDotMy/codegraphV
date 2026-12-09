@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install codegraphV (the Rust rewrite of codegraph) from a GitHub Release (Linux x64, macOS x64).
 #
-#   curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/rust-rewrite/install-rust.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.sh | sh
 #
 # Options:
 #   CODEGRAPHV_VERSION      release tag to install, for example v0.0.2 (default: latest)

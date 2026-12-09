@@ -20,8 +20,8 @@ use std::{
 
 /// The GitHub repository releases come from.
 pub const REPO: &str = "UntaDotMy/codegraphV";
-/// The branch the installer scripts are served from.
-pub const INSTALLER_BRANCH: &str = "rust-rewrite";
+/// The branch the installer scripts are served from: the one releases are tagged from.
+pub const INSTALLER_BRANCH: &str = "main";
 
 /// The installer script an upgrade re-runs.
 pub fn installer_url(windows: bool) -> String {
@@ -501,6 +501,14 @@ mod tests {
         for bad in ["", "v1.2.3; rm -rf /", "v1.2.3$(x)", "v1.2.3/../main"] {
             assert!(installer_url_for_tag(bad, false).is_none(), "{bad}");
         }
+    }
+
+    /// The fallback a release without its own script uses is the branch releases are cut from:
+    /// a stale branch would serve an installer missing later fixes.
+    #[test]
+    fn installer_url_falls_back_to_the_main_branch() {
+        assert_eq!(installer_url(false), "https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.sh");
+        assert_eq!(installer_url(true), "https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.ps1");
     }
 
     #[test]

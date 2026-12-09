@@ -1,6 +1,6 @@
 # Install codegraphV (the Rust rewrite of codegraph) from a GitHub Release (Windows x64).
 #
-#   irm https://raw.githubusercontent.com/UntaDotMy/codegraphV/rust-rewrite/install-rust.ps1 | iex
+#   irm https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.ps1 | iex
 #
 # Options (environment variables, so the one-liner above can use them too):
 #   CODEGRAPHV_VERSION      release tag to install, for example v0.0.2 (default: latest)

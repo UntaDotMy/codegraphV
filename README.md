@@ -73,13 +73,13 @@ Everything runs on your machine. The rewrite keeps:
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/UntaDotMy/codegraphV/rust-rewrite/install-rust.ps1 | iex
+irm https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/rust-rewrite/install-rust.sh | sh
+curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.sh | sh
 ```
 
 Both scripts download the release archive for your platform, check it against the release's
@@ -149,8 +149,8 @@ The agent does the work and reports back.
 
 ```text
 Install codegraphV (https://github.com/UntaDotMy/codegraphV) for me:
-1. On Windows run in PowerShell: irm https://raw.githubusercontent.com/UntaDotMy/codegraphV/rust-rewrite/install-rust.ps1 | iex
-   On macOS/Linux run: curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/rust-rewrite/install-rust.sh | sh
+1. On Windows run in PowerShell: irm https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.ps1 | iex
+   On macOS/Linux run: curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.sh | sh
 2. Run `codegraphV --version` (open a new shell if it is not found yet) and show me the output.
 3. Run `codegraphV install --yes` to connect my coding agents, and show me which config files it changed.
 4. In this project, run `codegraphV init` and then `codegraphV status`.
@@ -162,8 +162,8 @@ Tell me to restart my agent when you are done. Do not change anything else.
 ```text
 Move me from the original codegraph to codegraphV (https://github.com/UntaDotMy/codegraphV):
 1. If `codegraphV --version` fails, install it first. On Windows run in PowerShell:
-   irm https://raw.githubusercontent.com/UntaDotMy/codegraphV/rust-rewrite/install-rust.ps1 | iex
-   On macOS/Linux run: curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/rust-rewrite/install-rust.sh | sh
+   irm https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.ps1 | iex
+   On macOS/Linux run: curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.sh | sh
    (open a new shell if `codegraphV` is not found yet).
 2. Run `codegraphV migrate --dry-run` and show me the plan.
 3. Run `codegraphV migrate --yes` and show me its output.
@@ -435,7 +435,7 @@ code in the binary.
 ## Building from source
 
 ```bash
-git clone -b rust-rewrite https://github.com/UntaDotMy/codegraphV
+git clone https://github.com/UntaDotMy/codegraphV
 cd codegraphV
 cargo build --release -p codegraph-cli    # target/release/codegraphV(.exe)
 cargo test --workspace --release
