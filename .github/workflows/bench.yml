@@ -2,8 +2,9 @@ name: Bench (codegraph, rust vs ripgrep)
 
 # Runs on pull requests that touch this workflow, the bench inputs or the harness
 # (`cargo xtask bench`). The released Linux binary is measured; only the harness is
-# built. Recall and token counts are deterministic; wall times on a shared runner
-# are noisy.
+# built. The rust arm's recall and token counts are deterministic. The rg arm's
+# vary between runs: rg prints hits in the order its threads find them. Wall times
+# on a shared runner are noisy.
 on:
   pull_request:
     paths:
