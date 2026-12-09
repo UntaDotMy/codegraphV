@@ -18,8 +18,8 @@ extern "C" {
     fn mi_collect(force: bool);
 }
 
-/// Hand back to the OS the memory threads that have ended freed: mimalloc keeps it in their
-/// abandoned heaps otherwise.
+/// Return freed memory to the OS: mimalloc keeps it in its heaps otherwise. Forced, it also
+/// purges what threads that have ended left behind (and, on the main thread, takes it over).
 fn release_memory() {
     // SAFETY: mi_collect takes a bool and only frees memory no allocation still holds.
     unsafe { mi_collect(true) }
@@ -352,7 +352,7 @@ enum Command {
     Version,
 }
 fn main() {
-    codegraph_core::set_release_memory(release_memory);
+    codegraph_core::memory::set_release_memory(release_memory);
     if let Err(error) = run() {
         eprintln!("Error: {error}");
         std::process::exit(1);

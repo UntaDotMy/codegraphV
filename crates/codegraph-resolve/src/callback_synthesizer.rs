@@ -28,6 +28,7 @@ use crate::ctx::Ctx;
 use crate::frameworks::react::lazy_value_modules;
 use codegraph_db::Store;
 use codegraph_jsre::re;
+use codegraph_types::memory::release_memory;
 use codegraph_types::Edge;
 use indexmap::IndexSet;
 use std::cell::Cell;
@@ -420,21 +421,6 @@ fn run_passes(store: &Store, ctx: &Ctx, passes: &[SynthPass]) -> Vec<Vec<Edge>> 
         .collect();
     report_timings(threads, passes, &results);
     results.into_iter().map(|(edges, _)| edges).collect()
-}
-
-/// How this process hands memory its ended threads freed back to the OS: the binary's allocator
-/// knows, the resolver does not. Unset, nothing is released.
-static RELEASE_MEMORY: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
-
-/// Set once, by the binary, before the first index or sync: what releases memory once a
-/// synthesis's pass threads have ended.
-pub fn set_release_memory(release: fn()) {
-    let _ = RELEASE_MEMORY.set(release);
-}
-
-/// Run the release hook, on the calling thread; whether one is set.
-fn release_memory() -> bool {
-    RELEASE_MEMORY.get().map(|release| release()).is_some()
 }
 
 /// SQLite heap the pass threads' connections held as they finished, for the timing line.

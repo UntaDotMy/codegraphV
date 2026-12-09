@@ -219,7 +219,7 @@ fn count_release() {
 
 #[test]
 fn a_staged_refresh_releases_memory_once_its_pass_threads_end() {
-    codegraph_core::set_release_memory(count_release);
+    codegraph_core::memory::set_release_memory(count_release);
     let (dir, mut cg) = index(JSX);
     let before = RELEASES.with(std::cell::Cell::get);
     write(dir.path(), "src/App.tsx", "import { Crew } from './Crew';\n\nexport function App() {\n  return <main><Crew /></main>;\n}\n");
@@ -229,7 +229,7 @@ fn a_staged_refresh_releases_memory_once_its_pass_threads_end() {
 
 #[test]
 fn an_index_releases_memory_once_its_parallel_passes_end() {
-    codegraph_core::set_release_memory(count_release);
+    codegraph_core::memory::set_release_memory(count_release);
     let before = RELEASES.with(std::cell::Cell::get);
     let (_dir, _cg) = index(JSX);
     let released = RELEASES.with(std::cell::Cell::get) - before;
