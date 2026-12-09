@@ -99,3 +99,33 @@ fn calls_on_a_receiver_that_is_no_client_link_no_route() {
     let linked: Vec<String> = g.http_edges().into_iter().filter(|e| e.starts_with("lookup ") || e.starts_with("remember ")).collect();
     assert_eq!(linked, Vec::<String>::new());
 }
+
+/// A file whose only client calls are `$put`, `$patch` and `$delete` (the `$`-verbs the scan
+/// accepts) names no other HTTP word, so only the file gate decides whether it is scanned.
+#[test]
+fn dollar_verb_calls_reach_their_routes() {
+    let g = index(&[
+        ("package.json", r#"{"name":"app","dependencies":{"express":"4","axios":"1"}}"#),
+        (
+            "server/app.ts",
+            "import express from 'express'\nimport { updateUser, renameUser, removeUser } from './users'\nconst app = express()\napp.put('/api/users/:id', updateUser)\napp.patch('/api/users/:id/name', renameUser)\napp.delete('/api/users/:id', removeUser)\nexport default app\n",
+        ),
+        (
+            "server/users.ts",
+            "export async function updateUser(req, res) {\n  res.end()\n}\nexport async function renameUser(req, res) {\n  res.end()\n}\nexport async function removeUser(req, res) {\n  res.end()\n}\n",
+        ),
+        ("web/lib/api.ts", "import axios from 'axios'\nexport const api = axios.create({ baseURL: '/api' })\n"),
+        (
+            "web/users.ts",
+            "import { api } from './lib/api'\nexport async function update(id, body) {\n  return api.$put(`/users/${id}`, body)\n}\nexport async function rename(id, name) {\n  return api.$patch(`/users/${id}/name`, { name })\n}\nexport async function remove(id) {\n  return api.$delete(`/users/${id}`)\n}\n",
+        ),
+    ]);
+    assert_eq!(
+        g.http_edges(),
+        [
+            "remove -> DELETE /api/users/:id (api.$delete)",
+            "rename -> PATCH /api/users/:id/name (api.$patch)",
+            "update -> PUT /api/users/:id (api.$put)",
+        ]
+    );
+}
