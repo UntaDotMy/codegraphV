@@ -226,3 +226,17 @@ fn a_staged_refresh_releases_memory_once_its_pass_threads_end() {
     assert_eq!(sync(&mut cg), Some(Refresh::Staged));
     assert_eq!(RELEASES.with(std::cell::Cell::get) - before, 1, "one release per staged refresh");
 }
+
+#[test]
+fn an_index_releases_memory_once_its_parallel_passes_end() {
+    codegraph_core::set_release_memory(count_release);
+    let before = RELEASES.with(std::cell::Cell::get);
+    let (_dir, _cg) = index(JSX);
+    let released = RELEASES.with(std::cell::Cell::get) - before;
+    // The passes run on threads only where there is more than one core.
+    if std::thread::available_parallelism().map_or(1, |n| n.get()) > 1 {
+        assert!(released >= 1, "the index's parallel passes released nothing");
+    } else {
+        assert_eq!(released, 0, "no pass threads ran, so nothing to release");
+    }
+}

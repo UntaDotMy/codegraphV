@@ -320,13 +320,7 @@ pub fn refresh_staged(store: &Rc<Store>, ctx: &Rc<Ctx>) -> Option<codegraph_db::
     let anon_after = rss_anon_mb();
     // The pass threads have ended: memory they freed may still sit in their allocator's heaps.
     let releasing = std::time::Instant::now();
-    let released = match RELEASE_MEMORY.get() {
-        Some(release) => {
-            release();
-            true
-        }
-        None => false,
-    };
+    let released = release_memory();
     let release_took = releasing.elapsed();
     let anon_released = rss_anon_mb();
     let mut results = Vec::with_capacity(passes.len());
@@ -405,7 +399,9 @@ fn run_passes(store: &Store, ctx: &Ctx, passes: &[SynthPass]) -> Vec<Vec<Edge>> 
     let threads = if store.in_transaction() { 1 } else { synth_threads(cpus, passes.len(), nodes) };
     let db_path = store.path().to_path_buf();
     let slots = if threads > 1 && db_path.is_file() {
-        on_threads(&db_path, ctx.project_root(), threads, passes, &|_: &Store| true, || {})
+        let slots = on_threads(&db_path, ctx.project_root(), threads, passes, &|_: &Store| true, || {});
+        release_memory();
+        slots
     } else {
         passes.iter().map(|_| None).collect()
     };
@@ -427,10 +423,15 @@ fn run_passes(store: &Store, ctx: &Ctx, passes: &[SynthPass]) -> Vec<Vec<Edge>> 
 /// knows, the resolver does not. Unset, nothing is released.
 static RELEASE_MEMORY: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
 
-/// Set once, by the binary, before the first sync: what releases memory after the pass threads
-/// of a staged synthesis end.
+/// Set once, by the binary, before the first index or sync: what releases memory once a
+/// synthesis's pass threads have ended.
 pub fn set_release_memory(release: fn()) {
     let _ = RELEASE_MEMORY.set(release);
+}
+
+/// Run the release hook, on the calling thread; whether one is set.
+fn release_memory() -> bool {
+    RELEASE_MEMORY.get().map(|release| release()).is_some()
 }
 
 /// SQLite heap the pass threads' connections held as they finished, for the timing line.
