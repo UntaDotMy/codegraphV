@@ -10,6 +10,7 @@ pub mod jssort;
 mod kinds;
 pub mod limits;
 pub mod log;
+pub mod memory;
 mod model;
 pub mod nodepath;
 pub mod paths;

@@ -124,3 +124,30 @@ fn a_watched_instance_runs_the_held_synthesis_by_itself() {
         cg.unwatch();
     });
 }
+
+thread_local! {
+    /// Releases the hook ran on this thread.
+    static RELEASES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn count_release() {
+    RELEASES.with(|n| n.set(n.get() + 1));
+}
+
+#[test]
+fn a_held_synthesis_releases_memory_when_it_runs_and_not_while_it_waits() {
+    codegraph_core::memory::set_release_memory(count_release);
+    with_interval(Some("10000"), || {
+        let (dir, mut cg) = project();
+        edit_and_sync(dir.path(), &mut cg, 2);
+        assert_eq!(pending(&cg).as_deref(), Some("1"), "held");
+        let before = RELEASES.with(std::cell::Cell::get);
+        assert!(cg.run_deferred_synthesis().unwrap().is_some(), "still held");
+        assert_eq!(RELEASES.with(std::cell::Cell::get) - before, 0, "nothing ran, nothing to release");
+        std::env::set_var(VAR, "1000");
+        std::thread::sleep(Duration::from_millis(1100));
+        assert_eq!(cg.run_deferred_synthesis().unwrap(), None);
+        assert_eq!(pending(&cg).as_deref(), Some("0"));
+        assert_eq!(RELEASES.with(std::cell::Cell::get) - before, 1, "the synthesis ran: one release");
+    });
+}
