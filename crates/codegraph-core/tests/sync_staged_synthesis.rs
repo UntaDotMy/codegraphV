@@ -224,7 +224,9 @@ fn a_staged_refresh_releases_memory_once_its_pass_threads_end() {
     let before = RELEASES.with(std::cell::Cell::get);
     write(dir.path(), "src/App.tsx", "import { Crew } from './Crew';\n\nexport function App() {\n  return <main><Crew /></main>;\n}\n");
     assert_eq!(sync(&mut cg), Some(Refresh::Staged));
-    assert_eq!(RELEASES.with(std::cell::Cell::get) - before, 1, "one release per staged refresh");
+    // On the syncing thread: once the pass threads end, and once the sync, having changed a file,
+    // is done.
+    assert_eq!(RELEASES.with(std::cell::Cell::get) - before, 2, "a staged refresh's sync releases twice");
 }
 
 #[test]
