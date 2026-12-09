@@ -90,6 +90,15 @@ const REGISTRY_CLASS_ENTRY: [&str; 8] = ["execute", "run", "handle", "perform", 
 const REGISTRY_NAME_START: &str = r"(?:(?<![A-Za-z_$])(?<![A-Za-z_$][\w$]{1,200})|(?=this\.))";
 const REGISTRY_DISPATCH_SRC: &str =
     r"(?:\bnew\s+)?((?:this\.)?[A-Za-z_$][\w$]*)\s*\[\s*([A-Za-z_$][\w$.]*)\s*\]\s*(?:\(|\.[A-Za-z_$])";
+/// The end of every registry dispatch, `[key](` or `[key].name`: the tail of
+/// `REGISTRY_DISPATCH_SRC`. A text without it holds no dispatch.
+const REGISTRY_DISPATCH_TAIL: &str = r"\[\s*([A-Za-z_$][\w$.]*)\s*\]\s*(?:\(|\.[A-Za-z_$])";
+
+/// Can `src` hold a registry dispatch? `false` only when the dispatch scan would find none: most
+/// files index something (`list[i`), few end an index in a call or a member access.
+fn may_hold_registry_dispatch(src: &str) -> bool {
+    Re::cached(REGISTRY_DISPATCH_TAIL, "").is_match(src)
+}
 
 fn is_ident_run_char(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_' || c == b'$'
@@ -209,9 +218,10 @@ pub fn object_registry_edges(ctx: &Ctx) -> Vec<Edge> {
         "g",
     );
     // Where the pass spends its time, printed under `CODEGRAPHV_SYNTH_TIMINGS`.
-    let (mut js_files, mut gate_pass, mut with_dispatch, mut with_registry, mut dispatch_count) = (0usize, 0usize, 0usize, 0usize, 0usize);
-    let (mut read, mut gating, mut strip, mut lines, mut dispatch_scan, mut assign_scan, mut link) =
-        (Duration::ZERO, Duration::ZERO, Duration::ZERO, Duration::ZERO, Duration::ZERO, Duration::ZERO, Duration::ZERO);
+    let (mut js_files, mut gate_pass, mut with_tail, mut with_dispatch, mut with_registry, mut dispatch_count) =
+        (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    let (mut read, mut gating, mut strip, mut tail, mut lines, mut dispatch_scan, mut assign_scan, mut link) =
+        (Duration::ZERO, Duration::ZERO, Duration::ZERO, Duration::ZERO, Duration::ZERO, Duration::ZERO, Duration::ZERO, Duration::ZERO);
     for file in ctx.get_all_files() {
         if !js_ext.is_match(&file) {
             continue;
@@ -237,6 +247,13 @@ pub fn object_registry_edges(ctx: &Ctx) -> Vec<Edge> {
         let at = Instant::now();
         let safe = codegraph_text::strip_comments_for_regex(&content, comment_lang_for(&file));
         strip += at.elapsed();
+        let at = Instant::now();
+        let holds_tail = may_hold_registry_dispatch(&safe);
+        tail += at.elapsed();
+        if !holds_tail {
+            continue;
+        }
+        with_tail += 1;
 
         // 1. Dispatch sites: `(new )?<ref>[<ident-key>]` followed by a call or a chained method.
         let at = Instant::now();
@@ -332,9 +349,9 @@ pub fn object_registry_edges(ctx: &Ctx) -> Vec<Edge> {
         let ms = |d: Duration| d.as_millis();
         eprintln!(
             "[phase-timing]       registryEdges: {js_files} js files, read {}ms, gate {}ms ({gate_pass} pass), strip {}ms, \
-             line table {}ms, dispatch scan {}ms ({dispatch_count} sites in {with_dispatch} files), assign scan {}ms ({with_registry} files \
+             dispatch tail {}ms ({with_tail} hold one), line table {}ms, dispatch scan {}ms ({dispatch_count} sites in {with_dispatch} files), assign scan {}ms ({with_registry} files \
              with a registry), link {}ms ({} edges)",
-            ms(read), ms(gating), ms(strip), ms(lines), ms(dispatch_scan), ms(assign_scan), ms(link), edges.len(),
+            ms(read), ms(gating), ms(strip), ms(tail), ms(lines), ms(dispatch_scan), ms(assign_scan), ms(link), edges.len(),
         );
     }
     edges
@@ -653,4 +670,84 @@ pub fn celery_dispatch_edges(ctx: &Ctx) -> Vec<Edge> {
         }
     }
     edges
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_gate_pattern_is_the_dispatch_patterns_tail() {
+        assert!(REGISTRY_DISPATCH_SRC.ends_with(REGISTRY_DISPATCH_TAIL));
+    }
+
+    #[test]
+    fn the_gate_skips_only_text_without_a_dispatch_tail() {
+        for text in ["a[b]", "list[0].x", "m.get(k)", "a [ b ] = c", "x[ 1 ]()", ""] {
+            assert!(!may_hold_registry_dispatch(text), "{text:?}");
+        }
+        for text in ["a[b]()", "this.c[k].run()", "x[ k ]\n.y", "x[ k.v\t](1)"] {
+            assert!(may_hold_registry_dispatch(text), "{text:?}");
+        }
+    }
+
+    /// Texts built around dispatch shapes and their near misses: `(text, the scan finds a dispatch)`.
+    fn dispatch_cases() -> Vec<(String, bool)> {
+        const SPACE: [&str; 6] = ["", " ", "\n", "\t", "\u{a0}", "  \n "];
+        const NAME: [&str; 9] = ["cmds", "this.cmds", "new this.c", "new  h", "$r", "_x1", "1", "", "a.b"];
+        const KEY: [&str; 7] = ["k", "k.v", "$", "_", "1", "", "a b"];
+        const AFTER: [&str; 7] = ["(", "().run()", ".m", ". m", ".1", ")", ""];
+        const NOISE: [&str; 10] = ["x", ";", " ", "\n", "[", "]", "(", ".", "=", "{}"];
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = move |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        (0..40_000)
+            .map(|_| {
+                let mut text = String::new();
+                for _ in 0..1 + next(3) {
+                    if next(2) == 0 {
+                        for _ in 0..next(4) {
+                            text.push_str(NOISE[next(NOISE.len())]);
+                        }
+                    } else {
+                        for part in [NAME[next(NAME.len())], SPACE[next(SPACE.len())], "[", SPACE[next(SPACE.len())], KEY[next(KEY.len())],
+                            SPACE[next(SPACE.len())], "]", SPACE[next(SPACE.len())], AFTER[next(AFTER.len())]]
+                        {
+                            text.push_str(part);
+                        }
+                    }
+                }
+                let found = next_registry_dispatch(&text, 0).is_some();
+                (text, found)
+            })
+            .collect()
+    }
+
+    /// The first case `gate` skips although the scan finds a dispatch in it, after checking the cases
+    /// cover both sides.
+    fn first_skipped_dispatch(gate: impl Fn(&str) -> bool) -> Option<String> {
+        let cases = dispatch_cases();
+        let found = cases.iter().filter(|(_, found)| *found).count();
+        let skipped = cases.iter().filter(|(text, found)| !found && !gate(text)).count();
+        assert!(found > 1_000 && skipped > 1_000, "too few cases: {found} with a dispatch, {skipped} skipped");
+        cases.into_iter().find(|(text, found)| *found && !gate(text)).map(|(text, _)| text)
+    }
+
+    /// Differential: every text the unchanged dispatch scan finds a dispatch in passes the gate.
+    #[test]
+    fn the_gate_never_skips_a_text_the_scan_finds_a_dispatch_in() {
+        assert_eq!(first_skipped_dispatch(may_hold_registry_dispatch), None);
+    }
+
+    /// The differential test's control: a gate that forgets the `[key].name` form is caught.
+    #[test]
+    fn a_gate_too_strict_for_the_scan_is_caught() {
+        let too_strict = |src: &str| Re::cached(r"\[\s*([A-Za-z_$][\w$.]*)\s*\]\s*\(", "").is_match(src);
+        assert!(first_skipped_dispatch(too_strict).is_some());
+    }
 }
