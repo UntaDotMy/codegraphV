@@ -490,6 +490,7 @@ fn on_threads(
                     if std::env::var("CODEGRAPHV_SYNTH_TIMINGS").is_ok_and(|v| !v.is_empty()) {
                         STAGE_SQLITE_BYTES.fetch_add(store.sqlite_heap_bytes(), Ordering::Relaxed);
                         STAGE_ANON_PEAK_MB.fetch_max(rss_anon_mb().unwrap_or(0), Ordering::Relaxed);
+                        eprintln!("[phase-timing]       pass thread {n} caches: {}", ctx.cache_census());
                     }
                     store.rollback_batch(); // read-only: ends the transaction, nothing to undo
                 };
