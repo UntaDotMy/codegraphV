@@ -162,6 +162,17 @@ pub fn synthesize_callback_edges(store: &Rc<Store>, ctx: &Rc<Ctx>) -> codegraph_
     // persist until that merge, so every pass sees the same committed post-resolution DB state.
     // A Jest or Vitest manual mock answers only for test code (#2455): whatever pass paired
     // them, production code never links into a `__mocks__/` file.
+    let passes: Vec<SynthPass> = synth_passes().into_iter().filter(|pass| (pass.gate)(&has)).collect();
+    let merged = merge(ctx, run_passes(store, ctx, &passes));
+    insert_chunked(store, &merged)?;
+    store.replace_synthesis_inputs(&collect_inputs(ctx))?;
+    Ok(merged.len() + go_impl.len() + go_method_contains.len())
+}
+
+/// The passes' edges in pass order, the first of each (source, target) pair kept. A Jest or Vitest
+/// manual mock answers only for test code (#2455): production code never links into a `__mocks__/`
+/// file, whatever pass paired them.
+fn merge(ctx: &Ctx, results: Vec<Vec<Edge>>) -> Vec<Edge> {
     let mock_nodes: HashSet<String> = ctx
         .get_all_files()
         .iter()
@@ -171,8 +182,7 @@ pub fn synthesize_callback_edges(store: &Rc<Store>, ctx: &Rc<Ctx>) -> codegraph_
     let from_test_code = |id: &str| ctx.node_by_id(id).is_none_or(|n| codegraph_search::is_test_path(&n.file_path));
     let mut merged: Vec<Edge> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
-    let passes: Vec<SynthPass> = synth_passes().into_iter().filter(|pass| (pass.gate)(&has)).collect();
-    for edges in run_passes(store, ctx, &passes) {
+    for edges in results {
         for e in edges {
             if !seen.insert(format!("{}>{}", e.source, e.target)) {
                 continue;
@@ -183,9 +193,7 @@ pub fn synthesize_callback_edges(store: &Rc<Store>, ctx: &Rc<Ctx>) -> codegraph_
             merged.push(e);
         }
     }
-    insert_chunked(store, &merged)?;
-    store.replace_synthesis_inputs(&collect_inputs(ctx))?;
-    Ok(merged.len() + go_impl.len() + go_method_contains.len())
+    merged
 }
 
 /// Address space for a pass thread's stack: the passes walk nested code recursively.
@@ -206,23 +214,55 @@ fn synth_threads(cpus: usize, passes: usize, nodes: u64) -> usize {
 /// whose thread fails runs here on `ctx`. Inside a transaction (a sync's refresh) other
 /// connections cannot see its writes, so every pass runs here.
 fn run_passes(store: &Store, ctx: &Ctx, passes: &[SynthPass]) -> Vec<Vec<Edge>> {
-    use std::sync::{atomic::{AtomicUsize, Ordering}, Mutex};
-    let timed = std::env::var("CODEGRAPHV_SYNTH_TIMINGS").is_ok_and(|v| !v.is_empty());
     let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     let nodes = store.get_node_and_edge_count().map_or(0, |(n, _)| n.max(0) as u64);
     let threads = if store.in_transaction() { 1 } else { synth_threads(cpus, passes.len(), nodes) };
     let db_path = store.path().to_path_buf();
+    let slots = if threads > 1 && db_path.is_file() {
+        on_threads(&db_path, ctx.project_root(), threads, passes, &|_: &Store| true, || {})
+    } else {
+        passes.iter().map(|_| None).collect()
+    };
+    let results: Vec<(Vec<Edge>, std::time::Duration)> = slots
+        .into_iter()
+        .zip(passes)
+        .map(|(slot, pass)| {
+            slot.unwrap_or_else(|| {
+                let start = std::time::Instant::now();
+                ((pass.run)(ctx), start.elapsed())
+            })
+        })
+        .collect();
+    report_timings(threads, passes, &results);
+    results.into_iter().map(|(edges, _)| edges).collect()
+}
+
+/// Run `passes` on `threads` threads, each with its own read-only connection to `db_path` that
+/// `prepare` readies first (a thread whose connection does not open or prepare runs nothing),
+/// while the calling thread runs `while_waiting`. Each pass's edges and time, in `passes` order;
+/// `None` for a pass no thread finished.
+fn on_threads(
+    db_path: &std::path::Path,
+    root: &str,
+    threads: usize,
+    passes: &[SynthPass],
+    prepare: &(dyn Fn(&Store) -> bool + Sync),
+    while_waiting: impl FnOnce(),
+) -> Vec<Option<(Vec<Edge>, std::time::Duration)>> {
+    use std::sync::{atomic::{AtomicUsize, Ordering}, Mutex};
     let slots: Vec<Mutex<Option<(Vec<Edge>, std::time::Duration)>>> = passes.iter().map(|_| Mutex::new(None)).collect();
-    if threads > 1 && db_path.is_file() {
+    {
         let next = AtomicUsize::new(0);
-        let root = ctx.project_root().to_string();
         std::thread::scope(|scope| {
             for n in 0..threads {
-                let (next, slots, db_path, root) = (&next, &slots, &db_path, &root);
+                let (next, slots) = (&next, &slots);
                 let body = move || {
                     let Ok(store) = Store::open(db_path, codegraph_db::OpenOptions { read_only: true }) else { return };
+                    if !prepare(&store) {
+                        return;
+                    }
                     let store = Rc::new(store);
-                    let ctx = Ctx::new(root.clone(), store.clone());
+                    let ctx = Ctx::new(root.to_string(), store.clone());
                     // One read transaction for all of this thread's passes (nothing writes while
                     // they run): outside one, every statement takes SQLite's WAL read lock anew.
                     let _ = store.begin_batch();
@@ -242,27 +282,20 @@ fn run_passes(store: &Store, ctx: &Ctx, passes: &[SynthPass]) -> Vec<Vec<Edge>> 
                     .stack_size(PASS_STACK_BYTES)
                     .spawn_scoped(scope, body);
             }
+            while_waiting();
         });
     }
-    let mut timings = Vec::new();
-    let out = slots
-        .into_iter()
-        .zip(passes)
-        .map(|(slot, pass)| {
-            let (edges, took) = slot.into_inner().unwrap_or_else(|e| e.into_inner()).unwrap_or_else(|| {
-                let start = std::time::Instant::now();
-                ((pass.run)(ctx), start.elapsed())
-            });
-            timings.push((took, pass.name));
-            edges
-        })
-        .collect();
-    if timed {
-        timings.sort_by(|a, b| b.cmp(a));
-        let top: Vec<String> = timings.iter().take(8).map(|(d, name)| format!("{name} {}ms", d.as_millis())).collect();
-        eprintln!("[phase-timing]     synthesis passes on {threads} threads, slowest: {}", top.join(", "));
+    slots.into_iter().map(|slot| slot.into_inner().unwrap_or_else(|e| e.into_inner())).collect()
+}
+
+fn report_timings(threads: usize, passes: &[SynthPass], results: &[(Vec<Edge>, std::time::Duration)]) {
+    if !std::env::var("CODEGRAPHV_SYNTH_TIMINGS").is_ok_and(|v| !v.is_empty()) {
+        return;
     }
-    out
+    let mut timings: Vec<(std::time::Duration, &str)> = results.iter().zip(passes).map(|((_, took), pass)| (*took, pass.name)).collect();
+    timings.sort_by(|a, b| b.cmp(a));
+    let top: Vec<String> = timings.iter().take(8).map(|(d, name)| format!("{name} {}ms", d.as_millis())).collect();
+    eprintln!("[phase-timing]     synthesis passes on {threads} threads, slowest: {}", top.join(", "));
 }
 
 /// Files whose text could feed a pass (inputs that produce NO edges included, e.g. an over-cap
