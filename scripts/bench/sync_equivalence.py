@@ -8,7 +8,10 @@ For every repo in queries.json (or --repos, `name[@rev]`), each build indexes a 
 then appends a comment to one file and syncs, --rounds times. Every sync must rerun synthesis
 (with CODEGRAPHV_SYNTH_TIMINGS set it prints the line `synthesis passes on N threads`), and the
 two final databases must hold the same nodes, edges, unresolved refs and synthesis inputs.
-The syncs' wall time and sampled peak RSS are reported, not judged. Exits 0 when every repo is IDENTICAL.
+Reported, not judged: the syncs' wall time and the part no `[phase-timing]` line accounts for,
+sampled peak RSS and, on Linux, the kernel's peak (VmHWM) and the sampled peaks of anonymous and
+file-backed memory, plus each build's phase lines from its last sync. Exits 0 when every repo is
+IDENTICAL.
 """
 from __future__ import annotations
 
@@ -20,6 +23,7 @@ import sqlite3
 import statistics
 import subprocess
 import sys
+import threading
 import time
 from collections import Counter
 from dataclasses import dataclass
@@ -37,6 +41,8 @@ EDIT_FILES = {
     'codegraph': 'crates/codegraph-types/src/kinds.rs',
 }
 PASS_LINE = re.compile(r'synthesis passes on (\d+) threads')
+TOP_LEVEL_PHASE = re.compile(r'^\[phase-timing\] (\S[^:]*): (\d+)ms')
+MEMORY_FIELDS = ('VmHWM', 'RssAnon', 'RssFile')
 SYNTHESIZED_BY = ("SELECT CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.synthesizedBy') END AS by, "
                   'count(*) FROM edges WHERE by IS NOT NULL GROUP BY by')
 
@@ -47,6 +53,12 @@ class Sync:
     wall_ms: float
     peak_rss_mb: float
     threads: list[int]
+    memory: dict[str, float]
+    phases: list[str]
+
+    @property
+    def untimed_ms(self) -> float:
+        return self.wall_ms - top_level_ms(self.phases)
 
 
 def pass_threads(stderr: str) -> list[int]:
@@ -54,18 +66,59 @@ def pass_threads(stderr: str) -> list[int]:
     return [int(m.group(1)) for m in PASS_LINE.finditer(stderr)]
 
 
+def phase_lines(stderr: str) -> list[str]:
+    return [line.rstrip('\r') for line in stderr.splitlines() if line.startswith('[phase-timing]')]
+
+
+def top_level_ms(lines: list[str]) -> int:
+    """The time the unindented phase lines account for (an indented line is part of one)."""
+    return sum(int(m.group(2)) for line in lines if (m := TOP_LEVEL_PHASE.match(line)))
+
+
+def proc_status_mb(text: str) -> dict[str, float]:
+    """VmHWM, RssAnon and RssFile from a /proc/<pid>/status text, in MB."""
+    out = {}
+    for line in text.splitlines():
+        key, _, rest = line.partition(':')
+        if key in MEMORY_FIELDS and rest.split():
+            out[key] = int(rest.split()[0]) / 1024
+    return out
+
+
+class _ProcPeaks(threading.Thread):
+    """The largest value of each memory field /proc/<pid>/status shows while the process lives."""
+
+    def __init__(self, pid):
+        super().__init__(daemon=True)
+        self.path, self.peaks, self.stop = Path(f'/proc/{pid}/status'), {}, threading.Event()
+
+    def run(self):
+        while not self.stop.is_set():
+            try:
+                now = proc_status_mb(self.path.read_text())
+            except OSError:
+                break
+            for key, mb in now.items():
+                self.peaks[key] = max(self.peaks.get(key, 0.0), mb)
+            self.stop.wait(0.01)
+
+
 def sync(binary: str, repo: Path) -> Sync:
     env = {**bench.ENV, 'CODEGRAPHV_SYNTH_TIMINGS': '1'}
     t0 = time.perf_counter()
     proc = subprocess.Popen([binary, 'sync', '.'], cwd=repo, env=env, stdout=subprocess.DEVNULL,
                             stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
-    sampler = bench._Sampler(proc.pid)
-    sampler.start()
+    samplers = [bench._Sampler(proc.pid)] + ([_ProcPeaks(proc.pid)] if Path('/proc').is_dir() else [])
+    for sampler in samplers:
+        sampler.start()
     _, err = proc.communicate(timeout=1800)
     wall = (time.perf_counter() - t0) * 1000
-    sampler.stop.set()
-    sampler.join()
-    return Sync(proc.returncode, wall, sampler.peak / 2**20, pass_threads(err.decode('utf-8', 'replace')))
+    for sampler in samplers:
+        sampler.stop.set()
+        sampler.join()
+    text = err.decode('utf-8', 'replace')
+    memory = samplers[1].peaks if len(samplers) > 1 else {}
+    return Sync(proc.returncode, wall, samplers[0].peak / 2**20, pass_threads(text), memory, phase_lines(text))
 
 
 def inputs(db: str) -> Counter:
@@ -135,9 +188,10 @@ def main(argv=None) -> int:
     targets = [t for t in a.repos.split(',') if t] or list(specs)
     work = Path(a.work)
     report = ['## Sync equivalence', '',
-              '| repo | build | sync wall ms (median) | sampled peak RSS MB (max) | pass threads | synthesized edges (go-*) |',
-              '|---|---|---|---|---|---|']
-    verdicts, failed = [], 0
+              '| repo | build | sync wall ms (median) | untimed ms (median) | sampled peak RSS MB (max) '
+              '| VmHWM MB | peak RssAnon MB | peak RssFile MB | pass threads | synthesized edges (go-*) |',
+              '|---|---|---|---|---|---|---|---|---|---|']
+    verdicts, phases, failed = [], [], 0
     for target in targets:
         name, _, rev = target.partition('@')
         spec = dict(specs[name])
@@ -153,10 +207,16 @@ def main(argv=None) -> int:
                 by = synthesized_by(str(db)) if db.is_file() else {}
                 go = sum(n for k, n in by.items() if k.startswith('go-'))
                 threads = sorted({t for s in syncs for t in s.threads})
+                peaks = [f'{max(seen):.0f}' if (seen := [s.memory[k] for s in syncs if k in s.memory]) else 'n/a'
+                         for k in MEMORY_FIELDS]
                 row = (f'| {name} | {arm} | {statistics.median(s.wall_ms for s in syncs):.0f} '
-                       f'| {max(s.peak_rss_mb for s in syncs):.0f} | {threads} | {sum(by.values())} ({go}) |')
+                       f'| {statistics.median(s.untimed_ms for s in syncs):.0f} '
+                       f'| {max(s.peak_rss_mb for s in syncs):.0f} | {" | ".join(peaks)} '
+                       f'| {threads} | {sum(by.values())} ({go}) |')
                 report.append(row)
                 print(row)
+                phases += [f'#### {name} {arm}: phases of the last sync', '', '```', *syncs[-1].phases, '```', '']
+                print('\n'.join(syncs[-1].phases))
         if any(arms[arm][2] for arm in arms):
             failed += 1
             verdicts += [f'### {name}: FAILED', '', *[f'- {arm}: {e}' for arm in arms for e in arms[arm][2]], '']
@@ -168,7 +228,8 @@ def main(argv=None) -> int:
             verdicts += [f'### {name}: ' + ('IDENTICAL' if same else 'DIFFERENT'), '', '```', *lines, '```', '']
         for arm in arms:
             shutil.rmtree(work / f'{name}-{arm}', ignore_errors=True)
-    report += ['', 'Wall time and RSS come from a shared CI runner: information, not a gate.', '', *verdicts]
+    report += ['', 'Wall time and memory come from a shared CI runner: information, not a gate. RssAnon and '
+               'RssFile are separate sampled peaks: their sum can exceed VmHWM.', '', *verdicts, *phases]
     if a.summary:
         with open(a.summary, 'a', encoding='utf-8') as f:
             f.write('\n'.join(report) + '\n')
