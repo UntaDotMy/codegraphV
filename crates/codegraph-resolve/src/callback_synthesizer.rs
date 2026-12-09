@@ -210,6 +210,21 @@ pub enum Refresh {
 thread_local! {
     static LAST_REFRESH: Cell<Option<Refresh>> = const { Cell::new(None) };
     static FAIL_STAGING: Cell<bool> = const { Cell::new(false) };
+    static LAST_START_ORDER: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The passes the last parallel run started on this thread handed to its pass threads, in the
+/// order it handed them out (tests); reading it clears it.
+#[doc(hidden)]
+pub fn take_last_start_order() -> Vec<&'static str> {
+    LAST_START_ORDER.with(|o| std::mem::take(&mut *o.borrow_mut()))
+}
+
+/// The order the pass threads take `passes` in, recorded for [`take_last_start_order`].
+fn start_order(passes: &[SynthPass]) -> Vec<usize> {
+    let order: Vec<usize> = (0..passes.len()).collect();
+    LAST_START_ORDER.with(|o| *o.borrow_mut() = order.iter().map(|&i| passes[i].name).collect());
+    order
 }
 
 /// The path the last refresh on this thread took; reading it clears it.
@@ -316,7 +331,8 @@ pub fn refresh_staged(store: &Rc<Store>, ctx: &Rc<Ctx>) -> Option<codegraph_db::
     let timed = std::env::var("CODEGRAPHV_SYNTH_TIMINGS").is_ok_and(|v| !v.is_empty());
     let anon = || if timed { rss_anon_mb() } else { None };
     let anon_before = anon();
-    let slots = on_threads(&db_path, &root, threads, &passes, &prepare, prefetch);
+    let order = start_order(&passes);
+    let slots = on_threads(&db_path, &root, threads, &passes, &order, &prepare, prefetch);
     let passes_done = std::time::Instant::now();
     let anon_after = anon();
     // The pass threads have ended: memory they freed may still sit in their allocator's heaps.
@@ -391,7 +407,8 @@ fn run_passes(store: &Store, ctx: &Ctx, passes: &[SynthPass]) -> Vec<Vec<Edge>> 
     let threads = if store.in_transaction() { 1 } else { synth_threads(cpus, passes.len(), nodes) };
     let db_path = store.path().to_path_buf();
     let slots = if threads > 1 && db_path.is_file() {
-        let slots = on_threads(&db_path, ctx.project_root(), threads, passes, &|_: &Store| true, || {});
+        let order = start_order(passes);
+        let slots = on_threads(&db_path, ctx.project_root(), threads, passes, &order, &|_: &Store| true, || {});
         release_memory();
         slots
     } else {
@@ -413,13 +430,15 @@ fn run_passes(store: &Store, ctx: &Ctx, passes: &[SynthPass]) -> Vec<Vec<Edge>> 
 
 /// Run `passes` on `threads` threads, each with its own read-only connection to `db_path` that
 /// `prepare` readies first (a thread whose connection does not open or prepare runs nothing),
-/// while the calling thread runs `while_waiting`. Each pass's edges and time, in `passes` order;
-/// `None` for a pass no thread finished.
+/// while the calling thread runs `while_waiting`. The threads take the passes in `order` (indices
+/// into `passes`). Each pass's edges and time, in `passes` order; `None` for a pass no thread
+/// finished.
 fn on_threads(
     db_path: &std::path::Path,
     root: &str,
     threads: usize,
     passes: &[SynthPass],
+    order: &[usize],
     prepare: &(dyn Fn(&Store) -> bool + Sync),
     while_waiting: impl FnOnce(),
 ) -> Vec<Option<(Vec<Edge>, std::time::Duration)>> {
@@ -442,7 +461,7 @@ fn on_threads(
                     let _ = store.begin_batch();
                     ctx.warm_caches();
                     loop {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
                         let Some(pass) = passes.get(i) else { break };
                         let start = std::time::Instant::now();
                         if let Ok(edges) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (pass.run)(&ctx))) {
