@@ -14,6 +14,7 @@ mod measure;
 mod memory_budget;
 mod report_gate;
 mod retrieval_audit;
+mod server_memory;
 mod session_audit;
 mod sync_equivalence;
 mod truth;
@@ -95,6 +96,33 @@ enum Task {
         #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
         rounds: u32,
         /// Work folder for the copies [default: <temp>/sync-equivalence].
+        #[arg(long)]
+        work: Option<PathBuf>,
+        /// Append the Markdown report to this file.
+        #[arg(long)]
+        summary: Option<PathBuf>,
+        /// Repositories [default: scripts/bench/queries.json].
+        #[arg(long)]
+        queries: Option<PathBuf>,
+    },
+    /// Report the MCP server's resident memory across watcher syncs on two binaries (Linux only):
+    /// the server runs in direct mode while a file is edited EDITS times. Exit 1 only when a run
+    /// fails outright.
+    ServerMemory {
+        base: PathBuf,
+        head: PathBuf,
+        /// Comma list of `repo` or `repo@rev` names.
+        #[arg(long, value_delimiter = ',', default_value = "codegraph")]
+        repos: Vec<String>,
+        #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
+        edits: u32,
+        /// Seconds to wait before each reading.
+        #[arg(long, default_value_t = 5.0)]
+        settle: f64,
+        /// Seconds to wait for each sync.
+        #[arg(long, default_value_t = 300.0)]
+        timeout: f64,
+        /// Work folder for the copies [default: <temp>/server-memory].
         #[arg(long)]
         work: Option<PathBuf>,
         /// Append the Markdown report to this file.
@@ -303,6 +331,29 @@ fn main() {
             repos,
             rounds: rounds as usize,
             work: work.unwrap_or_else(|| std::env::temp_dir().join("sync-equivalence")),
+            summary,
+            repo_root: repo_root.clone(),
+        })
+        .map_err(|error| (error, 2)),
+        Task::ServerMemory {
+            base,
+            head,
+            repos,
+            edits,
+            settle,
+            timeout,
+            work,
+            summary,
+            queries,
+        } => server_memory::run(&server_memory::Options {
+            base: binary(Some(base)),
+            head: binary(Some(head)),
+            queries: queries.unwrap_or_else(|| default_queries.clone()),
+            repos,
+            edits: edits as usize,
+            settle: std::time::Duration::from_secs_f64(settle.max(0.0)),
+            timeout: std::time::Duration::from_secs_f64(timeout.max(0.0)),
+            work: work.unwrap_or_else(|| std::env::temp_dir().join("server-memory")),
             summary,
             repo_root: repo_root.clone(),
         })
