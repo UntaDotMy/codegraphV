@@ -20,8 +20,8 @@ use std::{
 
 /// The GitHub repository releases come from.
 pub const REPO: &str = "UntaDotMy/codegraphV";
-/// The branch the installer scripts are served from.
-pub const INSTALLER_BRANCH: &str = "rust-rewrite";
+/// The branch the installer scripts are served from: the one releases are tagged from.
+pub const INSTALLER_BRANCH: &str = "main";
 
 /// The installer script an upgrade re-runs.
 pub fn installer_url(windows: bool) -> String {
