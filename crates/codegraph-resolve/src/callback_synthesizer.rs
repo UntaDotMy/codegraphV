@@ -281,6 +281,7 @@ pub fn refresh_staged(store: &Rc<Store>, ctx: &Rc<Ctx>) -> Option<codegraph_db::
     let has = |ls: &[&str]| ls.iter().any(|l| langs.contains(*l));
     let db_path = store.path().to_path_buf();
     let root = ctx.project_root().to_string();
+    let started = std::time::Instant::now();
 
     // The Go pre-passes, in order, on one stage: the implements pass reads the containment the
     // first one adds.
@@ -295,6 +296,7 @@ pub fn refresh_staged(store: &Rc<Store>, ctx: &Rc<Ctx>) -> Option<codegraph_db::
         (Vec::new(), Vec::new())
     };
     let staged: Vec<Edge> = go_method_contains.iter().chain(&go_impl).cloned().collect();
+    let go_done = std::time::Instant::now();
 
     let ctx: &Ctx = ctx;
     let passes: Vec<SynthPass> = synth_passes().into_iter().filter(|pass| (pass.gate)(&has)).collect();
@@ -311,21 +313,38 @@ pub fn refresh_staged(store: &Rc<Store>, ctx: &Rc<Ctx>) -> Option<codegraph_db::
         }
     };
     let slots = on_threads(&db_path, &root, threads, &passes, &prepare, prefetch);
+    let passes_done = std::time::Instant::now();
     let mut results = Vec::with_capacity(passes.len());
     for slot in slots {
         results.push(slot?);
     }
     report_timings(threads, &passes, &results);
     let merged = merge(ctx, results.into_iter().map(|(edges, _)| edges).collect());
+    let merge_done = std::time::Instant::now();
 
-    Some(store.transaction(|| {
+    let input_scan = Cell::new(std::time::Duration::ZERO);
+    let result = store.transaction(|| {
         store.delete_synthesized_edges()?;
         insert_chunked(store, &go_method_contains)?;
         insert_chunked(store, &go_impl)?;
         insert_chunked(store, &merged)?;
-        store.replace_synthesis_inputs(&collect_inputs(ctx))?;
+        let scan = std::time::Instant::now();
+        let inputs = collect_inputs(ctx);
+        input_scan.set(scan.elapsed());
+        store.replace_synthesis_inputs(&inputs)?;
         Ok(merged.len() + go_impl.len() + go_method_contains.len())
-    }))
+    });
+    if std::env::var("CODEGRAPHV_SYNTH_TIMINGS").is_ok_and(|v| !v.is_empty()) {
+        eprintln!(
+            "[phase-timing]   staged synthesis: go {}ms, passes {}ms, merge {}ms, publish {}ms (input scan {}ms)",
+            (go_done - started).as_millis(),
+            (passes_done - go_done).as_millis(),
+            (merge_done - passes_done).as_millis(),
+            merge_done.elapsed().as_millis(),
+            input_scan.get().as_millis(),
+        );
+    }
+    Some(result)
 }
 
 /// Insert edges through a stage's `edges` view, in the chunks `insert_chunked` uses.

@@ -1196,7 +1196,11 @@ impl CodeGraph {
         if refresh_synthesis {
             let hold = self.synthesis_hold();
             if hold.is_zero() {
+                let t = Instant::now();
                 self.resolver().refresh_synthesis()?;
+                if timings() {
+                    eprintln!("[phase-timing] sync-synthesis: {}ms", t.elapsed().as_millis());
+                }
                 store.set_metadata("synthesis_pending", "0")?;
                 self.last_synthesis_at.set(Some(Instant::now()));
                 synthesized = true;
