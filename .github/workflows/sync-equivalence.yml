@@ -18,6 +18,7 @@ on:
       - 'scripts/bench/sync_equivalence.py'
       - 'scripts/bench/test_sync_equivalence.py'
       - 'scripts/bench/compare_index.py'
+      - 'scripts/bench/server_memory.py'
   workflow_dispatch:
     inputs:
       base:
@@ -82,3 +83,10 @@ jobs:
         run: >-
           python3 scripts/bench/sync_equivalence.py "$RUNNER_TEMP/bin/base" "$RUNNER_TEMP/bin/head"
           --work "$RUNNER_TEMP/sync-equivalence" --summary "$GITHUB_STEP_SUMMARY"
+
+      # Report only: the long-lived server's memory across watcher syncs, on both builds.
+      - name: Server memory across watcher syncs
+        continue-on-error: true
+        run: >-
+          python3 scripts/bench/server_memory.py "$RUNNER_TEMP/bin/base" "$RUNNER_TEMP/bin/head"
+          --work "$RUNNER_TEMP/server-memory" --summary "$GITHUB_STEP_SUMMARY"
