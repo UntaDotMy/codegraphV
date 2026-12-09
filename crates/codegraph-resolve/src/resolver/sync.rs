@@ -202,8 +202,19 @@ impl ReferenceResolver {
     }
 
     /// Replace synthesis only after every base-resolution pass has finished: drop what the
-    /// synthesizers made and run them again over the resolved graph, in one transaction.
+    /// synthesizers made and run them again over the resolved graph. The passes run staged, in
+    /// parallel, and one transaction swaps the edges; when the stage cannot run, everything
+    /// runs inside one transaction here.
     pub fn refresh_synthesis(&self) -> DbResult<usize> {
+        use crate::callback_synthesizer::{note_refresh, refresh_staged, Refresh};
+        self.clear_caches();
+        if let Some(result) = refresh_staged(&self.store, &self.ctx) {
+            self.clear_caches();
+            if result.is_ok() {
+                note_refresh(Refresh::Staged);
+            }
+            return result;
+        }
         self.clear_caches();
         let result = self.store.transaction(|| {
             self.store.delete_synthesized_edges()?;
@@ -211,6 +222,9 @@ impl ReferenceResolver {
             crate::callback_synthesizer::synthesize_callback_edges(&self.store, &self.ctx)
         });
         self.clear_caches();
+        if result.is_ok() {
+            note_refresh(Refresh::InTransaction);
+        }
         result
     }
 

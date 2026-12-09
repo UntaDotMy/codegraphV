@@ -28,8 +28,10 @@ use crate::ctx::Ctx;
 use crate::frameworks::react::lazy_value_modules;
 use codegraph_db::Store;
 use codegraph_jsre::re;
+use codegraph_types::memory::{release_memory, rss_anon_mb};
 use codegraph_types::Edge;
 use indexmap::IndexSet;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -162,6 +164,17 @@ pub fn synthesize_callback_edges(store: &Rc<Store>, ctx: &Rc<Ctx>) -> codegraph_
     // persist until that merge, so every pass sees the same committed post-resolution DB state.
     // A Jest or Vitest manual mock answers only for test code (#2455): whatever pass paired
     // them, production code never links into a `__mocks__/` file.
+    let passes: Vec<SynthPass> = synth_passes().into_iter().filter(|pass| (pass.gate)(&has)).collect();
+    let merged = merge(ctx, run_passes(store, ctx, &passes));
+    insert_chunked(store, &merged)?;
+    store.replace_synthesis_inputs(&collect_inputs(ctx))?;
+    Ok(merged.len() + go_impl.len() + go_method_contains.len())
+}
+
+/// The passes' edges in pass order, the first of each (source, target) pair kept. A Jest or Vitest
+/// manual mock answers only for test code (#2455): production code never links into a `__mocks__/`
+/// file, whatever pass paired them.
+fn merge(ctx: &Ctx, results: Vec<Vec<Edge>>) -> Vec<Edge> {
     let mock_nodes: HashSet<String> = ctx
         .get_all_files()
         .iter()
@@ -171,8 +184,7 @@ pub fn synthesize_callback_edges(store: &Rc<Store>, ctx: &Rc<Ctx>) -> codegraph_
     let from_test_code = |id: &str| ctx.node_by_id(id).is_none_or(|n| codegraph_search::is_test_path(&n.file_path));
     let mut merged: Vec<Edge> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
-    let passes: Vec<SynthPass> = synth_passes().into_iter().filter(|pass| (pass.gate)(&has)).collect();
-    for edges in run_passes(store, ctx, &passes) {
+    for edges in results {
         for e in edges {
             if !seen.insert(format!("{}>{}", e.source, e.target)) {
                 continue;
@@ -183,9 +195,177 @@ pub fn synthesize_callback_edges(store: &Rc<Store>, ctx: &Rc<Ctx>) -> codegraph_
             merged.push(e);
         }
     }
-    insert_chunked(store, &merged)?;
-    store.replace_synthesis_inputs(&collect_inputs(ctx))?;
-    Ok(merged.len() + go_impl.len() + go_method_contains.len())
+    merged
+}
+
+/// Which path a sync's synthesis refresh took (see [`refresh_staged`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refresh {
+    /// The passes ran in parallel against staged connections; one transaction swapped the edges.
+    Staged,
+    /// Everything ran inside one write transaction on the calling thread.
+    InTransaction,
+}
+
+thread_local! {
+    static LAST_REFRESH: Cell<Option<Refresh>> = const { Cell::new(None) };
+    static FAIL_STAGING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The path the last refresh on this thread took; reading it clears it.
+pub fn take_last_refresh() -> Option<Refresh> {
+    LAST_REFRESH.with(Cell::take)
+}
+
+pub(crate) fn note_refresh(refresh: Refresh) {
+    LAST_REFRESH.with(|c| c.set(Some(refresh)));
+}
+
+/// Make the pass threads of a staged refresh started on this thread refuse their stage, so the
+/// refresh abandons it after the Go stage and the threads ran and takes the in-transaction path
+/// (tests).
+#[doc(hidden)]
+pub fn fail_staging_on_this_thread(fail: bool) {
+    FAIL_STAGING.with(|c| c.set(fail));
+}
+
+/// Turn a read-only connection into a stage: `edges` becomes the base graph without any
+/// synthesized row, plus whatever is inserted through it, which lands in a private TEMP table
+/// (ids above the database's own, so they never collide in the view). An insert of an edge the
+/// base graph already holds is dropped, as `INSERT OR IGNORE` drops it in the real table. Every
+/// query names `edges` unqualified, so the passes read the stage without knowing it.
+fn prepare_stage(store: &Store) -> bool {
+    let synthesized = codegraph_db::sync_queries::SYNTHESIZED_EDGE;
+    let columns = "id, source, target, kind, metadata, line, col, provenance";
+    let identity = "source = NEW.source AND target = NEW.target AND kind = NEW.kind \
+        AND IFNULL(line, -1) = IFNULL(NEW.line, -1) AND IFNULL(col, -1) = IFNULL(NEW.col, -1)";
+    let sql = format!(
+        "CREATE TEMP TABLE synthesis_edges (
+           id INTEGER PRIMARY KEY, source TEXT NOT NULL, target TEXT NOT NULL, kind TEXT NOT NULL,
+           metadata TEXT, line INTEGER, col INTEGER, provenance TEXT);
+         CREATE UNIQUE INDEX temp.synthesis_identity ON synthesis_edges (source, target, kind, IFNULL(line, -1), IFNULL(col, -1));
+         CREATE INDEX temp.synthesis_source ON synthesis_edges (source, kind);
+         CREATE INDEX temp.synthesis_target ON synthesis_edges (target, kind);
+         CREATE TEMP VIEW edges AS
+           SELECT {columns} FROM main.edges WHERE NOT COALESCE(({synthesized}), 0)
+           UNION ALL SELECT {columns} FROM synthesis_edges;
+         CREATE TEMP TRIGGER synthesis_insert INSTEAD OF INSERT ON edges BEGIN
+           INSERT OR IGNORE INTO synthesis_edges (id, source, target, kind, metadata, line, col, provenance)
+           SELECT (SELECT IFNULL(MAX(id), 0) FROM main.edges) + (SELECT COUNT(*) FROM synthesis_edges) + 1,
+                  NEW.source, NEW.target, NEW.kind, NEW.metadata, NEW.line, NEW.col, NEW.provenance
+           WHERE NOT EXISTS (SELECT 1 FROM main.edges WHERE {identity} AND NOT COALESCE(({synthesized}), 0));
+         END;"
+    );
+    store.conn().execute_batch(&sql).is_ok()
+}
+
+fn open_stage(db_path: &std::path::Path) -> Option<Store> {
+    let store = Store::open(db_path, codegraph_db::OpenOptions { read_only: true }).ok()?;
+    prepare_stage(&store).then_some(store)
+}
+
+/// Rebuild the synthesized edges with the passes off the write transaction (the sync path).
+///
+/// The passes read the committed graph through staged read-only connections that hide the old
+/// synthesized edges and hold the fresh Go `contains` / `implements` edges, so they see exactly
+/// what they see inside the in-transaction path, on as many threads as `synth_threads` allows
+/// for the graph's size. Then one short
+/// transaction deletes the old set and inserts the new one: another connection never sees the
+/// graph without its synthesized edges. `None` when the stage cannot run (no database file, a
+/// transaction open on the store, a stage connection or a pass thread that failed): nothing was
+/// written, and the caller runs the in-transaction path.
+pub fn refresh_staged(store: &Rc<Store>, ctx: &Rc<Ctx>) -> Option<codegraph_db::Result<usize>> {
+    if !store.conn().is_autocommit() || !store.path().is_file() {
+        return None;
+    }
+    let langs = store.get_distinct_file_languages().ok()?;
+    let has = |ls: &[&str]| ls.iter().any(|l| langs.contains(*l));
+    let db_path = store.path().to_path_buf();
+    let root = ctx.project_root().to_string();
+    let started = std::time::Instant::now();
+
+    // The Go pre-passes, in order, on one stage: the implements pass reads the containment the
+    // first one adds.
+    let (go_method_contains, go_impl) = if has(&["go"]) {
+        let stage = Ctx::new(root.clone(), Rc::new(open_stage(&db_path)?));
+        let contains = go::go_cross_file_method_contains_edges(&stage);
+        stage_chunked(stage.store(), &contains).ok()?;
+        stage.clear_caches();
+        let implements = go::go_implements_edges(&stage);
+        (contains, implements)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let staged: Vec<Edge> = go_method_contains.iter().chain(&go_impl).cloned().collect();
+    let go_done = std::time::Instant::now();
+
+    let ctx: &Ctx = ctx;
+    let passes: Vec<SynthPass> = synth_passes().into_iter().filter(|pass| (pass.gate)(&has)).collect();
+    let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let nodes = store.get_node_and_edge_count().map_or(0, |(n, _)| n.max(0) as u64);
+    let threads = synth_threads(cpus, passes.len(), nodes).max(1);
+    let refuse = FAIL_STAGING.with(Cell::get);
+    let prepare = |thread_store: &Store| !refuse && prepare_stage(thread_store) && stage_chunked(thread_store, &staged).is_ok();
+    // The input scan after the swap reads every file through this context: read them now, while
+    // the passes run elsewhere, as the in-transaction passes read them on the way.
+    let prefetch = || {
+        for file in ctx.get_all_files() {
+            let _ = ctx.read_file(&file);
+        }
+    };
+    let timed = std::env::var("CODEGRAPHV_SYNTH_TIMINGS").is_ok_and(|v| !v.is_empty());
+    let anon = || if timed { rss_anon_mb() } else { None };
+    let anon_before = anon();
+    let slots = on_threads(&db_path, &root, threads, &passes, &prepare, prefetch);
+    let passes_done = std::time::Instant::now();
+    let anon_after = anon();
+    // The pass threads have ended: memory they freed may still sit in their allocator's heaps.
+    let released = release_memory();
+    let anon_released = anon();
+    let mut results = Vec::with_capacity(passes.len());
+    for slot in slots {
+        results.push(slot?);
+    }
+    report_timings(threads, &passes, &results);
+    let merged = merge(ctx, results.into_iter().map(|(edges, _)| edges).collect());
+    let merge_done = std::time::Instant::now();
+
+    let input_scan = Cell::new(std::time::Duration::ZERO);
+    let result = store.transaction(|| {
+        store.delete_synthesized_edges()?;
+        insert_chunked(store, &go_method_contains)?;
+        insert_chunked(store, &go_impl)?;
+        insert_chunked(store, &merged)?;
+        let scan = std::time::Instant::now();
+        let inputs = collect_inputs(ctx);
+        input_scan.set(scan.elapsed());
+        store.replace_synthesis_inputs(&inputs)?;
+        Ok(merged.len() + go_impl.len() + go_method_contains.len())
+    });
+    if timed {
+        let mb = |mb: Option<u64>| mb.map_or("n/a".to_string(), |mb| format!("{mb} MB"));
+        eprintln!(
+            "[phase-timing]   staged synthesis: go {}ms, passes {}ms, merge {}ms, publish {}ms (input scan {}ms); \
+             RssAnon {} before the passes, {} after, {}",
+            (go_done - started).as_millis(),
+            (passes_done - go_done).as_millis(),
+            (merge_done - passes_done).as_millis(),
+            merge_done.elapsed().as_millis(),
+            input_scan.get().as_millis(),
+            mb(anon_before),
+            mb(anon_after),
+            if released { format!("{} after the release", mb(anon_released)) } else { "no release hook".to_string() },
+        );
+    }
+    Some(result)
+}
+
+/// Insert edges through a stage's `edges` view, in the chunks `insert_chunked` uses.
+fn stage_chunked(store: &Store, edges: &[Edge]) -> codegraph_db::Result<()> {
+    for chunk in edges.chunks(2000) {
+        store.insert_edges(chunk)?;
+    }
+    Ok(())
 }
 
 /// Address space for a pass thread's stack: the passes walk nested code recursively.
@@ -206,23 +386,57 @@ fn synth_threads(cpus: usize, passes: usize, nodes: u64) -> usize {
 /// whose thread fails runs here on `ctx`. Inside a transaction (a sync's refresh) other
 /// connections cannot see its writes, so every pass runs here.
 fn run_passes(store: &Store, ctx: &Ctx, passes: &[SynthPass]) -> Vec<Vec<Edge>> {
-    use std::sync::{atomic::{AtomicUsize, Ordering}, Mutex};
-    let timed = std::env::var("CODEGRAPHV_SYNTH_TIMINGS").is_ok_and(|v| !v.is_empty());
     let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     let nodes = store.get_node_and_edge_count().map_or(0, |(n, _)| n.max(0) as u64);
     let threads = if store.in_transaction() { 1 } else { synth_threads(cpus, passes.len(), nodes) };
     let db_path = store.path().to_path_buf();
+    let slots = if threads > 1 && db_path.is_file() {
+        let slots = on_threads(&db_path, ctx.project_root(), threads, passes, &|_: &Store| true, || {});
+        release_memory();
+        slots
+    } else {
+        passes.iter().map(|_| None).collect()
+    };
+    let results: Vec<(Vec<Edge>, std::time::Duration)> = slots
+        .into_iter()
+        .zip(passes)
+        .map(|(slot, pass)| {
+            slot.unwrap_or_else(|| {
+                let start = std::time::Instant::now();
+                ((pass.run)(ctx), start.elapsed())
+            })
+        })
+        .collect();
+    report_timings(threads, passes, &results);
+    results.into_iter().map(|(edges, _)| edges).collect()
+}
+
+/// Run `passes` on `threads` threads, each with its own read-only connection to `db_path` that
+/// `prepare` readies first (a thread whose connection does not open or prepare runs nothing),
+/// while the calling thread runs `while_waiting`. Each pass's edges and time, in `passes` order;
+/// `None` for a pass no thread finished.
+fn on_threads(
+    db_path: &std::path::Path,
+    root: &str,
+    threads: usize,
+    passes: &[SynthPass],
+    prepare: &(dyn Fn(&Store) -> bool + Sync),
+    while_waiting: impl FnOnce(),
+) -> Vec<Option<(Vec<Edge>, std::time::Duration)>> {
+    use std::sync::{atomic::{AtomicUsize, Ordering}, Mutex};
     let slots: Vec<Mutex<Option<(Vec<Edge>, std::time::Duration)>>> = passes.iter().map(|_| Mutex::new(None)).collect();
-    if threads > 1 && db_path.is_file() {
+    {
         let next = AtomicUsize::new(0);
-        let root = ctx.project_root().to_string();
         std::thread::scope(|scope| {
             for n in 0..threads {
-                let (next, slots, db_path, root) = (&next, &slots, &db_path, &root);
+                let (next, slots) = (&next, &slots);
                 let body = move || {
                     let Ok(store) = Store::open(db_path, codegraph_db::OpenOptions { read_only: true }) else { return };
+                    if !prepare(&store) {
+                        return;
+                    }
                     let store = Rc::new(store);
-                    let ctx = Ctx::new(root.clone(), store.clone());
+                    let ctx = Ctx::new(root.to_string(), store.clone());
                     // One read transaction for all of this thread's passes (nothing writes while
                     // they run): outside one, every statement takes SQLite's WAL read lock anew.
                     let _ = store.begin_batch();
@@ -234,6 +448,9 @@ fn run_passes(store: &Store, ctx: &Ctx, passes: &[SynthPass]) -> Vec<Vec<Edge>> 
                         if let Ok(edges) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (pass.run)(&ctx))) {
                             *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some((edges, start.elapsed()));
                         }
+                        // Hand back what the pass freed before the next one grows: otherwise this
+                        // thread's heap keeps every earlier pass's garbage until the thread ends.
+                        release_memory();
                     }
                     store.rollback_batch(); // read-only: ends the transaction, nothing to undo
                 };
@@ -242,27 +459,20 @@ fn run_passes(store: &Store, ctx: &Ctx, passes: &[SynthPass]) -> Vec<Vec<Edge>> 
                     .stack_size(PASS_STACK_BYTES)
                     .spawn_scoped(scope, body);
             }
+            while_waiting();
         });
     }
-    let mut timings = Vec::new();
-    let out = slots
-        .into_iter()
-        .zip(passes)
-        .map(|(slot, pass)| {
-            let (edges, took) = slot.into_inner().unwrap_or_else(|e| e.into_inner()).unwrap_or_else(|| {
-                let start = std::time::Instant::now();
-                ((pass.run)(ctx), start.elapsed())
-            });
-            timings.push((took, pass.name));
-            edges
-        })
-        .collect();
-    if timed {
-        timings.sort_by(|a, b| b.cmp(a));
-        let top: Vec<String> = timings.iter().take(8).map(|(d, name)| format!("{name} {}ms", d.as_millis())).collect();
-        eprintln!("[phase-timing]     synthesis passes on {threads} threads, slowest: {}", top.join(", "));
+    slots.into_iter().map(|slot| slot.into_inner().unwrap_or_else(|e| e.into_inner())).collect()
+}
+
+fn report_timings(threads: usize, passes: &[SynthPass], results: &[(Vec<Edge>, std::time::Duration)]) {
+    if !std::env::var("CODEGRAPHV_SYNTH_TIMINGS").is_ok_and(|v| !v.is_empty()) {
+        return;
     }
-    out
+    let mut timings: Vec<(std::time::Duration, &str)> = results.iter().zip(passes).map(|((_, took), pass)| (*took, pass.name)).collect();
+    timings.sort_by(|a, b| b.cmp(a));
+    let top: Vec<String> = timings.iter().take(8).map(|(d, name)| format!("{name} {}ms", d.as_millis())).collect();
+    eprintln!("[phase-timing]     synthesis passes on {threads} threads, slowest: {}", top.join(", "));
 }
 
 /// Files whose text could feed a pass (inputs that produce NO edges included, e.g. an over-cap
