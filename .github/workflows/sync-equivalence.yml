@@ -1,0 +1,84 @@
+# Sync equivalence: a one-file sync on the PR's base build and on its head build must leave the
+# same graph (nodes, edges, unresolved refs, synthesis inputs) on the pinned bench corpora
+# (scripts/bench/queries.json), and every sync must rerun synthesis. Runs on pull requests that
+# touch the paths below (the synthesizer, the resolver's sync refresh, `CodeGraph::sync`, the
+# check itself). Wall time and sampled peak RSS land in the step summary as information, not a
+# gate: a shared runner is small and noisy.
+name: Sync equivalence
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'crates/codegraph-resolve/src/callback_synthesizer.rs'
+      - 'crates/codegraph-resolve/src/callback_synthesizer/**'
+      - 'crates/codegraph-resolve/src/resolver/sync.rs'
+      - 'crates/codegraph-core/src/codegraph.rs'
+      - '.github/workflows/sync-equivalence.yml'
+      - 'scripts/bench/sync_equivalence.py'
+      - 'scripts/bench/test_sync_equivalence.py'
+      - 'scripts/bench/compare_index.py'
+  workflow_dispatch:
+    inputs:
+      base:
+        description: 'Base revision to compare the dispatched ref against'
+        default: 'origin/main'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-equivalence-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  equivalence:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      # Full history: the codegraph corpus is pinned to an older revision.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install psutil
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq python3-psutil
+
+      - name: Negative control (the comparison catches a one-row difference)
+        run: python3 scripts/bench/test_sync_equivalence.py
+
+      - name: Fetch the pinned crate corpora
+        run: |
+          dir="$HOME/.cargo/registry/src/sync-equivalence"
+          mkdir -p "$dir"
+          for crate in serde_json-1.0.145 tokio-1.53.1; do
+            curl -fsSL "https://static.crates.io/crates/${crate%-*}/$crate.crate" | tar -xz -C "$dir"
+            test -d "$dir/$crate"
+          done
+
+      - name: Build head
+        run: |
+          cargo build --release --locked -p codegraph-cli
+          mkdir -p "$RUNNER_TEMP/bin"
+          cp target/release/codegraphV "$RUNNER_TEMP/bin/head"
+
+      - name: Build base
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || inputs.base }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base-src" "$BASE"
+          git -C "$RUNNER_TEMP/base-src" log -1 --format='base %h %s'
+          # The head's target dir: only the crates that differ rebuild.
+          cargo build --release --locked -p codegraph-cli \
+            --manifest-path "$RUNNER_TEMP/base-src/Cargo.toml" --target-dir "$PWD/target"
+          cp target/release/codegraphV "$RUNNER_TEMP/bin/base"
+
+      - name: Compare one-file syncs on both builds
+        run: >-
+          python3 scripts/bench/sync_equivalence.py "$RUNNER_TEMP/bin/base" "$RUNNER_TEMP/bin/head"
+          --work "$RUNNER_TEMP/sync-equivalence" --summary "$GITHUB_STEP_SUMMARY"
