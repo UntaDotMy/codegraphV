@@ -47,9 +47,13 @@ const OBJ_ALIAS: &str = r"^[ \t]*#[ \t]*define[ \t]+(\w+)[ \t]+(?:(?:struct|unio
 const INIT: &str = r"(?:^|[;{}])\s*(?:(?:static|const|extern|register|volatile)\s+)*(?:(?:struct|union)\s+)?(\w+)\s+(\w+)\s*(\[[^\]]*\])?\s*=\s*\{";
 const INLINE_STRUCT: &str = r"\b(?:struct|union)\s+(\w+)\s*\{";
 const ARRAY_TABLE: &str = r"(?:^|[;{}])\s*(?:(?:static|const|extern|register|volatile)\s+)*(\w+)\s+(\*\s*)?(\w+)\s*\[[^\]]*\]\s*=\s*\{";
-const DISPATCH: &str = r"((?:\w+(?:\s*\[[^\][]*\])?\s*(?:->|\.)\s*)+)(\w+)\s*\)?\s*\(";
+/// Starts only where no word character comes before: a match from inside a word implies one from
+/// the word's start, which the scan reaches first, so the matches are the same, and the scan no
+/// longer retries `\w+` at every letter of every word.
+const DISPATCH: &str = r"(?<!\w)((?:\w+(?:\s*\[[^\][]*\])?\s*(?:->|\.)\s*)+)(\w+)\s*\)?\s*\(";
 const ARRAY_DISPATCH: &str = r"(?:\(\s*\*\s*)?\b(\w+)\s*\[[^\][]*\]\s*\)?\s*\(";
-const FIELD_ASSIGN: &str = r"(\w+)\s*(?:->|\.)\s*(\w+)\s*=\s*(\w+)\s*(?:->|\.)\s*(\w+)";
+/// Starts only where no word character comes before, as [`DISPATCH`] does and for its reason.
+const FIELD_ASSIGN: &str = r"(?<!\w)(\w+)\s*(?:->|\.)\s*(\w+)\s*=\s*(\w+)\s*(?:->|\.)\s*(\w+)";
 
 /// Return-type keywords that must never be mistaken for a typedef's name.
 const C_TYPE_KEYWORDS: [&str; 16] = [
@@ -1311,4 +1315,64 @@ pub fn c_fn_pointer_dispatch_edges(ctx: &Ctx) -> Vec<Edge> {
         );
     }
     edges
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The two scans before they started only where no word character comes before.
+    const DISPATCH_BEFORE: &str = r"((?:\w+(?:\s*\[[^\][]*\])?\s*(?:->|\.)\s*)+)(\w+)\s*\)?\s*\(";
+    const FIELD_ASSIGN_BEFORE: &str = r"(\w+)\s*(?:->|\.)\s*(\w+)\s*=\s*(\w+)\s*(?:->|\.)\s*(\w+)";
+
+    /// C-like texts dense in receivers, member operators, subscripts, assignments and calls.
+    fn scan_cases() -> Vec<String> {
+        const PARTS: [&str; 26] = [
+            "a", "ops", "x1", "_p", "->", ".", " -> ", " . ", "[i]", "[a[1]]", "(", ")", " ", "\n", ";", "&", "=",
+            " = ", "==", "a.b", "p->q", "x[i]->f", "s .t", ".c", "1.5", "f(",
+        ];
+        let mut state: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = move |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        (0..40_000).map(|_| (0..2 + next(14)).map(|_| PARTS[next(PARTS.len())]).collect()).collect()
+    }
+
+    /// Each match's range and every group's text, in order.
+    fn matches(pattern: &str, text: &str) -> Vec<(usize, usize, Vec<Option<String>>)> {
+        Re::cached(pattern, "g")
+            .captures_iter(text)
+            .map(|m| {
+                let whole = m.get(0).unwrap();
+                let groups = (1..5).map(|i| m.text(i).map(str::to_string)).collect();
+                (whole.start(), whole.end(), groups)
+            })
+            .collect()
+    }
+
+    /// `now` matches exactly as `before` did on every case, the cases fall on both sides, and they
+    /// catch a start rule that does change the matches.
+    fn assert_same_matches(now: &str, before: &str) {
+        let cases = scan_cases();
+        let matched = cases.iter().filter(|t| !matches(before, t).is_empty()).count();
+        assert!(matched > 200 && matched < 39_000, "cases on both sides: {matched} of {} match", cases.len());
+        for text in &cases {
+            assert_eq!(matches(now, text), matches(before, text), "in {text:?}");
+        }
+        let wrong = now.replacen(r"(?<!\w)", r"(?<![\w.])", 1);
+        assert!(cases.iter().any(|t| matches(&wrong, t) != matches(before, t)), "the cases miss a changed start rule");
+    }
+
+    #[test]
+    fn the_dispatch_scan_finds_what_it_found_before() {
+        assert_same_matches(DISPATCH, DISPATCH_BEFORE);
+    }
+
+    #[test]
+    fn the_field_assignment_scan_finds_what_it_found_before() {
+        assert_same_matches(FIELD_ASSIGN, FIELD_ASSIGN_BEFORE);
+    }
 }
