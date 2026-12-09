@@ -335,19 +335,19 @@ fn add_part_time(part: usize, since: Instant) {
     });
 }
 
-/// Count `safe` toward each tail it holds (timing only: the scans run regardless).
-fn count_tails(safe: &str, tails: &[(usize, &str)]) {
+/// Does `safe` hold `tail`? Counted toward `slot` of the pass's timing line.
+fn holds_tail(safe: &str, slot: usize, tail: &str) -> bool {
     let at = Instant::now();
-    for (slot, tail) in tails {
-        if Re::cached(tail, "").is_match(safe) {
-            TAIL_FILES.with(|t| {
-                let mut files = t.get();
-                files[*slot] += 1;
-                t.set(files);
-            });
-        }
+    let holds = Re::cached(tail, "").is_match(safe);
+    if holds {
+        TAIL_FILES.with(|t| {
+            let mut files = t.get();
+            files[slot] += 1;
+            t.set(files);
+        });
     }
     TAIL_TIME.with(|t| t.set(t.get() + at.elapsed()));
+    holds
 }
 
 fn read_facts(ctx: &Ctx, file: &str) -> Option<Rc<FileFacts>> {
@@ -676,7 +676,7 @@ fn collect_http_sites(ctx: &Ctx, facts: &FileFacts, sites: &mut Vec<HttpSite>, c
         });
     };
 
-    count_tails(safe, &[(2, format!(r"\.\s*(?:get|post|put|patch|delete|head|options|request|\$get|\$post|\$put|\$patch|\$delete)\s*{GENERIC}\s*\(").as_str())]);
+    holds_tail(safe, 2, &format!(r"\.\s*(?:get|post|put|patch|delete|head|options|request|\$get|\$post|\$put|\$patch|\$delete)\s*{GENERIC}\s*\("));
     let started = Instant::now();
     for m in bare_call.captures_iter(safe) {
         let whole = m.get(0).unwrap();
@@ -788,6 +788,26 @@ fn decorated_method(ctx: &Ctx, facts: &FileFacts, end: usize, cls: Option<&NodeR
         .cloned()
 }
 
+/// The call that ends every queue producer's match, after its receiver: `.add(`.
+const QUEUE_ADD_CALL: &str = r"\.\s*add\s*\(\s*";
+/// The call that ends every Bull consumer's match, after its receiver: `.process(`.
+const QUEUE_PROCESS_CALL: &str = r"\.\s*process\s*\(";
+
+/// A producer: `emailQueue.add('welcome', …)`.
+fn queue_add_src() -> String {
+    format!(r#"{CHAIN_START}{RECEIVER_CHAIN}\s*{QUEUE_ADD_CALL}(['"`])([^'"`]+)\2"#)
+}
+
+/// What every producer's match holds: its call and the quote that opens the job's name.
+fn queue_add_tail() -> String {
+    format!(r#"{QUEUE_ADD_CALL}['"`]"#)
+}
+
+/// A Bull consumer: `queue.process('welcome', handler)` / `queue.process(handler)`.
+fn queue_process_src() -> String {
+    format!(r#"{CHAIN_START}{RECEIVER_CHAIN}\s*{QUEUE_PROCESS_CALL}\s*(?:(['"`])([^'"`]+)\2\s*,\s*)?(?:\d+\s*,\s*)?"#)
+}
+
 fn collect_queue(
     ctx: &Ctx,
     facts: &FileFacts,
@@ -796,11 +816,14 @@ fn collect_queue(
     cache: &mut FactsCache,
 ) {
     let safe = facts.safe.as_str();
-    let queue_add = Re::cached(&format!(r#"{CHAIN_START}{RECEIVER_CHAIN}\s*\.\s*add\s*\(\s*(['"`])([^'"`]+)\2"#), "g");
+    let queue_add = Re::cached(&queue_add_src(), "g");
     let queue_shaped = re!(r"queue|jobs?$|worker|bull|flow|producer", "i");
-    count_tails(safe, &[(0, r#"\s*\.\s*add\s*\(\s*(['"`])"#), (1, r"\s*\.\s*process\s*\(")]);
+    // Every producer's match ends in `.add('…` and every Bull consumer's in `.process(`: a scan
+    // whose tail the text lacks searches nothing (nearly every TypeScript file holds `set.add(x)`).
+    let add_text = if holds_tail(safe, 0, &queue_add_tail()) { safe } else { "" };
+    let process_text = if holds_tail(safe, 1, QUEUE_PROCESS_CALL) { safe } else { "" };
     let started = Instant::now();
-    for m in queue_add.captures_iter(safe) {
+    for m in queue_add.captures_iter(add_text) {
         let receiver = m.text(1).unwrap_or("");
         let queue = queue_for(ctx, facts, receiver, cache);
         let squashed = re!(r"\s+", "g").replace_all_str(receiver, "");
@@ -863,8 +886,8 @@ fn collect_queue(
     add_part_time(PART_NEW_WORKER, started);
     let started = Instant::now();
     // Bull: `queue.process('welcome', handler)` / `queue.process(handler)`.
-    let queue_process = Re::cached(&format!(r#"{CHAIN_START}{RECEIVER_CHAIN}\s*\.\s*process\s*\(\s*(?:(['"`])([^'"`]+)\2\s*,\s*)?(?:\d+\s*,\s*)?"#), "g");
-    for m in queue_process.captures_iter(safe) {
+    let queue_process = Re::cached(&queue_process_src(), "g");
+    for m in queue_process.captures_iter(process_text) {
         let receiver = m.text(1).unwrap_or("");
         let queue = queue_for(ctx, facts, receiver, cache);
         let squashed = re!(r"\s+", "g").replace_all_str(receiver, "");
@@ -1720,4 +1743,86 @@ pub fn test_request_edges(ctx: &Ctx) -> Vec<Edge> {
         edges.push(e);
     }
     edges
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_queue_scans_are_the_patterns_they_were() {
+        assert_eq!(
+            queue_add_src(),
+            format!(r#"{CHAIN_START}{RECEIVER_CHAIN}\s*\.\s*add\s*\(\s*(['"`])([^'"`]+)\2"#)
+        );
+        assert_eq!(
+            queue_process_src(),
+            format!(r#"{CHAIN_START}{RECEIVER_CHAIN}\s*\.\s*process\s*\(\s*(?:(['"`])([^'"`]+)\2\s*,\s*)?(?:\d+\s*,\s*)?"#)
+        );
+    }
+
+    /// Texts built around queue calls and their near misses.
+    fn queue_cases() -> Vec<String> {
+        const SPACE: [&str; 5] = ["", " ", "\n", "\t", " \n  "];
+        const RECEIVER: [&str; 8] = ["q", "this.q", "this . jobs", "a.b.c", "$x", "1", "", "f()"];
+        const CALL: [&str; 8] = ["add", "add", "process", "process", "ad", "Add", "adds", "processor"];
+        const ARGS: [&str; 9] = ["'j'", "\"j\", h", "`j`", "'", "''", "5, h", "h", "'j', 3, h", ""];
+        const NOISE: [&str; 9] = ["x", ";", " ", "\n", ".", "(", "'", "set.add(x)", "{}"];
+        let mut state: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = move |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        (0..40_000)
+            .map(|_| {
+                let mut text = String::new();
+                for _ in 0..1 + next(3) {
+                    if next(2) == 0 {
+                        for _ in 0..next(4) {
+                            text.push_str(NOISE[next(NOISE.len())]);
+                        }
+                    } else {
+                        for part in [RECEIVER[next(RECEIVER.len())], SPACE[next(SPACE.len())], ".", SPACE[next(SPACE.len())],
+                            CALL[next(CALL.len())], SPACE[next(SPACE.len())], "(", SPACE[next(SPACE.len())], ARGS[next(ARGS.len())], ")"]
+                        {
+                            text.push_str(part);
+                        }
+                    }
+                }
+                text
+            })
+            .collect()
+    }
+
+    /// The first case `holds` says lacks the tail although `scan` matches in it, after checking the
+    /// cases cover both sides.
+    fn first_missed_match(scan: &str, holds: impl Fn(&str) -> bool) -> Option<String> {
+        let scan = Re::cached(scan, "");
+        let cases = queue_cases();
+        let found = cases.iter().filter(|t| scan.is_match(t)).count();
+        let skipped = cases.iter().filter(|t| !scan.is_match(t) && !holds(t)).count();
+        assert!(found > 500 && skipped > 500, "too few cases: {found} matched, {skipped} skipped");
+        cases.into_iter().find(|t| scan.is_match(t) && !holds(t))
+    }
+
+    #[test]
+    fn the_add_tail_is_in_every_text_a_producer_matches_in() {
+        let tail = queue_add_tail();
+        assert_eq!(first_missed_match(&queue_add_src(), |t| Re::cached(&tail, "").is_match(t)), None);
+    }
+
+    #[test]
+    fn the_process_tail_is_in_every_text_a_consumer_matches_in() {
+        assert_eq!(first_missed_match(&queue_process_src(), |t| Re::cached(QUEUE_PROCESS_CALL, "").is_match(t)), None);
+    }
+
+    /// The differential tests' control: a tail that forgets the backtick quote is caught.
+    #[test]
+    fn a_tail_too_strict_for_the_scan_is_caught() {
+        let too_strict = format!(r#"{QUEUE_ADD_CALL}['"]"#);
+        assert!(first_missed_match(&queue_add_src(), |t| Re::cached(&too_strict, "").is_match(t)).is_some());
+    }
 }
