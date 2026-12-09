@@ -362,6 +362,9 @@ mod tests {
 
     fn make_db(path: &Path, edges: &[(&str, &str, &str, Option<&str>)], inputs: &[&str]) {
         let connection = rusqlite::Connection::open(path).unwrap();
+        // Edges without their nodes, as the Python control built them: its sqlite3 leaves foreign
+        // keys off, and the bundled SQLite turns them on.
+        connection.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
         connection.execute_batch(SCHEMA).unwrap();
         for (source, target, kind, metadata) in edges {
             connection
