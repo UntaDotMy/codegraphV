@@ -484,9 +484,11 @@ mod tests {
     }
 
     /// A shell command line that keeps its shell busy for a moment.
+    /// Long enough to span many CPU-time ticks: Windows counts CPU time in 15.6 ms ticks, so a
+    /// burn shorter than one reads 0.
     fn busy_loop() -> (&'static str, Vec<&'static str>) {
         if cfg!(windows) {
-            ("cmd", vec!["/C", "for /L %i in (1,1,300000) do @rem"])
+            ("cmd", vec!["/C", "for /L %i in (1,1,3000000) do @rem"])
         } else {
             (
                 "sh",
@@ -508,12 +510,17 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn cpu_burned_in_a_grandchild_is_not_the_main_process_s() {
+        // Windows counts CPU time in 15.6 ms ticks, and starting the outer `cmd` alone has cost
+        // two (31.25 ms). Run 48373956340 read main 31.25 ms against a tree of 93.75 ms, so the
+        // inner `cmd` and 300,000 iterations took about 62 ms, the loop an estimated 16-60 ms of it.
+        // 9,000,000 iterations should put the tree near 0.5-1.9 s: at least 2.5x both the floor
+        // and four times the main process's start-up.
         let dir = tempfile::tempdir().unwrap();
-        let args = ["/C", "cmd", "/C", "for /L %i in (1,1,300000) do @rem"];
+        let args = ["/C", "cmd", "/C", "for /L %i in (1,1,9000000) do @rem"];
         let program = Path::new("cmd");
         let tree = measure(program, &args, dir.path(), Duration::from_secs(60)).unwrap();
         let main = measure_main(program, &args, dir.path(), &[], Duration::from_secs(60)).unwrap();
-        assert!(tree.cpu_ms > 50.0, "the loop burns CPU: {tree:?}");
+        assert!(tree.cpu_ms > 200.0, "the loop burns CPU: {tree:?}");
         assert!(main.main.cpu_ms < tree.cpu_ms / 4.0, "{main:?} vs {tree:?}");
     }
 
