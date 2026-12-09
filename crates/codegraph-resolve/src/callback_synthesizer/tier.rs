@@ -26,6 +26,7 @@ use indexmap::IndexMap;
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 const TIER_CLIENT_TO_SERVER: &str = "client→server";
 const TIER_SERVER_TO_CLIENT: &str = "server→client";
@@ -304,9 +305,26 @@ fn base_url_in(safe: &str, open: usize) -> Option<String> {
     read_string_at(config, m.get(0)?.end())
 }
 
+thread_local! {
+    /// Time `read_facts` spends stripping comments, for the pass's timing line.
+    static STRIP_TIME: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+    /// Time `collect_events` spends on its `emit` scan, its decorators and its socket `on` scan.
+    static EVENT_TIMES: std::cell::Cell<[Duration; 3]> = const { std::cell::Cell::new([Duration::ZERO; 3]) };
+}
+
+fn add_event_time(part: usize, since: Instant) {
+    EVENT_TIMES.with(|t| {
+        let mut times = t.get();
+        times[part] += since.elapsed();
+        t.set(times);
+    });
+}
+
 fn read_facts(ctx: &Ctx, file: &str) -> Option<Rc<FileFacts>> {
     let content = ctx.read_file(file).filter(|c| !c.is_empty())?;
+    let strip = Instant::now();
     let safe = codegraph_text::strip_comments_for_regex(&content, "typescript");
+    STRIP_TIME.with(|t| t.set(t.get() + strip.elapsed()));
     let mut clients: HashMap<String, Client> = HashMap::new();
     for m in Re::cached(CLIENT_FACTORY, "g").captures_iter(&safe) {
         let open = m.get(0).unwrap().end() - 1;
@@ -922,6 +940,7 @@ fn is_generic_event(event: &str) -> bool {
 fn collect_events(ctx: &Ctx, facts: &FileFacts, dispatches: &mut Vec<Dispatch>, handlers: &mut Vec<Handler>, cache: &mut FactsCache) {
     let safe = facts.safe.as_str();
     let side = if facts.socket_server { Side::Server } else { Side::Client };
+    let started = Instant::now();
     // A word character opens these chains, so a word's first character is the only start that can
     // match (same argument as CHAIN_START).
     let emit = re!(r#"(?<![\w$])((?:[\w$]+(?:\([^()]*\))?\s*\.\s*)*[\w$]+)\s*\.\s*(emit|emitAsync)\s*\(\s*(['"`])([^'"`\n]+)\3"#, "g");
@@ -947,6 +966,8 @@ fn collect_events(ctx: &Ctx, facts: &FileFacts, dispatches: &mut Vec<Dispatch>, 
             side,
         });
     }
+    add_event_time(0, started);
+    let started = Instant::now();
     for d in decorators(safe, "OnEvent") {
         let Some(method) = decorated_method(ctx, facts, d.end, None) else { continue };
         let patterns: Vec<String> =
@@ -961,6 +982,8 @@ fn collect_events(ctx: &Ctx, facts: &FileFacts, dispatches: &mut Vec<Dispatch>, 
         let (Some(method), Some(event)) = (method, event) else { continue };
         handlers.push(Handler { node: method, file: facts.file.clone(), line: facts.line_of(d.index), pattern: event, kind: Shape::Socket, side: Side::Server });
     }
+    add_event_time(1, started);
+    let started = Instant::now();
     let socket_on = re!(r#"(?<![\w$])((?:[\w$]+(?:\([^()]*\))?\s*\.\s*)*[\w$]+)\s*\.\s*(?:on|once)\s*\(\s*(['"`])([^'"`\n]+)\2\s*,\s*"#, "g");
     for m in socket_on.captures_iter(safe) {
         let event = m.text(3).unwrap_or("");
@@ -973,6 +996,7 @@ fn collect_events(ctx: &Ctx, facts: &FileFacts, dispatches: &mut Vec<Dispatch>, 
         let Some(node) = handler_node(ctx, facts, rest, line, cache) else { continue };
         handlers.push(Handler { node, file: facts.file.clone(), line, pattern: event.to_string(), kind: Shape::Socket, side });
     }
+    add_event_time(2, started);
 }
 
 fn escape_re(s: &str) -> String {
@@ -1063,8 +1087,31 @@ pub fn has_cross_tier_pattern(content: &str) -> bool {
     Re::cached(HTTP_GATE, "").is_match(content) || Re::cached(QUEUE_GATE, "").is_match(content) || Re::cached(EVENT_GATE, "").is_match(content)
 }
 
+/// Where `cross_tier_edges` spends its time, printed under `CODEGRAPHV_SYNTH_TIMINGS`.
+#[derive(Default)]
+struct TierTimes {
+    js_files: usize,
+    gate_http: usize,
+    gate_queue: usize,
+    gate_events: usize,
+    facts_files: usize,
+    routes: Duration,
+    read: Duration,
+    gates: Duration,
+    facts: Duration,
+    http: Duration,
+    queue: Duration,
+    events: Duration,
+    pair: Duration,
+}
+
 pub fn cross_tier_edges(ctx: &Ctx) -> Vec<Edge> {
+    let mut t = TierTimes::default();
+    STRIP_TIME.with(|s| s.set(Duration::ZERO));
+    EVENT_TIMES.with(|s| s.set([Duration::ZERO; 3]));
+    let at = Instant::now();
     let routes = http_routes(ctx);
+    t.routes = at.elapsed();
     let mut http_sites: Vec<HttpSite> = Vec::new();
     let mut producers: Vec<QueueProducer> = Vec::new();
     let mut consumers: Vec<QueueConsumer> = Vec::new();
@@ -1078,29 +1125,48 @@ pub fn cross_tier_edges(ctx: &Ctx) -> Vec<Edge> {
         if !js_file.is_match(&file) || is_test_path(&file) || is_generated_file(&file) {
             continue;
         }
-        let Some(content) = ctx.read_file(&file).filter(|c| !c.is_empty()) else { continue };
+        t.js_files += 1;
+        let at = Instant::now();
+        let content = ctx.read_file(&file).filter(|c| !c.is_empty());
+        t.read += at.elapsed();
+        let Some(content) = content else { continue };
+        let at = Instant::now();
         let wants_http = !routes.is_empty() && http_gate.is_match(&content);
         let wants_queue = queue_gate.is_match(&content);
         let wants_events = event_gate.is_match(&content);
+        t.gates += at.elapsed();
+        t.gate_http += usize::from(wants_http);
+        t.gate_queue += usize::from(wants_queue);
+        t.gate_events += usize::from(wants_events);
         if !wants_http && !wants_queue && !wants_events {
             continue;
         }
         if !cache.contains_key(&file) {
+            let at = Instant::now();
             let facts = read_facts(ctx, &file);
+            t.facts += at.elapsed();
+            t.facts_files += 1;
             cache.insert(file.clone(), facts);
         }
         let Some(facts) = cache.get(&file).and_then(|f| f.clone()) else { continue };
         if wants_http {
+            let at = Instant::now();
             collect_http_sites(ctx, &facts, &mut http_sites, &mut cache);
+            t.http += at.elapsed();
         }
         if wants_queue {
+            let at = Instant::now();
             collect_queue(ctx, &facts, &mut producers, &mut consumers, &mut cache);
+            t.queue += at.elapsed();
         }
         if wants_events {
+            let at = Instant::now();
             collect_events(ctx, &facts, &mut dispatches, &mut handlers, &mut cache);
+            t.events += at.elapsed();
         }
     }
 
+    let pairing = Instant::now();
     let mut edges: Vec<Edge> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for site in &http_sites {
@@ -1127,6 +1193,21 @@ pub fn cross_tier_edges(ctx: &Ctx) -> Vec<Edge> {
     }
     pair_queue(&producers, &consumers, &mut edges, &mut seen);
     pair_events(&dispatches, &handlers, &mut edges, &mut seen);
+    t.pair = pairing.elapsed();
+    if std::env::var("CODEGRAPHV_SYNTH_TIMINGS").is_ok_and(|v| !v.is_empty()) {
+        let ms = |d: Duration| d.as_millis();
+        eprintln!(
+            "[phase-timing]       tierEdges: {} js files, read {}ms, gates {}ms (http {}, queue {}, events {} pass), \
+             facts {}ms ({} files, strip {}ms), collect http {}ms ({} sites, {} routes in {}ms), \
+             queue {}ms ({} producers, {} consumers), events {}ms (emit {}ms, decorators {}ms, socket on {}ms; {} dispatches, {} handlers), pair {}ms ({} edges)",
+            t.js_files, ms(t.read), ms(t.gates), t.gate_http, t.gate_queue, t.gate_events,
+            ms(t.facts), t.facts_files, ms(STRIP_TIME.with(|s| s.get())),
+            ms(t.http), http_sites.len(), routes.len(), ms(t.routes),
+            ms(t.queue), producers.len(), consumers.len(), ms(t.events), ms(EVENT_TIMES.with(|s| s.get())[0]), ms(EVENT_TIMES.with(|s| s.get())[1]),
+            ms(EVENT_TIMES.with(|s| s.get())[2]), dispatches.len(), handlers.len(),
+            ms(t.pair), edges.len(),
+        );
+    }
     edges
 }
 
