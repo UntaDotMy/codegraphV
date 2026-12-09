@@ -102,16 +102,14 @@ struct Bounded<K, V> {
     limit: usize,
     bytes: usize,
     byte_limit: usize,
-    /// Times the memo started over because it was full (for the timing census).
-    restarts: usize,
 }
 
 impl<K: Hash + Eq, V: Clone> Bounded<K, V> {
     fn new(limit: usize) -> Self {
-        Bounded { map: HashMap::new(), limit, bytes: 0, byte_limit: usize::MAX, restarts: 0 }
+        Bounded { map: HashMap::new(), limit, bytes: 0, byte_limit: usize::MAX }
     }
     fn with_byte_limit(limit: usize, byte_limit: usize) -> Self {
-        Bounded { map: HashMap::new(), limit, bytes: 0, byte_limit, restarts: 0 }
+        Bounded { map: HashMap::new(), limit, bytes: 0, byte_limit }
     }
     /// `set` of an entry that holds `weight` bytes: the memo also starts over when they would pass its bound.
     fn set_weighted(&mut self, k: K, v: V, weight: usize) {
@@ -119,7 +117,6 @@ impl<K: Hash + Eq, V: Clone> Bounded<K, V> {
         if (full || self.bytes.saturating_add(weight) > self.byte_limit) && !self.map.is_empty() {
             self.map.clear();
             self.bytes = 0;
-            self.restarts += 1;
         }
         self.bytes = self.bytes.saturating_add(weight);
         self.map.insert(k, v);
@@ -133,7 +130,6 @@ impl<K: Hash + Eq, V: Clone> Bounded<K, V> {
     fn set(&mut self, k: K, v: V) {
         if self.map.len() >= self.limit && !self.map.contains_key(&k) {
             self.map.clear();
-            self.restarts += 1;
         }
         self.map.insert(k, v);
     }
@@ -543,106 +539,6 @@ impl Ctx {
         *self.class_only_names.borrow_mut() = None;
         self.class_free_by_kind.borrow_mut().clear();
         self.view_memos.borrow_mut().clear();
-    }
-
-    /// What this context's caches hold, for timing output: each cache's entries, the nodes its
-    /// lists hold and its restarts, every distinct node once (by allocation) with an estimate of
-    /// its bytes, file text in bytes, and the name sets. Blind to the opaque memos' contents and to
-    /// whatever a caller holds itself.
-    #[doc(hidden)]
-    pub fn cache_census(&self) -> String {
-        const MB: f64 = 1024.0 * 1024.0;
-        let mut seen: HashSet<*const Node> = HashSet::new();
-        let mut node_bytes = 0usize;
-        let mut slots = 0usize;
-        let mut count = |nodes: &[NodeRef]| {
-            slots += nodes.len();
-            for n in nodes {
-                if seen.insert(Rc::as_ptr(n)) {
-                    let opt = |s: &Option<String>| s.as_ref().map_or(0, String::capacity);
-                    let vec = |v: &Option<Vec<String>>| v.as_ref().map_or(0, |v| v.iter().map(|s| s.capacity() + 24).sum::<usize>());
-                    node_bytes += std::mem::size_of::<Node>() + 16 // the Rc's counts
-                        + n.id.capacity() + n.name.capacity() + n.qualified_name.capacity() + n.file_path.capacity()
-                        + opt(&n.docstring) + opt(&n.signature) + opt(&n.return_type)
-                        + vec(&n.decorators) + vec(&n.type_parameters);
-                }
-            }
-            nodes.len()
-        };
-        let mut parts: Vec<String> = Vec::new();
-        let mut lists = |label: &str, entries: usize, nodes: usize, restarts: Option<usize>| {
-            let restarts = restarts.map_or(String::new(), |r| format!(", {r} restarts"));
-            parts.push(format!("{label} {entries} entries/{nodes} nodes{restarts}"));
-        };
-        macro_rules! bounded_lists {
-            ($label:expr, $cache:expr) => {{
-                let cache = $cache.borrow();
-                let nodes: usize = cache.map.values().map(|l| count(l)).sum();
-                lists($label, cache.map.len(), nodes, Some(cache.restarts));
-            }};
-        }
-        bounded_lists!("by file", self.node_cache);
-        bounded_lists!("by name", self.name_cache);
-        bounded_lists!("by lower name", self.lower_name_cache);
-        bounded_lists!("by qualified name", self.qualified_name_cache);
-        bounded_lists!("method match", self.method_match_cache);
-        {
-            let cache = self.node_by_id_cache.borrow();
-            let nodes: usize = cache.map.values().map(|n| count(std::slice::from_ref(n))).sum();
-            lists("by id", cache.map.len(), nodes, Some(cache.restarts));
-        }
-        {
-            let cache = self.nodes_by_kind_cache.borrow();
-            let nodes: usize = cache.values().map(|l| count(l)).sum();
-            lists("by kind (unbounded)", cache.len(), nodes, None);
-        }
-        {
-            let cache = self.method_owner_index_cache.borrow();
-            let nodes: usize = cache.values().flat_map(|index| index.values()).map(|l| count(l)).sum();
-            lists("method owner index (unbounded)", cache.len(), nodes, None);
-        }
-        {
-            let memo = self.supertype_node_memo.borrow();
-            let superclass = self.superclass_node_memo.borrow();
-            let nodes: usize = memo.values().chain(superclass.values()).map(|(_, l)| count(l)).sum();
-            lists("supertype nodes (unbounded)", memo.len() + superclass.len(), nodes, None);
-        }
-        {
-            let cache = self.mockless_caches.borrow();
-            let lists_of = cache.by_name.values().chain(cache.by_lower_name.values()).chain(cache.by_kind.values());
-            let nodes: usize = lists_of.map(|l| count(l)).sum();
-            lists("mock-free view", cache.by_name.len() + cache.by_lower_name.len() + cache.by_kind.len(), nodes, None);
-        }
-        {
-            let cache = self.class_free_by_kind.borrow();
-            let nodes: usize = cache.values().map(|l| count(l)).sum();
-            lists("class-free by kind", cache.len(), nodes, None);
-        }
-        let set_mb = |set: &RefCell<Option<Rc<HashSet<String>>>>| {
-            let set = set.borrow();
-            let (n, bytes) = set.as_ref().map_or((0, 0), |s| (s.len(), s.iter().map(|x| x.capacity() + 32).sum::<usize>()));
-            format!("{n} (~{:.0} MB)", bytes as f64 / MB)
-        };
-        let (files, lines) = (self.file_cache.borrow(), self.file_lines_cache.borrow());
-        format!(
-            "~{:.0} MB in {} distinct nodes ({} list slots, ~{:.0} MB); {}; text: files {:.0} MB ({} restarts), lines {:.0} MB ({} restarts); \
-             sets: names {}, lower names {}, files {}; supertype names {}; opaque memos {}, view memos {}",
-            node_bytes as f64 / MB,
-            seen.len(),
-            slots,
-            (slots * 8) as f64 / MB,
-            parts.join(", "),
-            files.bytes as f64 / MB,
-            files.restarts,
-            lines.bytes as f64 / MB,
-            lines.restarts,
-            set_mb(&self.known_names),
-            set_mb(&self.known_lower_names),
-            set_mb(&self.known_files),
-            self.supertype_memo.borrow().len(),
-            self.memos.borrow().len(),
-            self.view_memos.borrow().len(),
-        )
     }
 
     /// Pre-build the lightweight caches for resolution: the known file paths and symbol names.
