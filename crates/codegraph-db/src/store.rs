@@ -416,7 +416,7 @@ impl Store {
             self.tx_depth.set(depth);
             return r;
         }
-        self.conn.execute_batch("BEGIN")?;
+        self.conn.execute_batch(self.begin_sql())?;
         self.tx_depth.set(1);
         let result = f();
         self.tx_depth.set(0);
@@ -441,7 +441,7 @@ impl Store {
     /// when a transaction is already open.
     pub fn begin_batch(&self) -> Result<()> {
         if self.tx_depth.get() == 0 {
-            self.conn.execute_batch("BEGIN")?;
+            self.conn.execute_batch(self.begin_sql())?;
             self.tx_depth.set(1);
         }
         Ok(())
@@ -466,6 +466,18 @@ impl Store {
         if self.tx_depth.get() == 1 {
             self.tx_depth.set(0);
             let _ = self.conn.execute_batch("ROLLBACK");
+        }
+    }
+
+    /// How a transaction or batch begins. A writable store takes the write lock up front, where
+    /// the busy timeout applies: once a deferred transaction has read, SQLite skips the busy
+    /// handler when it asks for the write lock, and a write fails at once with "database is
+    /// locked" while another connection holds it. A read-only store cannot take it.
+    fn begin_sql(&self) -> &'static str {
+        if self.read_only {
+            "BEGIN"
+        } else {
+            "BEGIN IMMEDIATE"
         }
     }
 
