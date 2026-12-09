@@ -18,7 +18,7 @@ use crate::import_resolver::resolve_import_path;
 use crate::meta;
 use crate::synth_utils::{enclosing_fn, enclosing_value};
 use crate::types::{NodeList, NodeRef};
-use codegraph_jsre::{re, Re};
+use codegraph_jsre::{re, Caps, Re};
 use codegraph_search::{is_generated_file, is_test_path};
 use codegraph_types::jscompat::{is_js_space, js_trim, utf16_len, utf16_prefix};
 use codegraph_types::{Edge, Language, NodeKind};
@@ -314,6 +314,8 @@ thread_local! {
     /// and the time spent finding out.
     static TAIL_FILES: std::cell::Cell<[usize; 3]> = const { std::cell::Cell::new([0; 3]) };
     static TAIL_TIME: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+    /// Member calls the HTTP scan found, and the time spent reading them after it.
+    static MEMBER_CALLS: std::cell::Cell<(usize, Duration)> = const { std::cell::Cell::new((0, Duration::ZERO)) };
 }
 
 const PART_EMIT: usize = 0;
@@ -623,16 +625,67 @@ fn client_for(ctx: &Ctx, facts: &FileFacts, receiver: &str, cache: &mut FactsCac
     None
 }
 
+/// The verbs an HTTP client's member call names: `api.get(`, `$fetch.$post(`.
+const HTTP_MEMBER_VERB: &str = r"(get|post|put|patch|delete|head|options|request|\$get|\$post|\$put|\$patch|\$delete)";
+
+/// A client's member call: `this.api.get<User>(`.
+fn http_member_src() -> String {
+    format!(r"{CHAIN_START}{RECEIVER_CHAIN}\s*\.\s*{HTTP_MEMBER_VERB}\s*{GENERIC}\s*\(")
+}
+
+/// The dot and verb every member call holds. A match of it holds one dot, its first character, so
+/// a `g` scan of it finds every one.
+fn http_member_anchor() -> String {
+    format!(r"\.\s*{HTTP_MEMBER_VERB}(?![\w$])")
+}
+
+/// Whether a byte ends a run a receiver chain may lie in: ASCII punctuation other than `.`, `$`
+/// and `_`. Whitespace, digits, letters and every non-ASCII byte stay in the run.
+fn ends_chain_run(b: u8) -> bool {
+    b.is_ascii_punctuation() && !matches!(b, b'.' | b'$' | b'_')
+}
+
+/// Every match a `g` scan of [`http_member_src`] finds in `safe`, in order, found by trying the
+/// pattern only where one can start. From its start through its verb a match holds only
+/// identifier characters, `$`, dots and whitespace, so it starts in the run of its verb's
+/// anchor, before the anchor. Each such position is tried once, anchored; the first that matches
+/// is the leftmost match, as the scan would find it.
+fn http_member_calls(safe: &str) -> Vec<Caps<'_>> {
+    http_member_calls_in(safe, ends_chain_run)
+}
+
+fn http_member_calls_in(safe: &str, ends_run: impl Fn(u8) -> bool) -> Vec<Caps<'_>> {
+    let at = Re::cached(&http_member_src(), "y");
+    let bytes = safe.as_bytes();
+    let mut found = Vec::new();
+    // `next`: where the next match may start (the scan resumes at the last match's end);
+    // `tried`: every position below it has been tried and matches nothing.
+    let (mut next, mut tried) = (0, 0);
+    for anchor in Re::cached(&http_member_anchor(), "g").captures_iter(safe) {
+        let dot = anchor.get(0).unwrap().start();
+        if dot < next {
+            continue;
+        }
+        let run = bytes[..dot].iter().rposition(|&b| ends_run(b)).map_or(0, |i| i + 1);
+        let mut p = run.max(next).max(tried);
+        while p < dot {
+            if let Some(m) = safe.is_char_boundary(p).then(|| at.captures_at(safe, p)).flatten() {
+                // The match runs through a verb past `dot`, so none other starts before `dot`.
+                next = m.get(0).unwrap().end();
+                found.push(m);
+                break;
+            }
+            p += 1;
+        }
+        tried = p;
+    }
+    found
+}
+
 fn collect_http_sites(ctx: &Ctx, facts: &FileFacts, sites: &mut Vec<HttpSite>, cache: &mut FactsCache) {
     let safe = facts.safe.as_str();
     let bare_call = Re::cached(
         &format!(r"(?:(?:window|globalThis|global)\s*\.\s*)?\b(fetch|\$fetch|ofetch|axios|ky|got|useFetch|useSWR)\s*{GENERIC}\s*\("),
-        "g",
-    );
-    let member_call = Re::cached(
-        &format!(
-            r"{CHAIN_START}{RECEIVER_CHAIN}\s*\.\s*(get|post|put|patch|delete|head|options|request|\$get|\$post|\$put|\$patch|\$delete)\s*{GENERIC}\s*\("
-        ),
         "g",
     );
 
@@ -676,7 +729,7 @@ fn collect_http_sites(ctx: &Ctx, facts: &FileFacts, sites: &mut Vec<HttpSite>, c
         });
     };
 
-    holds_tail(safe, 2, &format!(r"\.\s*(?:get|post|put|patch|delete|head|options|request|\$get|\$post|\$put|\$patch|\$delete)\s*{GENERIC}\s*\("));
+    holds_tail(safe, 2, &format!(r"\.\s*{HTTP_MEMBER_VERB}\s*{GENERIC}\s*\("));
     let started = Instant::now();
     for m in bare_call.captures_iter(safe) {
         let whole = m.get(0).unwrap();
@@ -689,13 +742,19 @@ fn collect_http_sites(ctx: &Ctx, facts: &FileFacts, sites: &mut Vec<HttpSite>, c
     }
     add_part_time(PART_HTTP_BARE, started);
     let started = Instant::now();
-    for m in member_call.captures_iter(safe) {
+    let calls = http_member_calls(safe);
+    let reading = Instant::now();
+    for m in &calls {
         let whole = m.get(0).unwrap();
         let Some(client) = client_for(ctx, facts, m.text(1).unwrap_or(""), cache) else { continue };
         let verb = m.text(2).unwrap_or("").trim_start_matches('$').to_uppercase();
         let verb = if verb == "REQUEST" { None } else { Some(verb) };
         add(whole.start(), whole.end() - 1, verb, client.base_url.as_deref());
     }
+    MEMBER_CALLS.with(|c| {
+        let (n, d) = c.get();
+        c.set((n + calls.len(), d + reading.elapsed()));
+    });
     add_part_time(PART_HTTP_MEMBER, started);
 }
 
@@ -1178,6 +1237,7 @@ pub fn cross_tier_edges(ctx: &Ctx) -> Vec<Edge> {
     PART_TIMES.with(|s| s.set([Duration::ZERO; PARTS]));
     TAIL_FILES.with(|s| s.set([0; 3]));
     TAIL_TIME.with(|s| s.set(Duration::ZERO));
+    MEMBER_CALLS.with(|s| s.set((0, Duration::ZERO)));
     let at = Instant::now();
     let routes = http_routes(ctx);
     t.routes = at.elapsed();
@@ -1267,15 +1327,16 @@ pub fn cross_tier_edges(ctx: &Ctx) -> Vec<Edge> {
         let ms = |d: Duration| d.as_millis();
         let part = |i: usize| PART_TIMES.with(|s| s.get())[i].as_millis();
         let tails = TAIL_FILES.with(|s| s.get());
+        let (member_calls, member_reading) = MEMBER_CALLS.with(|s| s.get());
         eprintln!(
             "[phase-timing]       tierEdges: {} js files, read {}ms, gates {}ms (http {}, queue {}, events {} pass), \
-             facts {}ms ({} files, strip {}ms), collect http {}ms (bare {}ms, member {}ms; {} sites, {} routes in {}ms), \
+             facts {}ms ({} files, strip {}ms), collect http {}ms (bare {}ms, member {}ms ({} calls, read in {}ms); {} sites, {} routes in {}ms), \
              queue {}ms (add {}ms, @Processor {}ms, new Worker {}ms, process {}ms; {} producers, {} consumers), \
              events {}ms (emit {}ms, decorators {}ms, socket on {}ms; {} dispatches, {} handlers), pair {}ms ({} edges); \
              files holding a tail: .add('…) {}, .process( {}, .verb( {} (checked in {}ms)",
             t.js_files, ms(t.read), ms(t.gates), t.gate_http, t.gate_queue, t.gate_events,
             ms(t.facts), t.facts_files, ms(STRIP_TIME.with(|s| s.get())),
-            ms(t.http), part(PART_HTTP_BARE), part(PART_HTTP_MEMBER), http_sites.len(), routes.len(), ms(t.routes),
+            ms(t.http), part(PART_HTTP_BARE), part(PART_HTTP_MEMBER), member_calls, ms(member_reading), http_sites.len(), routes.len(), ms(t.routes),
             ms(t.queue), part(PART_QUEUE_ADD), part(PART_PROCESSOR), part(PART_NEW_WORKER), part(PART_QUEUE_PROCESS),
             producers.len(), consumers.len(),
             ms(t.events), part(PART_EMIT), part(PART_DECORATORS), part(PART_SOCKET_ON), dispatches.len(), handlers.len(),
@@ -1824,5 +1885,86 @@ mod tests {
     fn a_tail_too_strict_for_the_scan_is_caught() {
         let too_strict = format!(r#"{QUEUE_ADD_CALL}['"]"#);
         assert!(first_missed_match(&queue_add_src(), |t| Re::cached(&too_strict, "").is_match(t)).is_some());
+    }
+
+    #[test]
+    fn the_member_call_scan_is_the_pattern_it_was() {
+        assert_eq!(
+            http_member_src(),
+            format!(
+                r"{CHAIN_START}{RECEIVER_CHAIN}\s*\.\s*(get|post|put|patch|delete|head|options|request|\$get|\$post|\$put|\$patch|\$delete)\s*{GENERIC}\s*\("
+            )
+        );
+    }
+
+    /// Texts built around member calls: chains with spaces and newlines, back-to-back calls, a call
+    /// in another's arguments, a verb mid-chain, digit-led and `$` words, type arguments, and
+    /// non-ASCII letters and spaces.
+    fn member_cases() -> Vec<String> {
+        const WORD: [&str; 12] = ["api", "this", "http", "$api", "a1", "1a", "é", "_x", "get", "post", "$get", "client"];
+        const JOIN: [&str; 10] = [".", " . ", ".\n  ", ".\r\n", "\t.", "\u{a0}.", ".\u{3000}", " ", "", ";"];
+        const VERB: [&str; 10] = ["get", "post", "$put", "request", "gets", "Get", "delete", "$delete", "options", "head"];
+        const AFTER: [&str; 9] = ["(", " (", "\n(", "<T>(", "<Map<a, b>>(", "<T>", "", "(x)", "<(>("];
+        const NOISE: [&str; 10] = ["x", ";", " ", "\n", ".", "(", ")", "'/a'", "{ ", "é"];
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = move |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        (0..40_000)
+            .map(|_| {
+                let mut text = String::new();
+                for _ in 0..1 + next(4) {
+                    if next(3) == 0 {
+                        for _ in 0..next(4) {
+                            text.push_str(NOISE[next(NOISE.len())]);
+                        }
+                    } else {
+                        for _ in 0..1 + next(3) {
+                            text.push_str(WORD[next(WORD.len())]);
+                            text.push_str(JOIN[next(JOIN.len())]);
+                        }
+                        text.push_str(VERB[next(VERB.len())]);
+                        text.push_str(AFTER[next(AFTER.len())]);
+                    }
+                }
+                text
+            })
+            .collect()
+    }
+
+    /// `(start, end, receiver, verb)` of each match.
+    fn spans(calls: &[Caps]) -> Vec<(usize, usize, Option<String>, Option<String>)> {
+        calls
+            .iter()
+            .map(|m| {
+                let whole = m.get(0).unwrap();
+                (whole.start(), whole.end(), m.text(1).map(String::from), m.text(2).map(String::from))
+            })
+            .collect()
+    }
+
+    /// The first case where the run-limited scan, with runs ended by `ends_run`, finds other
+    /// matches than the plain scan, after checking the cases hold matches.
+    fn first_differing_scan(ends_run: impl Fn(u8) -> bool + Copy) -> Option<String> {
+        let scan = Re::cached(&http_member_src(), "g");
+        let cases = member_cases();
+        let with_matches = cases.iter().filter(|t| scan.is_match(t)).count();
+        let with_two = cases.iter().filter(|t| scan.captures_iter(t).count() > 1).count();
+        assert!(with_matches > 5_000 && with_two > 500, "too few cases: {with_matches} with a match, {with_two} with two");
+        cases.into_iter().find(|t| spans(&scan.captures_iter(t).collect::<Vec<_>>()) != spans(&http_member_calls_in(t, ends_run)))
+    }
+
+    #[test]
+    fn the_run_limited_scan_finds_what_the_plain_scan_finds() {
+        assert_eq!(first_differing_scan(ends_chain_run), None);
+    }
+
+    /// The differential test's control: runs that wrongly end at whitespace are caught.
+    #[test]
+    fn runs_ended_too_early_are_caught() {
+        assert!(first_differing_scan(|b| ends_chain_run(b) || b.is_ascii_whitespace()).is_some());
     }
 }
