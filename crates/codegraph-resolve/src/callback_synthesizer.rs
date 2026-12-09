@@ -479,6 +479,10 @@ fn on_threads(
                     // they run): outside one, every statement takes SQLite's WAL read lock anew.
                     let _ = store.begin_batch();
                     ctx.warm_caches();
+                    let timed = std::env::var("CODEGRAPHV_SYNTH_TIMINGS").is_ok_and(|v| !v.is_empty());
+                    // Timing mode only: release after each pass, to see whether the peak is each
+                    // thread's heap keeping what its earlier passes freed.
+                    let mut releasing = std::time::Duration::ZERO;
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(pass) = passes.get(i) else { break };
@@ -486,11 +490,20 @@ fn on_threads(
                         if let Ok(edges) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (pass.run)(&ctx))) {
                             *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some((edges, start.elapsed()));
                         }
+                        if timed {
+                            let at = std::time::Instant::now();
+                            release_memory();
+                            releasing += at.elapsed();
+                        }
                     }
                     if std::env::var("CODEGRAPHV_SYNTH_TIMINGS").is_ok_and(|v| !v.is_empty()) {
                         STAGE_SQLITE_BYTES.fetch_add(store.sqlite_heap_bytes(), Ordering::Relaxed);
                         STAGE_ANON_PEAK_MB.fetch_max(rss_anon_mb().unwrap_or(0), Ordering::Relaxed);
-                        eprintln!("[phase-timing]       pass thread {n} caches: {}", ctx.cache_census());
+                        eprintln!(
+                            "[phase-timing]       pass thread {n} caches: {}; released after each pass in {}ms",
+                            ctx.cache_census(),
+                            releasing.as_millis()
+                        );
                     }
                     store.rollback_batch(); // read-only: ends the transaction, nothing to undo
                 };
