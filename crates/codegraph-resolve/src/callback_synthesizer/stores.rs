@@ -13,6 +13,7 @@ use codegraph_types::{Edge, Language, NodeKind};
 use indexmap::IndexMap;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 const THUNK_FANOUT_CAP: usize = 24;
 
@@ -207,24 +208,41 @@ pub fn object_registry_edges(ctx: &Ctx) -> Vec<Edge> {
         ),
         "g",
     );
+    // Where the pass spends its time, printed under `CODEGRAPHV_SYNTH_TIMINGS`.
+    let (mut js_files, mut gate_pass, mut with_dispatch, mut with_registry, mut dispatch_count) = (0usize, 0usize, 0usize, 0usize, 0usize);
+    let (mut read, mut gating, mut strip, mut lines, mut dispatch_scan, mut assign_scan, mut link) =
+        (Duration::ZERO, Duration::ZERO, Duration::ZERO, Duration::ZERO, Duration::ZERO, Duration::ZERO, Duration::ZERO);
     for file in ctx.get_all_files() {
         if !js_ext.is_match(&file) {
             continue;
         }
-        let Some(content) = ctx.read_file(&file) else { continue };
+        js_files += 1;
+        let at = Instant::now();
+        let content = ctx.read_file(&file);
+        read += at.elapsed();
+        let Some(content) = content else { continue };
         // Cheap pre-filter: a computed member access BY NAME (`ident[ident`) — the dispatch shape.
-        if content.is_empty() || !gate.is_match(&content) {
+        let at = Instant::now();
+        let passes_gate = !content.is_empty() && gate.is_match(&content);
+        gating += at.elapsed();
+        if !passes_gate {
             continue;
         }
+        gate_pass += 1;
         // Skip minified/generated bundles: average line length is the reliable tell.
         let newlines = content.matches('\n').count() + 1;
         if utf16_len(&content) as f64 / newlines as f64 > 200.0 {
             continue;
         }
+        let at = Instant::now();
         let safe = codegraph_text::strip_comments_for_regex(&content, comment_lang_for(&file));
+        strip += at.elapsed();
 
         // 1. Dispatch sites: `(new )?<ref>[<ident-key>]` followed by a call or a chained method.
+        let at = Instant::now();
         let line_at = make_line_at(&safe, 1);
+        lines += at.elapsed();
+        let scan = Instant::now();
         struct Dispatch {
             r#ref: String,
             line: u32,
@@ -244,9 +262,12 @@ pub fn object_registry_edges(ctx: &Ctx) -> Vec<Edge> {
             });
             dm = next_registry_dispatch(&safe, end);
         }
+        dispatch_scan += scan.elapsed();
         if dispatches.is_empty() {
             continue;
         }
+        with_dispatch += 1;
+        dispatch_count += dispatches.len();
         // Normalize a leading `this.` so a class FIELD-INITIALIZER registry matches a
         // `this.commands[k]` dispatch.
         let norm = |r: &str| -> String { r.strip_prefix("this.").unwrap_or(r).to_string() };
@@ -259,6 +280,7 @@ pub fn object_registry_edges(ctx: &Ctx) -> Vec<Edge> {
             line: u32,
         }
         let mut registries: IndexMap<String, Registry> = IndexMap::new();
+        let scan = Instant::now();
         for am in assign_re.captures_iter(&safe) {
             let lhs = norm(am.text(1).filter(|s| !s.is_empty()).or(am.text(2)).unwrap_or(""));
             if !refs.contains(&lhs) || registries.contains_key(&lhs) {
@@ -271,9 +293,12 @@ pub fn object_registry_edges(ctx: &Ctx) -> Vec<Edge> {
                 registries.insert(lhs, Registry { names, line: line_at.at(whole.start()) });
             }
         }
+        assign_scan += scan.elapsed();
         if registries.is_empty() {
             continue;
         }
+        with_registry += 1;
+        let linking = Instant::now();
 
         // 3. Link each dispatcher → each registered handler's callable entry.
         let nodes_in_file = ctx.get_nodes_in_file(&file);
@@ -301,6 +326,16 @@ pub fn object_registry_edges(ctx: &Ctx) -> Vec<Edge> {
                 added += 1;
             }
         }
+        link += linking.elapsed();
+    }
+    if std::env::var("CODEGRAPHV_SYNTH_TIMINGS").is_ok_and(|v| !v.is_empty()) {
+        let ms = |d: Duration| d.as_millis();
+        eprintln!(
+            "[phase-timing]       registryEdges: {js_files} js files, read {}ms, gate {}ms ({gate_pass} pass), strip {}ms, \
+             line table {}ms, dispatch scan {}ms ({dispatch_count} sites in {with_dispatch} files), assign scan {}ms ({with_registry} files \
+             with a registry), link {}ms ({} edges)",
+            ms(read), ms(gating), ms(strip), ms(lines), ms(dispatch_scan), ms(assign_scan), ms(link), edges.len(),
+        );
     }
     edges
 }
