@@ -142,12 +142,19 @@ fn a_held_synthesis_releases_memory_when_it_runs_and_not_while_it_waits() {
         edit_and_sync(dir.path(), &mut cg, 2);
         assert_eq!(pending(&cg).as_deref(), Some("1"), "held");
         let before = RELEASES.with(std::cell::Cell::get);
+        let _ = codegraph_resolve::callback_synthesizer::take_last_refresh();
         assert!(cg.run_deferred_synthesis().unwrap().is_some(), "still held");
         assert_eq!(RELEASES.with(std::cell::Cell::get) - before, 0, "nothing ran, nothing to release");
         std::env::set_var(VAR, "1000");
         std::thread::sleep(Duration::from_millis(1100));
         assert_eq!(cg.run_deferred_synthesis().unwrap(), None);
         assert_eq!(pending(&cg).as_deref(), Some("0"));
-        assert_eq!(RELEASES.with(std::cell::Cell::get) - before, 1, "the synthesis ran: one release");
+        // Off the transaction, the synthesis takes the staged path: one release once its pass
+        // threads end, one once the deferred synthesis is done.
+        assert_eq!(
+            codegraph_resolve::callback_synthesizer::take_last_refresh(),
+            Some(codegraph_resolve::callback_synthesizer::Refresh::Staged)
+        );
+        assert_eq!(RELEASES.with(std::cell::Cell::get) - before, 2, "the synthesis ran: two releases");
     });
 }
