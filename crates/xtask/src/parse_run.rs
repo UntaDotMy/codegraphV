@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 /// The nominal window for the share-of-window column.
-const DEFAULT_WINDOW_TOKENS: f64 = 200_000.0;
+pub(crate) const DEFAULT_WINDOW_TOKENS: f64 = 200_000.0;
 const CHARS_PER_TOKEN_FALLBACK: f64 = 3.0;
 /// The product's tool and server names contain this in both spellings (`codegraph_…`,
 /// `codegraphV_…`), and a transcript of either build is measured.
@@ -24,7 +24,7 @@ const NAME: &str = "codegraph";
 
 /// The tool families occupancy is reported by, in report order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Family {
+pub(crate) enum Family {
     Codegraph,
     Read,
     Search,
@@ -121,7 +121,7 @@ struct Gap {
 }
 
 pub struct Occupancy {
-    ctx_final: f64,
+    pub(crate) ctx_final: f64,
     ctx_base: f64,
     window_tokens: f64,
     measured: bool,
@@ -130,11 +130,11 @@ pub struct Occupancy {
     compactions: usize,
     dispersion: Option<f64>,
     evicted: f64,
-    residual: [f64; 5],
+    pub(crate) residual: [f64; 5],
     contributed: [f64; 5],
     chars: [usize; 5],
     results: [usize; 5],
-    residual_file_access: f64,
+    pub(crate) residual_file_access: f64,
     contributed_file_access: f64,
     chars_file_access: usize,
 }
@@ -147,17 +147,62 @@ pub struct Session {
     init_tools: Option<usize>,
     result: Option<Value>,
     results: Vec<Value>,
-    raced: bool,
-    cli_calls: usize,
-    cli_contaminated: usize,
+    pub(crate) raced: bool,
+    pub(crate) cli_calls: usize,
+    pub(crate) cli_contaminated: usize,
     explore_texts: Vec<String>,
-    sufficiency: Sufficiency,
-    allocation: Allocation,
+    pub(crate) sufficiency: Sufficiency,
+    pub(crate) allocation: Allocation,
     turns: usize,
-    dur: f64,
+    pub(crate) dur: f64,
     cost: f64,
     processed: f64,
-    occupancy: Occupancy,
+    pub(crate) occupancy: Occupancy,
+}
+
+impl Session {
+    /// Calls by exact tool name (`counts.X || 0`).
+    pub(crate) fn calls_named(&self, name: &str) -> usize {
+        self.counts
+            .iter()
+            .find(|(n, _)| n == name)
+            .map_or(0, |(_, c)| *c)
+    }
+
+    /// Every segment ended in success (and there was at least one result).
+    pub(crate) fn ok(&self) -> bool {
+        !self.results.is_empty()
+            && self
+                .results
+                .iter()
+                .all(|r| r.get("subtype").and_then(Value::as_str) == Some("success"))
+    }
+
+    /// Tool calls, leaving out ToolSearch.
+    pub(crate) fn tool_count(&self) -> usize {
+        self.tool_calls
+            .iter()
+            .filter(|t| !t.starts_with("ToolSearch"))
+            .count()
+    }
+
+    pub(crate) fn reads(&self) -> usize {
+        self.calls_named("Read")
+    }
+
+    /// Grep and Glob calls.
+    pub(crate) fn greps(&self) -> usize {
+        self.calls_named("Grep") + self.calls_named("Glob")
+    }
+
+    /// Calls to any tool whose name holds the product name.
+    pub(crate) fn codegraph_calls(&self) -> usize {
+        self.counts
+            .iter()
+            .filter(|(n, _)| n.contains(NAME))
+            .map(|(_, c)| c)
+            .sum()
+    }
 }
 
 /// The events of one session's segment files, in order. Bytes that are not UTF-8 read as U+FFFD
@@ -940,8 +985,8 @@ struct PooledFile {
 pub struct Allocation {
     calls: Vec<CallAllocation>,
     files: Vec<PooledFile>,
-    envelope: usize,
-    used: usize,
+    pub(crate) envelope: usize,
+    pub(crate) used: usize,
     efficiency: f64,
     efficiency_path: f64,
     files_used: usize,
@@ -1192,7 +1237,7 @@ const TRANSPARENT_TOOLS: [&str; 2] = ["ToolSearch", "TodoWrite"];
 const DELEGATION_TOOLS: [&str; 2] = ["Agent", "Task"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Bucket {
+pub(crate) enum Bucket {
     ExploreAgain,
     ReadReturned,
     ReadMissed,
@@ -1201,7 +1246,7 @@ enum Bucket {
 }
 
 /// Buckets, worst to best, with their summary labels.
-const SUFFICIENCY: [(Bucket, &str, &str); 5] = [
+pub(crate) const SUFFICIENCY: [(Bucket, &str, &str); 5] = [
     (Bucket::ExploreAgain, "explore again", "insufficient: did not answer"),
     (Bucket::ReadReturned, "Read a file we returned", "allocation: right file, wrong bytes"),
     (Bucket::ReadMissed, "Read a file we did not return", "recall: file never surfaced"),
@@ -1356,8 +1401,27 @@ struct SufficiencyCall {
 
 pub struct Sufficiency {
     calls: Vec<SufficiencyCall>,
-    errors: usize,
+    pub(crate) errors: usize,
     concurrent: usize,
+}
+
+impl Allocation {
+    /// Explore calls whose response had source sections.
+    pub(crate) fn call_count(&self) -> usize {
+        self.calls.len()
+    }
+}
+
+impl Sufficiency {
+    /// Answered explore calls: every judged call.
+    pub(crate) fn answered(&self) -> usize {
+        self.calls.len()
+    }
+
+    /// Answered calls whose next action fell in `bucket`.
+    pub(crate) fn count(&self, bucket: Bucket) -> usize {
+        self.calls.iter().filter(|c| c.bucket == bucket).count()
+    }
 }
 
 /// Every explore file section path of a response.
@@ -1513,7 +1577,7 @@ fn classify_sufficiency(events: &[Value]) -> Sufficiency {
 
 /// The sufficiency block, as printed under a run.
 fn format_sufficiency(f: &Sufficiency, indent: &str) -> String {
-    let answered = f.calls.len();
+    let answered = f.answered();
     if answered == 0 {
         let errors = if f.errors > 0 {
             format!(" ({} errored or never returned)", f.errors)
@@ -1528,7 +1592,7 @@ fn format_sufficiency(f: &Sufficiency, indent: &str) -> String {
         plural(answered)
     )];
     for (bucket, label, meaning) in SUFFICIENCY {
-        let count = f.calls.iter().filter(|c| c.bucket == bucket).count();
+        let count = f.count(bucket);
         out.push(format!(
             "{indent}  {} {}  {}{meaning}",
             js::pad_start(&count.to_string(), 3),

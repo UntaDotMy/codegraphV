@@ -1,0 +1,50 @@
+
+====== ARM COMPARISON — ab ======
+                                                           seg
+  runs                                                       1
+
+  behavior
+    duration (s)                                             2
+    tool calls                                               1
+    Read                                                     0
+    Grep/Glob                                                0
+    Bash                                                     0
+    codegraph calls                                          1
+
+  residual context occupancy (CG-7) — tokens still resident at end of run
+    final context (tok)                                 25,000
+    codegraph residual (tok)                                 0
+    file-access residual (tok)                               0
+    → retrieval residual (tok)                               0
+    → share of final context                              0.0%
+
+  explore sufficiency (CG-8) — pooled over every answered explore call
+    answered explore calls                                   1
+    explore again                                        0  0%
+    Read a file we returned                              0  0%
+    Read a file we did not return                        0  0%
+    Grep/Glob                                            0  0%
+    moved on / answered                                1  100%
+
+  explore allocation efficiency (CG-9) — share of returned bytes the answer cited
+    explore calls with source                                0
+    pooled efficiency                                        —
+    per-run efficiency                                       —
+    envelope (chars)                                         0
+
+  contamination — the CLI must never be how codegraph is reached
+    CLI calls that RETURNED output                           0
+    CLI attempts blocked                                     0
+
+  how to read this
+    occupancy  compare each arm's RETRIEVAL residual (codegraph in a with-arm,
+               file-access in a without-arm). Shares are Claude Code on a 200k
+               window and do NOT transfer to another host; the ratio does.
+    sufficiency  pooled across runs because it is per-CALL. "explore again" is
+               ambiguous by construction; "Read a file we returned" is an
+               allocation miss, the two recall rows are recall misses.
+    allocation  RELATIVE, not absolute — attribution is by citation, and an agent
+               can use a file without naming it. Compare builds on the SAME
+               question; never quote it as "codegraph wastes N% of what it returns."
+    all three  small-n. Runs make 1–5 explore calls, so read the range, not the
+               median of one run. RUNS>=2, and the 7-repo campaign for a verdict.

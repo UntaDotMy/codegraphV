@@ -1,0 +1,2 @@
+{"type":"assistant","message":{"id":"m9","content":[{"type":"text","text":"from t02"}],"usage":{"input_tokens":20000,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":2}}}
+{"type":"result","subtype":"success","duration_ms":800,"total_cost_usd":0.1,"usage":{}}
