@@ -766,8 +766,9 @@ impl ReferenceResolver {
         if r.language == Language::Dart && r.is_kind(EdgeKind::References) && resolved.target_node_id == r.from_node_id {
             return None;
         }
-        // `from pkg import name` binds a module only; a class or function of that name is not it.
-        if is_python_from_import_module(r, ctx) {
+        // `from pkg import name` and `import pkg` name a module only; a class or function of that
+        // name is not it (#2584; upstream ffaaf6f2).
+        if is_python_from_import_module(r, ctx) || crate::name_matcher::is_python_import_statement_module(r, ctx) {
             if let Some(module) = self.node_by_id(&resolved.target_node_id) {
                 if module.kind != NodeKind::File && module.kind != NodeKind::Module {
                     return None;

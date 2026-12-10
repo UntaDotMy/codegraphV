@@ -15,7 +15,7 @@ use crate::ctx::Ctx;
 use crate::types::{NodeRef, ResolvedBy, ResolvedRef, Tri, UnresolvedRef};
 use codegraph_extract::strip_comments::strip_comments_for_regex;
 use codegraph_jsre::{escape_regex, re, Re};
-use codegraph_types::jscompat::{is_js_space, js_trim, utf16_from, utf16_len};
+use codegraph_types::jscompat::{is_js_space, js_trim, utf16_from, utf16_len, utf16_prefix};
 use codegraph_types::{Language, Node, NodeKind, ReferenceKind};
 use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
@@ -1198,6 +1198,32 @@ pub fn is_python_from_import_module(r: &UnresolvedRef, ctx: &Ctx) -> bool {
     }
     let name = text.trim_start_matches(is_js_space);
     name.len() < text.len() && name.starts_with(r.reference_name.as_str()) && re!(r"^\s+import\b").is_match(&name[r.reference_name.len()..])
+}
+
+/// A module a Python `import …` statement names (`import time`, `import os.path as p`, either of
+/// `import a, b`), which the extractor refs where the module's name starts. Like a from-import's
+/// module, it names a module or package, never a function, class or variable: `import time` is
+/// the standard library's module, not a project function that happens to be named `time`
+/// (upstream ffaaf6f2, their #3239). The names a `from X import a` takes are not this: those may
+/// be any symbol.
+pub fn is_python_import_statement_module(r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    if r.language != Language::Python || r.reference_kind != ReferenceKind::Edge(codegraph_types::EdgeKind::Imports) {
+        return false;
+    }
+    let lines = lines_of(ctx, &r.file_path);
+    let Some(current) = (r.line as usize).checked_sub(1) else { return false };
+    let Some(line) = lines.get(current) else { return false };
+    let mut before = utf16_prefix(line, r.column as usize).to_string();
+    // `import os, \` continues the statement on the next line.
+    for above in (current.saturating_sub(3)..current).rev() {
+        let text = &lines[above];
+        if !re!(r"\\\s*$").is_match(text) {
+            break;
+        }
+        before = format!("{}{before}", re!(r"\\\s*$").replace_first(text, |_| " ".to_string()));
+    }
+    // The statement starts the line, or follows `;` or a compound statement's `:`.
+    re!(r"(?:^|[;:])\s*import\s+(?:[\w.]+(?:\s+as\s+\w+)?\s*,\s*)*$").is_match(&before)
 }
 
 #[cfg(test)]
