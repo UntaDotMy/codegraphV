@@ -646,6 +646,21 @@ fn match_python_element_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef
 }
 
 memo_map!(JsAssignedMembersMemo, String, Rc<HashSet<String>>);
+memo_map!(JsConstructorMethodsMemo, String, bool);
+
+/// A method a JS constructor function owns (`Ctor.prototype.m = function () {…}`, `Ctor.m = …`,
+/// upstream bb0f254e, their #2966): its owner is a function declared in its file.
+fn is_constructor_function_method(method: &NodeRef, ctx: &Ctx) -> bool {
+    let Some(cut) = method.qualified_name.rfind("::").filter(|&c| c > 0) else { return false };
+    if method.kind != NodeKind::Method {
+        return false;
+    }
+    memoized::<JsConstructorMethodsMemo>(ctx, method.id.clone(), || {
+        ctx.get_nodes_by_qualified_name(&method.qualified_name[..cut])
+            .iter()
+            .any(|n| n.kind == NodeKind::Function && n.file_path == method.file_path)
+    })
+}
 
 /// Whether a JS file gives an object a function member of that name itself,
 /// `Sha256.prototype.update = function…`, inside the bundle's closure where the index holds no
@@ -1837,6 +1852,17 @@ fn match_by_method_name(
         narrowed |= kept.len() != target.len();
         target = kept;
     }
+    // A test file's own constructor (`function Server () {}`, `Server.prototype.close = …`,
+    // upstream bb0f254e, their #2966) is that file's helper, never another file's `server.close()`.
+    if is_js_family(r.language) {
+        let kept: Vec<NodeRef> = target
+            .iter()
+            .filter(|m| m.file_path == r.file_path || !is_test_path(&m.file_path) || !is_constructor_function_method(m, ctx))
+            .cloned()
+            .collect();
+        narrowed |= kept.len() != target.len();
+        target = kept;
+    }
     let python_chain = r.language == Language::Python && object_or_class.contains('.');
     if target.len() == 1
         && !narrowed
@@ -1846,6 +1872,14 @@ fn match_by_method_name(
         && !(is_js_family(r.language)
             && target[0].file_path != r.file_path
             && js_file_assigns_member(&r.file_path, &method_name, ctx))
+        // A JS constructor function's method (`Ctor.prototype.m = function`, `Ctor.m = …`, #2966)
+        // is the one of that name only for a receiver that names its constructor: an example's
+        // `User.all` is no `app.all()`, a test's own `Instance.prototype.test` no `t.test()`.
+        && !(is_js_family(r.language)
+            && target[0].file_path != r.file_path
+            && !re!(r"^(?:this|self|super)$").is_match(object_or_class)
+            && !shares_receiver_word(object_or_class, &target[0].qualified_name)
+            && is_constructor_function_method(&target[0], ctx))
         && !is_unnamed_test_double(&target[0], object_or_class, r, ctx)
         && !(is_lua(r.language) && is_lua_library_call(object_or_class, method_name, r, &target[0]))
         && !(is_std_method_name(r.language.as_str(), method_name)
