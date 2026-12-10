@@ -157,18 +157,21 @@ fn timings() -> bool {
     std::env::var("CODEGRAPHV_SYNTH_TIMINGS").map(|v| !v.is_empty()).unwrap_or(false)
 }
 
-/// Return what a sync or synthesis freed to the OS: a long-lived process (the MCP server, a
-/// watcher) otherwise keeps it in the allocator's heaps between edits.
+/// Return what a parse, a sync or synthesis freed to the OS: a long-lived process (the MCP server,
+/// a watcher) otherwise keeps it in the allocator's heaps between edits, and an index would carry
+/// what parsing freed into resolution. Both the binary's allocator and C code's heap.
 fn release_after(work: &str) {
     let before = if timings() { codegraph_types::memory::rss_anon_mb() } else { None };
     let started = Instant::now();
     let released = codegraph_types::memory::release_memory();
+    let trimmed = codegraph_types::memory::trim_c_heap();
     if timings() {
         let mb = |v: Option<u64>| v.map_or("n/a".to_string(), |mb| format!("{mb} MB"));
         let thread = if std::thread::current().name() == Some("main") { "main" } else { "spawned" };
         eprintln!(
-            "[phase-timing]   release after {work}: {} ({}ms, {thread} thread); RssAnon {} before, {} after",
+            "[phase-timing]   release after {work}: {}{} ({}ms, {thread} thread); RssAnon {} before, {} after",
             if released { "ran" } else { "no hook" },
+            if trimmed { ", C heap trimmed" } else { "" },
             started.elapsed().as_millis(),
             mb(before),
             mb(codegraph_types::memory::rss_anon_mb()),
@@ -568,6 +571,8 @@ impl CodeGraph {
         if timings() {
             eprintln!("[phase-timing] fts-rebuild: {}ms", t.elapsed().as_millis());
         }
+        // Parsing and the index builds above are done with most of what they allocated.
+        release_after("parse");
         let mut result = indexed?;
 
         // Re-detect frameworks now that the index is populated: framework resolvers whose
