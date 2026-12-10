@@ -16,6 +16,7 @@ mod measure;
 mod memory_budget;
 mod parse_bench_readme;
 mod parse_run;
+mod parse_session;
 mod report_gate;
 mod retrieval_audit;
 mod server_memory;
@@ -259,6 +260,13 @@ enum Task {
         /// A glob for the files that answer the question (repeat); implies --envelope.
         #[arg(long = "answer")]
         answers: Vec<String>,
+    },
+    /// Report the newest Claude Code session log of a project (`~/.claude/projects/<escaped real
+    /// path>/`) with its subagent logs: tool calls, the explore verdict, token totals, explore
+    /// sufficiency and allocation. Exit 1 when the project has no session log.
+    ParseSession {
+        /// The project folder the session ran in.
+        project: PathBuf,
     },
     /// One side-by-side table of residual context occupancy, explore sufficiency and allocation
     /// across the arms of one A/B output directory (`run-<label>-<i>.jsonl` runs, or one
@@ -553,6 +561,17 @@ fn main() {
                 })
                 .map_err(|error| (error, 2))
         }
+        Task::ParseSession { project } => match parse_session::report(&project) {
+            Ok(text) => {
+                print!("{text}");
+                Ok(0)
+            }
+            Err(error) => {
+                // The script's own messages, bare, and its exit code.
+                eprintln!("{error}");
+                Ok(1)
+            }
+        },
         Task::ParseRun {
             files,
             brief,

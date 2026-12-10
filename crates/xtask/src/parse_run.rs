@@ -51,7 +51,7 @@ fn family_of(name: &str) -> Family {
 
 /// Is this tool `explore`, by either build's name? Matched on shape: `…_explore` or
 /// `…_explore_…`, never `explore_something`.
-fn is_explore_tool(name: &str) -> bool {
+pub(crate) fn is_explore_tool(name: &str) -> bool {
     static RE: LazyLock<Regex> = LazyLock::new(|| js::regex(&format!(r"{NAME}V?_explore(?:_|\z)")));
     js::test(&RE, name)
 }
@@ -1010,7 +1010,7 @@ fn same_path(a: &str, b: &str) -> bool {
 
 /// Allocation efficiency over one session's explore responses and its final answer, per call and
 /// pooled: a file returned twice is charged twice.
-fn compute_allocation(explore_texts: &[String], answer_text: &str) -> Allocation {
+pub(crate) fn compute_allocation(explore_texts: &[String], answer_text: &str) -> Allocation {
     let calls: Vec<ExploreCall> = explore_texts
         .iter()
         .map(|t| parse_explore_call(t))
@@ -1129,8 +1129,35 @@ fn compute_allocation(explore_texts: &[String], answer_text: &str) -> Allocation
     }
 }
 
+/// The text of every explore response that did not fail, in order: for callers that only have the
+/// raw events (`parse-session`), as the script's `collectExploreTexts`.
+pub(crate) fn collect_explore_texts(events: &[Value]) -> Vec<String> {
+    let mut name_by_id: HashMap<String, String> = HashMap::new();
+    let mut texts = Vec::new();
+    for ev in events {
+        let Some(content) = ev.get("message").and_then(|m| m.get("content")).and_then(Value::as_array) else {
+            continue;
+        };
+        for b in content {
+            match str_field(b, "type") {
+                Some("tool_use") => {
+                    name_by_id.insert(js::string(b.get("id")), js::string(b.get("name")));
+                }
+                Some("tool_result")
+                    if !js::truthy(b.get("is_error"))
+                        && name_by_id.get(&js::string(b.get("tool_use_id"))).is_some_and(|n| is_explore_tool(n)) =>
+                {
+                    texts.push(text_of(b.get("content")));
+                }
+                _ => {}
+            }
+        }
+    }
+    texts
+}
+
 /// The final answer: every `result` event's text, else the last main-thread assistant text.
-fn final_answer_text(events: &[Value]) -> String {
+pub(crate) fn final_answer_text(events: &[Value]) -> String {
     let answers: Vec<&str> = events
         .iter()
         .filter(|e| str_field(e, "type") == Some("result"))
@@ -1161,7 +1188,7 @@ fn final_answer_text(events: &[Value]) -> String {
 }
 
 /// The allocation block, as printed under a run.
-fn format_allocation(a: &Allocation, indent: &str) -> String {
+pub(crate) fn format_allocation(a: &Allocation, indent: &str) -> String {
     if a.calls.is_empty() {
         return format!(
             "{indent}Explore allocation: no codegraphV_explore responses with source sections"
@@ -1432,7 +1459,7 @@ fn explore_returned_files(text: &str) -> Vec<String> {
 /// Bucket every answered explore call by what the agent did next in the same thread: the main
 /// thread, or a subagent's (`parent_tool_use_id`). A call in the same message predates the
 /// response and is counted as concurrent; a delegation is judged by the subagent's first call.
-fn classify_sufficiency(events: &[Value]) -> Sufficiency {
+pub(crate) fn classify_sufficiency(events: &[Value]) -> Sufficiency {
     static PATH_TOKEN: LazyLock<Regex> =
         LazyLock::new(|| js::regex(r"(?:[\w@.+-]+/)+[\w@.+-]+\.[A-Za-z]\w*"));
     let mut threads: Vec<(String, Vec<Action>)> = Vec::new();
@@ -1576,7 +1603,7 @@ fn classify_sufficiency(events: &[Value]) -> Sufficiency {
 }
 
 /// The sufficiency block, as printed under a run.
-fn format_sufficiency(f: &Sufficiency, indent: &str) -> String {
+pub(crate) fn format_sufficiency(f: &Sufficiency, indent: &str) -> String {
     let answered = f.answered();
     if answered == 0 {
         let errors = if f.errors > 0 {

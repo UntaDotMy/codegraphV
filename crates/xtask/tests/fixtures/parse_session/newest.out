@@ -1,0 +1,46 @@
+session: newer
+
+MAIN thread tools:
+      7  mcp__codegraph__codegraph_explore
+      3  Read
+      1  TodoWrite
+      1  Bash
+      1  Agent
+      1  Grep
+
+SUBAGENT tools (0 subagent transcripts):
+    (none)
+
+VERDICT: codegraph_explore used 7x | Read 3 | Grep/Bash 2
+TOKENS: gen 0.0k | fresh-in 160.5k | cached-in 0.0k | billable≈ 160.5k
+
+Explore sufficiency — what the agent did NEXT (6 answered calls):
+    1  17%  explore again                  insufficient: did not answer
+    2  33%  Read a file we returned        allocation: right file, wrong bytes
+    1  17%  Read a file we did not return  recall: file never surfaced
+    1  17%  Grep/Glob                      recall (weak): still hunting for the file
+    1  17%  moved on / answered            sufficient
+  1. "first" [2 files] → codegraph_explore
+  2. "second" [1 file] → Read utils.js (returned by an earlier explore)
+  3. "third" [1 file] → Read index.js (named, not returned)
+  4. "fourth" [1 file] → Bash Read view.js (returned by an earlier explore)
+  5. "a long question about how the request reaches…" [2 files] → (final answer)
+  6. [subagent] "sub q" [1 file] → Grep
+  note: 1 errored/unanswered call (not bucketed) · 1 file-access call in the SAME message as an explore (not a reaction)
+
+Explore allocation — share of returned bytes the answer used (6 calls, 7 files):
+  efficiency  38.9%  191 of 491 chars   (2/7 files cited; path-cited alone 38.9%)
+  call 1: 100.0%  141/141 chars  2/2 files
+  call 2: 100.0%  50/50 chars  1/1 files
+  call 3:   0.0%  0/89 chars  0/1 files
+  call 4:   0.0%  0/49 chars  0/1 files
+  call 5:   0.0%  0/53 chars  0/1 files
+  call 6:   0.0%  0/109 chars  0/2 files
+  *  20.6%    101  lib/response.js  path
+  *  18.3%     90  lib/utils.js  path
+     18.1%     89  lib/view.js  —
+     11.2%     55  lib/router/index.js  —
+     11.0%     54  lib/router/route.js  —
+     10.8%     53  lib/application.js  —
+     10.0%     49  lib/express.js  —
+  note: relative metric — attribution is by citation, so compare builds on the same question, not absolutes.

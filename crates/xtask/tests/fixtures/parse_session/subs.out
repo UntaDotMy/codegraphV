@@ -1,0 +1,40 @@
+session: sess
+
+MAIN thread tools:
+      1  mcp__codegraph__codegraph_explore
+      1  Task
+      1  Grep
+
+SUBAGENT tools (5 subagent transcripts):
+      5  mcp__codegraph__codegraph_explore
+      5  Read
+      1  Bash
+      1  Glob
+
+VERDICT: codegraph_explore used 6x | Read 5 | Grep/Bash 2
+TOKENS: gen 0.1k | fresh-in 2.0k | cached-in 0.1k | billable≈ 2.1k
+
+Explore sufficiency — what the agent did NEXT (6 answered calls):
+    0   0%  explore again                  insufficient: did not answer
+    5  83%  Read a file we returned        allocation: right file, wrong bytes
+    0   0%  Read a file we did not return  recall: file never surfaced
+    1  17%  Grep/Glob                      recall (weak): still hunting for the file
+    0   0%  moved on / answered            sufficient
+  1. "main explore" [2 files] → Task → Read utils.js
+  2. "c explore" [2 files] → Read utils.js
+  3. [subagent] "B explore" [2 files] → Read utils.js
+  4. [subagent] "a explore" [2 files] → Glob
+  5. [subagent] "d explore" [2 files] → Read utils.js
+  6. [subagent] "e explore" [2 files] → Read utils.js
+
+Explore allocation — share of returned bytes the answer used (6 calls, 2 files):
+  efficiency  47.7%  306 of 642 chars   (1/2 files cited; path-cited alone 47.7%)
+  call 1:  47.7%  51/107 chars  1/2 files
+  call 2:  47.7%  51/107 chars  1/2 files
+  call 3:  47.7%  51/107 chars  1/2 files
+  call 4:  47.7%  51/107 chars  1/2 files
+  call 5:  47.7%  51/107 chars  1/2 files
+  call 6:  47.7%  51/107 chars  1/2 files
+     52.3%    336  lib/utils.js  —
+  *  47.7%    306  lib/response.js  path
+  note: relative metric — attribution is by citation, so compare builds on the same question, not absolutes.

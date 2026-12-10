@@ -1,0 +1,21 @@
+session: s
+
+MAIN thread tools:
+      1  mcp__codegraph__codegraph_explore
+      1  Read
+
+SUBAGENT tools (0 subagent transcripts):
+    (none)
+
+VERDICT: codegraph_explore used 1x | Read 1 | Grep/Bash 0
+TOKENS: gen 0.0k | fresh-in 64.0k | cached-in 0.0k | billable≈ 64.0k
+
+Explore sufficiency — what the agent did NEXT (1 answered call):
+    0   0%  explore again                  insufficient: did not answer
+    0   0%  Read a file we returned        allocation: right file, wrong bytes
+    1 100%  Read a file we did not return  recall: file never surfaced
+    0   0%  Grep/Glob                      recall (weak): still hunting for the file
+    0   0%  moved on / answered            sufficient
+  1. "" [0 files] → Read 
+
+Explore allocation: no codegraph_explore responses with source sections

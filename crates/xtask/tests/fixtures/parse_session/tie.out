@@ -1,0 +1,25 @@
+session: a
+
+MAIN thread tools:
+      1  mcp__codegraph__codegraph_explore
+
+SUBAGENT tools (0 subagent transcripts):
+    (none)
+
+VERDICT: codegraph_explore used 1x | Read 0 | Grep/Bash 0
+TOKENS: gen 0.0k | fresh-in 30.0k | cached-in 0.0k | billable≈ 30.0k
+
+Explore sufficiency — what the agent did NEXT (1 answered call):
+    0   0%  explore again                  insufficient: did not answer
+    0   0%  Read a file we returned        allocation: right file, wrong bytes
+    0   0%  Read a file we did not return  recall: file never surfaced
+    0   0%  Grep/Glob                      recall (weak): still hunting for the file
+    1 100%  moved on / answered            sufficient
+  1. "q" [2 files] → (final answer)
+
+Explore allocation — share of returned bytes the answer used (1 call, 2 files):
+  efficiency  50.0%  4,042 of 8,076 chars   (1/2 files cited; path-cited alone 50.0%)
+  call 1:  50.0%  4,042/8,076 chars  1/2 files
+  *  50.0%   4042  lib/response.js  path
+     50.0%   4034  lib/view.js  —
+  note: relative metric — attribution is by citation, so compare builds on the same question, not absolutes.
