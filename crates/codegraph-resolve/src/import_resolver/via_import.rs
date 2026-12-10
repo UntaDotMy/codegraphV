@@ -963,6 +963,16 @@ fn resolve_imported_instance_member(value: &Node, r: &UnresolvedRef, local_name:
     for pattern in local_receiver_type_patterns(value.language, &receiver).iter() {
         let Some(m) = pattern.captures(&decl_slice) else { continue };
         let Some(raw) = m.text(1).filter(|s| !s.is_empty()) else { continue };
+        // A Python value's class, read in the value's own file, must hold as the local scan's does
+        // (upstream 5969542c): an outside module's `requests.Session()` types nothing.
+        if value.language == Language::Python {
+            let mut at = r.clone();
+            at.file_path = value.file_path.clone();
+            at.language = value.language;
+            if !crate::name_matcher::python::python_pattern_type_holds(m.text(0).unwrap_or(""), raw, &at, ctx) {
+                continue;
+            }
+        }
         let Some(type_name) = normalize_inferred_type_name(raw) else { continue };
         let declaring = if is_esm_import_language(value.language) {
             let mut at = r.clone();
@@ -1113,6 +1123,9 @@ pub fn resolve_via_import(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     if imports.is_empty() && ctx.read_file(&r.file_path).is_none() {
         return None;
     }
+    // A bare Python name reads only the imports that bind it where it is: a from-import inside
+    // another function doesn't (upstream d2f3f07e).
+    let imports = crate::name_matcher::python::python_bare_imports_in_scope(r, imports, ctx);
     if r.language == Language::Go {
         if let Some(go) = resolve_go_cross_package_reference(r, &imports, ctx) {
             return Some(go);

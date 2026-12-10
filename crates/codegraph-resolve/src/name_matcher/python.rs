@@ -24,6 +24,8 @@ struct StatementStartsMemo(RefCell<HashMap<String, Rc<Vec<bool>>>>);
 #[derive(Default)]
 struct ImportKeysMemo(RefCell<HashMap<String, Rc<HashSet<String>>>>);
 #[derive(Default)]
+struct FunctionImportLinesMemo(RefCell<HashMap<String, Rc<Vec<usize>>>>);
+#[derive(Default)]
 struct GlobalBindingsMemo(RefCell<HashMap<String, Rc<Vec<PythonBinding>>>>);
 #[derive(Default)]
 struct OwnWritesMemo(RefCell<HashMap<String, Option<Rc<Vec<PythonWrite>>>>>);
@@ -167,6 +169,70 @@ pub fn python_ref_class(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<Node
     } else {
         None
     }
+}
+
+/// Whether a Python local the receiver patterns typed holds an instance of the class they read
+/// (upstream 5969542c, their #2957). Built through its module, `client = pkg.AsyncClient()`, the
+/// path must name a project class: an outside module's class says nothing of a project class
+/// sharing its last name. Bound by `with … as client` (or `async with`), the local holds what the
+/// class's `__enter__` (`__aenter__`) returns: the instance, unless the project's own method, the
+/// class's or a base's, returns anything but `self` (`with Pool() as conn` hands out a
+/// connection). An outside class's `with` says nothing either. `matched` is the whole pattern
+/// match, `raw` the class as written.
+pub fn python_pattern_type_holds(matched: &str, raw: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    let with_item = re!(r"(?:^|[\s;:])(async\s+)?with\s[\s\S]*\sas\s+\w+$").captures(matched);
+    let through_module = re!(r"^[a-z_]\w*\.").is_match(raw);
+    if with_item.is_none() && !through_module {
+        return true;
+    }
+    let Some(cls) = python_ref_class(raw, r, ctx) else { return false };
+    let Some(with_item) = with_item else { return true };
+    let enter = if with_item.text(1).is_some_and(|a| !a.is_empty()) { "__aenter__" } else { "__enter__" };
+    python_class_method(&cls, enter, r, ctx).is_none_or(|method| python_returns_only_self(&method, ctx))
+}
+
+/// A Python class's own method of that name, or else the nearest project base's (breadth first,
+/// at most sixteen classes).
+pub fn python_class_method(cls: &Node, name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<NodeRef> {
+    let own = |c: &Node| -> Option<NodeRef> {
+        ctx.get_nodes_by_qualified_name(&format!("{}::{name}", c.qualified_name))
+            .iter()
+            .find(|n| n.kind == NodeKind::Method && n.file_path == c.file_path)
+            .cloned()
+    };
+    let mut seen: HashSet<String> = HashSet::from([cls.id.clone()]);
+    if let Some(found) = own(cls) {
+        return Some(found);
+    }
+    let mut queue: std::collections::VecDeque<NodeRef> = python_bases(cls, r, ctx).into();
+    while let Some(c) = queue.pop_front() {
+        if seen.len() >= 16 {
+            break;
+        }
+        if !seen.insert(c.id.clone()) {
+            continue;
+        }
+        if let Some(found) = own(&*c) {
+            return Some(found);
+        }
+        queue.extend(python_bases(&c, r, ctx));
+    }
+    None
+}
+
+/// Whether a Python method returns, and every `return` in it gives `self` (a body on the `def`
+/// line too). `\s*$` rather than `.*$` ends the value, so a CRLF line's `\r` is no part of it.
+fn python_returns_only_self(method: &Node, ctx: &Ctx) -> bool {
+    let lines = python_member_lines(&method.file_path, ctx);
+    let from = (method.start_line as usize).saturating_sub(1).min(lines.len());
+    let to = (method.end_line as usize).min(lines.len());
+    let values: Vec<String> = lines[from..to.max(from)]
+        .iter()
+        .filter_map(|l| {
+            re!(r"(?:^|[:;])\s*return\b(.*?)\s*$").captures(&mask_python_strings(l)).map(|m| js_trim(m.text(1).unwrap_or("")).to_string())
+        })
+        .collect();
+    !values.is_empty() && values.iter().all(|v| v == "self")
 }
 
 /// Read only the class header, including wrapped bases and PEP 695 parameters.
@@ -887,6 +953,160 @@ pub fn python_function_module_alias(name: &str, r: &UnresolvedRef, ctx: &Ctx) ->
         };
     }
     None
+}
+
+/// The zero-based statement lines of a Python file that import something inside a function or
+/// method, read once per file.
+fn python_function_import_lines(file_path: &str, ctx: &Ctx) -> Rc<Vec<usize>> {
+    let memo = ctx.memo::<FunctionImportLinesMemo>();
+    if let Some(found) = memo.0.borrow().get(file_path) {
+        return found.clone();
+    }
+    let lines = python_member_lines(file_path, ctx);
+    let statements = python_statement_starts(file_path, ctx);
+    let mut in_def = vec![false; lines.len() + 1];
+    for def in ctx.get_nodes_in_file(file_path).iter().filter(|n| matches!(n.kind, NodeKind::Function | NodeKind::Method)) {
+        let (from, to) = (def.start_line as usize, (def.end_line as usize).min(lines.len()));
+        for slot in in_def.iter_mut().take(to).skip(from) {
+            *slot = true;
+        }
+    }
+    let found: Rc<Vec<usize>> =
+        Rc::new((0..lines.len()).filter(|&i| in_def[i] && statements[i] && re!(r"\bimport\b").is_match(&lines[i])).collect());
+    memo.0.borrow_mut().insert(file_path.to_string(), found.clone());
+    found
+}
+
+/// The import keys binding `name` inside a function or method of `file_path`, keyed as
+/// `python_line_bindings` keys them: `def reverts(raw): from pkg.core import reverts` gives
+/// `pkg.core:reverts`. Such an import binds the name in that function only (upstream d2f3f07e).
+pub fn python_function_import_keys(name: &str, file_path: &str, ctx: &Ctx) -> Rc<HashSet<String>> {
+    let memo = ctx.memo::<ImportKeysMemo>();
+    let key = format!("fn\0{file_path}\0{name}");
+    if let Some(k) = memo.0.borrow().get(&key) {
+        return k.clone();
+    }
+    let lines = python_member_lines(file_path, ctx);
+    let statements = python_statement_starts(file_path, ctx);
+    let mut keys = HashSet::new();
+    for &i in python_function_import_lines(file_path, ctx).iter() {
+        for b in python_line_bindings(&lines, i, &statements, name) {
+            if let PythonBinding::Import { key } = b {
+                keys.insert(key);
+            }
+        }
+    }
+    let keys = Rc::new(keys);
+    memo.0.borrow_mut().insert(key, keys.clone());
+    keys
+}
+
+/// How the code around a bare Python reference binds `name`, as far as the file's imports go.
+enum PythonScopeImport {
+    /// Nothing nearer binds it, or the function declares it `global`: the module's imports.
+    Module,
+    /// A function-local from-import, the one import that binds it there (its key).
+    From(String),
+    /// Bound some other way: a parameter, an assignment or other local, a nested `def` or
+    /// `class`, a function-local `import … as name`, two different imports, or the reference's
+    /// own statement. The file's mappings stay as they are.
+    Unchanged,
+}
+
+/// Walks the functions around `r`, innermost first, as `python_binds_locally` does; the first
+/// one that binds `name` decides (upstream's pythonReceiverBinding, read for a bare name).
+fn python_scope_import(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> PythonScopeImport {
+    let lines = python_member_lines(&r.file_path, ctx);
+    let statements = python_statement_starts(&r.file_path, ctx);
+    if r.line > 0 && !lines.is_empty() {
+        let mut i = (r.line as usize - 1).min(lines.len() - 1);
+        while i > 0 && !statements[i] {
+            i -= 1;
+        }
+        // A lambda parameter, a comprehension variable or a walrus in the reference's statement.
+        if python_line_bindings(&lines, i, &statements, name).iter().any(|b| matches!(b, PythonBinding::Other)) {
+            return PythonScopeImport::Unchanged;
+        }
+    }
+    let param = Re::cached(&format!(r"[(,]\s*\*{{0,2}}{}\s*[:=,)]", escape_regex(name)), "");
+    let nodes = ctx.get_nodes_in_file(&r.file_path);
+    let mut scopes: Vec<&NodeRef> =
+        nodes.iter().filter(|n| matches!(n.kind, NodeKind::Function | NodeKind::Method) && n.start_line <= r.line && n.end_line >= r.line).collect();
+    scopes.sort_by(|a, b| b.start_line.cmp(&a.start_line));
+    for scope in scopes {
+        let own = python_own_lines(Some(scope), &r.file_path, ctx);
+        let bindings: Vec<PythonBinding> = own.iter().flat_map(|&i| python_line_bindings(&lines, i, &statements, name)).collect();
+        if bindings.iter().any(|b| matches!(b, PythonBinding::Global)) {
+            return PythonScopeImport::Module;
+        }
+        let def = own.iter().copied().find(|&i| re!(r"^\s*(?:async\s+)?def\b").is_match(&lines[i]));
+        let mut header = scope.signature.clone().unwrap_or_default();
+        let mut j = def.unwrap_or(lines.len());
+        while j < lines.len() && (Some(j) == def || !statements[j]) {
+            header.push_str(&lines[j]);
+            j += 1;
+        }
+        let nested = nodes.iter().any(|n| {
+            n.name == name
+                && n.id != scope.id
+                && matches!(n.kind, NodeKind::Function | NodeKind::Method | NodeKind::Class)
+                && n.start_line > scope.start_line
+                && n.end_line <= scope.end_line
+        });
+        if param.is_match(&header) || nested {
+            return PythonScopeImport::Unchanged;
+        }
+        let mut imported: Option<&String> = None;
+        for b in &bindings {
+            match b {
+                PythonBinding::Import { key } if !key.ends_with(":*") && imported.is_none_or(|k| k == key) => imported = Some(key),
+                _ => return PythonScopeImport::Unchanged,
+            }
+        }
+        if let Some(key) = imported {
+            return PythonScopeImport::From(key.clone());
+        }
+    }
+    PythonScopeImport::Module
+}
+
+/// The file's import mappings as a bare Python name reads them (upstream d2f3f07e, their #3229).
+/// The mappings read from-imports at any depth, so `from pkg.core import reverts` written inside
+/// one function was the whole file's, and every other call of `reverts` linked the import, though
+/// the file's own `def reverts` is what those calls run. Where no function around the reference
+/// binds the name, the mappings only function-local imports make are dropped; the module's own
+/// imports (at the top, under `try:`, or in a function that declares the name `global`, read by
+/// `python_global_bindings`) still bind every call. Inside the importing function, that import's
+/// mapping is the one read. Any other binding leaves the mappings as they are.
+///
+/// `python_module_import_keys`, which the dotted-receiver path reads, counts column-zero imports
+/// only; this reader needs the `try:` and `global` ones, so it does not use it.
+pub fn python_bare_imports_in_scope(r: &UnresolvedRef, imports: Rc<Vec<ImportMapping>>, ctx: &Ctx) -> Rc<Vec<ImportMapping>> {
+    let name = r.reference_name.as_str();
+    if r.language != Language::Python
+        || r.is_kind(codegraph_types::EdgeKind::Imports)
+        || !re!(r"^[A-Za-z_]\w*$").is_match(name)
+        || !imports.iter().any(|m| m.local_name == name)
+    {
+        return imports;
+    }
+    let local = python_function_import_keys(name, &r.file_path, ctx);
+    if local.is_empty() {
+        return imports;
+    }
+    let key_of = |m: &ImportMapping| if m.is_namespace { format!("{}:*", m.source) } else { format!("{}:{}", m.source, m.exported_name) };
+    let kept: Vec<ImportMapping> = match python_scope_import(name, r, ctx) {
+        PythonScopeImport::Unchanged => return imports,
+        PythonScopeImport::Module => {
+            let module: HashSet<String> = python_global_bindings(name, &r.file_path, ctx)
+                .iter()
+                .filter_map(|b| if let PythonBinding::Import { key } = b { Some(key.clone()) } else { None })
+                .collect();
+            imports.iter().filter(|m| m.local_name != name || module.contains(&key_of(*m)) || !local.contains(&key_of(*m))).cloned().collect()
+        }
+        PythonScopeImport::From(key) => imports.iter().filter(|m| m.local_name != name || (!m.is_namespace && key_of(*m) == key)).cloned().collect(),
+    };
+    Rc::new(kept)
 }
 
 // -- Module-level scans --------------------------------------------------------------
