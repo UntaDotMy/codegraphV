@@ -1215,7 +1215,7 @@ fn go_func_value_result_type(decl: &GoDecl, file_path: &str, index: &GoScopeInde
             return Tri::Undefined;
         }
         let Some(sig) = go_signature(code, p + 4) else { return Tri::Undefined };
-        let mut end = index.close.get(&sig.body).copied().unwrap_or(code.len()) + 1;
+        let mut end = index.closing_of(sig.body).unwrap_or(code.len()) + 1;
         while matches!(at_byte(b, end), b' ' | b'\t' | b'\r') {
             end += 1;
         }

@@ -72,6 +72,13 @@ pub struct GoScopeIndex {
     pub generic: Cell<Option<bool>>,
 }
 
+impl GoScopeIndex {
+    /// The offset of the `}` that closes the block whose `{` is at `open`.
+    pub fn closing_of(&self, open: usize) -> Option<usize> {
+        self.close.get(&open).copied()
+    }
+}
+
 fn is_go_ident_byte(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_'
 }
