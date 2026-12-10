@@ -202,7 +202,8 @@ enum Task {
     },
     /// Judge candidate `bench` reports against baseline ones: exit 1 when a repository's median
     /// index wall, median query wall, index peak RSS or median answer tokens is over max-ratio
-    /// times the baseline's, or its mean recall falls. CPU and peak commit are printed, never gated.
+    /// times the baseline's, or its mean recall falls. CPU and peak commit are printed; CPU fails
+    /// only against a `--cpu-budget` or `--max-core-share` given.
     ReportGate {
         /// A baseline report (repeat for each run).
         #[arg(long, required = true)]
@@ -216,6 +217,12 @@ enum Task {
         /// Reports each side needs; single runs of one binary differ by up to about 13%.
         #[arg(long, default_value_t = 3)]
         min_reports: usize,
+        /// Fail when a repository's median candidate index CPU exceeds MS (repeatable).
+        #[arg(long, value_name = "REPO=MS")]
+        cpu_budget: Vec<String>,
+        /// Fail when an index keeps more than this share of the machine's CPUs busy, in (0, 1].
+        #[arg(long)]
+        max_core_share: Option<f64>,
     },
     /// Compare two codegraphV binaries over real MCP sessions on synthetic repositories: warm
     /// explore round trips and returned characters. Exit 1 when an answer's source is missing or
@@ -491,16 +498,27 @@ fn main() {
             candidate,
             max_ratio,
             min_reports,
-        } => report_gate::run(
-            &baseline,
-            &candidate,
-            &report_gate::Limits {
-                max_ratio,
-                min_reports,
-            },
-            &mut std::io::stdout(),
-        )
-        .map_err(|error| (error, 2)),
+            cpu_budget,
+            max_core_share,
+        } => cpu_budget
+            .iter()
+            .map(|spec| report_gate::parse_budget(spec))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| (error, 2))
+            .and_then(|cpu_budgets| {
+                report_gate::run(
+                    &baseline,
+                    &candidate,
+                    &report_gate::Limits {
+                        max_ratio,
+                        min_reports,
+                        cpu_budgets,
+                        max_core_share,
+                    },
+                    &mut std::io::stdout(),
+                )
+                .map_err(|error| (error, 2))
+            }),
         Task::SessionAudit {
             before,
             after,

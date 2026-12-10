@@ -4,9 +4,12 @@
 //! For every repository, the median over each side's reports of the index wall time, the median
 //! query wall time, the index peak RSS and the median answer tokens (characters / 4 of the CLI
 //! `explore` answer; tokens joined the rules on 2026-12-09) may be at most `max_ratio` times the
-//! baseline's, and the mean recall may not fall. CPU time and peak commit are printed but never
-//! fail. Identical binaries differ by up to about 13% between single runs, so each side needs
-//! several reports, taken on the same machine.
+//! baseline's, and the mean recall may not fall. CPU time and peak commit are printed but do not
+//! fail, unless asked: `--cpu-budget REPO=MS` caps a repository's median index CPU, and
+//! `--max-core-share F` caps the cores an index used (each report's CPU over its wall, then the
+//! median) at that share of the machine's CPUs. Both came from the former
+//! `scripts/bench/gate_index.py`. Identical binaries differ by up to about 13% between single
+//! runs, so each side needs several reports, taken on the same machine.
 
 use crate::gate::median;
 use serde_json::Value;
@@ -17,6 +20,41 @@ use std::path::PathBuf;
 pub struct Limits {
     pub max_ratio: f64,
     pub min_reports: usize,
+    /// Repositories whose candidate median index CPU may be at most this many milliseconds.
+    pub cpu_budgets: Vec<(String, f64)>,
+    /// The share of the machine's CPUs the candidate's index may keep busy, in (0, 1].
+    pub max_core_share: Option<f64>,
+}
+
+/// Reads a `--cpu-budget` value: `REPO=MS`.
+pub fn parse_budget(spec: &str) -> Result<(String, f64), String> {
+    let (repo, ms) = spec
+        .split_once('=')
+        .filter(|(repo, _)| !repo.is_empty())
+        .ok_or_else(|| format!("--cpu-budget {spec}: expected REPO=MS"))?;
+    let ms = ms
+        .parse::<f64>()
+        .map_err(|e| format!("--cpu-budget {spec}: {e}"))?;
+    Ok((repo.to_string(), ms))
+}
+
+/// Refuses CPU limits that could never mean anything: a budget that is not a positive number, a
+/// share outside (0, 1], a repository budgeted twice.
+fn check_limits(limits: &Limits) -> Result<(), String> {
+    for (n, (repo, ms)) in limits.cpu_budgets.iter().enumerate() {
+        if !(ms.is_finite() && *ms > 0.0) {
+            return Err(format!("CPU budget for {repo}: {ms} is not a positive number of ms"));
+        }
+        if limits.cpu_budgets[..n].iter().any(|(r, _)| r == repo) {
+            return Err(format!("CPU budget for {repo} is given twice"));
+        }
+    }
+    if let Some(share) = limits.max_core_share {
+        if !(share > 0.0 && share <= 1.0) {
+            return Err(format!("max core share {share} is not in (0, 1]"));
+        }
+    }
+    Ok(())
 }
 
 /// Loads the reports and judges them: 0 when every check passes, 1 when one fails.
@@ -47,6 +85,7 @@ pub fn judge(
     limits: &Limits,
     out: &mut dyn Write,
 ) -> Result<i32, String> {
+    check_limits(limits)?;
     let mut lines = Lines { out, failed: 0 };
     let sides = [("baseline", baseline), ("candidate", candidate)];
     for (side, reports) in sides {
@@ -82,8 +121,13 @@ pub fn judge(
             }
         }
     }
+    for (repo, _) in &limits.cpu_budgets {
+        if !repos.contains(&repo.as_str()) {
+            lines.check(false, &format!("{repo}: a CPU budget is set, but no report has it"))?;
+        }
+    }
     for repo in repos {
-        judge_repo(repo, baseline, candidate, limits.max_ratio, &mut lines)?;
+        judge_repo(repo, baseline, candidate, limits, &mut lines)?;
     }
     Ok(if lines.failed > 0 { 1 } else { 0 })
 }
@@ -183,9 +227,10 @@ fn judge_repo(
     repo: &str,
     baseline: &[Value],
     candidate: &[Value],
-    max_ratio: f64,
+    limits: &Limits,
     lines: &mut Lines,
 ) -> Result<(), String> {
+    let max_ratio = limits.max_ratio;
     let mut sides: Vec<Vec<Numbers>> = Vec::new();
     for (side, reports) in [("baseline", baseline), ("candidate", candidate)] {
         let Some(found) = reports
@@ -266,6 +311,32 @@ fn judge_repo(
         "{repo}: index CPU {new:.0} ms vs {old:.0} ms = {:.2}x",
         ratio(new, old)
     ))?;
+    if let Some((_, budget)) = limits.cpu_budgets.iter().find(|(r, _)| r == repo) {
+        let ok = new <= budget * (1.0 + 1e-12);
+        let verdict = if ok { "within" } else { "over" };
+        lines.check(ok, &format!("{repo}: index CPU {new:.0} ms {verdict} budget {budget:.0} ms"))?;
+    }
+    if let Some(share) = limits.max_core_share {
+        // The machines matched above, so the first report's count stands for all.
+        let cpus = candidate.first().and_then(|r| r["machine"]["cpus"].as_f64());
+        match cpus.filter(|n| *n > 0.0) {
+            None => lines.check(false, &format!("{repo}: the reports carry no machine CPU count"))?,
+            Some(cpus) => {
+                // Each report's own ratio: a median CPU over a median wall would pair numbers
+                // from different runs.
+                let cores = side(1, &|n: &Numbers| {
+                    let wall = num(&n.index["wall_ms"]);
+                    if wall > 0.0 { num(&n.index["cpu_ms"]) / wall } else { f64::INFINITY }
+                });
+                let limit = share * cpus;
+                let ok = cores <= limit * (1.0 + 1e-12);
+                lines.check(
+                    ok,
+                    &format!("{repo}: index used {cores:.2} cores, limit {limit:.2} of {cpus:.0}"),
+                )?;
+            }
+        }
+    }
     let has_commit = sides
         .iter()
         .flatten()
@@ -447,6 +518,14 @@ mod tests {
         let (code, text) = gate_with(&reports, &reports, &share(0.5));
         assert_eq!(code, 1, "{text}");
         assert!(text.contains("FAIL tokio: the reports carry no machine CPU count"), "{text}");
+    }
+
+    #[test]
+    fn a_budget_reads_repo_equals_ms() {
+        assert_eq!(parse_budget("tokio=13141"), Ok(("tokio".to_string(), 13141.0)));
+        for bad in ["tokio", "=5", "tokio=fast"] {
+            assert!(parse_budget(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
