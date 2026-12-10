@@ -1,5 +1,5 @@
-//! What the index gates share: indexing a fresh copy of a source tree with one binary, as
-//! `scripts/bench/proc_measure.py` did, and the arithmetic and formatting of their verdicts.
+//! What the index gates share: indexing a fresh copy of a source tree with one binary, as the
+//! former `scripts/bench/proc_measure.py` did, and the arithmetic and formatting of their verdicts.
 
 use crate::corpus::{copy_tree, GATE_SKIP};
 use crate::measure::{measure_main, TIMEOUT};

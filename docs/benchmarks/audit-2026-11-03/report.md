@@ -89,6 +89,8 @@ The executable comparison is reproducible with:
 node scripts/bench/mcp-session-audit.mjs <v0.0.8.exe> <v0.0.9.exe> <report.json>
 ```
 
+The script was removed on 2026-12-10; `cargo xtask session-audit` is its port.
+
 It uses real MCP connections, three sessions per binary in alternating order,
 and generated 50-, 500- and 5,000-file projects. It measures initialization text,
 warm round trips and cumulative response characters. Source hashes are compared

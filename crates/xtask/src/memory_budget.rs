@@ -1,6 +1,6 @@
-//! `cargo xtask memory-budget`: big source files must not blow up indexing memory. Indexes a
-//! small TypeScript project, then the same project plus generated big files, and allows the
-//! second's peak commit at most `max_extra_mb` over the first's. Ported from
+//! `cargo xtask memory-budget`: big source files must not blow up indexing memory. Indexes a small
+//! TypeScript project, then the same project plus generated big files, and allows the second's peak
+//! commit at most `max_extra_mb` over the first's. Ported from the former
 //! `scripts/bench/memory_budget_gate.py`, generated files included byte for byte.
 
 use crate::gate::{py_g, Indexer};

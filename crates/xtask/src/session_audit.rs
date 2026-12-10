@@ -1,10 +1,10 @@
 //! `cargo xtask session-audit`: two codegraphV binaries over real MCP sessions on synthetic
-//! repositories (ported from `scripts/bench/mcp-session-audit.mjs`). For each size, the before
-//! binary indexes a fixture; then three sessions per binary, in alternating order, each send
+//! repositories (ported from the former `scripts/bench/mcp-session-audit.mjs`). For each size, the
+//! before binary indexes a fixture; then three sessions per binary, in alternating order, each send
 //! `initialize`, `tools/list`, one warm-up explore and `initialize` again (resetting the session's
 //! shown-source history), then time four explore calls. The source of the first flow and of the
-//! exact range must be present and identical in both binaries' answers, or the audit fails.
-//! No model calls: it measures round trips and returned characters, not tokens or task success.
+//! exact range must be present and identical in both binaries' answers, or the audit fails. No
+//! model calls: it measures round trips and returned characters, not tokens or task success.
 
 use serde_json::{json, Value};
 use std::io::Write;

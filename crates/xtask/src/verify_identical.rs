@@ -1,5 +1,6 @@
-//! `cargo xtask verify-identical BASELINE_DIR [repo[@rev] ...]`: index benchmark repositories
-//! fresh and diff each against a known-good index. A port of `scripts/bench/verify_identical.py`.
+//! `cargo xtask verify-identical BASELINE_DIR [repo[@rev] ...]`: index benchmark repositories fresh
+//! and diff each against a known-good index. A port of the former
+//! `scripts/bench/verify_identical.py`.
 //!
 //! BASELINE_DIR holds `<repo>.db` files (copies of a known-good `.codegraphV/codegraph.db`); the
 //! fresh copies go next to it and are deleted afterwards. `codegraph@<rev>` indexes this

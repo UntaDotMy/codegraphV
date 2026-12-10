@@ -1,7 +1,7 @@
 //! The MCP server keeps the graph in step with edits, through the built binary, in both launch
 //! modes: the default (a shared daemon behind the stdio server) and direct (`CODEGRAPHV_DAEMON=0`).
 //! An edit made while no server runs is seen by the first query; later edits (a function added,
-//! removed, a new file, a renamed file) are seen without a manual sync. Ported from
+//! removed, a new file, a renamed file) are seen without a manual sync. Ported from the former
 //! `scripts/bench/autosync_e2e.py`.
 mod common;
 

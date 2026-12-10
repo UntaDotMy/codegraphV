@@ -262,7 +262,8 @@ Both engines produced identical node and edge counts on every row (2100/6135, 99
 
 ### Index speed between releases
 
-[`scripts/bench/index_speed.py`](scripts/bench/index_speed.py) · median of 3 interleaved runs
+Measured with the former `scripts/bench/index_speed.py` · median of 3 interleaved runs · now
+`cargo xtask index-speed`
 
 - **v0.0.1 → v0.0.2:** on this repo, 54.7 s → 30.8 s with a byte-identical graph. v0.0.2 resolves
   references and runs synthesis on every core, and reads SQLite inside one transaction per unit of
@@ -270,7 +271,8 @@ Both engines produced identical node and edge counts on every row (2100/6135, 99
 
 ### Efficiency between releases
 
-[`scripts/bench/efficiency_gate.py`](scripts/bench/efficiency_gate.py) · median of 3 interleaved runs
+Measured with the former `scripts/bench/efficiency_gate.py` · median of 3 interleaved runs · now
+`cargo xtask efficiency-gate`
 
 - **v0.0.2 → v0.0.3:** on this repo (pinned to `014ac5c0`, files over 1 MB skipped so both builds
   index the same files): 30.2 s vs 30.7 s, **88.7 vs 118.6 CPU-seconds (−25%)**, **1.8 vs 3.4 GB
@@ -280,7 +282,7 @@ Both engines produced identical node and edge counts on every row (2100/6135, 99
 
 ### Memory on large inputs
 
-[`scripts/bench/memory_budget_gate.py`](scripts/bench/memory_budget_gate.py)
+Measured with the former `scripts/bench/memory_budget_gate.py` · now `cargo xtask memory-budget`
 
 - Several generated files up to the 10 MB limit index without blowing up memory.
 - Parsing holds at most about 12 MB of source at a time. A graph of two million symbols (12
@@ -294,9 +296,9 @@ These are correctness gates, not speed measurements — did the Rust engine buil
 | script | what it checks |
 |---|---|
 | [`scripts/bench/lang_parity.py`](scripts/bench/lang_parity.py) | Indexes one repo with both engines and diffs the graphs; exits non-zero on any difference. Run per language. |
-| [`scripts/bench/verify_identical.py`](scripts/bench/verify_identical.py) | Indexes the bench repos fresh and diffs each against a baseline index. |
+| `cargo xtask verify-identical` | Indexes the bench repos fresh and diffs each against a baseline index. |
 | [`scripts/bench/compare_index.py`](scripts/bench/compare_index.py) | Diffs two `codegraph.db` files as multisets of nodes, edges and unresolved refs. |
-| [`scripts/bench/lang_probe.py`](scripts/bench/lang_probe.py) | One sample file per README language; fails if any yields no symbols. |
+| [`crates/codegraph-cli/tests/languages.rs`](crates/codegraph-cli/tests/languages.rs) | One sample file per README language; fails if any yields no symbols. |
 
 ### Extraction and retrieval gates
 
@@ -305,8 +307,7 @@ These are correctness gates, not speed measurements — did the Rust engine buil
 | [`scripts/rust-golden/verify.mjs`](scripts/rust-golden/verify.mjs) | Rust↔TS graph parity with a one-directional divergence class: a Rust file may *gain* rows from an unwrapped macro body, never lose or change one. |
 | [`scripts/bench/gate_explore.py`](scripts/bench/gate_explore.py) | Gates a bench report's explore numbers: Rust recall and token use against TypeScript. |
 | [`scripts/bench/gate_index.py`](scripts/bench/gate_index.py) | Gates a bench report's index numbers: Rust no slower than TS, CPU within budget. |
-| [`scripts/bench/fts_rank.py`](scripts/bench/fts_rank.py) | Compares weighted BM25 ordering against FTS5's ranked iterator on an existing index. |
-| [`scripts/bench/autosync_e2e.py`](scripts/bench/autosync_e2e.py) | End-to-end: the MCP server keeps the graph in sync with file edits. |
+| [`crates/codegraph-cli/tests/autosync.rs`](crates/codegraph-cli/tests/autosync.rs) | End-to-end: the MCP server keeps the graph in sync with file edits. |
 
 ### Agent A/B — does an agent actually do better?
 

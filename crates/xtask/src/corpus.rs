@@ -98,8 +98,8 @@ fn tempfile_path(dest: &Path) -> PathBuf {
     dest.with_file_name(format!(".{name}.xtask-index-{}", std::process::id()))
 }
 
-/// What the index gates leave out of their copies, as `scripts/bench/proc_measure.py` did:
-/// build output stays, since it is part of what an index of the tree reads.
+/// What the index gates leave out of their copies, as the former `scripts/bench/proc_measure.py`
+/// did: build output stays, since it is part of what an index of the tree reads.
 pub const GATE_SKIP: [&str; 3] = [".git", ".codegraphV", "node_modules"];
 
 /// Copies a folder, following links, and leaves out every entry named in `skip` at any depth.

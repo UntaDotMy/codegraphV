@@ -78,6 +78,9 @@ Reproduce with:
 python scripts/bench/fts_rank.py .codegraphV/codegraph.db
 ```
 
+The script was removed on 2026-12-10 with the rest of the repository's Python; the table above is
+the record.
+
 These are SQL microbenchmarks using Python's SQLite build, not whole-agent or
 native-CLI speedups. The audit upgraded the benchmark to materialize full node
 rows and hold one read snapshot for both arms. Native database tests separately
