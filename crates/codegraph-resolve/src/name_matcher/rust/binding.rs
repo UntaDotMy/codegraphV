@@ -142,6 +142,15 @@ pub fn match_rust_use_bound_name(r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRe
             }
         }
     }
+    // A value read back from a macro's tokens (upstream e0dc1758, their #3484) may be the name a
+    // pattern binds there, which the tokens can't tell from a call's argument: the `count` of
+    // `assert!(xs.iter().all(|x| if let Some(count) = x { … }))`. A name written to bind it is no
+    // function's.
+    if r.reference_kind == ReferenceKind::FunctionRef
+        && rust_scopes_of(&r.file_path, ctx).is_some_and(|scopes| crate::rust_scopes::rust_binds_name_at(&scopes, name, offset))
+    {
+        return Tri::Null;
+    }
     let visible = rust_visible_use(name, &r.file_path, offset, ctx);
     let local = if r.is_kind(EdgeKind::References) {
         None
