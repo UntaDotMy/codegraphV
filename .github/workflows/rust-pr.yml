@@ -39,6 +39,11 @@ jobs:
       - run: cargo test --workspace --locked
       - name: Release build smoke
         run: cargo build --release --locked -p codegraph-cli
+      # No user-visible text may use the original's names; deliberate uses are pinned allowances in
+      # crates/xtask/check_names_rules.rs. Linux only: the check reads text, the same on every OS.
+      - name: Name check
+        if: runner.os != 'Windows'
+        run: cargo xtask check-names
       - name: Windows installer recovery
         if: runner.os == 'Windows'
         shell: powershell
