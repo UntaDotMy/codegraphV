@@ -1,5 +1,9 @@
 # Kotlin kernel port (R7b) — the bug-for-bug checklist
 
+**codegraphV:** only the Rust extractor builds the newer grammar (upstream 69bbb389);
+the TypeScript reference's wasm and `kotlin.ts` are still 0.3.8, so Rust↔TS Kotlin parity
+diverges. The note below is upstream's.
+
 **Update (2026-11-19, #3410):** both engines now build fwcd/tree-sitter-kotlin
 main@d6af96d instead of the 0.3.8 tag, unpatched (provenance, measurements and
 what the extractors read differently: `docs/grammars/tree-sitter-kotlin.md`).

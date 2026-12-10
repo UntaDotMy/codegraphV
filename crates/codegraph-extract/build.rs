@@ -2,7 +2,9 @@
 //!
 //! The C sources live in this crate's `grammars/`, moved unchanged from the napi kernel's
 //! `codegraph-kernel/grammars/`. Revision and sha provenance for each is recorded in
-//! `codegraph-kernel/build.rs` and `docs/design/rust-kernel-migration-plan.md`.
+//! `codegraph-kernel/build.rs` and `docs/design/rust-kernel-migration-plan.md`, except kotlin:
+//! it is fwcd main@d6af96d (upstream 69bbb389), recorded in `docs/grammars/tree-sitter-kotlin.md`;
+//! `codegraph-kernel/build.rs` still describes the 0.3.8 sources it replaced.
 
 use std::path::PathBuf;
 

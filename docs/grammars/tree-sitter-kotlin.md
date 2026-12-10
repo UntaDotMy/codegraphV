@@ -1,5 +1,11 @@
 # tree-sitter-kotlin — provenance
 
+In codegraphV only the Rust extractor builds this revision (upstream 69bbb389). The
+TypeScript reference kept for parity checks (`src/`, its
+`src/extraction/wasm/tree-sitter-kotlin.wasm` and `kotlin.ts`) still carries 0.3.8, so
+Rust↔TS Kotlin parity diverges wherever the grammars read a file differently. The rest
+of this page is upstream's record, with the vendored path changed to ours.
+
 The kernel's vendored C (`crates/codegraph-extract/grammars/kotlin/`) is the `src/` of
 [fwcd/tree-sitter-kotlin](https://github.com/fwcd/tree-sitter-kotlin) (MIT) at
 main commit `d6af96d2e23ef0a8ff5ab512864378cf08fba311` (2026-10-31,
