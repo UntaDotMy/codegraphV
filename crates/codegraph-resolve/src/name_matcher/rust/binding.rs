@@ -352,8 +352,8 @@ fn is_path_item_kind(kind: NodeKind) -> bool {
 memo_map!(RustPathTargetsMemo, String, Option<String>);
 
 /// The item a Rust path written in `r`'s file names — `crate::util::take`, `super::Item` (from an
-/// inline `mod tests { }` too), `util::take` through a module a `use` binds, a project crate's by
-/// its name — walking the modules as Rust does from the one the path is written in
+/// inline `mod tests { }` too), `util::take` through a module a `use` binds (one in the function
+/// first) or a glob brings in (`use super::*`), a project crate's by its name — walking the modules as Rust does from the one the path is written in
 /// ([`rust_walk_modules`]), else, as a 2015 path, from its crate's root, to what the last module
 /// declares, passes on (`pub use`) or globs in ([`rust_module_items`]): a function, a type, a
 /// trait, a module-level `const` or `static` — and in a `use`, an enum's variant.
@@ -393,24 +393,32 @@ pub fn rust_path_target(r: &UnresolvedRef, ctx: &Ctx) -> Option<Rc<Node>> {
     let from = rust_module_at(&r.file_path, offset, ctx);
     let head = segs[0].as_str();
     let bare = head != "crate" && head != "self" && head != "super";
+    // A `use` in the function, or in a block of it, binds the head there alone, ahead of the
+    // module's own: `fn f() { use crate::store::gzip; gzip::write() }`.
+    let mut head_use = None;
     if bare {
         if let Some(bound) = rust_visible_use(head, &r.file_path, offset, ctx) {
             if !bound.std.is_empty() && bound.paths.is_empty() {
                 return None;
+            }
+            if bound.block >= 0 && !bound.paths.is_empty() {
+                head_use = Some(bound);
             }
         }
     }
     let open = from.block.map_or(-1, |b| {
         rust_uses_of(&r.file_path, ctx).blocks[b].open as i64
     });
-    // A type a `use` binds is that `use`'s, wherever it is written.
+    // A type a `use` binds is that `use`'s, wherever it is written; so is a head.
+    let use_scope = |u: &RustVisibleUse| format!("{}\0{}", u.block, u.paths[0].at);
     let scope = owner_use
         .as_ref()
         .filter(|u| !u.paths.is_empty())
-        .map(|u| format!("{}\0{}", u.block, u.paths[0].at))
+        .map(use_scope)
         .unwrap_or_default();
+    let head_scope = head_use.as_ref().map(use_scope).unwrap_or_default();
     let key = format!(
-        "{}\0{open}\0{}\0{scope}\0{}",
+        "{}\0{open}\0{}\0{scope}\0{head_scope}\0{}",
         r.file_path,
         u8::from(variants),
         segs.join("::")
@@ -421,6 +429,17 @@ pub fn rust_path_target(r: &UnresolvedRef, ctx: &Ctx) -> Option<Rc<Node>> {
             if path.len() == 1 {
                 let ids = rust_use_items_at(&path[0], r, ctx)?;
                 return Some(ids.iter().filter_map(|id| ctx.node_by_id(id)).collect());
+            }
+            // A head a `use` in the function binds: the path through that `use`'s, from where it
+            // is written.
+            if let Some(head_use) = &head_use {
+                let mut found = Vec::new();
+                for p in &head_use.paths {
+                    let through: Vec<String> = p.segs.iter().chain(&path[1..]).cloned().collect();
+                    let at = rust_module_at(&r.file_path, p.at, ctx);
+                    found.extend(rust_use_path_items(&through, &at, ctx, &mut HashSet::new())?);
+                }
+                return Some(found);
             }
             let mut items = rust_use_path_items(path, &from, ctx, &mut HashSet::new());
             // As a 2015 path, from the crate's root — unless the module declares the head

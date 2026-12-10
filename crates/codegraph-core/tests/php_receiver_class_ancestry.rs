@@ -105,7 +105,7 @@ fn files() -> Vec<(&'static str, &'static str)> {
         ),
         (
             "collection/Comments.php",
-            "<?php\nnamespace Illuminate\\Types\\Model;\n\nuse Illuminate\\Database\\Eloquent\\Collection;\n\nfinal class Comments extends Collection\n{\n    public function firstId($comments)\n    {\n        return $comments->pluck('id');\n    }\n}\n",
+            "<?php\nnamespace Illuminate\\Types\\Model;\n\nuse Illuminate\\Database\\Eloquent\\Collection;\n\nfinal class Comments extends Collection\n{\n}\n\nfinal class CommentReport\n{\n    public function firstId($comments)\n    {\n        return $comments->pluck('id');\n    }\n}\n",
         ),
         (
             "facade/Facade.php",
@@ -137,7 +137,7 @@ fn files() -> Vec<(&'static str, &'static str)> {
         ),
         (
             "models/PostTest.php",
-            "<?php\nnamespace App\\Models;\n\nclass PostTest\n{\n    public function testStringKey()\n    {\n        $post = PostStringPrimaryKey::query()->create(['id' => 'a']);\n        return $post->tags();\n    }\n\n    public function testNumericKey()\n    {\n        $post = Post::create([]);\n        return $post->tags();\n    }\n\n    public function testOtherClass()\n    {\n        $post = Str::find('x');\n        return $post->tags();\n    }\n}\n",
+            "<?php\nnamespace App\\Models;\n\nclass PostTest\n{\n    public function testStringKey()\n    {\n        $post = PostStringPrimaryKey::query()->create(['id' => 'a']);\n        return $post->tags();\n    }\n\n    public function testNumericKey()\n    {\n        $post = Post::create([]);\n        return $post->tags();\n    }\n\n    public function testOtherClass()\n    {\n        $post = Str::find('x');\n        return $post->tags();\n    }\n\n    public function testCreateOrFirst()\n    {\n        $post = PostStringPrimaryKey::createOrFirst(['id' => 'a']);\n        return $post->tags();\n    }\n\n    public function testTapped()\n    {\n        $post = tap(PostStringPrimaryKey::create(['id' => 'b']), fn ($model) => $model->delete());\n        return $post->tags();\n    }\n}\n",
         ),
         (
             "theme/Extension.php",
@@ -267,7 +267,7 @@ fn the_class_the_file_names_comes_before_a_namesake() {
         vec!["Illuminate\\Database\\Eloquent::Model::getKey".to_string()]
     );
     assert_eq!(
-        calls_of(&cg, r"Illuminate\Types\Model::Comments::firstId", Some("comments.pluck")),
+        calls_of(&cg, r"Illuminate\Types\Model::CommentReport::firstId", Some("comments.pluck")),
         vec!["Illuminate\\Database\\Eloquent::Collection::pluck".to_string()]
     );
     assert_eq!(
@@ -326,6 +326,22 @@ fn a_facade_hands_the_call_on_and_a_factory_types_the_local() {
     assert_eq!(
         calls_of(&cg, r"App\Models::PostTest::testOtherClass", Some("post.tags")),
         vec!["App\\Models::Post::tags".to_string()]
+    );
+    cg.close();
+}
+
+/// Eloquent's other static calls that hand back a model of their class, and what Laravel's `tap(…)`
+/// hands back: the thing it wraps (upstream b0779f76, #3314).
+#[test]
+fn the_other_eloquent_static_calls_and_tap_type_the_local() {
+    let (_root, cg) = index();
+    assert_eq!(
+        calls_of(&cg, r"App\Models::PostTest::testCreateOrFirst", Some("post.tags")),
+        vec!["App\\Models::PostStringPrimaryKey::tags".to_string()]
+    );
+    assert_eq!(
+        calls_of(&cg, r"App\Models::PostTest::testTapped", Some("post.tags")),
+        vec!["App\\Models::PostStringPrimaryKey::tags".to_string()]
     );
     cg.close();
 }

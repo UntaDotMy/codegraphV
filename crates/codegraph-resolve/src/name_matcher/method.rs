@@ -1637,9 +1637,27 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
         } else {
             Vec::new()
         };
+        let mut php_named = php_named;
         if r.language == Language::Php {
             let rest: Vec<NodeRef> = fuzzy.iter().filter(|c| !php_named.iter().any(|n| n.id == c.id)).cloned().collect();
             fuzzy = php_named.iter().cloned().chain(rest).collect();
+            // A name the file's `use` imports means that class there: the one the call reaches when
+            // it has the method, before namesakes the file may also import under an alias. A class
+            // from outside the project leaves no namesake: Drupal's `$url` under `use
+            // Drupal\Core\Url;` is no views field plugin `Url`. A Laravel facade's name is shared by
+            // what it hands out, so it says nothing, nor does an imported class without the method
+            // (upstream b0779f76).
+            if let Some(imported) = super::php::php_imported_as(&capitalized, &r.file_path, ctx) {
+                let meant = super::php::php_imported_class(&imported, ctx);
+                if !meant.facade {
+                    if meant.nodes.is_empty() {
+                        fuzzy.clear();
+                    } else if meant.nodes.iter().any(|c| php_class_method(c, &method_name, ctx).is_some()) {
+                        fuzzy = meant.nodes.clone();
+                        php_named.extend(meant.nodes.iter().cloned());
+                    }
+                }
+            }
         }
         // In Ruby, the class constant lookup finds from the call comes first.
         if r.language == Language::Ruby && fuzzy.len() > 1 {
@@ -1669,6 +1687,21 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             } else {
                 class_strategy_method(class_node, &method_name, ctx, None)
             };
+            // Inside the class a PHP variable is named after, it is another instance of that class
+            // by its name alone, for what the class declares or takes from its traits: `$model->fill()`
+            // in `Model`. Not for what it inherits from a parent class, which is no likelier than
+            // what another class has: `$view` inside the views area plugin `View` holds a
+            // `ViewExecutable` (upstream b0779f76).
+            if let Some(found) = &method {
+                if class_node.language == Language::Php
+                    && class_node.file_path == r.file_path
+                    && class_node.start_line <= r.line
+                    && class_node.end_line >= r.line
+                    && super::php::is_php_inherited_from_parent(found, class_node, ctx)
+                {
+                    continue;
+                }
+            }
             if let Some(method) = method {
                 if through_cpp_namespace() {
                     return None;
