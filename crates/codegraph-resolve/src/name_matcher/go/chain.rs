@@ -584,11 +584,12 @@ pub fn go_receiver_chain_type(
         t = go_expr_type(&head.text, at, file_path, index, ctx, depth + 1, 0);
     } else {
         let decl = index.and_then(|ix| go_local_decl_at(ix, &head.text, at));
-        if let (Some(decl), Some(ix)) = (decl, index) {
-            // A local called as a function value: not settled here.
-            if kind_at(links, 1) == Some(GoChainKind::Call) {
-                return Tri::Undefined;
-            }
+        let called = kind_at(links, 1) == Some(GoChainKind::Call);
+        if let (Some(decl), Some(ix), true) = (decl.as_ref(), index, called) {
+            // A call of a local that holds a function: `split(x)`, `mk().M()`.
+            t = go_func_value_result_type(decl, file_path, ix, ctx, result_of(1));
+            i = 2;
+        } else if let (Some(decl), Some(ix)) = (decl, index) {
             t = go_declared_value_type(&decl, file_path, ix, ctx, depth + 1);
         } else if ctx.get_import_mappings(file_path, Language::Go).iter().any(|m| m.local_name == head.text) {
             // `pkg.Name…`: a function, a variable or a type of an imported package.
@@ -1191,6 +1192,44 @@ fn call_after_index(links: &[GoChainLink], name: &str) -> Option<usize> {
 
 fn is_word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// What calling a Go local that holds a function gives: result `result` of the `func` literal its
+/// declaration gives it (`split := func(r *Route) (*Route, *Router) {…}`, `var mk = func() *Router
+/// {…}`), or of the func type a parameter is declared with (`mk func() *Router`). Go types the
+/// variable by that signature, so whatever it is assigned later returns the same (upstream #3448).
+/// Only the signature is read, never the literal's body. Undefined for any other local: one of a
+/// named func type, a `var` that writes its type, one of several a declaration names, and a literal
+/// called where it is written (`func() T {…}()`), which gives the local a T and not a function.
+fn go_func_value_result_type(decl: &GoDecl, file_path: &str, index: &GoScopeIndex, ctx: &Ctx, result: usize) -> GoTyped {
+    let code: &str = &index.code;
+    let b = code.as_bytes();
+    let signature: Option<&str> = if decl.kind == GoDeclKind::Param {
+        decl.ty.as_deref().filter(|t| re!(r"^func\s*\(").is_match(t)).map(|t| t[4..].trim_start_matches(is_js_space))
+    } else if let Some(value) = decl.value.as_ref().filter(|v| v.n == 1) {
+        let mut p = value.at;
+        while matches!(at_byte(b, p), b' ' | b'\t') {
+            p += 1;
+        }
+        if !code[p.min(code.len())..].starts_with("func") || is_word_byte(at_byte(b, p + 4)) {
+            return Tri::Undefined;
+        }
+        let Some(sig) = go_signature(code, p + 4) else { return Tri::Undefined };
+        let mut end = index.close.get(&sig.body).copied().unwrap_or(code.len()) + 1;
+        while matches!(at_byte(b, end), b' ' | b'\t' | b'\r') {
+            end += 1;
+        }
+        if end < code.len() && !matches!(b[end], b'\n' | b';' | b'}') {
+            return Tri::Undefined;
+        }
+        Some(slice_bytes(code, p + 4, sig.body))
+    } else {
+        None
+    };
+    match signature.and_then(|s| go_result_text(s, result)) {
+        Some(text) => Tri::Value(go_type_text_at(&text, file_path, decl.at, Some(index), ctx)),
+        None => Tri::Undefined,
+    }
 }
 
 /// `xs[i].Method()`: the method on the indexed element.

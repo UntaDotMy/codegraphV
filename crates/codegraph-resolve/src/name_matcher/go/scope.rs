@@ -123,6 +123,33 @@ pub fn go_local_decl_at(index: &GoScopeIndex, name: &str, at: usize) -> Option<R
     found.map(|f| f.2)
 }
 
+/// The declaration a Go `:=` assigns to rather than declares. A short variable declaration only
+/// declares the names that are new: one declared earlier in the same block (the function's
+/// parameters and results, for the block that is its body) is assigned, and keeps its type.
+/// `f, err := CreateTemp(…)` in `func newFile(t *testing.T) (f *File) {…}` assigns the result
+/// `f`. `None` when `local` is the name's first declaration in its block.
+pub fn go_redeclared(index: &GoScopeIndex, name: &str, local: &Rc<GoDecl>) -> Option<Rc<GoDecl>> {
+    if local.kind != GoDeclKind::Local || local.value.is_none() {
+        return None;
+    }
+    let block = go_block_at(index, local.at)?;
+    let mut found: Option<Rc<GoDecl>> = None;
+    for (from, to, d) in go_scopes_of(index, name).iter() {
+        if Rc::ptr_eq(d, local) || local.at <= *from || local.at >= *to {
+            continue;
+        }
+        let same = if d.kind == GoDeclKind::Param {
+            d.body == Some(block.0)
+        } else {
+            d.kind == GoDeclKind::Local && go_block_at(index, d.at).map(|b| b.0) == Some(block.0)
+        };
+        if same && found.as_ref().is_none_or(|f| d.at > f.at) {
+            found = Some(Rc::clone(d));
+        }
+    }
+    found
+}
+
 /// Where the local `name` visible at `r` is declared, and the type its declaration writes.
 pub struct GoLocalDeclaration {
     pub line: u32,

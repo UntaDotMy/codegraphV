@@ -2,8 +2,9 @@
 //! declaration of `lg` in the enclosing function, language by language.
 
 use super::go::chain::{go_call_value_type, GoTypeText};
+use super::go::scope::go_redeclared;
 use super::go::{
-    go_asserted_local_type, go_local_decl, go_named_type, go_written_type, GoProjectType,
+    go_asserted_local_type, go_local_decl, go_named_type, go_scope_index, go_written_type, GoProjectType,
 };
 use super::js_imports::*;
 use super::js_store::{enclosing_scope_start_line, has_parameter_binding, import_shadowed_at};
@@ -461,26 +462,6 @@ pub fn infer_local_receiver_type(
                 d.asserted = asserted;
                 return Some(normalize_inferred_type_name(&written).unwrap_or(written));
             }
-            let local = if re!(r"^[A-Za-z_]\w*$").is_match(&scan_receiver) {
-                go_local_decl(&scan_receiver, r, ctx)
-            } else {
-                None
-            };
-            let ty = local.as_ref().and_then(|l| l.ty.clone());
-            if let Some(ty) = ty {
-                let named = go_named_type(&ty);
-                match named {
-                    None => {
-                        d.declared = Tri::Null;
-                        return None;
-                    }
-                    Some(named) => {
-                        d.declared = Tri::Value(named.clone());
-                        d.raw = Some(named.clone());
-                        return Some(named[named.find('.').map_or(0, |i| i + 1)..].to_string());
-                    }
-                }
-            }
             // A local its declaration in scope gives the result of a call or a conversion —
             // `r := newRing()`, `e, err := NewEngine(1)`, `v1 := router.Group(…)`,
             // `list := web.Users(names)` — has the type of that value, read as the indexed and
@@ -490,10 +471,35 @@ pub fn infer_local_receiver_type(
             // package hands it out (`c, _ := net.Dial(…)`) or a project function returns it
             // (`*os.File`, `http.RoundTripper`, a `reflect.Value`): a guess by the method's name
             // took a namesake's (#1954).
-            if let Some(valued) = local
-                .as_ref()
-                .and_then(|l| go_call_value_type(l, &r.file_path, ctx))
-            {
+            //
+            // A call whose result can't be read leaves the local untyped. The patterns below read
+            // a literal's type, a `var`'s or a parameter's, never what a call returns, so what
+            // they find for the name is another declaration of it: for `_, r := split(x)`, the
+            // `r *Route` of the closure `split := func(r *Route) (*Route, *Router) {…}` above
+            // (upstream #3448). One declaration is the same variable's: the one a `:=` assigns to
+            // (`go_redeclared`), read in its turn.
+            let mut local = if re!(r"^[A-Za-z_]\w*$").is_match(&scan_receiver) {
+                go_local_decl(&scan_receiver, r, ctx)
+            } else {
+                None
+            };
+            let mut assigned = false;
+            while let Some(l) = local.take() {
+                if let Some(ty) = l.ty.clone() {
+                    let Some(named) = go_named_type(&ty) else {
+                        d.declared = Tri::Null;
+                        return None;
+                    };
+                    d.declared = Tri::Value(named.clone());
+                    d.raw = Some(named.clone());
+                    return Some(named[named.find('.').map_or(0, |i| i + 1)..].to_string());
+                }
+                let Some(valued) = go_call_value_type(&l, &r.file_path, ctx) else {
+                    if assigned {
+                        return None;
+                    }
+                    break;
+                };
                 if !valued.is_undefined() {
                     let named = valued.as_value().and_then(|v| go_named_type(&v.text));
                     let Some(named) = named else {
@@ -505,6 +511,9 @@ pub fn infer_local_receiver_type(
                     d.raw = Some(named.clone());
                     return Some(named[named.find('.').map_or(0, |i| i + 1)..].to_string());
                 }
+                let index = go_scope_index(&r.file_path, ctx)?;
+                local = Some(go_redeclared(&index, &scan_receiver, &l)?);
+                assigned = true;
             }
         }
     }
