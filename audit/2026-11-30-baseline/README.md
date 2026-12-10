@@ -86,6 +86,10 @@ Method, not part of the decision:
   two a side (1,980 splits, worst 1.084x) and at three (9,240, worst 1.060x); three leaves a
   margin. With it, two a side, where a median is the mean of the two, false-failed 495 of 2,970
   splits, and three a side none of 18,480 (worst 1.076x).
+- **CPU checks, opt-in.** Under the CPU rule above, `report-gate` fails on CPU only when asked:
+  `--cpu-budget REPO=MS` caps a repository's median index CPU, and `--max-core-share F` caps the
+  cores an index keeps busy (each report's CPU over its wall, then the median) at that share of
+  the machine's CPUs.
 - **Spread.** Across identical runs here the spread was about ±4% for `codegraph` and up to about
   ±6% for serde_json's 1.3 s index. tokio's median query wall ranged 55–61 ms, about 11%. A single
   run can show neither a regression nor an improvement.
