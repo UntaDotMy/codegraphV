@@ -179,7 +179,7 @@ scripts/add-lang/bench.sh <lang> <name> <url> "<question>" headless   # ×3
 `bench.sh` clones (shared `/tmp/codegraph-corpus`), wipes + indexes, runs
 `verify-extraction.mjs`, then the with/without retrieval A/B via
 `scripts/agent-eval/run-all.sh` (skips the paid A/B if extraction is broken).
-Read each `parse-run.mjs` summary printed by `run-all.sh`: tool calls, file
+Read each `cargo xtask parse-run` summary printed by `run-all.sh`: tool calls, file
 `Read`s, Grep/Bash, codegraph-tool calls, duration, and **cost** — for both the
 `with` and `without` arms. After the loop, restore the dev link if needed:
 `./scripts/local-install.sh`.
