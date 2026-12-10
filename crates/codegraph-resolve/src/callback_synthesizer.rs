@@ -12,6 +12,7 @@ mod channels;
 mod common;
 mod cpp_template;
 mod dispatch;
+mod event_emitter;
 mod go;
 mod go_func_field;
 mod iface;
@@ -70,7 +71,7 @@ fn synth_passes() -> Vec<SynthPass> {
         p("tauriEdges", |has| has(&["rust"]) && has(&VUE_SVELTE_AND_JS), tauri::tauri_edges),
         // A Spring / Laravel test's request onto the route it reaches.
         p("testRequestEdges", |has| has(&["java", "kotlin", "php"]), tier::test_request_edges),
-        p("emitterEdges", always, channels::event_emitter_edges),
+        p("emitterEdges", always, event_emitter::event_emitter_edges),
         p("renderEdges", always, channels::react_render_edges),
         p("jsxEdges", |has| has(&JS), jsx::react_jsx_child_edges),
         p("vueEdges", |has| has(&["vue"]), jsx::vue_template_edges),
@@ -617,7 +618,7 @@ pub fn has_synthesis_pattern(file_path: &str, content: &str) -> bool {
     if const_alias::has_const_alias_shape(file_path, content) {
         return true;
     }
-    if re!(r"\.(?:forEach|append|add|push|insert|fire|dispatchEvent|addListener|Use|GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|Any|Handle)\s*\(")
+    if re!(r"\.(?:forEach|append|add|push|insert|fire|dispatchEvent|addListener|on|once|Use|GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|Any|Handle)\s*\(")
         .is_match(content)
     {
         return true;
