@@ -19,6 +19,25 @@ fn names_in(source: &str, kind: &str) -> Vec<String> {
         .collect()
 }
 
+/// `(name, start line)` of every node of `kind`, sorted.
+fn lines_of(source: &str, kind: &str) -> Vec<(String, u32)> {
+    let result = extract_source("src/pin.rs", source, Language::Rust).expect("extract");
+    let mut out: Vec<(String, u32)> = result
+        .nodes
+        .into_iter()
+        .filter(|n| n.kind.as_str() == kind)
+        .map(|n| (n.name, n.start_line))
+        .collect();
+    out.sort();
+    out
+}
+
+fn named(rows: &[(&str, u32)]) -> Vec<(String, u32)> {
+    let mut out: Vec<(String, u32)> = rows.iter().map(|(n, l)| (n.to_string(), *l)).collect();
+    out.sort();
+    out
+}
+
 #[test]
 fn a_struct_inside_pin_project_is_indexed() {
     let source = "pin_project! {\n\
@@ -67,4 +86,69 @@ fn a_macro_rules_definition_declares_no_item() {
     let source = "macro_rules! make {\n    ($name:ident) => { pub struct $name; };\n}\n";
     let structs = names_in(source, "struct");
     assert!(structs.is_empty(), "invented structs: {structs:?}");
+}
+
+#[test]
+fn methods_inside_a_macro_in_an_impl_body_are_indexed() {
+    // tokio 1.53.1 `src/net/tcp/listener.rs`: `impl TcpListener { cfg_not_wasip1! { pub async fn
+    // bind .. } .. }`. An impl body holds items, so a macro there is in item position too.
+    let source = "pub struct TcpListener;\n\
+                  impl TcpListener {\n\
+                  \x20   cfg_not_wasip1! {\n\
+                  \x20       pub async fn bind(addr: u16) -> TcpListener { TcpListener }\n\
+                  \x20       pub fn local_port(&self) -> u16 { 0 }\n\
+                  \x20   }\n\
+                  \x20   pub async fn accept(&self) -> u8 { 0 }\n\
+                  }\n";
+    assert_eq!(lines_of(source, "method"), named(&[("bind", 4), ("local_port", 5), ("accept", 7)]));
+}
+
+#[test]
+fn a_method_in_a_macro_in_an_impl_in_a_macro_keeps_its_line() {
+    // The impl is itself inside a file-level macro: the inner body's offsets are relative to the
+    // outer body's slice.
+    let source = "cfg_net! {\n\
+                  \x20   pub struct TcpStream;\n\
+                  \x20   impl TcpStream {\n\
+                  \x20       cfg_not_wasip1! {\n\
+                  \x20           pub async fn connect(addr: u16) -> TcpStream { TcpStream }\n\
+                  \x20       }\n\
+                  \x20   }\n\
+                  }\n";
+    assert_eq!(lines_of(source, "method"), named(&[("connect", 5)]));
+    assert_eq!(names_in(source, "struct"), vec!["TcpStream".to_string()]);
+}
+
+#[test]
+fn a_macro_in_an_impl_body_that_is_not_items_leaves_the_rest_recovered() {
+    // `paste!`-style: the body begins with an item word but does not parse as items. Blanking it
+    // would leave a file that no longer parses, which is then walked as written, and the
+    // file-level `Runtime` recovered from `cfg_rt!` would be lost with it.
+    let source = "cfg_rt! {\n\
+                  \x20   pub struct Runtime;\n\
+                  }\n\
+                  impl Runtime {\n\
+                  \x20   paste! {\n\
+                  \x20       pub fn [<get_ value>](&self) -> u8 { 0 }\n\
+                  \x20   }\n\
+                  \x20   pub fn enter(&self) {}\n\
+                  }\n";
+    assert_eq!(names_in(source, "struct"), vec!["Runtime".to_string()]);
+    assert_eq!(lines_of(source, "method"), named(&[("enter", 8)]));
+}
+
+#[test]
+fn a_macro_inside_a_method_body_is_left_alone() {
+    // Only item position: a function body is statements, so its macro is not unwrapped.
+    let source = "pub struct Runtime;\n\
+                  impl Runtime {\n\
+                  \x20   pub fn enter(&self) {\n\
+                  \x20       cfg_rt! {\n\
+                  \x20           fn hidden() {}\n\
+                  \x20       }\n\
+                  \x20   }\n\
+                  }\n";
+    assert_eq!(lines_of(source, "method"), named(&[("enter", 3)]));
+    let fns = names_in(source, "function");
+    assert!(!fns.contains(&"hidden".to_string()), "functions: {fns:?}");
 }
