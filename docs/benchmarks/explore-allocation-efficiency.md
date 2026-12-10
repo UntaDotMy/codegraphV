@@ -35,10 +35,10 @@ write.
 
 ## Running it
 
-Every run prints it — `run-all.sh` and anything else that calls `parse-run.mjs`:
+Every run prints it — `run-all.sh` and anything else that calls `cargo xtask parse-run`:
 
 ```bash
-node scripts/agent-eval/parse-run.mjs /private/tmp/cg22/ab-express/run-baseline-1.jsonl
+cargo xtask parse-run /private/tmp/cg22/ab-express/run-baseline-1.jsonl
 ```
 
 ```
@@ -52,7 +52,7 @@ node scripts/agent-eval/parse-run.mjs /private/tmp/cg22/ab-express/run-baseline-
     *  17.0%   3622  lib/application.js  symbol `compileETag`
 ```
 
-Interactive runs get the same block from `parse-session.mjs <project-dir>`.
+Interactive runs get the same block from `cargo xtask parse-session <project-dir>`.
 
 **Per call as well as per run.** A run-level number hides the shape that matters
 most — call 1 on target, call 3 pure noise. The per-call lines name which call
@@ -190,9 +190,9 @@ the range, not the median of three.
 
 ## Tests
 
-`node scripts/agent-eval/parse-run.mjs --selftest` covers the metric over
+`cargo test --locked -p xtask parse_run` covers the metric over
 synthetic transcripts with known answers, alongside the occupancy and
-sufficiency checks (68/68). The allocation cases: the one-of-three-files shape,
+sufficiency checks. The allocation cases: the one-of-three-files shape,
 bare-basename citations and the dotted-expression tokens that must *not* match,
 symbol attribution crediting the definer and not a caller, a definition beating
 an import alias, the 3-file ambiguity cutoff, prose-vs-code-span, per-call

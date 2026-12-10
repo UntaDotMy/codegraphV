@@ -1,5 +1,9 @@
 # Deterministic measurement — declaration-only files in the explore envelope (task CG-28)
 
+> The `scripts/agent-eval/probe-*.mjs` scripts and `allocation-fixtures.json` this report names drove the
+> TypeScript renderer; they were removed on 2026-12-10. The Rust renderer is measured by `cargo xtask bench`
+> (recall, located targets and answer tokens on three repositories).
+
 **Date:** 2026-08-06 · **Baseline:** `feature/CG-24` @ `463f6e7` ·
 **Harness:** `scripts/agent-eval/probe-decl-only.mjs` against a hermetic fixture
 (`__tests__/fixtures/ambient-decls-ts/`, copied to a temp dir and indexed per run, so two runs on

@@ -6,8 +6,9 @@
 //! Tokens are the sum of per-turn assistant usage (`parse_run`'s "tokens processed"), not
 //! `result.usage`, which some Claude Code versions report for the last turn only.
 //!
-//! Ported 1:1 from `scripts/agent-eval/parse-bench-readme.mjs`; its labels name codegraphV.
-//! Layout: `<root>/<repo>/run<N>/run-headless-{with,without}.jsonl` (plus `.tN` segments).
+//! Ported 1:1 from the former `scripts/agent-eval/parse-bench-readme.mjs`; its labels name
+//! codegraphV. Layout: `<root>/<repo>/run<N>/run-headless-{with,without}.jsonl` (plus `.tN`
+//! segments).
 
 use crate::compare_arms::{entries, join, segments_of};
 use crate::js;

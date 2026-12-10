@@ -1,5 +1,9 @@
 # Epic resolution — explore response noise (CG-24)
 
+> The `scripts/agent-eval/probe-*.mjs` scripts and `allocation-fixtures.json` this report names drove the
+> TypeScript renderer; they were removed on 2026-12-10. The Rust renderer is measured by `cargo xtask bench`
+> (recall, located targets and answer tokens on three repositories).
+
 Worked 2026-08-05 → 2026-08-06. Started from one bad `codegraph_explore` response
 in a real session and ended with four shipped fixes, one open defect, and five
 issues closed because measurement contradicted them.

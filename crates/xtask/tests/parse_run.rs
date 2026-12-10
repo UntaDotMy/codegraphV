@@ -1,6 +1,6 @@
 //! `cargo xtask parse-run` end to end: every case in `fixtures/parse_run/cases.tsv` runs the built
-//! binary and must print what Node printed for `scripts/agent-eval/parse-run.mjs` on the same
-//! arguments (the `.out` goldens, Node's bytes), after the label map below.
+//! binary and must print what Node printed for the former `scripts/agent-eval/parse-run.mjs` on the
+//! same arguments (the `.out` goldens, Node's bytes), after the label map below.
 //!
 //! What each case traps:
 //! - `basic`, `dupe`, `compact`, `micro`, `stitched` (seg1 + seg2), `alloc`, `alloc-v`, `nousage`,

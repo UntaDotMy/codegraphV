@@ -10,7 +10,7 @@
 //! item keyword and parses, standalone and error-free, as a run of items that declares at
 //! least one type or function. `macro_rules! make { ($n:ident) => { pub struct $n; } }` is
 //! refused (a pattern and a template are not items), and so is a macro inside a function
-//! body: only item position is considered.
+//! body: only item position (the file, a module body, an impl body) is considered.
 //!
 //! Unwrapping blanks the invocation's name and its two braces to spaces, which keeps every
 //! byte offset, line and column, and makes each body item a file-level item of the tree the
@@ -107,6 +107,15 @@ fn scan_items<'t>(root: &Node<'t>, slice: &str, offset: usize, grammar: &ts::Lan
                         if list.kind() == "declaration_list" {
                             scan_items(&list, slice, offset, grammar, out);
                         }
+                    }
+                }
+            }
+            // So does an impl's: tokio writes `impl TcpListener { cfg_not_wasip1! { pub async fn
+            // bind .. } }`. Its items become the impl's methods once the braces are blanked.
+            "impl_item" => {
+                if let Some(body) = child.child_by_field_name("body") {
+                    if body.kind() == "declaration_list" {
+                        scan_items(&body, slice, offset, grammar, out);
                     }
                 }
             }

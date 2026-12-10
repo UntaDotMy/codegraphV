@@ -1,5 +1,5 @@
 //! `cargo xtask compare-arms` end to end: every case in `fixtures/compare_arms/cases.tsv` runs the
-//! built binary in that folder and must print what Node printed for
+//! built binary in that folder and must print what Node printed for the former
 //! `scripts/agent-eval/compare-arms.mjs` on the same arguments: `<case>.out` (stdout), `<case>.err`
 //! (stderr) and `<case>.code` (exit status), Node's bytes, after the label map below. Where Node
 //! exits 1 (no arm has a run log), the port exits 2 and prefixes its message with `error: `.
