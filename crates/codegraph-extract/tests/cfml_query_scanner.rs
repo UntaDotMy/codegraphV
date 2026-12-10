@@ -26,8 +26,13 @@ use std::time::Duration;
 /// Under the 30 s a hung file would be given anywhere else.
 const DEADLINE: Duration = Duration::from_secs(20);
 
-/// `f` on its own thread; a panic naming `what` when it does not return within [`DEADLINE`].
+/// `f` on its own thread; a panic naming `what` when it does not return within [`DEADLINE`]. The
+/// three CFML grammars are compiled first, outside the clock: a slow first compile on a loaded
+/// runner must not read as a hang.
 fn within_deadline<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static) -> T {
+    for language in ["cfml", "cfscript", "cfquery"] {
+        assert!(grammar_for(language).is_some(), "{language} grammar");
+    }
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(f());
