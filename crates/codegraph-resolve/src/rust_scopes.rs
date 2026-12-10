@@ -1206,15 +1206,24 @@ pub fn rust_bounds_of(name: &str, items: &[(&str, &str)]) -> Option<Vec<String>>
     Some(bounds)
 }
 
+/// Every binding the file's patterns make, by name, read once per file.
+fn rust_bindings(scopes: &RustScopes) -> Rc<HashMap<String, Vec<RustBinding>>> {
+    let mut slot = scopes.bindings.borrow_mut();
+    if slot.is_none() {
+        *slot = Some(Rc::new(read_rust_bindings(scopes)));
+    }
+    Rc::clone(slot.as_ref().unwrap())
+}
+
+/// Whether `offset` is where a pattern writes `name` to bind it: the `count` of
+/// `if let Some(count) = it`, of a closure's `|count|`, of a match arm (upstream e0dc1758).
+pub fn rust_binds_name_at(scopes: &RustScopes, name: &str, offset: usize) -> bool {
+    rust_bindings(scopes).get(name).is_some_and(|list| list.iter().any(|b| b.at == offset))
+}
+
 /// The binding of `name` in scope at `offset`, and whether another binding shares its scope.
 pub fn rust_binding_at(scopes: &RustScopes, name: &str, offset: usize) -> Option<(RustBinding, bool)> {
-    let all = {
-        let mut slot = scopes.bindings.borrow_mut();
-        if slot.is_none() {
-            *slot = Some(Rc::new(read_rust_bindings(scopes)));
-        }
-        Rc::clone(slot.as_ref().unwrap())
-    };
+    let all = rust_bindings(scopes);
     let list = all.get(name)?;
     let mut best: Option<&RustBinding> = None;
     for b in list {
