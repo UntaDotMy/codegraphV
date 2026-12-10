@@ -39,6 +39,19 @@ pub struct RustBinding {
     pub init: Option<String>,
     pub site: Option<RustPatternSite>,
     pub scrutinee: Option<String>,
+    /// For a closure's only parameter with no type written: the method call the closure is an
+    /// argument of; `rpc.as_mut().is_none_or(|r| …)` is `{ receiver: "rpc.as_mut()", method:
+    /// "is_none_or", arg: 0 }` (upstream 3c230869).
+    pub callee: Option<RustClosureCallee>,
+}
+
+/// The method call a closure is handed to: its receiver as written, the method, and which
+/// argument the closure is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RustClosureCallee {
+    pub receiver: String,
+    pub method: String,
+    pub arg: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -656,6 +669,157 @@ pub fn rust_inner_block_at(scopes: &RustScopes, offset: usize) -> Option<(usize,
 
 type Bindings = HashMap<String, Vec<RustBinding>>;
 
+fn is_space_byte(c: u8) -> bool {
+    matches!(c, 32 | 10 | 13 | 9 | 12 | 11)
+}
+
+/// Where the expression ending at `end` starts, read backwards as a chain of postfix steps:
+/// `rpc.as_mut()`, `self.items.iter()`, `find()?`, `a::b(x)[0]`. White space is part of it only
+/// inside a chain broken over lines. A prefix operator (`&`, `*`, `!`) is not: it applies to what
+/// the whole call returns (chainStart, upstream 3c230869).
+fn chain_start(code: &str, end: usize) -> usize {
+    let mut start = end;
+    let mut pos = end;
+    loop {
+        let mut p = pos;
+        while p > 0 && is_space_byte(at(code, p - 1)) {
+            p -= 1;
+        }
+        let c = prev(code, p);
+        if c == b')' || c == b']' {
+            let opener = if c == b')' { b'(' } else { b'[' };
+            let mut depth = 0i32;
+            let mut k = p as isize - 1;
+            while k >= 0 {
+                let ch = at(code, k as usize);
+                if ch == c {
+                    depth += 1;
+                } else if ch == opener {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                k -= 1;
+            }
+            if k < 0 {
+                return start;
+            }
+            start = k as usize;
+            pos = k as usize;
+            continue;
+        }
+        if c == b'?' {
+            start = p - 1;
+            pos = p - 1;
+            continue;
+        }
+        if p == 0 || !is_ident_char(c) {
+            return start;
+        }
+        let mut k = p - 1;
+        while k > 0 && is_ident_char(at(code, k - 1)) {
+            k -= 1;
+        }
+        start = k;
+        let mut q = k;
+        while q > 0 && is_space_byte(at(code, q - 1)) {
+            q -= 1;
+        }
+        if prev(code, q) == b'.' && (q < 2 || at(code, q - 2) != b'.') {
+            pos = q - 1;
+        } else if prev(code, q) == b':' && q >= 2 && at(code, q - 2) == b':' {
+            pos = q - 2;
+        } else {
+            return start;
+        }
+    }
+}
+
+/// The method call the closure whose parameters open at `bar` is an argument of, if it is one:
+/// `xs.iter().for_each(|x| …)`, `opt.map_or(0, |x| …)`. None for a closure bound to a name,
+/// returned, or passed to a free function or a macro: nothing there says what its parameter is
+/// (closureCallee, upstream 3c230869).
+fn closure_callee(code: &str, close: &HashMap<usize, usize>, bar: usize) -> Option<RustClosureCallee> {
+    let mut depth = 0i32;
+    let mut open: Option<usize> = None;
+    let floor = bar.saturating_sub(3999);
+    let mut j = bar;
+    while j > floor {
+        j -= 1;
+        let c = at(code, j);
+        if c == b')' || c == b']' || c == b'}' {
+            depth += 1;
+        } else if c == b'(' || c == b'[' || c == b'{' {
+            if depth == 0 {
+                open = Some(j);
+                break;
+            }
+            depth -= 1;
+        } else if c == b';' && depth == 0 {
+            break;
+        }
+    }
+    let open = open.filter(|&o| at(code, o) == b'(')?;
+    let mut e = open;
+    while e > 0 && is_space_byte(at(code, e - 1)) {
+        e -= 1;
+    }
+    // A turbofish: `.map::<T, _>(|x| …)`.
+    if prev(code, e) == b'>' {
+        let mut angles = 0i32;
+        let mut k = e as isize - 1;
+        while k >= 0 {
+            let ch = at(code, k as usize);
+            if ch == b'>' {
+                angles += 1;
+            } else if ch == b'<' {
+                angles -= 1;
+                if angles == 0 {
+                    break;
+                }
+            }
+            k -= 1;
+        }
+        if k < 2 || at(code, k as usize - 1) != b':' || at(code, k as usize - 2) != b':' {
+            return None;
+        }
+        e = k as usize - 2;
+    }
+    let mut m = e;
+    while m > 0 && is_ident_char(at(code, m - 1)) {
+        m -= 1;
+    }
+    let method = slice(code, m, e);
+    if !re!(r"^[a-z_]\w*$").is_match(method) {
+        return None;
+    }
+    let mut dot = m;
+    while dot > 0 && is_space_byte(at(code, dot - 1)) {
+        dot -= 1;
+    }
+    if prev(code, dot) != b'.' || (dot >= 2 && at(code, dot - 2) == b'.') {
+        return None;
+    }
+    let raw = slice(code, chain_start(code, dot - 1), dot - 1);
+    let receiver = re!(r"\s+", "g").replace_all(raw, |_| Some(" ".to_string())).trim().to_string();
+    if receiver.is_empty() {
+        return None;
+    }
+    // Which argument the closure is: the top-level commas before it.
+    let mut arg = 0;
+    let mut from = open + 1;
+    loop {
+        let comma = walk_top(code, from, bar, close, false, &|i| at(code, i) == b',');
+        if comma >= bar {
+            break;
+        }
+        from = comma + 1;
+        arg += 1;
+    }
+    Some(RustClosureCallee { receiver, method: method.to_string(), arg })
+}
+
 fn add(bindings: &mut Bindings, name: &str, binding: RustBinding) {
     bindings.entry(name.to_string()).or_default().push(binding);
 }
@@ -671,9 +835,10 @@ fn bind_pattern(
     scope_from: usize,
     scope_to: usize,
     scrutinee: Option<&str>,
+    callee: Option<&RustClosureCallee>,
 ) {
     let emit_fn = |bindings: &mut Bindings, name: &str, at_: usize, site: Option<RustPatternSite>| {
-        add(bindings, name, RustBinding { at: at_, kind, from: scope_from, to: scope_to, ty: None, init: None, site, scrutinee: scrutinee.map(str::to_string) });
+        add(bindings, name, RustBinding { at: at_, kind, from: scope_from, to: scope_to, ty: None, init: None, site, scrutinee: scrutinee.map(str::to_string), callee: callee.cloned() });
     };
     let open = skip_space(code, from);
     let end = if at(code, open) == b'(' { close.get(&open).copied() } else { None };
@@ -698,7 +863,7 @@ fn bind_pattern(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn param(code: &str, close: &HashMap<usize, usize>, bindings: &mut Bindings, from: usize, to: usize, kind: BindingKind, scope_from: usize, scope_to: usize) {
+fn param(code: &str, close: &HashMap<usize, usize>, bindings: &mut Bindings, from: usize, to: usize, kind: BindingKind, scope_from: usize, scope_to: usize, callee: Option<&RustClosureCallee>) {
     let colon = top_colon(code, from, to, close);
     let pattern = slice(code, from, colon.unwrap_or(to));
     if let Some(simple) = re!(r"^\s*(?:mut\s+)?([A-Za-z_]\w*)\s*$").captures(pattern) {
@@ -716,12 +881,13 @@ fn param(code: &str, close: &HashMap<usize, usize>, bindings: &mut Bindings, fro
                     init: None,
                     site: None,
                     scrutinee: None,
+                    callee: if colon.is_none() { callee.cloned() } else { None },
                 },
             );
         }
         return;
     }
-    bind_pattern(code, close, bindings, from, colon.unwrap_or(to), kind, scope_from, scope_to, None);
+    bind_pattern(code, close, bindings, from, colon.unwrap_or(to), kind, scope_from, scope_to, None, if colon.is_none() { callee } else { None });
 }
 
 fn read_rust_bindings(scopes: &RustScopes) -> Bindings {
@@ -731,7 +897,7 @@ fn read_rust_bindings(scopes: &RustScopes) -> Bindings {
     let mut bindings: Bindings = HashMap::new();
     for f in &scopes.fns {
         for (a, b) in split_top(code, f.from + 1, f.params_end, close, true) {
-            param(code, close, &mut bindings, a, b, BindingKind::Param, f.body, f.to);
+            param(code, close, &mut bindings, a, b, BindingKind::Param, f.body, f.to, None);
         }
     }
     // Closures: `|a, b: T| body`.
@@ -787,8 +953,12 @@ fn read_rust_bindings(scopes: &RustScopes) -> Bindings {
             } else {
                 expression_end(code, b, close)
             };
-            for (s, e) in split_top(code, cur + 1, end, close, true) {
-                param(code, close, &mut bindings, s, e, BindingKind::Closure, end + 1, body_end);
+            let params = split_top(code, cur + 1, end, close, true);
+            // One parameter is what the call it is handed to passes it; with more, which is which
+            // is the callee's to say.
+            let callee = if params.len() == 1 { closure_callee(code, close, cur) } else { None };
+            for (s, e) in params {
+                param(code, close, &mut bindings, s, e, BindingKind::Closure, end + 1, body_end, callee.as_ref());
             }
             cur = end;
         }
@@ -844,7 +1014,7 @@ fn read_rust_bindings(scopes: &RustScopes) -> Bindings {
             if at(code, open) != b'{' {
                 continue;
             }
-            bind_pattern(code, close, &mut bindings, pat_from, pat_end, BindingKind::Cond, value_end, close.get(&open).copied().unwrap_or(n), Some(&scrutinee));
+            bind_pattern(code, close, &mut bindings, pat_from, pat_end, BindingKind::Cond, value_end, close.get(&open).copied().unwrap_or(n), Some(&scrutinee), None);
             continue;
         }
         let init_end;
@@ -888,12 +1058,13 @@ fn read_rust_bindings(scopes: &RustScopes) -> Bindings {
                         ty: ty.clone(),
                         site: None,
                         scrutinee: None,
+                        callee: None,
                     },
                 );
             }
             continue;
         }
-        bind_pattern(code, close, &mut bindings, pat_from, pat_end, BindingKind::Let, scope_from, scope_to, init.as_deref());
+        bind_pattern(code, close, &mut bindings, pat_from, pat_end, BindingKind::Let, scope_from, scope_to, init.as_deref(), None);
     }
     // `for PATTERN in EXPR {`.
     for m in re!(r"\bfor\b", "g").captures_iter(code) {
@@ -913,7 +1084,7 @@ fn read_rust_bindings(scopes: &RustScopes) -> Bindings {
             continue;
         }
         let scrut = trim(slice(code, in_at + 2, open)).to_string();
-        bind_pattern(code, close, &mut bindings, p, in_at, BindingKind::For, open, close.get(&open).copied().unwrap_or(n), Some(&scrut));
+        bind_pattern(code, close, &mut bindings, p, in_at, BindingKind::For, open, close.get(&open).copied().unwrap_or(n), Some(&scrut), None);
     }
     // `match EXPR { PATTERN => … }`.
     for m in re!(r"\bmatch\b", "g").captures_iter(code) {
@@ -954,7 +1125,7 @@ fn read_rust_bindings(scopes: &RustScopes) -> Bindings {
                 arm_end = walk_top(code, q, end, close, false, &|i| at(code, i) == b',');
                 q = arm_end + 1;
             }
-            bind_pattern(code, close, &mut bindings, arm_start, guard, BindingKind::Arm, guard, arm_end, Some(&scrutinee));
+            bind_pattern(code, close, &mut bindings, arm_start, guard, BindingKind::Arm, guard, arm_end, Some(&scrutinee), None);
             arm_start = q;
             p = q;
         }
