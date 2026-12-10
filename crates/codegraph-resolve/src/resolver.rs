@@ -68,6 +68,74 @@ name_set!(PYTHON_BUILT_INS, [
     "super", "self", "cls", "None", "True", "False",
 ]);
 
+// The rest of Python's builtins: functions, types, constants and the exception and warning
+// classes. Unlike PYTHON_BUILT_INS, a name here is the builtin only where the file can't mean
+// anything else by it (is_unbound_python_builtin): projects define their own `TimeoutError`,
+// `ConnectionError`, `format` or `filter` all the time (upstream 962e8796).
+name_set!(PYTHON_BUILTIN_NAMES, [
+    "abs", "aiter", "all", "anext", "any", "ascii", "bin", "bool", "breakpoint", "bytearray", "bytes",
+    "callable", "chr", "classmethod", "compile", "complex", "delattr", "dict", "dir", "divmod", "enumerate",
+    "eval", "exec", "filter", "float", "format", "frozenset", "getattr", "globals", "hasattr", "hash", "help",
+    "hex", "id", "input", "int", "isinstance", "issubclass", "iter", "len", "list", "locals", "map", "max",
+    "memoryview", "min", "next", "object", "oct", "open", "ord", "pow", "print", "property", "range", "repr",
+    "reversed", "round", "set", "setattr", "slice", "sorted", "staticmethod", "str", "sum", "super", "tuple",
+    "type", "vars", "zip", "__import__", "Ellipsis", "NotImplemented", "exit", "quit", "copyright", "credits",
+    "license",
+    "BaseException", "BaseExceptionGroup", "Exception", "ExceptionGroup", "GeneratorExit", "KeyboardInterrupt",
+    "SystemExit", "ArithmeticError", "FloatingPointError", "OverflowError", "ZeroDivisionError", "AssertionError",
+    "AttributeError", "BufferError", "EOFError", "ImportError", "ModuleNotFoundError", "LookupError", "IndexError",
+    "KeyError", "MemoryError", "NameError", "UnboundLocalError", "OSError", "EnvironmentError", "IOError",
+    "WindowsError", "BlockingIOError", "ChildProcessError", "ConnectionError", "BrokenPipeError",
+    "ConnectionAbortedError", "ConnectionRefusedError", "ConnectionResetError", "FileExistsError",
+    "FileNotFoundError", "InterruptedError", "IsADirectoryError", "NotADirectoryError", "PermissionError",
+    "ProcessLookupError", "TimeoutError", "ReferenceError", "RuntimeError", "NotImplementedError",
+    "PythonFinalizationError", "RecursionError", "StopAsyncIteration", "StopIteration", "SyntaxError",
+    "IndentationError", "TabError", "SystemError", "TypeError", "ValueError", "UnicodeError",
+    "UnicodeDecodeError", "UnicodeEncodeError", "UnicodeTranslateError",
+    "Warning", "BytesWarning", "DeprecationWarning", "EncodingWarning", "FutureWarning", "ImportWarning",
+    "PendingDeprecationWarning", "ResourceWarning", "RuntimeWarning", "SyntaxWarning", "UnicodeWarning",
+    "UserWarning",
+]);
+
+// The file is_unbound_python_builtin read last: its path, every name its nodes have and its
+// imports bind, and whether it star-imports a module. References arrive grouped by file, so one
+// slot serves them all.
+crate::name_matcher::util::memo_map!(PythonFileBindingsMemo, (), Rc<(String, HashSet<String>, bool)>);
+
+/// Whether a Python reference to a builtin's name (PYTHON_BUILTIN_NAMES) can only mean the builtin
+/// (upstream 962e8796, their #3232): written bare (`self.format()` and `errors.Timeout` name a
+/// member), in a file that defines nothing of that name, imports nothing under it and star-imports
+/// no module that might export it.
+fn is_unbound_python_builtin(r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    use codegraph_types::jscompat::{utf16_from, utf16_prefix};
+    let Some(lines) = ctx.get_file_lines(&r.file_path) else { return false };
+    let Some(line) = (r.line as usize).checked_sub(1).and_then(|i| lines.get(i)) else { return false };
+    let column = r.column as usize;
+    if !utf16_from(line, column.min(line.encode_utf16().count())).starts_with(r.reference_name.as_str())
+        || re!(r"\.\s*$").is_match(utf16_prefix(line, column))
+    {
+        return false;
+    }
+    use crate::name_matcher::util::MemoMap;
+    let slot = ctx.memo::<PythonFileBindingsMemo>();
+    let file = match slot.lookup(&()) {
+        Some(hit) if hit.0 == r.file_path => hit,
+        _ => {
+            let mut names: HashSet<String> = ctx.get_nodes_in_file(&r.file_path).iter().map(|n| n.name.clone()).collect();
+            for m in ctx.get_import_mappings(&r.file_path, Language::Python).iter() {
+                names.insert(m.local_name.clone());
+            }
+            let star = ctx
+                .read_file(&r.file_path)
+                .is_some_and(|text| re!(r"^[ \t]*from[ \t]+[\w.]+[ \t]+import[ \t(]*\*", "m").is_match(&text));
+            let file = Rc::new((r.file_path.clone(), names, star));
+            slot.store((), file.clone());
+            file
+        }
+    };
+    !file.2 && !file.1.contains(&r.reference_name)
+}
+
 name_set!(PYTHON_BUILT_IN_TYPES, [
     "list", "dict", "set", "tuple", "str", "int", "float", "bool",
     "bytes", "bytearray", "frozenset", "object", "super",
@@ -1961,6 +2029,13 @@ impl ReferenceResolver {
             return true;
         }
         if r.language == Language::Python && PYTHON_BUILT_INS.contains(name) {
+            return true;
+        }
+        // The rest of them, `raise TimeoutError(…)` or `sorted(xs)`, written bare in a file that
+        // neither defines nor imports the name, nor star-imports a module that could: there it can
+        // only be the builtin, never a project class or function of that name in a file it doesn't
+        // import (#3232).
+        if r.language == Language::Python && PYTHON_BUILTIN_NAMES.contains(name) && is_unbound_python_builtin(r, ctx) {
             return true;
         }
         if r.language == Language::Python {
