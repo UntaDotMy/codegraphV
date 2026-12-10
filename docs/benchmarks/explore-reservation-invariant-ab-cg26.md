@@ -1,5 +1,9 @@
 # Agent A/B — the end-to-end reservation invariant (task CG-26)
 
+> The `scripts/agent-eval/probe-*.mjs` scripts and `allocation-fixtures.json` this report names drove the
+> TypeScript renderer; they were removed on 2026-12-10. The Rust renderer is measured by `cargo xtask bench`
+> (recall, located targets and answer tokens on three repositories).
+
 **Date:** 2026-08-06 · **New:** `bugfix/CG-26` @ `7cbde95` · **Baseline:** `bugfix/CG-31` @ `c54e008` ·
 **Harness:** `scripts/agent-eval/ab-new-vs-baseline.sh`, `--model sonnet --effort high`,
 **both arms codegraph-on**, CLI blocked (0 contamination in every run),

@@ -1,5 +1,9 @@
 # CG-38 — an agent-named symbol in the tail of a large file never rendered
 
+> The `scripts/agent-eval/probe-*.mjs` scripts and `allocation-fixtures.json` this report names drove the
+> TypeScript renderer; they were removed on 2026-12-10. The Rust renderer is measured by `cargo xtask bench`
+> (recall, located targets and answer tokens on three repositories).
+
 **Status: fixed.** Two independent causes, both longstanding. Not a CG-24 regression —
 the controlled bisect (index held fixed, engine varied across every epic merge point)
 found the symptom at every build including pre-epic.
