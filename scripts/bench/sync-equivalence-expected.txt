@@ -3,3 +3,9 @@
 # One row per line: <repo> <table> <-|+> <row as the gate's report prints it>.
 # The rows count only in a change that edits this file; a change that alters
 # the graph replaces them with its own.
+codegraph edges - ('function:3985ec41255162b75277fd05eef49310', 'method:1ea42a0622ce271ca8ede58f8362fe65', 'calls', '{"synthesizedBy":"event-emitter","event":"X","registeredAt":"src/resolution/callback-synthesizer.ts:2961"}', None, None, 'heuristic')
+codegraph edges - ('function:e69d6876e691da3df32c8abdd5540c10', 'method:1ea42a0622ce271ca8ede58f8362fe65', 'calls', '{"synthesizedBy":"event-emitter","event":"X","registeredAt":"src/resolution/callback-synthesizer.ts:2961"}', None, None, 'heuristic')
+codegraph synthesis_inputs + ('__tests__/daemon-candidates.ts')
+codegraph synthesis_inputs + ('src/extraction/languages/index.ts')
+codegraph synthesis_inputs + ('src/extraction/languages/pascal-system.ts')
+codegraph synthesis_inputs + ('src/ui/types.ts')
