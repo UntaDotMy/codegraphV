@@ -780,6 +780,16 @@ impl ReferenceResolver {
                 }
             }
         }
+        // A Python `self.x()` / `cls.x()` names a member of the instance or the class: never a
+        // module-level function of another file, nor what a binding of the attribute doesn't name
+        // (python_self_call_reaches, upstream 905b1fd7).
+        if r.language == Language::Python && r.is_kind(EdgeKind::Calls) && resolved.resolved_by != ResolvedBy::Framework {
+            if let Some(target) = self.node_by_id(&resolved.target_node_id) {
+                if !python_self_call_reaches(&target, r, ctx) {
+                    return None;
+                }
+            }
+        }
         if !r.is_kind(EdgeKind::Calls) {
             return Some(resolved);
         }

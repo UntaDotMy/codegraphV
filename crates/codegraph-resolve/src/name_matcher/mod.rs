@@ -161,7 +161,10 @@ pub use scala::{is_scala_package_object_member_visible, scala_supertypes_of};
 pub use csharp::{csharp_using_alias, is_csharp_nested_type_in_scope, is_csharp_type_visible};
 pub use objc::{is_objc_file_local_elsewhere, objc_member_receiver_type, objc_receiver_reaches, objc_supertypes_of};
 pub use kotlin::{is_kotlin_number_bitwise, is_kotlin_top_level_visible, kotlin_file_scope};
-pub use python_attr::{is_python_from_import_module, is_python_import_statement_module, match_python_attr_call, match_python_factory_chain, python_attr_ref_resolves};
+pub use python_attr::{
+    is_python_from_import_module, is_python_import_statement_module, match_python_attr_call, match_python_factory_chain, python_attr_ref_resolves,
+    python_self_call_reaches,
+};
 pub use pending::*;
 pub use method::{match_method_call, resolve_method_on_type};
 pub use function_ref::match_function_ref;
