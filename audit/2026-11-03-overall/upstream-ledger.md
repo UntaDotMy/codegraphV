@@ -241,3 +241,286 @@ All other rows retain their inherited status; they have not been silently promot
 | native fix 2026-11-18 | `codegraphV cycles` counted `imports` edges only. The reference's `getFileDependencies` follows every cross-file edge but `contains`, so two files that call or reference each other without an import were not a cycle. Native now uses the same rule (`get_file_dependency_pairs`), and the enumeration matches the reference's too: a depth-first walk recording each path that closes back onto a file, so one strongly connected group yields one entry per closing edge. | `crates/codegraph-graph/tests/deep_graph.rs::file_cycles_follow_every_cross_file_edge_not_only_imports`, red on the old SQL predicate and green now; the fixture's `cycles` answers were stale `[]` and now hold real cycles. |
 | native fix 2026-11-18 | `search` applied `offset` twice: once in SQL over the unranked candidate listing, then again after ranking, so a page could skip rows of a different order and repeat rows page 1 had shown. `offset` is now taken once, from the ranked answer. | `crates/codegraph-db/tests/search.rs::offset_pages_the_ranked_order_and_a_tie_breaks_on_the_node_id`, red before and green now. The reference drops `offset` on the filter-only path, so its page can repeat page 1; native pages correctly, and the graph gate records those 33 cases rather than comparing them. |
 | native fix 2026-11-18 | An install over the original `codegraph` appended a second hook block: `is_sync_hook_installed` did not recognise the old `# >>> codegraph sync hook >>>` markers, so `install` added its own beside it and every commit ran both syncs. Native now parses both marker pairs and adopts the old block, replacing it in place. | `crates/codegraph-sync/tests/git_hooks.rs`: `an_original_codegraph_block_is_replaced_not_stacked`, `an_original_block_naming_another_root_is_left_alone`, `an_original_block_without_a_root_belongs_to_the_top_level_project`. |
+
+## Upstream past `e2af4146`: triage of 263 commits (2026-12-10)
+
+Every commit on upstream's `main` after `e2af4146` (1.6.3) up to 2026-12-10, from GitHub's compare API. The owner decided on 2026-12-10 that all of them are in scope for 0.0.14.
+
+How each status was reached:
+
+- **Bug present:** upstream's shape reproduced on the installed build (main `5f7218b2`), a scratch project indexed and queried with `codegraphV callers`, `callees`, `implementations`, `query` or `explore`. Run.
+- **Unchecked:** a fixture written here passed, but upstream's own test cases were not run. That does not show the bug is absent.
+- **Not affected:** the port already does what the commit fixes, shown by reading the code that does it (named in the row).
+- **Handled differently:** the port reaches the case another way, shown with a control run.
+- **Likely present:** read from the code, not yet run.
+- **Not applicable (architecture):** upstream moving its TypeScript extraction and resolution into its Rust kernel, or a process codegraphV does not have. codegraphV already extracts and resolves natively; a kernel commit that fixes behaviour stays pending.
+- **To evaluate:** changes to `explore`'s design, which in codegraphV differs; each needs a retrieval-bench A/B before porting.
+- **Pending:** not yet checked.
+
+Counts: pending: 111, not applicable: 79, bug present: 31, merge commit: 20, unchecked: 13, to evaluate: 4, partly present: 2, not affected: 1, likely present: 1, handled differently: 1.
+
+| Commit | Date | Upstream subject | Status | Evidence | Run or read |
+|---|---|---|---|---|---|
+| `ffaaf6f2` | 2026-11-17 | fix(python): import time no longer links a project function named time (#3331) | bug present | import time links util.time | run |
+| `1ddbe699` | 2026-11-17 | fix(rust): a call through a module that a glob use brings in links again (#3334) | unchecked (own fixture passed; upstream's cases not run) | gzip::write() via use super::* links gzip.rs with a second write() in other.rs (installed build) | run |
+| `5ea5aeb9` | 2026-11-18 | fix(sync): change detection no longer takes git's index lock (#3338) | not affected (ported) | spawn_git sets GIT_OPTIONAL_LOCKS=0 (cites #3295); ls-files is the only other git call | read |
+| `7f6e4348` | 2026-11-05 | fix(graph): impact reads a node's edges in one unlimited query again (#3248) | pending | not yet checked | - |
+| `21cb1699` | 2026-11-18 | fix(mcp): a catch-up the WAL valve stops waits before it starts again (#3354) | pending | not yet checked | - |
+| `70853c06` | 2026-11-18 | fix(mcp): a direct session starts its watchdog when it first does work (#3355) | not applicable (architecture) | no watchdog process in codegraphV (grep watchdog in codegraph-mcp: none) | read |
+| `96abf099` | 2026-11-18 | fix(daemon): a daemon exits once the project it serves is gone (#3356) | likely present (read, not run) | daemon event loop (daemon.rs:447) never checks that the project root still exists | read |
+| `34ce0f49` | 2026-11-18 | fix(js,ts): this.m() and a local that shadows an import no longer link to the import (#3345) | bug present | this.save() in class with own save() links imported lib save (shadowing local: fine) | run |
+| `a7fb6d89` | 2026-11-18 | fix(js,ts): a bare call links the declaration in scope, in a callback block or a spread (#3352) | pending | not yet checked | - |
+| `bff60e89` | 2026-11-18 | fix(js,ts): a namespace handed on by name, and an export * barrel, reach the real export (#3353) | pending | not yet checked | - |
+| `8184f026` | 2026-11-18 | fix(ts): a local's call result and an interface's property decide its method, not a guess (#3371) | pending | not yet checked | - |
+| `ac6149c5` | 2026-11-18 | fix(js,ts): a call two fields deep from this links no property or built-in-named method (#3372) | pending | not yet checked | - |
+| `e10d3920` | 2026-11-18 | fix(install): upgrade from the home folder no longer rewrites agents' user-wide setup (#3333) | pending | not yet checked | - |
+| `fd2c36b3` | 2026-11-18 | fix(cli): init says when the last index run didn't finish, instead of "Already initialized" (#3336) | handled differently | init over index_state=indexing re-indexes to complete; control: init over a complete index only syncs ("Already indexed") | run |
+| `619b5a62` | 2026-11-18 | fix(cli): callers, callees and impact warn when a file's lines changed since the last index (#3344) | bug present | callers after shifting lines prints stale line 1 with no drift warning | run |
+| `d2facd72` | 2026-11-18 | fix(js,ts): a workspaces entry outside the project no longer names a member (#3351) | pending | not yet checked | - |
+| `e4cc9662` | 2026-11-18 | fix(status): report changes to gitignored source that include brings into the index (#3359) | pending | not yet checked | - |
+| `460b4f24` | 2026-11-18 | fix(cli): a run killed by a signal names it and exits like a shell, not a silent 1 (#3363) | not applicable (architecture) | TS node launchers dropped child signal; codegraphV is one native process, no launcher child | read |
+| `0ae76391` | 2026-11-18 | fix(synthesis): a test's request reaches only its own app's routes (#3370) | pending | not yet checked | - |
+| `bbaf7185` | 2026-11-18 | fix(sync): a call through an imported object follows an edit to its members (#3373) | pending | not yet checked | - |
+| `adad3152` | 2026-11-18 | fix(php): a call on a new object, like (new Foo())->bar(), links that class's method (#3332) | bug present | (new Foo())->bar() links only class Foo, not Foo::bar | run |
+| `8fb8b91d` | 2026-11-18 | fix(laravel): a route's controller is the class the routes file imports (#3337) | pending | not yet checked | - |
+| `bc81faa1` | 2026-11-18 | fix(java): a call reaches the same-named class the calling file can see (#3347) | unchecked (own fixture passed; upstream's cases not run) | Util.go() with import b.Util links b/Util.java | run |
+| `3e4d8697` | 2026-11-18 | fix(kotlin): an extension on an aliased library type links from its calls (#3348) | pending | not yet checked | - |
+| `7e57aa16` | 2026-11-18 | fix(php): a method called in another letter case links to its declaration (#3361) | bug present | $f->DOTHING() links nothing (Foo::doThing) | run |
+| `b4be1c70` | 2026-11-18 | fix(php): a $str{0} string offset no longer drops the function around it (#3368) | unchecked (own fixture passed; upstream's cases not run) | function with $s{0} kept; links helper2 | run |
+| `1e590ea6` | 2026-11-18 | fix(php): a require or include inside a function links the function to the file (#3379) | bug present | require inside function links no file | run |
+| `98d722a4` | 2026-11-11 | fix(mcp): count Rust #[cfg(test)] and tests.rs callers as tests in blast radius (#3265) | unchecked (own fixture passed; upstream's cases not run) | src/tests.rs via #[cfg(test)] mod tests; counts as tests in blast radius | run |
+| `d5f883cb` | 2026-11-18 | fix(mcp): read a Rust file as a declared module only by a name Rust can declare (#3343) | unchecked (own fixture passed; upstream's cases not run) | explore with src/odd(name.rs and src/[x.rs callers works | run |
+| `b2862791` | 2026-11-17 | fix(rust): a method passed as a value through its path references it | bug present | g.iter().map(Graph::counts) gives no reference | run |
+| `723781d9` | 2026-11-18 | fix(rust): the native kernel keeps a function passed through its path too (#3382) | bug present | g.iter().map(Graph::counts) gives no reference | run |
+| `be3a0e08` | 2026-11-18 | fix(rust): a call no longer links a same-named method its name alone can't reach (#3383) | bug present | ext::Builder::new().enable().build() links Graph::build | run |
+| `4fb11bc4` | 2026-11-18 | fix(rust): a call written inside format!, assert_eq! or vec! links (#3384) | bug present | calls in format!/assert_eq!/vec! link nothing (installed build, scratch fixture) | run |
+| `0ac95cb5` | 2026-11-18 | fix(python): a call to an overloaded function reaches the def that runs (#3349) | bug present | models.load(1) links first @overload stub (line 12) not the def (15) | run |
+| `905b1fd7` | 2026-11-18 | fix(python): self.x() on an attribute no longer links another file's x (#3350) | bug present | self.run() (attribute set from param) links pkg/util.py run | run |
+| `962e8796` | 2026-11-18 | fix(python): a builtin like TimeoutError no longer links a project namesake (#3357) | bug present | raise TimeoutError links pkg/util.py TimeoutError class (not imported) | run |
+| `195462e8` | 2026-11-18 | fix(python): a call of a name the code around it binds links no module namesake (#3358) | unchecked (own fixture passed; upstream's cases not run) | local lambda helper() links nothing (project helper exists) | run |
+| `5969542c` | 2026-11-18 | fix(python): a local built through its module or bound by with has its class (#3360) | partly present | module-built local fine; with models.Conn() as c: c.close() links nothing | run |
+| `6f0fa222` | 2026-11-18 | fix(python): a local bound from a call is typed by what the callee returns (#3375) | unchecked (own fixture passed; upstream's cases not run) | c = models.connect(); c.close() links Conn.close | run |
+| `d2f3f07e` | 2026-11-18 | fix(python): a from-import inside a function applies to that function only (#3377) | bug present | outer() helper() links models.helper via import inside another function | run |
+| `ddac1222` | 2026-11-18 | fix(js): an emitted event links only to handlers on the same emitter (#3362) | bug present | a.emit(ready) links onB registered on b | run |
+| `bb0f254e` | 2026-11-18 | fix(js): a constructor's prototype and static functions are its methods (#3380) | bug present | Widget.prototype.draw / Widget.create: w.draw() and Widget.create() link nothing | run |
+| `3b860721` | 2026-11-18 | fix(js,ts): a call written on this never links a const, a require or a declared function (#3386) | bug present | this.render() links imported const render | run |
+| `99014e22` | 2026-11-18 | fix(swift): read a type's inheritance from its own header, not a nested type's (#3339) | unchecked (own fixture passed; upstream's cases not run) | Outer: Drawable with nested Inner: Sizable: each implements its own | run |
+| `d509d2f5` | 2026-11-18 | fix(csharp): link a call on what a bare method call returns (#3388) | bug present | Make().Go() links only Make, not Svc.Go | run |
+| `1a161dc9` | 2026-11-18 | fix(aspnet): name attribute routes the way ASP.NET Core serves them (#3389) | pending | not yet checked | - |
+| `70decd12` | 2026-11-18 | fix(csharp): match an extension method by the type its this parameter takes (#3390) | bug present | b.Twice() (extension on Box, overload on Can) links nothing | run |
+| `dc53ff33` | 2026-11-18 | fix(go): link a method called on new(T) or make(T) to T's method (#3385) | bug present | new(T).Run() links U.Run (wrong type) | run |
+| `da7089da` | 2026-11-18 | fix(csharp): link calls made through ?. and !. receivers (#3387) | bug present | svc?.Go() and svc!.Go() link nothing | run |
+| `9253fea5` | 2026-11-18 | fix(csharp): count a method group through a receiver as a use of the method (#3391) | pending | not yet checked | - |
+| `7efa65b6` | 2026-11-18 | fix(swift): read Swift with tree-sitter-swift 0.7.4 (#3392) | pending | not yet checked | - |
+| `46450bc3` | 2026-11-18 | fix(js,ts): a local declared after a comma or beside a default shadows an outer variable (#3340) | bug present | const a = 1, render = ... ; render() links imported render | run |
+| `b2858dd6` | 2026-11-18 | fix(js): a member a required project module doesn't have links no other class's method (#3364) | pending | not yet checked | - |
+| `3d27a988` | 2026-11-18 | fix(tier): a call to another host's URL links none of the project's own routes (#3365) | pending | not yet checked | - |
+| `6e03cda6` | 2026-11-18 | fix(js,ts): a standard global a module doesn't import links no other module's export (#3366) | unchecked (own fixture passed; upstream's cases not run) | global fetch() links nothing when lib exports fetch but not imported | run |
+| `5fd2d019` | 2026-10-31 | fix(resolution): a relative require of a folder loads its package.json main (#2964) | pending | not yet checked | - |
+| `19f906a7` | 2026-11-18 | fix(js): a variable holding a required module's call result is not the module (#3378) | pending | not yet checked | - |
+| `df208537` | 2026-11-12 | fix(resolution): an undeclared package that is installed is the package's (#3271) | pending | not yet checked | - |
+| `cc17b69a` | 2026-11-18 | fix(extraction): a parse that never ends is cancelled, so init exits and sync can't spin (#3374) | pending | not yet checked | - |
+| `f2fad8c1` | 2026-11-18 | fix(resolution): a folder's package.json main is read only for JS/TS, through a BOM, and followed by sync | pending | not yet checked | - |
+| `6e4fd767` | 2026-11-18 | feat(prompt-hook): the hook asks the project's running daemon for its explore (#3284) | pending | not yet checked | - |
+| `5a8f6729` | 2026-11-18 | fix(prompt-hook): a daemon that can't start the explore at once says so, and the hook runs its own | pending | not yet checked | - |
+| `584c03fe` | 2026-11-18 | fix(prompt-hook): the daemon proves it runs as this user before the hook sends a prompt | pending | not yet checked | - |
+| `101059a4` | 2026-11-18 | docs(changelog): the prompt hook entry for the daemon path, with credit | not applicable | upstream documentation, changelog or release | read |
+| `ff5e73a5` | 2026-11-18 | fix(mcp): a session attaches only to a daemon that proves it runs as this user (#3396) | pending | not yet checked | - |
+| `51747b1b` | 2026-11-18 | test(installer): temp folders by their real path, so the installer tests pass on macOS (#3399) | pending | not yet checked | - |
+| `b66de29e` | 2026-11-18 | fix(js,ts): index the functions of a default-exported object, like a Vuex store module (#3400) | pending | not yet checked | - |
+| `c12cf610` | 2026-11-18 | fix(extraction): read declaration-only C++ .h headers as C++ (#3401) | pending | not yet checked | - |
+| `532a3657` | 2026-11-18 | fix(cli): affected stops at a process boundary unless asked with --cross-tier (#3402) | pending | not yet checked | - |
+| `c4ecf345` | 2026-11-18 | fix(mcp): OpenCode's instructions name the tools the way OpenCode lists them (#3403) | pending | not yet checked | - |
+| `8e38e7c3` | 2026-11-17 | fix(php): an include built from __DIR__ or dirname(__FILE__) links its file | pending | not yet checked | - |
+| `6dea2fb5` | 2026-11-18 | fix(php): the native kernel links includes built from __DIR__ or dirname(__FILE__) too | pending | not yet checked | - |
+| `e879216b` | 2026-11-19 | feat(frameworks): Elysia (Bun) routes, with prefixes composed across .use() mounts (#3405) | pending | not yet checked | - |
+| `9f0ed704` | 2026-11-19 | fix(dart): index classes with Dart 3.13 primary constructors, on a newer grammar (#3406) | pending | not yet checked | - |
+| `1f1bfaaf` | 2026-11-19 | chore(extraction): bump EXTRACTION_VERSION to 29 (#3411) | not applicable | upstream documentation, changelog or release | read |
+| `67178d8f` | 2026-11-19 | feat(php): link includes built from $_SERVER['DOCUMENT_ROOT'] under a codegraph.json webRoot (#3413) | pending | not yet checked | - |
+| `eb992b52` | 2026-11-19 | feat(php): work out the web root from the project's own includes when codegraph.json sets none (#3416) | pending | not yet checked | - |
+| `69bbb389` | 2026-11-19 | fix(kotlin): read calls named after a modifier keyword, on a newer grammar (#3419) | unchecked (own fixture passed; upstream's cases not run) | open() (modifier-keyword name) links open | run |
+| `337a41f5` | 2026-11-20 | feat(explore): answer a one-symbol question with its definition and every use (#3407) (#3423) | to evaluate (explore design) | codegraphV explore differs by design; needs retrieval-bench A/B before porting | read |
+| `ee73cec6` | 2026-11-20 | release: 1.6.4 (#3424) | not applicable | upstream documentation, changelog or release | read |
+| `20d6e938` | 2026-11-20 | docs: the one-symbol explore answer in the README, and a command name in the 1.6.4 notes (#3426) | not applicable | upstream documentation, changelog or release | read |
+| `b4392571` | 2026-11-20 | docs(site): document what 1.6.4 adds (#3425) | not applicable | upstream documentation, changelog or release | read |
+| `461a5d87` | 2026-11-20 | docs(changelog): promote [Unreleased] into [1.6.4] | not applicable | upstream documentation, changelog or release | read |
+| `d8b7434d` | 2026-11-23 | fix(bundle): the Git Bash launcher hands node.exe a Windows path (#3464) (#3466) | pending | not yet checked | - |
+| `e54fad7c` | 2026-11-23 | fix(mcp): an explicit CODEGRAPH_MCP_TOOLS allowlist lists every named tool on small repos (#3463) | pending | not yet checked | - |
+| `6c5366d5` | 2026-11-23 | fix(callers): callers outside tests come before tests, so the limit never cuts them for tests (#3432) | pending | not yet checked | - |
+| `ec32c76c` | 2026-11-23 | feat(mcp): codegraph_callers and codegraph_callees page past limit with offset (#3449) (#3450) | pending | not yet checked | - |
+| `50587b1f` | 2026-11-23 | fix(go): a local given a chain that starts with new(T) or a literal has the type the chain returns (#3447) (#3454) | pending | not yet checked | - |
+| `b550b651` | 2026-11-23 | fix(go): resolve local types from multiline method chains (#3455) (#3459) | pending | not yet checked | - |
+| `66d42a56` | 2026-11-23 | fix(go): a chain broken after its `.`s that starts with new(T) or a literal has the type it returns (#3455) (#3467) | pending | not yet checked | - |
+| `06803b28` | 2026-11-23 | fix(pascal): show implementation bodies for declared routines (#3453) (#3458) | pending | not yet checked | - |
+| `f5a2cd73` | 2026-11-23 | fix(pascal): calls reach the overload their arguments fit; more implementations find their declarations (#3453) (#3468) | pending | not yet checked | - |
+| `358c2734` | 2026-11-23 | fix(kotlin): calls written in a bodied class's header link from the class (#3410) (#3469) | bug present | compute() in class header default arg: compute has no callers | run |
+| `10378219` | 2026-11-23 | perf(resolution): start the resolver pool sooner near the gate, and in WAL whenever it starts (#3472) | pending | not yet checked | - |
+| `8763586c` | 2026-11-23 | fix(pascal): a bare call links only what its scope declares, a with subject's member first (#3471) | pending | not yet checked | - |
+| `0442e322` | 2026-11-23 | fix(kotlin): a class implements the interface it delegates `by`; supertypes resolve to the type the file can see (#3474) | bug present | class Deleg(g) : Greeter by g is not an implementation of Greeter | run |
+| `7fbc66b7` | 2026-11-23 | fix(pascal): index class and record helpers as types with methods (#3475) | pending | not yet checked | - |
+| `f4c37e4e` | 2026-11-23 | fix(pascal): a bare call links what its scope declares, across a unit's overloads and exports (#3476) | pending | not yet checked | - |
+| `b9285eb7` | 2026-11-23 | fix(pascal): an inherited call links the ancestor method it runs (#3477) | pending | not yet checked | - |
+| `73c6cff6` | 2026-11-23 | fix(pascal): a routine whose {$ifdef} branches each open a block ends at its own end (#3478) | pending | not yet checked | - |
+| `9e729910` | 2026-11-26 | fix(cli): take the index lock before replacing the database | pending | not yet checked | - |
+| `3c230869` | 2026-11-27 | fix(rust): a call on a closure's parameter links the method of the type it is handed (#3497) | bug present | r.stop() in is_none_or closure links nothing with two stop methods | run |
+| `d1679fea` | 2026-11-27 | fix(index): say which source files were left out for their size (#3503) | pending | not yet checked | - |
+| `03383f9d` | 2026-11-28 | perf(index): a large file indexes in the time its size asks for; index files up to 4 MB (#3504) | pending | not yet checked | - |
+| `f84c70ad` | 2026-11-28 | fix(objc): read a React Native extern shim as the implementation it expands to (#3506) | pending | not yet checked | - |
+| `2ac6a591` | 2026-11-28 | fix(tanstack): read the root of a code-based route tree in each form it is written (#3507) | pending | not yet checked | - |
+| `688385a5` | 2026-11-28 | release: 1.6.5 (#3508) | not applicable | upstream documentation, changelog or release | read |
+| `aedff9ab` | 2026-11-28 | docs(changelog): promote [Unreleased] into [1.6.5] | not applicable | upstream documentation, changelog or release | read |
+| `05a8d23c` | 2026-11-29 | fix(explore): size an answer to the code a query names, and let a host cap it (#3514) | to evaluate (explore design) | codegraphV explore differs by design; needs retrieval-bench A/B before porting | read |
+| `a3d7c167` | 2026-11-29 | fix(explore): an answer sized to named symbols never drops one of them (#3515) | to evaluate (explore design) | codegraphV explore differs by design; needs retrieval-bench A/B before porting | read |
+| `0dddc9ae` | 2026-11-29 | perf(js): a minified script no longer stalls the pass that links events to listeners (#3516) | pending | not yet checked | - |
+| `8493781d` | 2026-11-29 | test: a regression gate for speed, graph and answers | pending | not yet checked | - |
+| `3343abe3` | 2026-11-29 | Merge pull request #3517 from colbymchenry/regression-gate | merge commit | its changes are the commits it merges, listed on their own rows | read |
+| `07cdb0a4` | 2026-11-29 | fix(typescript): read variance annotations on a type parameter without a parse error | pending | not yet checked | - |
+| `7aabfdf0` | 2026-11-29 | docs(changelog): thirteen fixes reported by @inth3shadows | not applicable | upstream documentation, changelog or release | read |
+| `4b6a11a1` | 2026-11-29 | fix(explore): the one-symbol answer shows the project's definition and only its real uses (#3519) | to evaluate (explore design) | codegraphV explore differs by design; needs retrieval-bench A/B before porting | read |
+| `d64820c9` | 2026-11-29 | Merge pull request #3520 from colbymchenry/ts-variance-annotations | merge commit | its changes are the commits it merges, listed on their own rows | read |
+| `22865d0f` | 2026-11-29 | fix(indexing): a FIFO under a name CodeGraph reads is skipped, not waited on (#3521) | pending | not yet checked | - |
+| `41cd7759` | 2026-11-29 | fix(go): a local given what a local closure returns has the type the closure writes (#3522) | bug present | v := mk() (closure returning *T); v.Run() links nothing | run |
+| `4bea5475` | 2026-11-29 | fix(daemon): bind the socket where the prompt hook accepts it under a umask of 0002 (#3523) | pending | not yet checked | - |
+| `3959757c` | 2026-11-29 | fix(resolution): a TS/JS value named like a class does not call that class's static method | unchecked | fixture did not reproduce the shape (used another name) | run |
+| `5c902e3e` | 2026-11-29 | fix(resolution): a TS local a member call fills in takes the type the member returns | bug present | const p = api.get() (returns Parser); p.run() links nothing | run |
+| `6fcc19ba` | 2026-11-29 | fix(resolution): a TS/JS local holding a DOM value reached in more than one step calls no project method | pending | not yet checked | - |
+| `9d798f01` | 2026-11-29 | fix(resolution): a TS parameter typed by its function's declared type calls that type's method | bug present | const handle: Handler = (p) => p.run(); links nothing | run |
+| `89342bd2` | 2026-11-29 | test(regression): keep the engine project's graph with typed member-call results | pending | not yet checked | - |
+| `e645e429` | 2026-11-29 | fix(python): three receiver-typing fixes (#3525) | pending | not yet checked | - |
+| `a60b4120` | 2026-11-29 | Merge pull request #3518 from colbymchenry/changelog-thirteen-fixes | merge commit | its changes are the commits it merges, listed on their own rows | read |
+| `932ed66b` | 2026-11-29 | fix(resolution): a member value through an untyped receiver is a function only its module names | pending | not yet checked | - |
+| `bf8c7267` | 2026-11-29 | Merge pull request #3526 from colbymchenry/member-value-not-a-function | merge commit | its changes are the commits it merges, listed on their own rows | read |
+| `e6946249` | 2026-11-29 | Merge pull request #3496 from jonjomckay/fix/index-lock-before-database | merge commit | its changes are the commits it merges, listed on their own rows | read |
+| `77625294` | 2026-11-29 | docs(changelog): list the index lock fix under Unreleased | not applicable | upstream documentation, changelog or release | read |
+| `04f25af7` | 2026-11-29 | Merge pull request #3528 from colbymchenry/changelog-3494 | merge commit | its changes are the commits it merges, listed on their own rows | read |
+| `b8383c09` | 2026-11-29 | fix(windows): keep a PowerShell 7 parent's modules out of Windows PowerShell | pending | not yet checked | - |
+| `ade435b5` | 2026-11-26 | fix(rust): a chain from an outside type's value no longer links a project namesake (#3483) | bug present | resp.status().is_success() on reqwest type links LocalResp::is_success | run |
+| `3e326491` | 2026-11-26 | fix(rust): leave a chain through a dependency name that leads into the project | pending | not yet checked | - |
+| `d6e5a19c` | 2026-11-26 | fix(rust): leave a chain whose target is in any dependency source in the tree | pending | not yet checked | - |
+| `295060f8` | 2026-11-29 | docs(changelog): leave the line for #3483 to the batch's changelog change | not applicable | upstream documentation, changelog or release | read |
+| `454f9ad3` | 2026-11-29 | fix(extraction): skip linked git worktrees where git does not list the files | pending | not yet checked | - |
+| `e4068cf2` | 2026-11-29 | fix(kotlin): an alias through a property no longer overflows the stack | pending | not yet checked | - |
+| `241ff6d7` | 2026-11-29 | fix(svelte,astro): a <script> inside an expression, a string or a comment is not a script block | pending | not yet checked | - |
+| `4d198948` | 2026-11-29 | fix(python): honour the import roots pytest and Pyright configs declare | pending | not yet checked | - |
+| `e7dd9d01` | 2026-11-29 | fix(express): read routes from a router or an app under any name | pending | not yet checked | - |
+| `e0dc1758` | 2026-11-29 | fix(rust): a function passed as a value inside a macro is referenced | bug present | filter_map(row) inside format! gives no reference | run |
+| `09eaa78d` | 2026-11-29 | fix(objc): the C++ in an Objective-C++ file is read with the C++ grammar | pending | not yet checked | - |
+| `3974d58a` | 2026-11-29 | fix(javascript): read a reserved word as a JSX name | pending | not yet checked | - |
+| `b7c57f76` | 2026-11-29 | fix(resolution): match a request to a route by what the route spells | pending | not yet checked | - |
+| `a550b86e` | 2026-11-29 | docs(changelog): the fixes of this batch, and the one kept graph they change | not applicable | upstream documentation, changelog or release | read |
+| `b3b341d1` | 2026-11-29 | Merge pull request #3530 from colbymchenry/kotlin-alias-cycle | merge commit | its changes are the commits it merges, listed on their own rows | read |
+| `f596a19f` | 2026-11-29 | Merge pull request #3531 from colbymchenry/windows-upgrade-psmodulepath | merge commit | its changes are the commits it merges, listed on their own rows | read |
+| `9d2c0997` | 2026-11-29 | Merge pull request #3539 from colbymchenry/rust-outside-receiver | merge commit | its changes are the commits it merges, listed on their own rows | read |
+| `1da50db4` | 2026-11-29 | Merge pull request #3532 from colbymchenry/rust-macro-fn-value | merge commit | its changes are the commits it merges, listed on their own rows | read |
+| `2e204c7c` | 2026-11-29 | Merge pull request #3533 from colbymchenry/express-router-names | merge commit | its changes are the commits it merges, listed on their own rows | read |
+| `38164634` | 2026-11-29 | Merge pull request #3534 from colbymchenry/objcpp-out-of-line-method | merge commit | its changes are the commits it merges, listed on their own rows | read |
+| `4e042e2e` | 2026-11-29 | Merge pull request #3535 from colbymchenry/svelte-template-script | merge commit | its changes are the commits it merges, listed on their own rows | read |
+| `6de67e16` | 2026-11-29 | Merge pull request #3536 from colbymchenry/vue-jsx-reserved-attr | merge commit | its changes are the commits it merges, listed on their own rows | read |
+| `d50f358c` | 2026-11-29 | Merge pull request #3537 from colbymchenry/python-import-roots | merge commit | its changes are the commits it merges, listed on their own rows | read |
+| `6c88aab1` | 2026-11-29 | Merge pull request #3538 from colbymchenry/walk-skips-linked-worktrees | merge commit | its changes are the commits it merges, listed on their own rows | read |
+| `e2f24ec4` | 2026-11-29 | Merge pull request #3529 from colbymchenry/batch-changelog-and-gate | merge commit | its changes are the commits it merges, listed on their own rows | read |
+| `95bae893` | 2026-11-29 | docs(changelog): highlights for the next release, and its fixes under headings | not applicable | upstream documentation, changelog or release | read |
+| `78bfdadd` | 2026-11-29 | fix(gate): a release that cannot finish a project is noted, not a crash | pending | not yet checked | - |
+| `3dfa48ef` | 2026-11-29 | Merge pull request #3541 from colbymchenry/release-notes-next | merge commit | its changes are the commits it merges, listed on their own rows | read |
+| `e7a44dda` | 2026-11-29 | Merge pull request #3540 from colbymchenry/gate-against-unfinished | merge commit | its changes are the commits it merges, listed on their own rows | read |
+| `e0145160` | 2026-11-30 | fix(telemetry): count users, not machine ids, with a rollup that works in small steps (#3542) | pending | not yet checked | - |
+| `4d93b3e0` | 2026-11-30 | fix(telemetry): development builds send nothing, and the engine says whether it runs in a container (#3543) | pending | not yet checked | - |
+| `809ce388` | 2026-11-30 | fix(telemetry): date each user from stored proof, and count new users truthfully (#3545) | pending | not yet checked | - |
+| `702bc7b0` | 2026-11-30 | release: 1.6.6 | not applicable | upstream documentation, changelog or release | read |
+| `963c3abd` | 2026-11-30 | docs(changelog): promote [Unreleased] into [1.6.6] | not applicable | upstream documentation, changelog or release | read |
+| `5fd60891` | 2026-11-30 | feat(install): offer the prompt hook to Codex CLI (#3335) | pending | not yet checked | - |
+| `81ecf577` | 2026-11-30 | fix(mcp): query workers read without repairing, and a "busy" answer says if the call was running (#3286) | pending | not yet checked | - |
+| `f43c97e1` | 2026-11-30 | Merge pull request #3548 from colbymchenry/query-workers-read-only | merge commit | its changes are the commits it merges, listed on their own rows | read |
+| `30468615` | 2026-11-30 | fix(extraction): a documented member of an object literal is a node (#3408) | unchecked (own fixture passed; upstream's cases not run) | documented member retryDelay of exported object literal is found by query | run |
+| `35cf712d` | 2026-11-30 | perf(graph): a breadth-first walk reads only what it can keep (#3408) | pending | not yet checked | - |
+| `96ad32c5` | 2026-11-30 | fix(extraction): a value cut for display keeps whole characters (#3408) | pending | not yet checked | - |
+| `b3b52a80` | 2026-11-30 | fix(search): a field of an object literal is found by its name (#3408) | unchecked (own fixture passed; upstream's cases not run) | object-literal field maxAttempts found by query | run |
+| `07136dd4` | 2026-11-30 | fix(search): a field is found in a default export, an object handed to a call and a class property (#3408) | partly present | field timeoutMs of export default {...} not found; class property cacheSize found; object handed to a call unchecked | run |
+| `479c9fd5` | 2026-11-30 | fix(graph): a walk reads the edges to what a bridge made (#3408) | pending | not yet checked | - |
+| `f8d7043c` | 2026-11-30 | chore(extraction): bump EXTRACTION_VERSION to 30 (#3408) | not applicable | upstream documentation, changelog or release | read |
+| `a9ca3998` | 2026-11-30 | release: 1.6.7 | not applicable | upstream documentation, changelog or release | read |
+| `1dd70eb2` | 2026-11-30 | docs(changelog): promote [Unreleased] into [1.6.7] | not applicable | upstream documentation, changelog or release | read |
+| `d322a6d3` | 2026-12-01 | feat(kernel): Nix parses in the native Rust kernel (#3558) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `b6ed1a5c` | 2026-12-01 | feat(kernel): Visual Basic .NET parses in the native Rust kernel (#3559) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `305cf0f4` | 2026-12-01 | feat(kernel): Terraform parses in the native Rust kernel (#3560) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `dc0d6caa` | 2026-12-01 | fix(kernel): arena budget for nested call chains; doc comments use JavaScript whitespace (#3562) | pending | not yet checked | - |
+| `102871cb` | 2026-12-01 | feat(kernel): ArkTS parses in the native Rust kernel (#3563) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `1922ddc1` | 2026-12-01 | fix(regression): the gate's real projects set up on Windows (#3564) | pending | not yet checked | - |
+| `0b2428ef` | 2026-12-01 | feat(kernel): Solidity parses in the native Rust kernel (#3565) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `dc572c71` | 2026-12-01 | feat(kernel): Erlang parses in the native Rust kernel (#3566) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `0abcff93` | 2026-12-01 | feat(kernel): an Objective-C walker in the native Rust kernel, not routed by default (#3567) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `10ac57e0` | 2026-12-01 | refactor(kernel): Erlang and Solidity use the shared whitespace, comment and budget helpers (#3569) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `0f115a2e` | 2026-12-01 | feat(kernel): a Pascal walker in the native Rust kernel, not routed by default (#3573) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `d262f264` | 2026-12-01 | feat(kernel): a COBOL walker in the native Rust kernel, not routed by default (#3574) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `1c67da69` | 2026-12-01 | fix(extraction): never hand the wasm parser half of a surrogate pair (#3575) | pending | not yet checked | - |
+| `7c838508` | 2026-12-01 | fix(cfml): queryExecute with no double quote after it no longer hangs the parser (#3576) | pending | not yet checked | - |
+| `c24ec051` | 2026-12-01 | chore(extraction): bump EXTRACTION_VERSION to 31 (#3577) | not applicable | upstream documentation, changelog or release | read |
+| `73b2cfb3` | 2026-12-01 | test(gate): Lucee's LDEV5143.cfc is one of the gate's real files (#3578) | pending | not yet checked | - |
+| `51f3d6e6` | 2026-12-01 | feat(status): an out-of-date index is offered a rebuild, and the agent asks (#3579) | pending | not yet checked | - |
+| `5850714c` | 2026-12-02 | test(kernel): the Erlang backslash-path case asserts what each platform does (#3580) | pending | not yet checked | - |
+| `05d73582` | 2026-12-02 | feat(kernel): a CFScript and CFQuery walker in the native Rust kernel, not routed by default (#3581) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `1e09f1e9` | 2026-12-02 | feat(mcp): a server that holds a project on its own steps aside for codegraph index (#3582) | pending | not yet checked | - |
+| `2bb69fd3` | 2026-12-02 | fix(mcp): a server publishes that it has caught up even when Windows refuses the rename (#3586) | pending | not yet checked | - |
+| `0ae1ecd9` | 2026-12-02 | feat(cfml): ColdFusion parses with tree-sitter-cfml 0.26.46 (#3588) | pending | not yet checked | - |
+| `02187677` | 2026-12-02 | feat(kernel): the native Rust kernel reads a Python tree with errors itself (#3591) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `9a536020` | 2026-12-02 | feat(kernel): the native Rust kernel reads a Java tree with errors itself (#3592) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `61d02f64` | 2026-12-03 | feat(kernel): the native Rust kernel reads a C or C++ tree with errors itself (#3594) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `e51cc595` | 2026-12-03 | feat(kernel): the native Rust kernel reads a Go tree with errors itself (#3595) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `44609ef6` | 2026-12-03 | feat(kernel): CFScript and CFQuery are read by the native Rust kernel by default (#3596) | pending | not yet checked | - |
+| `b62fa251` | 2026-12-03 | feat(kernel): the native Rust kernel reads an Objective-C tree with errors itself (#3597) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `db6f38f0` | 2026-12-03 | feat(kernel): the native Rust kernel reads a Pascal tree with errors itself (#3599) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `c930635a` | 2026-12-03 | test(kernel): the small-stack test allows a stack the C library reused (#3600) | pending | not yet checked | - |
+| `5e125fdd` | 2026-12-03 | test(kernel): the linear-time tests time each walk against itself in parts (#3601) | pending | not yet checked | - |
+| `ded5d955` | 2026-12-03 | feat(kernel): the native Rust kernel reads a Solidity tree with errors itself (#3602) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `e1b18713` | 2026-12-03 | feat(kernel): the native Rust kernel reads a Nix tree with errors itself (#3603) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `e556a2d9` | 2026-12-03 | feat(kernel): the native Rust kernel reads a COBOL tree with errors itself (#3604) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `a9b4c695` | 2026-12-03 | feat(kernel): the native Rust kernel reads an Erlang tree with errors itself (#3605) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `8ef378de` | 2026-12-03 | perf(kernel): Python, Java, Go, C, Objective-C and Pascal files are parsed once, as UTF-16 (#3606) | pending | not yet checked | - |
+| `73cd6e48` | 2026-12-03 | fix(rust): indexing no longer hangs on uses that start with their own name (#3611) | bug present (HANG) | 200x "use a::a;" index did not finish in 60 s | run |
+| `18f9f1e8` | 2026-12-04 | test(mcp): query pool tests wait for the state, not for a fixed time (#3619) | pending | not yet checked | - |
+| `63616dbe` | 2026-12-04 | feat(kernel): the native Rust kernel reads a Rust tree with errors itself (#3621) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `23a6bd8b` | 2026-12-04 | feat(kernel): the native Rust kernel reads a CFScript and CFQuery tree with errors itself (#3622) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `3be2042c` | 2026-12-04 | feat(kernel): the native Rust kernel reads a TypeScript and JavaScript tree with errors itself (#3623) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `666db0da` | 2026-12-04 | feat(kernel): the native Rust kernel reads a PHP tree with errors itself (#3626) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `0a9f9d62` | 2026-12-04 | feat(kernel): the native Rust kernel reads a C# tree with errors itself (#3627) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `f580bd44` | 2026-12-04 | feat(kernel): the native Rust kernel reads a Ruby tree with errors itself (#3628) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `b9e28617` | 2026-12-04 | feat(kernel): the native Rust kernel reads a Swift tree with errors itself (#3635) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `1358501f` | 2026-12-04 | feat(kernel): the native Rust kernel reads a Kotlin tree with errors itself (#3636) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `0089b1e5` | 2026-12-04 | feat(kernel): the native Rust kernel reads a Scala tree with errors itself (#3637) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `636b6a2c` | 2026-12-04 | fix(ruby): a heredoc word of 256 characters or more no longer aborts the process (#3639) | pending | not yet checked | - |
+| `9a043206` | 2026-12-05 | fix(kernel): Linux ARM reads a Ruby heredoc word with an accented letter as every other platform does (#3645) | pending | not yet checked | - |
+| `6c5ebd0a` | 2026-12-05 | feat(kernel): the native Rust kernel reads a Dart tree with errors itself (#3646) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `68d6707d` | 2026-12-05 | feat(kernel): the native Rust kernel reads an R tree with errors itself (#3647) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `c97f6809` | 2026-12-05 | feat(kernel): the native Rust kernel reads a Lua and Luau tree with errors itself (#3648) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `519142f2` | 2026-12-05 | fix(swift): the grammar's scanner no longer reads past a directive word when a NUL follows it (#3653) | pending | not yet checked | - |
+| `29cf2109` | 2026-12-05 | feat(kernel): the native Rust kernel reads a VB.NET tree with errors itself (#3654) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `50b45784` | 2026-12-05 | feat(kernel): the native Rust kernel reads a Terraform tree with errors itself (#3655) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `a83fb15e` | 2026-12-05 | fix(erlang): the TypeScript reader's per-file memos no longer outlive one extraction (#3656) | pending | not yet checked | - |
+| `dd04af5c` | 2026-12-05 | test(kernel): the Defer policy keeps its test now that no language ships on it (#3657) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `2571b3d1` | 2026-12-05 | fix(resolution): the walk for an inherited method no longer rescans same-named supertypes (#3658) | pending | not yet checked | - |
+| `1efcff29` | 2026-12-08 | feat(kernel): the native Rust kernel reads a Svelte component itself (#3707) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `72508061` | 2026-12-08 | fix(kernel): a text that is not well-formed UTF-16 is read by the TypeScript engine (#3710) | pending | not yet checked | - |
+| `11b1b901` | 2026-12-08 | feat(kernel): the native Rust kernel reads a Vue component itself (#3711) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `d64f2a41` | 2026-12-08 | feat(kernel): the native Rust kernel reads an Astro component itself (#3712) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `ef573081` | 2026-12-08 | feat(kernel): the native Rust kernel reads a CFML file itself (#3713) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `eadd3db4` | 2026-12-08 | feat(kernel): the native Rust kernel reads a MyBatis mapper itself (#3714) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `74bb7a0c` | 2026-12-08 | feat(kernel): the native Rust kernel reads a Liquid template itself (#3715) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `7e57982f` | 2026-12-08 | feat(kernel): the native Rust kernel reads a Delphi form itself (#3716) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `d1ff7789` | 2026-12-08 | feat(kernel): the native Rust kernel reads a Razor view itself (#3717) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `726b2b4a` | 2026-12-08 | feat(kernel): the native Rust kernel applies the TypeScript and C# pre-parse rewrites itself (#3718) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `5b588b76` | 2026-12-08 | feat(kernel): the native Rust kernel applies the Kotlin pre-parse rewrites itself (#3726) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `388d224c` | 2026-12-08 | feat(kernel): the native Rust kernel applies the Pascal pre-parse rewrite itself (#3727) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `d720844e` | 2026-12-08 | feat(kernel): the native Rust kernel applies the PHP, Swift, VB.NET and COBOL pre-parse rewrites itself (#3728) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `99a77ece` | 2026-12-09 | feat(kernel): the native Rust kernel applies the C pre-parse rewrites itself (#3732) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `bd86fa9a` | 2026-12-09 | feat(kernel): the native Rust kernel applies the JavaScript pre-parse rewrite itself (#3733) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `1b62904c` | 2026-12-09 | feat(kernel): the native Rust kernel applies the C++ pre-parse rewrites itself (#3734) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `0e770def` | 2026-12-09 | feat(kernel): the native Rust kernel applies the Objective-C pre-parse rewrites itself (#3735) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `acbc4bef` | 2026-12-09 | feat(kernel): the native Rust kernel applies ArkTS's pre-parse rewrite and reads a file's CommonJS requires itself (#3736) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `2f2b2d3a` | 2026-12-09 | test(parse-pool): wait for the pool's four workers instead of a fixed 60 ms (#3737) | pending | not yet checked | - |
+| `192f285f` | 2026-12-09 | feat(kernel): the native Rust kernel reads an Objective-C++ file itself (#3738) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `8130bbe6` | 2026-12-09 | feat(kernel): the native Rust kernel mints the C++ methods a file's own macros define (#3739) | pending | not yet checked | - |
+| `2ece120b` | 2026-12-09 | fix(extraction): the C and C++ pre-parse rewrites read each run of macros and each line once, in both engines (#3742) | pending | not yet checked | - |
+| `f82e155e` | 2026-12-09 | feat(kernel): resolution in the native kernel: the context seam, the route, check mode, and three functions (#3744) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `930303ae` | 2026-12-10 | feat(kernel): the native Rust kernel holds the text leaves of resolution (strip-comments, jsx-code, cpp-raw-strings) (#3747) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `e10a9b6f` | 2026-12-10 | feat(kernel): JavaScript's regular expressions and string operations in the native kernel, proven against V8 (#3748) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
+| `7354f1d3` | 2026-12-10 | feat(kernel): the lookup leaves of resolution in the native kernel (nodes-around, synth-utils, import-lookup, object-members, js-builtins) (#3749) | not applicable (architecture) | upstream moving its TypeScript extraction and resolution into its Rust kernel; codegraphV extracts and resolves natively | read |
