@@ -1083,28 +1083,39 @@ impl<'t> Walker<'t> {
         }
         let start_at = swallowed.map(|s| (self.line_of(s), self.col_of(s)));
         let decl_class = find_named(node, "declClass");
+        // A class or record helper (`TFooHelper = class helper for TFoo`) is a type of its own, whose
+        // methods are written like a class's.
+        let decl_helper = find_named(node, "declHelper");
         let decl_intf = find_named(node, "declIntf");
         let type_child = find_named(node, "type");
-        if let Some(dc) = decl_class {
-            let Some(row) = self.create_node("class", &name, node, Extra::default()) else {
+        if let Some(dc) = decl_class.or(decl_helper) {
+            let extra = Extra {
+                signature: decl_helper.map(|h| self.helper_signature(h)),
+                ..Extra::default()
+            };
+            let Some(row) = self.create_node("class", &name, node, extra) else {
                 return;
             };
             if let Some((line, column)) = start_at {
                 self.tables.set_node_start(row, line, column);
             }
-            // extractPascalInheritance: the first typeref extends, the rest implement.
-            let typerefs: Vec<Node> = named_children(dc)
-                .into_iter()
-                .filter(|c| c.kind() == "typeref")
-                .collect();
-            for (i, r) in typerefs.into_iter().enumerate() {
-                let ref_name = self.text(r).to_string();
-                self.push_ref(
-                    row,
-                    &ref_name,
-                    if i == 0 { "extends" } else { "implements" },
-                    r,
-                );
+            if decl_class.is_some() {
+                // extractPascalInheritance: the first typeref extends, the rest implement.
+                let typerefs: Vec<Node> = named_children(dc)
+                    .into_iter()
+                    .filter(|c| c.kind() == "typeref")
+                    .collect();
+                for (i, r) in typerefs.into_iter().enumerate() {
+                    let ref_name = self.text(r).to_string();
+                    self.push_ref(
+                        row,
+                        &ref_name,
+                        if i == 0 { "extends" } else { "implements" },
+                        r,
+                    );
+                }
+            } else {
+                self.extract_helper_types(dc, row);
             }
             self.push_row(row);
             for c in named_children(dc) {
@@ -1269,9 +1280,50 @@ impl<'t> Walker<'t> {
     /// it: `TPercent = 0 .. 100;` (HeidiSQL's VirtualTrees) or `TBits = set of 0..255;` (mORMot)
     /// parses as one type declaration holding the next class, whose own `TArea =` is left as an
     /// error right before the class body. None for any other declaration.
+    /// The types a helper names: the helper it descends from (`class helper(TBaseHelper) for
+    /// TFoo`), which it extends, and the type it helps, after `for`, which it references (a helper
+    /// is no subclass of it).
+    fn extract_helper_types(&mut self, helper: Node<'t>, row: u32) {
+        let mut cursor = helper.walk();
+        let children: Vec<Node<'t>> = helper.children(&mut cursor).collect();
+        let mut after_for = false;
+        for child in children {
+            if child.kind() == "kFor" {
+                after_for = true;
+            } else if child.kind() == "typeref" {
+                let name = self.text(child).to_string();
+                self.push_ref(row, &name, if after_for { "references" } else { "extends" }, child);
+                if after_for {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// A helper's head as written, spaces collapsed: `class helper for TFoo`, `record
+    /// helper(TBase) for TFoo`.
+    fn helper_signature(&self, helper: Node<'t>) -> String {
+        let mut end = helper.start_byte();
+        let mut after_for = false;
+        let mut cursor = helper.walk();
+        for child in helper.children(&mut cursor) {
+            if child.kind() == "kFor" {
+                after_for = true;
+            } else if after_for && child.kind() == "typeref" {
+                end = child.end_byte();
+                break;
+            }
+        }
+        self.src[helper.start_byte()..end]
+            .split(is_js_space)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     fn swallowed_type_name(&self, decl_type: Node<'t>) -> Option<Node<'t>> {
         let parts = named_children(decl_type);
-        let at = parts.iter().position(|c| matches!(c.kind(), "declClass" | "declIntf"))?;
+        let at = parts.iter().position(|c| matches!(c.kind(), "declClass" | "declHelper" | "declIntf"))?;
         let error = *parts.get(at.checked_sub(1)?)?;
         if error.kind() != "ERROR" {
             return None;

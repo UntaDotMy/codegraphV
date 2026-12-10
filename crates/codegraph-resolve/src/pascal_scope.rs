@@ -214,7 +214,7 @@ fn with_subject_member(lower: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<Node
     }
     for p in 0..subjects.len() {
         let ty = with_subject_type(&outline, &subjects, p, cls.as_ref(), r, ctx)?;
-        if let Some(member) = member_in_hierarchy(&ty, lower, ctx) {
+        if let Some(member) = member_of_value(&ty, lower, &r.file_path, ctx) {
             return Some(member);
         }
         if !hierarchy_in_project(&ty, ctx) {
@@ -575,7 +575,7 @@ fn with_subject_type(
         let outer = |lower: &str| -> Option<NodeRef> {
             (p + 1..subjects.len()).find_map(|q| {
                 let around = with_subject_type(outline, subjects, q, cls, r, ctx)?;
-                member_in_hierarchy(&around, lower, ctx)
+                member_of_value(&around, lower, &r.file_path, ctx)
             })
         };
         subject_links(&text).and_then(|links| type_of_links(&links, cls, r, ctx, &outer))
@@ -696,7 +696,7 @@ fn type_of_links(
         } else {
             let decl = nested_routine_in_scope(&lower, r, ctx)
                 .map(|f| f.node)
-                .or_else(|| cls.and_then(|c| member_in_hierarchy(c, &lower, ctx)))
+                .or_else(|| cls.and_then(|c| member_of_self(c, &lower, &r.file_path, ctx)))
                 .or_else(|| own_unit_declaration(&r.file_path, &lower, ctx))
                 .or_else(|| {
                     used_unit_files(&r.file_path, ctx).iter().rev().find_map(|file| unit_declaration(file, &lower, ctx, &r.file_path))
@@ -719,7 +719,7 @@ fn type_of_links(
     for link in rest {
         let current = ty.as_ref()?;
         let name = js_lower(&link.name);
-        let member = member_in_hierarchy(current, &name, ctx);
+        let member = member_of_value(current, &name, &r.file_path, ctx);
         // A constructor called on a class gives an instance of it: one the class declares, or
         // `Create`, which every class inherits.
         let constructs = match &member {
@@ -928,9 +928,9 @@ fn nested_routine_spans(file_path: &str, ctx: &Ctx) -> Rc<Vec<(u32, u32)>> {
 const IMPLICIT_ROOTS: [&str; 5] = ["tobject", "tinterfacedobject", "iinterface", "iunknown", "idispatch"];
 
 /// Whether the project declares a class's whole hierarchy, so a name its classes don't declare
-/// isn't its member (save TObject's): no ancestor is outside the project, and it is no helper,
-/// whose members include its helped type's, nor an old-style object or an interface with an
-/// ancestor of its own, whose ancestors aren't read.
+/// isn't its member (save TObject's): no ancestor is outside the project (for a helper, nor the
+/// type it helps), and it is no old-style object or interface with an ancestor of its own, whose
+/// ancestors aren't read.
 fn hierarchy_in_project(cls: &NodeRef, ctx: &Ctx) -> bool {
     let m = memos(ctx);
     if let Some(hit) = get(&m.whole_hierarchies, &cls.id) {
@@ -938,6 +938,13 @@ fn hierarchy_in_project(cls: &NodeRef, ctx: &Ctx) -> bool {
     }
     let mut whole = true;
     for c in ancestors_of(cls, ctx).iter() {
+        if helper_head(c).is_some() {
+            if supertypes_of(c, ctx).iter().any(|name| visible_class_named(name, &c.file_path, ctx).is_none()) {
+                whole = false;
+                break;
+            }
+            continue;
+        }
         let lines = lines_of(ctx, &c.file_path);
         let first = (c.start_line as usize).saturating_sub(1);
         let head = lines.iter().skip(first).take(2).cloned().collect::<Vec<_>>().join(" ");
@@ -945,7 +952,7 @@ fn hierarchy_in_project(cls: &NodeRef, ctx: &Ctx) -> bool {
         let parent_interface = re!(r"=\s*(?:disp)?interface\s*\(\s*&?([A-Za-z_][\w.]*)", "i")
             .captures(&head)
             .and_then(|c| c.text(1).map(|t| js_lower(t.rsplit('.').next().unwrap_or(t))));
-        if re!(r"=\s*(?:packed\s+)?(?:class|record)\s+helper\b|=\s*(?:packed\s+)?object\s*\(", "i").is_match(&head)
+        if re!(r"=\s*(?:packed\s+)?object\s*\(", "i").is_match(&head)
             || parent_interface.is_some_and(|p| !IMPLICIT_ROOTS.contains(&p.as_str()))
         {
             whole = false;
@@ -1025,7 +1032,9 @@ struct Memos {
     subject_types: Map<Option<NodeRef>>,
     nested_spans: Map<Rc<Vec<(u32, u32)>>>,
     whole_hierarchies: Map<bool>,
-    helped: Map<Option<NodeRef>>,
+    helper_members: Map<Option<NodeRef>>,
+    helpers: RefCell<Option<Rc<HashMap<String, Vec<NodeRef>>>>>,
+    helper_names: RefCell<Option<Rc<HashSet<String>>>>,
     default_properties: Map<Option<NodeRef>>,
     uses_includes: Map<Rc<Vec<String>>>,
 }
@@ -1214,14 +1223,98 @@ pub fn gate_pascal_call(result: ResolvedRef, r: &UnresolvedRef, ctx: &Ctx) -> Op
     if is_nested_routine(&target, ctx) {
         return gate_pascal_nested_target(result, r, ctx).map(|nested| pascal_overload_for(nested, r, ctx));
     }
-    if bare
-        && is_routine(&target)
-        && scope_known(&r.file_path, ctx)
-        && declaration_in_scope(&js_lower(&r.reference_name), class_of_call(r, ctx).as_ref(), r, ctx).is_none()
-    {
-        return None;
+    // A helper's method is callable only where the helper is in scope: never from a unit that
+    // neither declares nor uses it (SynEdit's VCL `Canvas.FillRect(R)` is no FireMonkey canvas
+    // helper's).
+    if is_routine(&target) && helper_owned(&target, ctx) {
+        if let Some(helper) = class_of_routine(&target, ctx) {
+            if !helper_visible(&helper, &r.file_path, ctx) {
+                return None;
+            }
+        }
+    }
+    if bare && is_routine(&target) {
+        let decl = declaration_in_scope(&js_lower(&r.reference_name), class_of_call(r, ctx).as_ref(), r, ctx);
+        if decl.is_none() && scope_known(&r.file_path, ctx) {
+            return None;
+        }
+        // A method the helper in scope adds to the calling class, which a guess by name can't tell
+        // from a namesake on another class (a descendant's).
+        if let Some(decl) = decl {
+            if is_routine(&decl.node)
+                && decl.node.id != target.id
+                && helper_owned(&decl.node, ctx)
+                && !(decl.node.qualified_name == target.qualified_name && decl.node.file_path == target.file_path)
+            {
+                let mut result = result;
+                result.target_node_id = decl.node.id.clone();
+                result.confidence = decl.confidence;
+                result.resolved_by = decl.resolved_by;
+                return Some(pascal_overload_for(result, r, ctx));
+            }
+        }
     }
     Some(pascal_overload_for(result, r, ctx))
+}
+
+/// Whether a member is a helper's (`TFooHelper = class helper for TFoo`).
+fn helper_owned(member: &NodeRef, ctx: &Ctx) -> bool {
+    class_of_routine(member, ctx).is_some_and(|owner| helper_head(&owner).is_some())
+}
+
+/// Whether a helper is in scope in a file: its unit is the file's or one it uses, or a helper in
+/// scope there descends from it.
+fn helper_visible(helper: &NodeRef, from_file: &str, ctx: &Ctx) -> bool {
+    let own = own_unit_files(from_file, ctx);
+    let used = used_unit_files(from_file, ctx);
+    let sees = |file: &str| own.iter().any(|f| f == file) || used.iter().any(|f| f == file);
+    if sees(&helper.file_path) {
+        return true;
+    }
+    for list in helpers_by_type(ctx).values() {
+        for h in list {
+            if !sees(&h.file_path) {
+                continue;
+            }
+            let mut p = Some(Rc::clone(h));
+            let mut depth = 0;
+            while let Some(cur) = p {
+                if depth >= MAX_HIERARCHY_DEPTH {
+                    break;
+                }
+                if cur.id == helper.id {
+                    return true;
+                }
+                p = helper_head(&cur)
+                    .and_then(|head| head.parent)
+                    .and_then(|parent| visible_class_named(&parent, &cur.file_path, ctx));
+                depth += 1;
+            }
+        }
+    }
+    false
+}
+
+/// Of the overloads of a routine a call reached through its receiver's type (see
+/// match_pascal_helper_call), one taking exactly the call's argument count, none of them left to a
+/// default, before the one reached: member_of_value takes an overload callable without arguments
+/// first, which suits a paren-less name. HeidiSQL's `Result.Add(Node)` is `Add(Value: TXmlNode)`,
+/// not `Add(NodeType: TXmlNodeType = ntElement)`.
+fn overload_by_arity(member: NodeRef, r: &UnresolvedRef, ctx: &Ctx) -> NodeRef {
+    let Some(count) = pascal_call_argument_count(r, ctx) else {
+        return member;
+    };
+    let exact = ctx
+        .get_nodes_by_qualified_name(&member.qualified_name)
+        .iter()
+        .find(|n| {
+            n.kind == member.kind
+                && n.language == Language::Pascal
+                && n.file_path == member.file_path
+                && pascal_parameter_range(n.signature.as_deref()) == Some((count, count))
+        })
+        .cloned();
+    exact.unwrap_or(member)
 }
 
 /// Of the overloads of the routine a call reached (the routines of its qualified name and kind in
@@ -1629,9 +1722,7 @@ fn condition_depth_after(text: &str, mut depth: u32) -> u32 {
 /// in the source text, else the reference's method's class.
 fn class_of_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<NodeRef> {
     if let Some(qn) = header_class_at(&r.file_path, r.line, ctx) {
-        if let Some(cls) =
-            class_by_qualified_name(&qn, &r.file_path, ctx).or_else(|| helped_type(&qn, &r.file_path, ctx))
-        {
+        if let Some(cls) = class_by_qualified_name(&qn, &r.file_path, ctx) {
             return Some(cls);
         }
     }
@@ -1641,37 +1732,6 @@ fn class_of_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<NodeRef> {
     } else {
         None
     }
-}
-
-/// The class a helper the unit declares helps (`TFooHelper = class helper for TFoo`, `record
-/// helper for`), whose members the helper's methods reach by name: a helper is no class of the
-/// graph, so its methods' code is the file's. None for any other name.
-fn helped_type(qualified_name: &str, file_path: &str, ctx: &Ctx) -> Option<NodeRef> {
-    let m = memos(ctx);
-    let key = format!("{file_path}|{qualified_name}");
-    if let Some(hit) = get(&m.helped, &key) {
-        return hit;
-    }
-    let mut helped = None;
-    let own = own_unit_files(file_path, ctx);
-    let simple = js_lower(qualified_name.rsplit("::").next().unwrap_or(qualified_name));
-    for alias in pascal_named(&simple, ctx).iter() {
-        if alias.kind != NodeKind::TypeAlias || !own.contains(&alias.file_path) {
-            continue;
-        }
-        let lines = lines_of(ctx, &alias.file_path);
-        let line = (alias.start_line as usize).checked_sub(1).and_then(|i| lines.get(i)).map_or("", String::as_str);
-        let line = re!(r"\/\/.*$|\{[^}]*\}", "g").replace_all_str(line, " ");
-        let ty = re!(r"=\s*(?:class|record)\s+helper\s*(?:\([^)]*\)\s*)?for\s+&?([A-Za-z_][\w.]*)", "i")
-            .captures(&line)
-            .and_then(|c| c.text(1).map(str::to_string));
-        if let Some(ty) = ty {
-            helped = class_named(&ty, &alias.file_path, ctx);
-            break;
-        }
-    }
-    put(&m.helped, key, helped.clone());
-    helped
 }
 
 /// Whether what a file's code sees is known: a unit's or a program's file, or an include file
@@ -1972,7 +2032,7 @@ fn declaration_in_scope(
         return hit;
     }
     let mut found = None;
-    if let Some(member) = cls.and_then(|c| member_in_hierarchy(c, lower, ctx)) {
+    if let Some(member) = cls.and_then(|c| member_of_self(c, lower, &r.file_path, ctx)) {
         found = Some(Found {
             node: member,
             resolved_by: ResolvedBy::InstanceMethod,
@@ -2091,7 +2151,7 @@ fn member_at_path(
     let mut i = 0;
     while i < rest.len() && ty.is_some() {
         let lower = js_lower(rest[i]);
-        let member = member_in_hierarchy(ty.as_ref()?, &lower, ctx);
+        let member = member_of_value(ty.as_ref()?, &lower, &r.file_path, ctx);
         if i + 1 == rest.len() {
             return member.map(|node| AtPath { node, unit: false });
         }
@@ -2134,7 +2194,7 @@ fn head_of(name: &str, cls: Option<&NodeRef>, r: &UnresolvedRef, ctx: &Ctx) -> O
         });
     }
     if let Some(c) = cls {
-        if let Some(member) = member_in_hierarchy(c, &lower, ctx) {
+        if let Some(member) = member_of_self(c, &lower, &r.file_path, ctx) {
             return Some(Head {
                 ty: type_of_member(&member, ctx),
                 class_ref: false,
@@ -2345,7 +2405,9 @@ fn class_of_routine(routine: &NodeRef, ctx: &Ctx) -> Option<NodeRef> {
     cls
 }
 
-/// A class and its ancestors the project declares, nearest first.
+/// A class and its ancestors the project declares, nearest first. A helper's are the helper it
+/// descends from, then the type it helps and that type's, whose members its methods reach by name
+/// as their own.
 fn ancestors_of(cls: &NodeRef, ctx: &Ctx) -> Rc<Vec<NodeRef>> {
     let m = memos(ctx);
     if let Some(hit) = get(&m.ancestors, &cls.id) {
@@ -2362,8 +2424,15 @@ fn ancestors_of(cls: &NodeRef, ctx: &Ctx) -> Rc<Vec<NodeRef>> {
                 continue;
             }
             order.push(Rc::clone(c));
-            for name in declared_supertypes(c, ctx).iter() {
-                if let Some(sup) = class_named(name, &c.file_path, ctx) {
+            // What a helper names is a class its unit sees (see visible_class_named).
+            let helper = helper_head(c).is_some();
+            for name in supertypes_of(c, ctx).iter() {
+                let sup = if helper {
+                    visible_class_named(name, &c.file_path, ctx)
+                } else {
+                    class_named(name, &c.file_path, ctx)
+                };
+                if let Some(sup) = sup {
                     next.push(sup);
                 }
             }
@@ -2374,6 +2443,260 @@ fn ancestors_of(cls: &NodeRef, ctx: &Ctx) -> Rc<Vec<NodeRef>> {
     let order = Rc::new(order);
     put(&m.ancestors, cls.id.clone(), Rc::clone(&order));
     order
+}
+
+/// The class a name means in a file, when the file's unit declares it or a unit it uses does: not
+/// the one class of that name anywhere in the project (class_named's last resort), which an outside
+/// type sharing the name isn't.
+fn visible_class_named(type_name: &str, from_file: &str, ctx: &Ctx) -> Option<NodeRef> {
+    let cls = class_named(type_name, from_file, ctx)?;
+    (own_unit_files(from_file, ctx).contains(&cls.file_path) || used_unit_files(from_file, ctx).contains(&cls.file_path))
+        .then_some(cls)
+}
+
+/// What a helper's head says (`class helper(TBaseHelper) for TFoo`, kept as the helper's
+/// signature).
+struct HelperHead {
+    /// The helper it descends from.
+    parent: Option<String>,
+    /// The type it helps.
+    helped: String,
+}
+
+/// A helper's head (see HelperHead); None for any other class.
+fn helper_head(cls: &NodeRef) -> Option<HelperHead> {
+    let caps = re!(r"^(?:class|record)\s+helper\s*(?:\(\s*&?([A-Za-z_][\w.]*)\s*\))?\s*for\s+&?([A-Za-z_][\w.]*)", "i")
+        .captures(cls.signature.as_deref().unwrap_or(""))?;
+    Some(HelperHead {
+        parent: caps.text(1).map(str::to_string),
+        helped: caps.text(2)?.to_string(),
+    })
+}
+
+/// The names of the types a class's members come from after its own (see ancestors_of).
+fn supertypes_of(cls: &NodeRef, ctx: &Ctx) -> Rc<Vec<String>> {
+    match helper_head(cls) {
+        None => declared_supertypes(cls, ctx),
+        Some(HelperHead { parent: Some(parent), helped }) => Rc::new(vec![parent, helped]),
+        Some(HelperHead { parent: None, helped }) => Rc::new(vec![helped]),
+    }
+}
+
+/// The member a name reaches on a value of a type: one the helper in scope for the type adds
+/// (`TFooHelper = class helper for TFoo`, see nearest_helper), which hides one the type declares of
+/// that name (Delphi's documentation calls the helper's `MyFunc` for `X.MyFunc` where the class
+/// declares one too), else the type's own; then the same for each ancestor.
+fn member_of_value(ty: &NodeRef, lower: &str, from_file: &str, ctx: &Ctx) -> Option<NodeRef> {
+    // A helper's own methods see its scope: its members, the helpers it descends from, then the
+    // type it helps (see ancestors_of).
+    if helper_head(ty).is_some() || helpers_by_type(ctx).is_empty() {
+        return member_in_hierarchy(ty, lower, ctx);
+    }
+    let m = memos(ctx);
+    let key = format!("value|{}|{}|{}", ty.id, from_file, lower);
+    if let Some(hit) = get(&m.helper_members, &key) {
+        return hit;
+    }
+    // Class by class from the type up, the helper in scope for each before the class itself: a
+    // class's own method comes before a helper for its ancestor (DWScript's
+    // `TdwsLLVMCodeGen(Self).TypeSymbolToLLVMType(…)`, inside the helper for `TdwsCodeGen` that
+    // declares it too, calls the class's).
+    let found = ancestors_of(ty, ctx).iter().find_map(|c| {
+        helper_chain_member(nearest_helper(c, from_file, ctx), lower, ctx).or_else(|| own_member(c, lower, ctx))
+    });
+    put(&m.helper_members, key, found.clone());
+    found
+}
+
+/// The member a bare name reaches in a method of `cls` (an implicit `Self`): one the class or its
+/// ancestors declare, else one the helper in scope adds.
+fn member_of_self(cls: &NodeRef, lower: &str, from_file: &str, ctx: &Ctx) -> Option<NodeRef> {
+    member_in_hierarchy(cls, lower, ctx).or_else(|| {
+        if helper_head(cls).is_some() {
+            None
+        } else {
+            helper_member(cls, lower, from_file, ctx)
+        }
+    })
+}
+
+/// A member the helper in scope adds to a type's values, the type's own aside: Delphi applies the
+/// nearest helper for a type that the code's unit declares or uses (its own unit's, else the unit
+/// it uses last) and a helper for an ancestor to its descendants.
+fn helper_member(ty: &NodeRef, lower: &str, from_file: &str, ctx: &Ctx) -> Option<NodeRef> {
+    if helpers_by_type(ctx).is_empty() {
+        return None;
+    }
+    let m = memos(ctx);
+    let key = format!("helper|{}|{}|{}", ty.id, from_file, lower);
+    if let Some(hit) = get(&m.helper_members, &key) {
+        return hit;
+    }
+    let found = ancestors_of(ty, ctx)
+        .iter()
+        .find_map(|c| helper_chain_member(nearest_helper(c, from_file, ctx), lower, ctx));
+    put(&m.helper_members, key, found.clone());
+    found
+}
+
+/// The helper for a class that applies in a file: of those its unit declares or uses, its own
+/// unit's, else the one of the unit it uses last, the one declared last of them. None when none
+/// does.
+fn nearest_helper(cls: &NodeRef, from_file: &str, ctx: &Ctx) -> Option<NodeRef> {
+    let helpers = helpers_by_type(ctx);
+    let list = helpers.get(&cls.id)?;
+    let own = own_unit_files(from_file, ctx);
+    let used = used_unit_files(from_file, ctx);
+    // How near a helper's unit is: its own unit's nearest, then the units used last.
+    let rank = |file: &str| -> Option<usize> {
+        if own.iter().any(|f| f == file) {
+            Some(usize::MAX)
+        } else {
+            used.iter().position(|f| f == file)
+        }
+    };
+    let mut best: Option<(&NodeRef, usize)> = None;
+    for h in list {
+        let Some(r) = rank(&h.file_path) else {
+            continue;
+        };
+        if best.is_none_or(|(b, br)| (r, h.start_line) > (br, b.start_line)) {
+            best = Some((h, r));
+        }
+    }
+    best.map(|(h, _)| Rc::clone(h))
+}
+
+/// A member a helper declares, or one of the helpers it descends from.
+fn helper_chain_member(helper: Option<NodeRef>, lower: &str, ctx: &Ctx) -> Option<NodeRef> {
+    let mut h = helper;
+    let mut depth = 0;
+    while let Some(cur) = h {
+        if depth >= MAX_HIERARCHY_DEPTH {
+            break;
+        }
+        if let Some(member) = own_member(&cur, lower, ctx) {
+            return Some(member);
+        }
+        h = helper_head(&cur)
+            .and_then(|head| head.parent)
+            .and_then(|parent| visible_class_named(&parent, &cur.file_path, ctx));
+        depth += 1;
+    }
+    None
+}
+
+/// A member a class declares itself; a parameterless overload before the others.
+fn own_member(cls: &NodeRef, lower: &str, ctx: &Ctx) -> Option<NodeRef> {
+    let owner = js_lower(&cls.qualified_name);
+    let named = pascal_named(lower, ctx);
+    let members: Vec<&NodeRef> = named
+        .iter()
+        .filter(|n| is_member_kind(n.kind) && n.file_path == cls.file_path && owner_of(n) == owner)
+        .collect();
+    members.iter().find(|n| !needs_arguments(n)).or(members.first()).map(|n| Rc::clone(n))
+}
+
+/// A Pascal call through a receiver (`R.Total(3)`, `DataGrid.TrySetFocus`) to a method of a name
+/// some helper declares (`TRecordHelper = class helper for TRecord`): a guess by name can't tell
+/// the helper's from its namesakes, a method of the type's own among them, so the receiver's type
+/// decides: the method the helper in scope for it adds, which hides one of the type's own of that
+/// name, else the type's own (see member_of_value). HeidiSQL declares `TrySetFocus` in a helper for
+/// the VCL's `TWinControl` and in its virtual tree. None for any other call, which the other
+/// strategies resolve as before: a name no helper declares, a receiver whose type isn't read, a
+/// method its type doesn't reach.
+pub fn match_pascal_helper_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
+    if r.language != Language::Pascal || r.reference_kind != ReferenceKind::Edge(EdgeKind::Calls) {
+        return None;
+    }
+    let dot = r.reference_name.rfind('.').filter(|&d| d > 0)?;
+    let method = js_lower(&r.reference_name[dot + 1..]);
+    // Most names no helper declares: settled before the receiver is read.
+    if !helper_member_names(ctx).contains(&method) {
+        return None;
+    }
+    let links = subject_links(&r.reference_name[..dot])?;
+    let cls = class_of_call(r, ctx);
+    // The receiver's first name may be a member of a `with` subject around the call.
+    let outline = with_outline_of(&r.file_path, ctx);
+    let mut subjects: Vec<Subject> = Vec::new();
+    for &s in &with_statements_at(&outline, r) {
+        for k in (0..outline.statements[s].subjects.len()).rev() {
+            subjects.push((s, k));
+        }
+    }
+    let outer = |lower: &str| -> Option<NodeRef> {
+        (0..subjects.len()).find_map(|p| {
+            let ty = with_subject_type(&outline, &subjects, p, cls.as_ref(), r, ctx)?;
+            member_of_value(&ty, lower, &r.file_path, ctx)
+        })
+    };
+    let ty = type_of_links(&links, cls.as_ref(), r, ctx, &outer)?;
+    // A type a lone name gives is one the file sees, not the project namesake of an outside type
+    // (swagdoc's `System.JSON` `TJSONObject`, which JsonDataObjects' `TJsonObject` is not; see
+    // visible_class_named).
+    if links.len() == 1
+        && !(own_unit_files(&r.file_path, ctx).contains(&ty.file_path)
+            || used_unit_files(&r.file_path, ctx).contains(&ty.file_path))
+    {
+        return None;
+    }
+    let reached = member_of_value(&ty, &method, &r.file_path, ctx)?;
+    if !is_routine(&reached) {
+        return None;
+    }
+    let member = overload_by_arity(reached, r, ctx);
+    Some(pascal_overload_for(ResolvedRef::new(r, member.id.clone(), 0.9, ResolvedBy::InstanceMethod), r, ctx))
+}
+
+/// The names of the routines the project's helpers declare, lowercased, whatever type each helps.
+fn helper_member_names(ctx: &Ctx) -> Rc<HashSet<String>> {
+    let m = memos(ctx);
+    if let Some(hit) = m.helper_names.borrow().as_ref() {
+        return Rc::clone(hit);
+    }
+    let mut names = HashSet::new();
+    for helper in ctx.get_nodes_by_kind(NodeKind::Class).iter() {
+        if helper.language != Language::Pascal || helper_head(helper).is_none() {
+            continue;
+        }
+        let owner = js_lower(&helper.qualified_name);
+        for n in ctx.get_nodes_in_file(&helper.file_path).iter() {
+            if is_routine(n) && owner_of(n) == owner {
+                names.insert(js_lower(&n.name));
+            }
+        }
+    }
+    let names = Rc::new(names);
+    *m.helper_names.borrow_mut() = Some(Rc::clone(&names));
+    names
+}
+
+/// The project's helpers by the id of the class each helps: a class the helper's unit declares or
+/// uses. A helper for a type outside the project helps none of the project's classes, though one
+/// shares its name (swagdoc's `class helper for TJsonObject`, under `uses System.JSON`, is not for
+/// JsonDataObjects' `TJsonObject`).
+fn helpers_by_type(ctx: &Ctx) -> Rc<HashMap<String, Vec<NodeRef>>> {
+    let m = memos(ctx);
+    if let Some(hit) = m.helpers.borrow().as_ref() {
+        return Rc::clone(hit);
+    }
+    let mut helpers: HashMap<String, Vec<NodeRef>> = HashMap::new();
+    for n in ctx.get_nodes_by_kind(NodeKind::Class).iter() {
+        if n.language != Language::Pascal {
+            continue;
+        }
+        let Some(head) = helper_head(n) else {
+            continue;
+        };
+        let Some(helped) = visible_class_named(&head.helped, &n.file_path, ctx) else {
+            continue;
+        };
+        helpers.entry(helped.id.clone()).or_default().push(Rc::clone(n));
+    }
+    let helpers = Rc::new(helpers);
+    *m.helpers.borrow_mut() = Some(Rc::clone(&helpers));
+    helpers
 }
 
 /// The qualified name of what declares a node (`TFoo::Bar` → `tfoo`), lowercased.
