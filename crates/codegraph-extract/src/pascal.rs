@@ -1888,6 +1888,9 @@ impl<'t> Walker<'t> {
             }
         } else if first.kind() == "identifier" {
             callee = self.text(first).to_string();
+        } else if first.kind() == "inherited" {
+            // `inherited Run(N)`: the ancestor's `Run` (see push_inherited_call).
+            self.push_inherited_call(first);
         }
         let vague = receiver_link && first.kind() == "exprDot" && !callee.contains('.');
         let with_member = self.with_depth > 0
@@ -1898,7 +1901,7 @@ impl<'t> Walker<'t> {
         }
         if first.kind() == "exprDot" {
             self.receiver_calls(first.named_child(0), true);
-        } else if first.kind() != "identifier" {
+        } else if first.kind() != "identifier" && first.kind() != "inherited" {
             self.receiver_calls(Some(first), true);
         }
         if let Some(args) = find_named(node, "exprArgs") {
@@ -1924,6 +1927,8 @@ impl<'t> Walker<'t> {
                 self.receiver_calls(node.named_child(0), names);
             }
             "exprTpl" => self.receiver_calls(node.named_child(0), false),
+            // `inherited GetList.Count`, `inherited Items[I]`: the ancestor's.
+            "inherited" => self.push_inherited_call(node),
             "exprSubscript" => {
                 self.receiver_calls(node.named_child(0), names);
                 if let Some(index) = find_named(node, "exprArgs") {
@@ -1995,6 +2000,77 @@ impl<'t> Walker<'t> {
         }
     }
 
+    /// pushPascalInheritedCall: a Pascal `inherited` call, which runs a method of an ancestor of
+    /// the routine's class: `inherited Run(N)`, `inherited Run`, `Result := inherited Value`, or a
+    /// bare `inherited;`, which runs the routine's own name with the parameters it was given.
+    /// Recorded as `{inherited@Class}.Name`, a bare one as `{inherited/N@Class}.Name` with the
+    /// routine's parameter count (see the resolver's pascal_scope), which links the method of the
+    /// nearest ancestor that declares the name, never the class's own. Nothing is recorded outside
+    /// a method, nor for a name the statement assigns to (`inherited Items[I] := X`, a property's).
+    fn push_inherited_call(&mut self, inherited: Node<'t>) {
+        let Some(caller) = self.stack.last().map(|s| s.row) else {
+            return;
+        };
+        let line = self.line_of(inherited);
+        let Some(scope) = self.scope_at(line) else {
+            return;
+        };
+        let Some(class_qn) = scope.class_qn.clone() else {
+            return;
+        };
+        let target = match inherited.parent() {
+            Some(p) if p.kind() == "exprSubscript" => p,
+            _ => inherited,
+        };
+        if let Some(p) = target.parent() {
+            if p.kind() == "assignment" && p.named_child(0).is_some_and(|c| c.id() == target.id()) {
+                return;
+            }
+        }
+        let (name, arity) = match find_named(inherited, "identifier") {
+            Some(id) => (self.text(id).to_string(), String::new()),
+            None => {
+                let Some((name, arity)) = self.routine_around(inherited, scope.routine.as_deref()) else {
+                    return;
+                };
+                (name, arity.map_or(String::new(), |a| format!("/{a}")))
+            }
+        };
+        let reference = format!("{{inherited{arity}@{class_qn}}}.{name}");
+        self.push_ref(caller, &reference, "calls", inherited);
+    }
+
+    /// pascalRoutineAround: the routine a node is written in, for a bare `inherited`: its name as
+    /// its header writes it (`TFoo.Bar<T>` → `Bar`) and its parameter count. Where the tree's
+    /// routine isn't the one the scope names (`routine`, lowercased; a broken tree's text decides),
+    /// that name and no count. None in an anonymous method, or outside a routine.
+    fn routine_around(&self, node: Node<'t>, routine: Option<&str>) -> Option<(String, Option<usize>)> {
+        let routine = routine?;
+        let mut p = node.parent();
+        while let Some(n) = p {
+            if n.kind() == "lambda" {
+                return None;
+            }
+            if n.kind() == "defProc" {
+                let header = find_named(n, "declProc");
+                let mut name = header.and_then(|h| h.child_by_field_name("name"));
+                while let Some(nm) = name.filter(|x| matches!(x.kind(), "genericDot" | "genericTpl")) {
+                    name = nm.child_by_field_name(if nm.kind() == "genericDot" { "rhs" } else { "entity" });
+                }
+                let written = match name {
+                    Some(id) if id.kind() == "identifier" => self.text(id),
+                    _ => "",
+                };
+                if written.to_lowercase() != routine {
+                    break;
+                }
+                return Some((written.to_string(), header.map(|h| self.routine_params(h).len())));
+            }
+            p = n.parent();
+        }
+        Some((routine.to_string(), None))
+    }
+
     /// visitPascalBlock: a block or statement tree's calls; with `declarations`, its
     /// declarations are visited as declarations.
     fn visit_block(&mut self, node: Node<'t>, declarations: bool) {
@@ -2033,6 +2109,8 @@ impl<'t> Walker<'t> {
                     }
                 }
                 "identifier" => self.parenless_name(child, Some(node)),
+                // `inherited;`, `inherited Run;`, `Result := inherited Value`.
+                "inherited" => self.push_inherited_call(child),
                 "with" => {
                     self.with_depth += 1;
                     self.visit_block(child, declarations);

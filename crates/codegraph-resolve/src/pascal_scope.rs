@@ -1009,6 +1009,7 @@ struct Memos {
     class_of_routine: Map<Option<NodeRef>>,
     class_by_qn: Map<Option<NodeRef>>,
     ancestors: Map<Rc<Vec<NodeRef>>>,
+    inherited_chains: Map<Rc<Vec<NodeRef>>>,
     used_files: Map<Rc<Vec<String>>>,
     class_by_name: Map<Option<NodeRef>>,
     units_by_name: RefCell<Option<Rc<HashMap<String, Vec<String>>>>>,
@@ -1190,9 +1191,140 @@ pub fn match_pascal_system_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<Resolved
     ))
 }
 
+/// A Pascal `inherited` call as the extractor records it: `{inherited@TChild}.Run` for `inherited
+/// Run(N)`, and `{inherited/1@TChild}.Run` for a bare `inherited;` in a method of one parameter,
+/// which passes its own.
+const INHERITED: &str = r"^\{inherited(?:\/(\d+))?@([^}]+)\}\.([A-Za-z_]\w*)$";
+
+/// Whether `r` is a Pascal `inherited` call (see INHERITED), which only this module resolves.
+pub fn is_pascal_inherited_call(r: &UnresolvedRef) -> bool {
+    r.language == Language::Pascal
+        && r.reference_kind == ReferenceKind::Edge(EdgeKind::Calls)
+        && re!(INHERITED).is_match(&r.reference_name)
+}
+
+/// The method a Pascal `inherited` call runs: of the name it is written with, or a bare
+/// `inherited`'s own routine's, the one the nearest ancestor of the calling method's class
+/// declares (see inherited_ancestry), never the class's own. Of that ancestor's overloads, one the
+/// call's arguments fit (a bare call passes its routine's parameters, so one of the same types
+/// first), and when none does, one an ancestor further up declares, as an `overload` set reaches
+/// them. None when the nearest declaration of the name is data (a property, a field), when none of
+/// the project's ancestors declares it (the RTL's `TComponent.Create`), or when no overload takes
+/// the arguments.
+pub fn match_pascal_inherited_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
+    let m = re!(INHERITED).captures(&r.reference_name)?;
+    let cls = class_by_qualified_name(m.text(2)?, &r.file_path, ctx)?;
+    let lower = js_lower(m.text(3)?);
+    let bare = m.text(1);
+    let count = match bare {
+        Some(n) => n.parse::<usize>().ok(),
+        None => pascal_call_argument_count(r, ctx),
+    };
+    let caller = routine_node(&r.from_node_id, ctx);
+    if caller.as_ref().is_some_and(|c| class_initializer(c, ctx)) {
+        return None;
+    }
+    // A bare call passes the routine's own parameters: an override's match the method it
+    // overrides, types and all.
+    let own = match &caller {
+        Some(c) if bare.is_some() && js_lower(&c.name) == lower => pascal_parameter_types(c.signature.as_deref()),
+        _ => None,
+    };
+    let named = pascal_named(&lower, ctx);
+    for c in inherited_ancestry(&cls, ctx).iter() {
+        let owner = js_lower(&c.qualified_name);
+        let members: Vec<&NodeRef> = named
+            .iter()
+            .filter(|n| is_member_kind(n.kind) && n.file_path == c.file_path && owner_of(n) == owner)
+            .collect();
+        if members.is_empty() {
+            continue;
+        }
+        if !members.iter().any(|n| is_routine(n)) {
+            return None;
+        }
+        let fitting: Vec<&NodeRef> = members
+            .into_iter()
+            .filter(|n| is_routine(n) && !class_initializer(n, ctx))
+            .filter(|n| match (count, pascal_parameter_range(n.signature.as_deref())) {
+                (Some(count), Some((least, most))) => count >= least && count <= most,
+                _ => true,
+            })
+            .collect();
+        if fitting.is_empty() {
+            continue;
+        }
+        let exact = |n: &&&NodeRef| count.is_some() && pascal_parameter_range(n.signature.as_deref()).map(|(_, most)| most) == count;
+        let same_types = |n: &&&NodeRef| own.is_some() && pascal_parameter_types(n.signature.as_deref()) == own;
+        let chosen = fitting
+            .iter()
+            .find(same_types)
+            .or_else(|| match count {
+                None => fitting.iter().find(|n| !needs_arguments(n)),
+                Some(_) => fitting.iter().find(exact),
+            })
+            .unwrap_or(&fitting[0]);
+        return Some(ResolvedRef::new(r, chosen.id.clone(), 0.9, ResolvedBy::InstanceMethod));
+    }
+    None
+}
+
+/// Whether a routine is a class constructor or destructor (`class constructor Create;`), which
+/// only the runtime runs: no `inherited Create` reaches one, and an `inherited` written in one
+/// links nothing.
+fn class_initializer(routine: &NodeRef, ctx: &Ctx) -> bool {
+    if routine.is_static != Some(true) {
+        return false;
+    }
+    matches!(routine_keyword(routine, ctx).as_deref(), Some("constructor" | "destructor"))
+}
+
+/// The classes an `inherited` call made in a method of `cls` looks in, nearest first: the class it
+/// descends from, then that one's, as far as the project declares them where each class can see
+/// them; never an interface it implements, whose methods have no body. A helper's method looks in
+/// the helpers it descends from, then in the type it helps, then in that type's ancestors.
+fn inherited_ancestry(cls: &NodeRef, ctx: &Ctx) -> Rc<Vec<NodeRef>> {
+    let m = memos(ctx);
+    if let Some(hit) = get(&m.inherited_chains, &cls.id) {
+        return hit;
+    }
+    let mut order: Vec<NodeRef> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::from([cls.id.clone()]);
+    let mut add = |next: Option<NodeRef>, order: &mut Vec<NodeRef>| -> Option<NodeRef> {
+        let next = next?;
+        if next.kind != NodeKind::Class || seen.contains(&next.id) || order.len() >= MAX_HIERARCHY_DEPTH {
+            return None;
+        }
+        seen.insert(next.id.clone());
+        order.push(Rc::clone(&next));
+        Some(next)
+    };
+    let mut c = Some(Rc::clone(cls));
+    if let Some(helper) = helper_head(cls) {
+        let mut h = Some(Rc::clone(cls));
+        while let Some(cur) = h {
+            let parent = helper_head(&cur).and_then(|head| head.parent);
+            h = add(parent.and_then(|p| visible_class_named(&p, &cur.file_path, ctx)), &mut order);
+        }
+        c = add(visible_class_named(&helper.helped, &cls.file_path, ctx), &mut order);
+    }
+    while let Some(cur) = c {
+        // A class's first supertype is the class it descends from; the others are interfaces.
+        let base = declared_supertypes(&cur, ctx).first().cloned();
+        c = add(base.and_then(|b| visible_class_named(&b, &cur.file_path, ctx)), &mut order);
+    }
+    let order = Rc::new(order);
+    put(&m.inherited_chains, cls.id.clone(), Rc::clone(&order));
+    order
+}
+
 /// What a Pascal call another strategy resolved stands for, when it landed on data or on a
 /// routine nested in another.
 pub fn gate_pascal_call(result: ResolvedRef, r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
+    // An `inherited` call is settled where it is matched, overload included.
+    if is_pascal_inherited_call(r) {
+        return Some(result);
+    }
     let Some(target) = ctx.node_by_id(&result.target_node_id) else {
         return Some(result);
     };
@@ -1652,9 +1784,52 @@ fn pascal_call_argument_count(r: &UnresolvedRef, ctx: &Ctx) -> Option<usize> {
 /// Integer; C: string = ''): Boolean`): a parameter with a default may be left out. (0, 0) for a
 /// routine with no parameter list.
 fn pascal_parameter_range(signature: Option<&str>) -> Option<(usize, usize)> {
+    let groups = pascal_parameter_groups(signature)?;
+    let (mut min, mut max) = (0, 0);
+    for group in &groups {
+        let colon = group.find(':');
+        let names = parameter_names(colon.map_or(group.as_str(), |at| &group[..at]));
+        max += names;
+        if colon.is_none_or(|at| !group[at..].contains('=')) {
+            min += names;
+        }
+    }
+    Some((min, max))
+}
+
+/// The type of each of a Pascal routine's parameters, with how it is passed (`const integer`,
+/// `var tstrings`), from its signature (`(const A, B: Integer; var L: TStrings)`); empty for none,
+/// None when the signature can't be read.
+fn pascal_parameter_types(signature: Option<&str>) -> Option<Vec<String>> {
+    let groups = pascal_parameter_groups(signature)?;
+    let mut types = Vec::new();
+    for group in &groups {
+        let colon = group.find(':');
+        let passed = re!(r"^\s*(?:\[[^\]]*\]\s*)*(const|constref|var|out)\b", "i")
+            .captures(group)
+            .and_then(|c| c.text(1).map(js_lower))
+            .unwrap_or_default();
+        let ty = match colon {
+            None => String::new(),
+            Some(at) => {
+                let ty = re!(r"=[\s\S]*$").replace_all_str(&group[at + 1..], "");
+                js_lower(js_trim(&re!(r"\s+", "g").replace_all_str(&ty, " ")))
+            }
+        };
+        for _ in 0..parameter_names(colon.map_or(group.as_str(), |at| &group[..at])) {
+            types.push(format!("{passed} {ty}"));
+        }
+    }
+    Some(types)
+}
+
+/// A Pascal signature's parameter groups, the text between its parentheses split at the `;`s
+/// outside brackets and strings; empty when it has no parameter list, None when the list doesn't
+/// close.
+fn pascal_parameter_groups(signature: Option<&str>) -> Option<Vec<String>> {
     let text: Vec<char> = signature.unwrap_or("").chars().collect();
     let Some(open) = text.iter().position(|&c| c == '(') else {
-        return Some((0, 0));
+        return Some(Vec::new());
     };
     let mut groups: Vec<String> = Vec::new();
     let mut depth = 0i32;
@@ -1673,16 +1848,7 @@ fn pascal_parameter_range(signature: Option<&str>) -> Option<(usize, usize)> {
             depth -= 1;
             if depth == 0 {
                 groups.push(text[start..i].iter().collect());
-                let (mut min, mut max) = (0, 0);
-                for group in &groups {
-                    let colon = group.find(':');
-                    let names = parameter_names(colon.map_or(group.as_str(), |at| &group[..at]));
-                    max += names;
-                    if colon.is_none_or(|at| !group[at..].contains('=')) {
-                        min += names;
-                    }
-                }
-                return Some((min, max));
+                return Some(groups);
             }
         } else if c == ';' && depth == 1 {
             groups.push(text[start..i].iter().collect());
