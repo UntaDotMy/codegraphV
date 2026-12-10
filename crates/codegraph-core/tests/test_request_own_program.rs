@@ -137,3 +137,23 @@ fn a_laravel_tests_request_is_not_linked_to_a_javascript_servers_route() {
     ]);
     assert_eq!(requests(&cg), ["testAbout → GET /about"]);
 }
+
+/// Not one of upstream's cases. Their catch-all `GET /*` is a route of wildcards only, which
+/// upstream b7c57f76 stops matching on its own; a literal route of the other program's keeps this
+/// pass's own rule tested.
+#[test]
+fn a_java_tests_request_is_not_linked_to_a_typescript_route_that_spells_it() {
+    let (_dir, cg) = indexed(&[&[
+        ("package.json", r#"{"name":"web","dependencies":{"express":"^4.19.0"}}"#),
+        (
+            "web/server.ts",
+            "import express from 'express';\nconst app = express();\nfunction health(req, res) { res.send('ok'); }\napp.get('/management/health', health);\napp.listen(4000);\n",
+        ),
+        ("pom.xml", SPRING_POM),
+        ("src/main/java/app/owner/OwnerController.java", SPRING_CONTROLLER),
+        ("src/test/java/app/owner/HealthTests.java", MOCKMVC_HEALTH),
+    ]]);
+    let routes: Vec<String> = cg.get_nodes_by_kind(NodeKind::Route).unwrap().into_iter().map(|r| r.name).collect();
+    assert!(routes.contains(&"GET /management/health".to_string()), "{routes:?}");
+    assert_eq!(requests(&cg), ["testOwners → GET /owners"]);
+}
