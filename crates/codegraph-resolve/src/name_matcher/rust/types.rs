@@ -1035,6 +1035,18 @@ pub fn rust_binding_type(
             None
         };
     }
+    if binding.kind == BindingKind::Closure {
+        // `xs.iter().for_each(|x| …)`: what the call hands its closure; `|(k, v)|` a field of that.
+        let item = binding.callee.as_ref().and_then(|c| rust_closure_item(c, binding.at, scopes, r, ctx, depth));
+        let Some(site) = &binding.site else {
+            return item;
+        };
+        let item = item?;
+        return match site.index {
+            Some(index) if site.path.is_empty() => rust_tuple_field(&item, index),
+            _ => None,
+        };
+    }
     if let Some(init) = &binding.init {
         return rust_value_type(init, binding.at, scopes, r, ctx, depth);
     }
@@ -1050,6 +1062,80 @@ pub fn rust_binding_type(
         );
     }
     None
+}
+
+/// Std methods whose one-parameter closure is handed an item of what they are called on: an
+/// iterator's, an `Option`'s, a `Result`'s `Ok`.
+const RUST_ITEM_CLOSURES: &[&str] = &[
+    "map", "and_then", "filter", "for_each", "try_for_each", "any", "all", "find", "find_map", "filter_map", "flat_map",
+    "position", "rposition", "inspect", "take_while", "skip_while", "map_while", "partition", "retain", "retain_mut",
+    "max_by_key", "min_by_key", "sort_by_key", "sort_by_cached_key", "sort_unstable_by_key", "dedup_by_key",
+    "is_some_and", "is_none_or", "is_ok_and", "map_or", "map_or_else",
+];
+/// Std methods whose one-parameter closure is handed a `Result`'s error.
+const RUST_ERROR_CLOSURES: &[&str] = &["map_err", "or_else", "is_err_and", "inspect_err", "unwrap_or_else"];
+
+/// Std methods of `Option` and `Result` that hand back the same `Option` or `Result`: borrowed,
+/// dereferenced, copied or taken.
+const RUST_SAME_SHAPE_ADAPTERS: &[&str] = &["as_mut", "as_ref", "as_deref", "as_deref_mut", "take", "cloned", "copied"];
+
+/// What a closure's only parameter is, from the std method the closure is handed to and the value
+/// that method is called on (upstream 3c230869, their #3497): `rpc.as_mut().is_none_or(|r| …)`
+/// with `rpc: Option<Rpc>` an `Rpc`, `self.items.iter().for_each(|x| …)` an item of the field,
+/// `res.map_err(|e| …)` the `Result`'s error. Written with no type, such a parameter was unread,
+/// and a call on it stayed unlinked wherever two types share the method's name.
+///
+/// Only where that value's type is read and is std's own: a project type's `map` takes whatever
+/// its own signature says. A closure with more parameters, one bound to a name, or one handed to a
+/// free function never gets here (`closure_callee` in rust_scopes.rs).
+fn rust_closure_item(
+    callee: &RustClosureCallee,
+    at: usize,
+    scopes: &RustScopes,
+    r: &UnresolvedRef,
+    ctx: &Ctx,
+    depth: u32,
+) -> Option<RustWrittenType> {
+    if depth > 3 {
+        return None;
+    }
+    let method = callee.method.as_str();
+    // `res.map_or_else(|e| …, |v| …)`: the error first, then the value.
+    let ok = if method == "map_or_else" {
+        callee.arg != 0
+    } else if RUST_ERROR_CLOSURES.contains(&method) {
+        false
+    } else if RUST_ITEM_CLOSURES.contains(&method) {
+        true
+    } else {
+        return None;
+    };
+    if method == "map_or" && callee.arg != 1 {
+        return None;
+    }
+    if ok {
+        if let Some(item) = rust_iterated_element(&callee.receiver, at, scopes, r, ctx, depth) {
+            return Some(item);
+        }
+    }
+    let value = rust_value_type(&callee.receiver, at, scopes, r, ctx, depth + 1)?;
+    let head = rust_path_head(&strip(re!(r"^(?:&\s*(?:'\w+\s+)?(?:mut\s+)?)+"), &value.text))?;
+    if head.name != "Result" || is_rust_project_named("Result", ctx) {
+        return None;
+    }
+    let args: Vec<String> = split_rust_top_level(&head.args, ',')
+        .into_iter()
+        .map(|a| trim(&a).to_string())
+        .filter(|a| !a.is_empty() && !a.starts_with('\''))
+        .collect();
+    let held = if ok {
+        args.first()
+    } else if args.len() == 2 {
+        args.get(1)
+    } else {
+        None
+    }?;
+    Some(RustWrittenType { text: held.clone(), wrappers: None, ..value })
 }
 
 pub fn rust_local_type(
@@ -1229,20 +1315,22 @@ pub fn rust_value_type(
         }
         let method =
             re!(r"^([\s\S]+?)\s*\.\s*([a-z_]\w*)\s*(?:::\s*<([^()]*)>)?$").captures(callee);
-        return method.and_then(|m| {
-            rust_method_return(
-                m.text(1).unwrap_or(""),
-                m.text(2).unwrap_or(""),
-                m.text(3).map(String::from),
-                unwraps,
-                awaits,
-                at,
-                scopes,
-                r,
-                ctx,
-                depth,
-            )
-        });
+        let m = method?;
+        let (receiver, name) = (m.text(1).unwrap_or(""), m.text(2).unwrap_or(""));
+        let returned = rust_method_return(receiver, name, m.text(3).map(String::from), unwraps, awaits, at, scopes, r, ctx, depth);
+        if returned.is_some() || awaits > 0 || !trim(args).is_empty() || !RUST_SAME_SHAPE_ADAPTERS.contains(&name) {
+            return returned;
+        }
+        // `opt.as_mut()`, `res.as_ref()`, `opt.take()`: std's own, and still the `Option` or
+        // `Result` it is called on, borrowed or moved out (upstream 3c230869).
+        let held = rust_value_type(receiver, at, scopes, r, ctx, depth + 1)?;
+        // Read past the borrow it is held through: `rpc: &mut Option<Rpc>`.
+        let bare = strip(re!(r"^(?:&\s*(?:'\w+\s+)?(?:mut\s+)?)+"), &held.text);
+        let head = rust_path_head(&bare)?;
+        if (head.name != "Option" && head.name != "Result") || is_rust_project_named(&head.name, ctx) {
+            return None;
+        }
+        return unwrapped(Some(RustWrittenType { text: bare, ..held }));
     }
     if let Some(access) = re!(r"^([\s\S]+?)\s*\.\s*([A-Za-z_]\w*|\d+)$").captures(&v) {
         if !re!(r"^\d").is_match(&v) {
