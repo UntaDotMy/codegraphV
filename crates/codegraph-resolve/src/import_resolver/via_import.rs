@@ -413,6 +413,11 @@ pub fn resolve_php_qualified_class_ref(r: &UnresolvedRef, ctx: &Ctx) -> Tri<Reso
     let mut name = r.reference_name.clone();
     let mut member: Option<String> = None;
     if r.is_kind(EdgeKind::Calls) {
+        // `(new Ns\Foo())->bar()` calls the object built, which the name matcher reads
+        // (match_php_new_receiver_call), not a static method of a class.
+        if re!(r"^\(\s*new\s", "i").is_match(&name) {
+            return Tri::Undefined;
+        }
         let parsed = re!(r"^(.*\\[^\\.:]+)(?:\.|::)(\w+)$")
             .captures(&name)
             .map(|call| (call.text(1).unwrap_or("").to_string(), call.text(2).unwrap_or("").to_string()));

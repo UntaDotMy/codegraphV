@@ -8,7 +8,7 @@ use super::members::find_own_method;
 use super::method::split_camel_case;
 use super::util::*;
 use crate::ctx::Ctx;
-use crate::types::{NodeRef, UnresolvedRef};
+use crate::types::{NodeRef, ResolvedBy, ResolvedRef, Tri, UnresolvedRef};
 use codegraph_jsre::{escape_regex, re, Re};
 use codegraph_types::{Language, Node, NodeKind};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -295,6 +295,198 @@ pub fn php_facade_method(facade: &Node, name: &str, ctx: &Ctx) -> Option<NodeRef
 #[derive(Clone)]
 pub struct PhpTypeMethod {
     pub method: Option<NodeRef>,
+}
+
+/// The byte index of the `)` closing the `(` at `open` in PHP code, quoted strings skipped.
+fn php_closing_paren(text: &str, open: usize) -> Option<usize> {
+    let b = text.as_bytes();
+    let mut depth = 0i32;
+    let mut i = open;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'"' || c == b'\'' {
+            i += 1;
+            while i < b.len() && b[i] != c {
+                if b[i] == b'\\' {
+                    i += 1;
+                }
+                i += 1;
+            }
+        } else if c == b'(' {
+            depth += 1;
+        } else if c == b')' {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// `(new Foo(…)).bar`, `(new \A\Foo).bar`, `(new static).bar`, the way the extractor records
+/// `(new Foo(…))->bar()`: the class as written and the method. None for any other shape, such as a
+/// call further down a chain, `(new Foo())->a().b`, or an anonymous class.
+fn php_new_receiver_shape(name: &str) -> Option<(String, String)> {
+    if !re!(r"^\(\s*new\s", "i").is_match(name) {
+        return None;
+    }
+    let close = php_closing_paren(name, 0)?;
+    let method = re!(r"^\.(\w+)$").captures(&name[close + 1..]).and_then(|c| c.text(1).map(str::to_string))?;
+    let inner = &name[1..close];
+    let head = re!(r"^\s*new\s+(\\?[A-Za-z_]\w*(?:\\[A-Za-z_]\w*)*)\s*", "i").captures(inner)?;
+    let written = head.text(1).unwrap_or("").to_string();
+    if written.eq_ignore_ascii_case("class") {
+        return None;
+    }
+    // After the class name, only its argument list: `(new Foo($a) . 'x')` builds nothing to call.
+    let args = inner[head.get(0).map_or(0, |m| m.end())..].trim_end();
+    if !args.is_empty() && !(args.starts_with('(') && php_closing_paren(args, 0) == Some(args.len() - 1)) {
+        return None;
+    }
+    Some((written, method))
+}
+
+/// The byte spans of a PHP file's anonymous class bodies (`new class(…) extends Base { … }`), from
+/// the `{` to its `}`, read with strings and comments blanked. A port of the span half of upstream's
+/// phpAnonymousClasses; what each class extends and uses is not read here.
+fn php_anonymous_class_spans(file: &str, ctx: &Ctx) -> Rc<Vec<(usize, usize)>> {
+    memoized::<PhpAnonymousSpansMemo>(ctx, file.to_string(), || {
+        let text = ctx.read_file(file).map(|t| t.to_string()).unwrap_or_default();
+        let opener = re!(r"\bnew\s+(?:#\[[^\]]*\]\s*)*(?:readonly\s+)?class\b", "gi");
+        if !opener.is_match(&text) {
+            return Rc::new(Vec::new());
+        }
+        let code = php_blank_code(&text);
+        let b = code.as_bytes();
+        let mut spans = Vec::new();
+        for m in opener.captures_iter(&code) {
+            let Some(whole) = m.get(0) else { continue };
+            let mut at = whole.end();
+            while b.get(at).is_some_and(|c| c.is_ascii_whitespace()) {
+                at += 1;
+            }
+            if b.get(at) == Some(&b'(') {
+                let Some(args) = php_closing_paren(&code, at) else { continue };
+                at = args + 1;
+            }
+            let Some(open) = code[at..].find('{').map(|p| p + at) else { continue };
+            if !re!(r"^\s*(?:extends\s+\\?[A-Za-z_][\w\\]*\s*)?(?:implements\s+[\w\\,\s]+)?$", "i").is_match(&code[at..open]) {
+                continue;
+            }
+            let mut depth = 0i32;
+            let mut close = None;
+            for (i, &c) in b.iter().enumerate().skip(open) {
+                if c == b'{' {
+                    depth += 1;
+                } else if c == b'}' {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(i);
+                        break;
+                    }
+                }
+            }
+            if let Some(close) = close {
+                spans.push((open, close));
+            }
+        }
+        Rc::new(spans)
+    })
+}
+
+memo_map!(PhpAnonymousSpansMemo, String, Rc<Vec<(usize, usize)>>);
+
+/// PHP source with every string literal's and comment's bytes blanked to spaces (newlines kept),
+/// so a byte offset in it is one in the source.
+fn php_blank_code(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out = b.to_vec();
+    let blank = |out: &mut Vec<u8>, from: usize, to: usize| {
+        for slot in out.iter_mut().take(to).skip(from) {
+            if *slot != b'\n' {
+                *slot = b' ';
+            }
+        }
+    };
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'"' || c == b'\'' {
+            let mut j = i + 1;
+            while j < b.len() && b[j] != c {
+                j += if b[j] == b'\\' { 2 } else { 1 };
+            }
+            blank(&mut out, i + 1, j.min(b.len()));
+            i = j + 1;
+        } else if (c == b'#' && b.get(i + 1) != Some(&b'[')) || (c == b'/' && b.get(i + 1) == Some(&b'/')) {
+            let j = b[i..].iter().position(|&x| x == b'\n').map_or(b.len(), |p| p + i);
+            blank(&mut out, i, j);
+            i = j;
+        } else if c == b'/' && b.get(i + 1) == Some(&b'*') {
+            let j = text[i + 2..].find("*/").map_or(b.len(), |p| p + i + 4);
+            blank(&mut out, i, j);
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_default()
+}
+
+/// Whether the reference sits inside a PHP anonymous class's body: there `self`, `static` and
+/// `parent` are that class, never the named class whose method writes `new class`.
+fn php_in_anonymous_class(r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    let spans = php_anonymous_class_spans(&r.file_path, ctx);
+    if spans.is_empty() {
+        return false;
+    }
+    let Some(text) = ctx.read_file(&r.file_path) else { return false };
+    let line_start: usize = text.split_inclusive('\n').take((r.line as usize).saturating_sub(1)).map(str::len).sum();
+    let line = text[line_start..].split('\n').next().unwrap_or("");
+    let at = line_start + codegraph_types::jscompat::utf16_prefix(line, r.column as usize).len();
+    spans.iter().any(|&(open, close)| at > open && at < close)
+}
+
+/// A PHP call on a freshly built object, `(new SettingClient())->getSet(1)` (upstream adad3152,
+/// their #3244): the method of the class the written name means where the call is written,
+/// through the file's namespace and `use` imports, or the class around the call for `new self` /
+/// `new static` / `new parent`, its own or one it inherits, as for a variable holding that object.
+/// A class the project doesn't declare has no project method to link:
+/// `(new \ReflectionFunction($f))->getParameters()`. Undefined for any other shape, and for
+/// `self` / `static` / `parent` inside an anonymous class.
+pub fn match_php_new_receiver_call(r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRef> {
+    let Some((written, method)) = php_new_receiver_shape(&r.reference_name) else { return Tri::Undefined };
+    let qn = if ["self", "static", "parent"].iter().any(|k| written.eq_ignore_ascii_case(k)) {
+        if php_in_anonymous_class(r, ctx) {
+            return Tri::Undefined;
+        }
+        let enclosing = ctx
+            .get_nodes_in_file(&r.file_path)
+            .iter()
+            .filter(|n| is_php_type_kind(n.kind) && n.start_line <= r.line && n.end_line >= r.line)
+            .max_by_key(|n| n.start_line)
+            .cloned();
+        let Some(enclosing) = enclosing else { return Tri::Null };
+        if written.eq_ignore_ascii_case("parent") {
+            // The class it extends: its supertypes past the traits it uses.
+            let parent = php_supertype_qns(&enclosing, ctx)
+                .iter()
+                .find(|qn| ctx.get_nodes_by_qualified_name(qn).iter().any(|d| d.language == Language::Php && d.kind == NodeKind::Class))
+                .cloned();
+            let Some(parent) = parent else { return Tri::Null };
+            parent
+        } else {
+            enclosing.qualified_name.clone()
+        }
+    } else {
+        php_type_qn(&written, &r.file_path, ctx)
+    };
+    match php_type_method(&qn, &method, ctx).and_then(|m| m.method) {
+        Some(m) => Tri::Value(ResolvedRef::new(r, m.id.clone(), 0.9, ResolvedBy::InstanceMethod)),
+        None => Tri::Null,
+    }
 }
 
 pub fn php_type_method(qn: &str, name: &str, ctx: &Ctx) -> Option<PhpTypeMethod> {
