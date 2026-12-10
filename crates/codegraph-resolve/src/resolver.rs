@@ -2388,6 +2388,12 @@ impl ReferenceResolver {
                 if r.language == Language::Go && is_go_type_kind(t.kind) && !r.reference_name.contains('.') && !is_go_bare_name(r, ctx) {
                     return None;
                 }
+                // A JS/TS call written on `this` reads a property of the object: a `const`/`let`/
+                // `var` or a `function` declaration is a lexical binding, never what `this.cast()`
+                // names (is_lexical_binding_of_js_this_call, upstream 3b860721).
+                if is_lexical_binding_of_js_this_call(t, r, ctx) {
+                    return None;
+                }
             }
         }
         // A TypeScript interface or type alias is no value: nothing calls one or makes an
