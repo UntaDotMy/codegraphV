@@ -460,12 +460,24 @@ fn http_routes(ctx: &Ctx) -> Vec<HttpRoute> {
 }
 
 /// How well the client's segments match a route's; `None` when they do not. A literal match beats
-/// a parameter's.
+/// a parameter's, and a parameter's a catch-all's.
+///
+/// A route is matched by what it spells: one of its literal segments has to be a segment the
+/// request spells too (upstream b7c57f76). A route made only of parameters and catch-alls (`/**`,
+/// `/*splat`, `/[...slug]`, `/:bucket/:object`, Laravel's `/{any}`) has the shape of every request
+/// of its length (a fallback page, a proxy, a 404, a file server), so a request that reaches no
+/// other route is no evidence it was meant for that one, and is as likely another server's: every
+/// call firebase-tools makes to Google's APIs landed on its storage emulator's `ALL /**`. Such a
+/// route also tied with the one that does spell the request's prefix (`/api/*` against
+/// `/:bucket/:object` for `/api/reports`), and a tie links nothing. With a literal before the
+/// wildcard (`/api/*`, `/files/*path`) a route still serves every request under it, and `/` is
+/// spelled by both sides.
 fn score_path(client: &[String], route: &[String]) -> Option<i32> {
     let param_seg = re!(r"^(?::|\{|\[|<|\*)|\?$");
     let catch_all = re!(r"^(?:\*|\[\.\.\.|\{\*|:[\w$]+\*$|\{[\w$]+:\*\}|\*[\w$]*$)");
     let mut score = 0;
     let mut i = 0;
+    let mut spelled = route.is_empty();
     for seg in route {
         if catch_all.is_match(seg) {
             if i >= client.len() {
@@ -484,12 +496,13 @@ fn score_path(client: &[String], route: &[String]) -> Option<i32> {
             score += 2;
         } else if c == seg {
             score += 3;
+            spelled = true;
         } else {
             return None;
         }
         i += 1;
     }
-    if i == client.len() {
+    if i == client.len() && spelled {
         Some(score)
     } else {
         None
