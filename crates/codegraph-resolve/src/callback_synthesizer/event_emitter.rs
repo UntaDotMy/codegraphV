@@ -1063,3 +1063,72 @@ fn class_referenced_at(ctx: &Ctx, env: &mut Env, file: &str, sources: &[String],
     }
     None
 }
+
+/// The project files this pass reads for `file` beyond the file itself, so a sync that changes one
+/// of them runs it again: the modules the file's imports name (where an imported handler, class or
+/// emitter is declared) and, from those, the modules they hand names on from (the trail
+/// [`exported_class`] follows). A `package.json` the package fallback of [`class_named`] probes is
+/// no indexed file and is not recorded.
+pub fn input_modules(ctx: &Ctx, file: &str, content: &str) -> Vec<String> {
+    if !re!(r"\.(?:on|once|addListener|emit|fire|dispatchEvent)\(").is_match(content) {
+        return Vec::new();
+    }
+    let Some(language) = language_of(ctx, file).filter(|l| is_receiver_language(*l)) else { return Vec::new() };
+    let resolve = |source: &str, from: &str, language: Language| resolve_import_path(source, from, language, ctx);
+    let mut found: IndexSet<String> = IndexSet::new();
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    // (module, the name looked up there, depth)
+    let mut queue: Vec<(String, String, u32)> = Vec::new();
+    for m in ctx.get_import_mappings(file, language).iter() {
+        let Some(module) = m.resolved_path.clone().or_else(|| resolve(&m.source, file, language)) else { continue };
+        if module == file {
+            continue;
+        }
+        found.insert(module.clone());
+        if !m.is_namespace && !m.is_default && m.exported_name != "default" && seen.insert((module.clone(), m.exported_name.clone())) {
+            queue.push((module, m.exported_name.clone(), 0));
+        }
+    }
+    // The trail `exported_class` walks for each name: a re-export of it, or an import of it that the
+    // module exports again (`import { Server } from './server'; export { Server }`).
+    while let Some((module, name, depth)) = queue.pop() {
+        if depth >= 4 {
+            continue;
+        }
+        let Some(language) = language_of(ctx, &module) else { continue };
+        let mut next: Vec<(String, String)> = Vec::new();
+        for r in ctx.get_re_exports(&module, language).iter() {
+            let original = match r {
+                ReExport::Named { exported_name, original_name, .. } if *exported_name == name => original_name.clone(),
+                ReExport::Wildcard { .. } => name.clone(),
+                _ => continue,
+            };
+            if let Some(source) = resolve(r.source(), &module, language) {
+                next.push((source, original));
+            }
+        }
+        for m in ctx.get_import_mappings(&module, language).iter() {
+            if m.local_name != name || m.is_namespace {
+                continue;
+            }
+            let original = if m.is_default { "default".to_string() } else { m.exported_name.clone() };
+            if let Some(source) = m.resolved_path.clone().or_else(|| resolve(&m.source, &module, language)) {
+                next.push((source, original));
+            }
+        }
+        for (source, original) in next {
+            if source == file {
+                continue;
+            }
+            found.insert(source.clone());
+            if original != "default" && seen.insert((source.clone(), original.clone())) {
+                queue.push((source, original, depth + 1));
+            }
+        }
+    }
+    found.into_iter().collect()
+}
+
+fn language_of(ctx: &Ctx, file: &str) -> Option<Language> {
+    ctx.get_nodes_in_file(file).iter().find(|n| n.kind == NodeKind::File).map(|n| n.language)
+}

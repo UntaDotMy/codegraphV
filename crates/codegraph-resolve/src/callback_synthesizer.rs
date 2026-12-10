@@ -551,7 +551,7 @@ fn report_timings(threads: usize, passes: &[SynthPass], order: &[usize], results
 /// channel: deleting one may make the full pass viable). A module a file's own lazy value loads
 /// feeds the JSX that names the value, even with no markup of its own: a page given its default
 /// export, or a barrel rewired, redraws it. So does every file a tag imported from the project is
-/// read through.
+/// read through, and every module an EventEmitter site's file imports a handler, class or emitter from.
 fn collect_inputs(ctx: &Ctx) -> Vec<String> {
     let mut found: IndexSet<String> = IndexSet::new();
     let mut tag_modules: HashMap<String, IndexSet<String>> = HashMap::new();
@@ -565,6 +565,9 @@ fn collect_inputs(ctx: &Ctx) -> Vec<String> {
             for read in lazy_value_modules(&file, ctx) {
                 found.insert(read);
             }
+        }
+        for read in event_emitter::input_modules(ctx, &file, &content) {
+            found.insert(read);
         }
         if re!(r"\.(?:[cm]?[jt]sx?|vue|svelte|astro)$").is_match(&file) && (content.contains("</") || content.contains("/>")) {
             for read in jsx::imported_tag_modules(ctx, &file, &content, &mut tag_modules) {
@@ -618,7 +621,7 @@ pub fn has_synthesis_pattern(file_path: &str, content: &str) -> bool {
     if const_alias::has_const_alias_shape(file_path, content) {
         return true;
     }
-    if re!(r"\.(?:forEach|append|add|push|insert|fire|dispatchEvent|addListener|on|once|Use|GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|Any|Handle)\s*\(")
+    if re!(r"\.(?:forEach|append|add|push|insert|fire|dispatchEvent|addListener|Use|GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|Any|Handle)\s*\(")
         .is_match(content)
     {
         return true;
