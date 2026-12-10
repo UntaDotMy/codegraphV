@@ -409,8 +409,9 @@ fn python_class_lineage_nodes(cls: &Node, r: &UnresolvedRef, ctx: &Ctx) -> Rc<Ve
 
 /// A value a Python class binds to an attribute: its text (`''` for a tuple's element, which
 /// nothing can name) and where it is written.
+/// Public only because its memo type (`memo_map!`) is; the fields stay private.
 #[derive(Debug, Clone)]
-struct PythonAttributeValue {
+pub struct PythonAttributeValue {
     value: String,
     file_path: String,
     line: u32,
