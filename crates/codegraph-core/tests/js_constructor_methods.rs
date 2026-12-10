@@ -213,10 +213,18 @@ fn reaches_a_constructor_s_statics_and_the_module_object_s_members_from_another_
         ("lib/context.js", "const proto = module.exports = {\n  inspect () { return 1 },\n  toJSON () { return {} }\n}\n"),
         ("lib/app.js", "const Hooks = require('./hooks')\nconst context = require('./context')\nconst { inspect } = require('./context')\nfunction run () {\n  Hooks.create()\n  context.toJSON()\n  return inspect()\n}\nmodule.exports = { run }\n"),
     ]);
-    let misses = check(
+    let mut misses = check(
         &cg,
         &[("run", &["Hooks::create@lib/hooks.js", "module.exports::inspect@lib/context.js", "module.exports::toJSON@lib/context.js"])],
     );
+    // `const proto = module.exports = {…}`: the members exist and are exported, or the miss above
+    // is extraction's, not resolution's.
+    for qn in ["module.exports::inspect", "module.exports::toJSON"] {
+        let found = named(&cg, |n| n.qualified_name == qn && n.file_path == "lib/context.js");
+        if found.len() != 1 || found[0].is_exported != Some(true) {
+            misses.push(format!("{qn}: {:?}", found.iter().map(|n| (n.kind, n.is_exported)).collect::<Vec<_>>()));
+        }
+    }
     assert!(misses.is_empty(), "\n{}", misses.join("\n"));
 }
 
