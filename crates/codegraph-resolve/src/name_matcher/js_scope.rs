@@ -223,11 +223,11 @@ pub fn js_block_open_at_end(code: &[u16], at: usize) -> bool {
     js_block_end(code, at) == code.len()
 }
 
-fn operand_end(c: u16) -> bool {
+pub(super) fn operand_end(c: u16) -> bool {
     unit_is_word(c) || [u('$'), u(')'), u(']'), u('}'), u('\''), u('"'), u('`')].contains(&c)
 }
 
-fn operand_start(c: u16) -> bool {
+pub(super) fn operand_start(c: u16) -> bool {
     unit_is_word(c) || [u('$'), u('\''), u('"'), u('`')].contains(&c)
 }
 
