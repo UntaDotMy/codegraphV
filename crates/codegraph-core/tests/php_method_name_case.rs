@@ -11,6 +11,9 @@ const FILES: &[(&str, &str)] = &[
     ("lib.php", "<?php\nclass PriceConverter\n{\n    public static function calcBasePrice($amount)\n    {\n        return $amount * 2;\n    }\n\n    public function getRate()\n    {\n        return 1;\n    }\n\n    public function viaThis()\n    {\n        return $this->GETRATE() + self::CALCBASEPRICE(1) + static::calcbaseprice(2);\n    }\n}\n\nclass ChildConverter extends PriceConverter\n{\n}\n"),
     ("case.php", "<?php\nrequire_once 'lib.php';\n\nfunction exact_case()\n{\n    $c = new PriceConverter();\n    return $c->getRate() + PriceConverter::calcBasePrice(1);\n}\n\nfunction static_other_case()\n{\n    return PriceConverter::CalcBasePrice(1);\n}\n\nfunction instance_other_case()\n{\n    $c = new PriceConverter();\n    return $c->GetRate();\n}\n\nfunction class_other_case()\n{\n    return priceconverter::calcBasePrice(1);\n}\n\nfunction inherited_other_case()\n{\n    $c = new ChildConverter();\n    return $c->GetRATE() + ChildConverter::CalcBasePrice(3);\n}\n"),
     ("pair.php", "<?php\nclass Lower { public function run() { return 1; } }\nclass Upper { public function RUN() { return 2; } }\nfunction pair() { $l = new Lower(); $u = new Upper(); return $l->RUN() + $u->run(); }\n"),
+    // Not upstream's: one file spells a name two ways, and a third class owns neither spelling.
+    // Upstream's findOwnMethod recurses between the spellings without end here.
+    ("spellings.php", "<?php\nclass Lower2 { public function run() { return 1; } }\nclass Upper2 { public function RUN() { return 2; } }\nclass Third\n{\n    public function go() { return $this->Run(); }\n}\nfunction third_exact() { $t = new Third(); return $t->run(); }\nfunction third_other() { $t = new Third(); return $t->Run(); }\n"),
     ("src/Money/Conv.php", "<?php\nnamespace App\\Money;\n\nclass Conv\n{\n    public static function toCents($amount) { return $amount * 100; }\n}\n"),
     ("src/Shop/Cart.php", "<?php\nnamespace App\\Shop;\n\nuse App\\Money\\Conv;\n\nclass Cart\n{\n    public function imported() { return Conv::TOCENTS(1); }\n    public function qualified() { return \\App\\Money\\Conv::ToCents(2); }\n}\n"),
 ];
@@ -81,4 +84,11 @@ fn a_static_call_through_a_use_import_or_a_fully_qualified_class_name_in_another
         ("App\\Shop::Cart::imported", &["App\\Money::Conv::toCents"]),
         ("App\\Shop::Cart::qualified", &["App\\Money::Conv::toCents"]),
     ]);
+}
+
+/// Not upstream's: the lookup finishes when a file spells a method two ways and the class called
+/// on owns neither, and links neither class's method to it.
+#[test]
+fn a_class_owning_no_spelling_of_a_name_the_file_spells_two_ways_links_nothing() {
+    check(&[("third_exact", &[]), ("third_other", &[]), ("Third::go", &[])]);
 }
