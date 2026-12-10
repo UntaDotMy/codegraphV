@@ -2,8 +2,11 @@
 # same graph (nodes, edges, unresolved refs, synthesis inputs) on the pinned bench corpora
 # (scripts/bench/queries.json), and every sync must rerun synthesis. Runs on pull requests that
 # touch the paths below (the synthesizer, the resolver's sync refresh, `CodeGraph::sync`, the
-# check itself). Wall time and sampled peak RSS land in the step summary as information, not a
-# gate: a shared runner is small and noisy.
+# check itself). A change that means to alter the graph lists each row it adds or drops in
+# scripts/bench/sync-equivalence-expected.txt; the gate then passes only on exactly those rows, and
+# only while the change edits that file (a copy identical to the base's declares nothing). Wall time
+# and sampled peak RSS land in the step summary as information, not a gate: a shared runner is
+# small and noisy.
 name: Sync equivalence
 
 on:
@@ -21,6 +24,7 @@ on:
       - 'crates/xtask/src/measure.rs'
       - 'crates/xtask/src/verify_identical.rs'
       - 'crates/xtask/src/bench.rs'
+      - 'scripts/bench/sync-equivalence-expected.txt'
   workflow_dispatch:
     inputs:
       base:
@@ -50,8 +54,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       # The negative controls (a one-row difference fails the comparison) are xtask unit tests that
-      # `rust-pr.yml` runs: sync_equivalence::tests::one_missing_synthesized_edge_fails and
-      # one_extra_synthesis_input_fails.
+      # `rust-pr.yml` runs: sync_equivalence::tests::one_missing_synthesized_edge_fails,
+      # one_extra_synthesis_input_fails, an_undeclared_row_fails_and_is_printed_ready_to_paste,
+      # a_declared_row_the_diff_lacks_fails and only_a_file_the_change_edits_declares_anything.
 
       - name: Fetch the pinned crate corpora
         run: |
@@ -83,6 +88,7 @@ jobs:
         run: >-
           cargo xtask sync-equivalence "$RUNNER_TEMP/bin/base" "$RUNNER_TEMP/bin/head"
           --work "$RUNNER_TEMP/sync-equivalence" --summary "$GITHUB_STEP_SUMMARY"
+          --expect-base "$RUNNER_TEMP/base-src/scripts/bench/sync-equivalence-expected.txt"
 
       # Report only: the long-lived server's memory across watcher syncs, on both builds.
       - name: Server memory across watcher syncs
