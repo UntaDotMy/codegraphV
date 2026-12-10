@@ -933,7 +933,38 @@ end.
     /// reaches the receiver's method of the name, not the calling routine
     #[test]
     fn reaches_the_receiver_s_method_of_the_name_not_the_calling_routine() {
-        let fx = fixture(FILES);
+        // Upstream's own fixture for this `describe`, not the overload one above.
+        const RECEIVER_FILES: &[(&str, &str)] = &[("Highlighter.pas", r#"unit Highlighter;
+interface
+type
+  TAttr = class
+    procedure Assign(Source: TAttr);
+  end;
+  THighlighter = class
+  private
+    function GetAttribute(Index: Integer): TAttr;
+  public
+    procedure Assign(Source: THighlighter);
+    property Attribute[Index: Integer]: TAttr read GetAttribute;
+  end;
+implementation
+procedure TAttr.Assign(Source: TAttr);
+begin
+end;
+function THighlighter.GetAttribute(Index: Integer): TAttr;
+begin
+  Result := nil;
+end;
+procedure THighlighter.Assign(Source: THighlighter);
+var
+  i: Integer;
+begin
+  for i := 0 to 3 do
+    Attribute[i].Assign(Source.Attribute[i]);
+end;
+end.
+"#)];
+        let fx = fixture(RECEIVER_FILES);
         let caller = fx
             .cg
             .get_nodes_by_file("Highlighter.pas")
