@@ -474,9 +474,9 @@ mod tests {
     #[test]
     fn a_cpu_budget_for_a_repository_no_report_has_fails() {
         let reports = three(|| vec![repo("tokio")]);
-        let (code, text) = gate_with(&reports, &reports, &budget("codegraph", 5000.0));
+        let (code, text) = gate_with(&reports, &reports, &budget("ripgrep", 5000.0));
         assert_eq!(code, 1, "{text}");
-        assert!(text.contains("FAIL codegraph: a CPU budget is set, but no report has it"), "{text}");
+        assert!(text.contains("FAIL ripgrep: a CPU budget is set, but no report has it"), "{text}");
     }
 
     #[test]
