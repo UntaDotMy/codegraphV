@@ -333,6 +333,9 @@ pub fn inherited_class_method(classes: &[NodeRef], name: &str, ctx: &Ctx, kind: 
 }
 
 fn find_inherited_class_method(classes: &[NodeRef], name: &str, ctx: &Ctx, kind: Option<RubyMethodKind>) -> Option<NodeRef> {
+    // A PHP method's name ignores case (upstream 7e57aa16, their #3297): a PHP file answers with
+    // every spelling of it, as upstream's fileMethodsNamed does.
+    let folded = name.to_lowercase();
     let mut seen: std::collections::HashSet<String> = classes.iter().map(|c| c.id.clone()).collect();
     let mut frontier: Vec<NodeRef> = classes.to_vec();
     let mut depth = 0;
@@ -351,7 +354,9 @@ fn find_inherited_class_method(classes: &[NodeRef], name: &str, ctx: &Ctx, kind:
                     let methods: Vec<NodeRef> = in_decl_file
                         .iter()
                         .filter(|n| {
-                            n.kind == NodeKind::Method && n.name == name && {
+                            n.kind == NodeKind::Method
+                                && (n.name == name || (n.language == Language::Php && n.name.to_lowercase() == folded))
+                                && {
                                 let qn = n.qualified_name.as_str();
                                 let owner = &qn[..qn.rfind("::").unwrap_or(0)];
                                 re!(r"::|\.").split(owner).into_iter().last() == Some(decl.name.as_str())
@@ -482,6 +487,26 @@ pub fn type_parameter_bound_in(type_name: &str, decls: &[NodeRef], ctx: &Ctx) ->
 /// The method `method_name` declared on `class_node` itself (by qualified name, then by owner name).
 /// `kind` picks between a Ruby class's `def self.m` and `def m`, which share one qualified name.
 pub fn find_own_method(nodes_in_file: &[NodeRef], class_node: &Node, method_name: &str, kind: Option<RubyMethodKind>) -> Option<NodeRef> {
+    let found = own_method_spelled(nodes_in_file, class_node, method_name, kind);
+    if found.is_some() || class_node.language != Language::Php {
+        return found;
+    }
+    // PHP reads a method name without regard to case (upstream 7e57aa16, their #3297):
+    // `$c->GetRate()` calls `getRate()`. Try each other spelling the file declares for it, once
+    // each: upstream recurses into findOwnMethod here, which never ends when the file spells the
+    // name two ways and the class owns neither.
+    let lower = method_name.to_lowercase();
+    let mut spellings: Vec<&str> = Vec::new();
+    for n in nodes_in_file {
+        if n.kind == NodeKind::Method && n.language == Language::Php && n.name != method_name && n.name.to_lowercase() == lower && !spellings.contains(&n.name.as_str()) {
+            spellings.push(&n.name);
+        }
+    }
+    spellings.into_iter().find_map(|declared| own_method_spelled(nodes_in_file, class_node, declared, kind))
+}
+
+/// The method spelled exactly `method_name` on `class_node` (by qualified name, then by owner name).
+fn own_method_spelled(nodes_in_file: &[NodeRef], class_node: &Node, method_name: &str, kind: Option<RubyMethodKind>) -> Option<NodeRef> {
     let methods =
         ruby_methods_of_kind_first(nodes_in_file.iter().filter(|n| n.kind == NodeKind::Method && n.name == method_name).cloned().collect(), kind);
     let methods: Vec<&NodeRef> = methods.iter().collect();
