@@ -270,9 +270,20 @@ fn first_non_blank_column(source: &str, row: usize) -> usize {
         .unwrap_or(0)
 }
 
-fn parse_tree<'a>(source: &'a str, language: &str) -> Option<codegraph_extract::ts::Tree> {
+/// The file parsed the way extraction parses it: the language's pre-parse first
+/// ([`codegraph_extract::pre_parse`]), which rewrites what the grammar would misread (a Kotlin
+/// `fun interface`, a directive inside a C++ condition, a reserved JSX name) while keeping every
+/// offset, so the tree's ranges still index `source` as written, where every name and label is
+/// read. `file_path` decides what only a path can (a Flow file); `""` without one. A rewrite that
+/// changed the length would shift the ranges, so the text as written is parsed instead.
+fn parse_tree(source: &str, language: &str, file_path: &str) -> Option<codegraph_extract::ts::Tree> {
     let grammar = grammar_for(language)?;
-    codegraph_extract::with_error_tolerance(true, || parse(&grammar, language, source)).ok()
+    let rewritten = codegraph_types::Language::parse(language).map(|l| codegraph_extract::pre_parse(file_path, source, l));
+    let text = match &rewritten {
+        Some(r) if r.len() == source.len() => r.as_str(),
+        _ => source,
+    };
+    codegraph_extract::with_error_tolerance(true, || parse(&grammar, language, text)).ok()
 }
 
 /// Guards for many call sites in one file, keyed by [`site_key`]. A language
@@ -295,7 +306,7 @@ pub fn guards_for_file(
     let Ok(source) = std::fs::read_to_string(abs_path) else {
         return out;
     };
-    let Some(tree) = parse_tree(&source, language) else {
+    let Some(tree) = parse_tree(&source, language, abs_path) else {
         return out;
     };
     let root = tree.root_node();
@@ -317,7 +328,7 @@ pub fn guards_in_source(
     if !supports_branch_guards(language) {
         return Vec::new();
     }
-    let Some(tree) = parse_tree(source, language) else {
+    let Some(tree) = parse_tree(source, language, "") else {
         return Vec::new();
     };
     guards_in_tree(tree.root_node(), source, language, line, column)
@@ -2530,7 +2541,7 @@ pub fn call_arguments_in_source(
     if !supports_branch_guards(language) {
         return None;
     }
-    let tree = parse_tree(source, language)?;
+    let tree = parse_tree(source, language, "")?;
     call_arguments_in_tree(tree.root_node(), source, line, column)
 }
 
@@ -2552,7 +2563,7 @@ pub fn call_arguments_for_file(
     let Ok(source) = std::fs::read_to_string(abs_path) else {
         return out;
     };
-    let Some(tree) = parse_tree(&source, language) else {
+    let Some(tree) = parse_tree(&source, language, abs_path) else {
         return out;
     };
     let root = tree.root_node();
@@ -2586,7 +2597,7 @@ pub fn call_sites_for_file(
     let Ok(source) = std::fs::read_to_string(abs_path) else {
         return out;
     };
-    let Some(tree) = parse_tree(&source, language) else {
+    let Some(tree) = parse_tree(&source, language, abs_path) else {
         return out;
     };
     let root = tree.root_node();
@@ -2773,7 +2784,7 @@ pub fn trigger_in_source(
     if !is_js_family(language) {
         return None;
     }
-    let tree = parse_tree(source, language)?;
+    let tree = parse_tree(source, language, "")?;
     trigger_in_tree(tree.root_node(), source, line, column)
 }
 
@@ -2795,7 +2806,7 @@ pub fn triggers_for_file(
     let Ok(source) = std::fs::read_to_string(abs_path) else {
         return out;
     };
-    let Some(tree) = parse_tree(&source, language) else {
+    let Some(tree) = parse_tree(&source, language, abs_path) else {
         return out;
     };
     let root = tree.root_node();
@@ -2924,7 +2935,7 @@ pub fn loops_in_source(
     if !supports_branch_guards(language) {
         return Vec::new();
     }
-    let Some(tree) = parse_tree(source, language) else {
+    let Some(tree) = parse_tree(source, language, "") else {
         return Vec::new();
     };
     loops_in_tree(tree.root_node(), source, language, line, column)
@@ -2948,7 +2959,7 @@ pub fn loops_for_file(
     let Ok(source) = std::fs::read_to_string(abs_path) else {
         return out;
     };
-    let Some(tree) = parse_tree(&source, language) else {
+    let Some(tree) = parse_tree(&source, language, abs_path) else {
         return out;
     };
     let root = tree.root_node();
@@ -3105,7 +3116,7 @@ pub fn returns_in_source(source: &str, language: &str, line: u32) -> Vec<ReturnS
     if !supports_branch_guards(language) {
         return Vec::new();
     }
-    let Some(tree) = parse_tree(source, language) else {
+    let Some(tree) = parse_tree(source, language, "") else {
         return Vec::new();
     };
     returns_in_tree(tree.root_node(), source, line)
@@ -3118,7 +3129,7 @@ pub fn returns_for_file(abs_path: &str, language: &str, line: u32) -> Vec<Return
     let Ok(source) = std::fs::read_to_string(abs_path) else {
         return Vec::new();
     };
-    let Some(tree) = parse_tree(&source, language) else {
+    let Some(tree) = parse_tree(&source, language, abs_path) else {
         return Vec::new();
     };
     returns_in_tree(tree.root_node(), &source, line)
@@ -3210,7 +3221,7 @@ pub fn decorators_in_source(
     if !supports_branch_guards(language) {
         return None;
     }
-    let tree = parse_tree(source, language)?;
+    let tree = parse_tree(source, language, "")?;
     decorators_in_tree(tree.root_node(), source, line)
 }
 
@@ -3232,7 +3243,7 @@ pub fn decorators_for_file(
     let Ok(source) = std::fs::read_to_string(abs_path) else {
         return out;
     };
-    let Some(tree) = parse_tree(&source, language) else {
+    let Some(tree) = parse_tree(&source, language, abs_path) else {
         return out;
     };
     let root = tree.root_node();
@@ -3431,7 +3442,7 @@ pub fn member_types_in_source(
     if !supports_branch_guards(language) {
         return std::collections::HashMap::new();
     }
-    let Some(tree) = parse_tree(source, language) else {
+    let Some(tree) = parse_tree(source, language, "") else {
         return std::collections::HashMap::new();
     };
     member_types_in_tree(tree.root_node(), source, line)
@@ -3448,7 +3459,7 @@ pub fn member_types_for_file(
     let Ok(source) = std::fs::read_to_string(abs_path) else {
         return std::collections::HashMap::new();
     };
-    let Some(tree) = parse_tree(&source, language) else {
+    let Some(tree) = parse_tree(&source, language, abs_path) else {
         return std::collections::HashMap::new();
     };
     member_types_in_tree(tree.root_node(), &source, line)
@@ -3702,7 +3713,7 @@ mod tests {
         ]
         .join("\n");
         let site = call_site_in_tree(
-            parse_tree(&source, "typescript").unwrap().root_node(),
+            parse_tree(&source, "typescript", "").unwrap().root_node(),
             &source,
             2,
             None,
