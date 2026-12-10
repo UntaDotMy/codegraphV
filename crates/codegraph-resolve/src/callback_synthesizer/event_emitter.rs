@@ -1065,15 +1065,17 @@ fn class_referenced_at(ctx: &Ctx, env: &mut Env, file: &str, sources: &[String],
 }
 
 /// The project files this pass reads for `file` beyond the file itself, so a sync that changes one
-/// of them runs it again: the modules the file's imports name (where an imported handler, class or
-/// emitter is declared) and, from those, the modules they hand names on from (the trail
-/// [`exported_class`] follows). A `package.json` the package fallback of [`class_named`] probes is
-/// no indexed file and is not recorded.
+/// of them runs it again: the modules the file's imports name, where an imported handler is
+/// declared (any language), and, in a JavaScript-family file, the modules those hand an imported
+/// class or emitter on from (the trail [`exported_class`] follows). A `package.json` the package
+/// fallback of [`class_named`] probes is no indexed file and is not recorded.
 pub fn input_modules(ctx: &Ctx, file: &str, content: &str) -> Vec<String> {
     if !re!(r"\.(?:on|once|addListener|emit|fire|dispatchEvent)\(").is_match(content) {
         return Vec::new();
     }
-    let Some(language) = language_of(ctx, file).filter(|l| is_receiver_language(*l)) else { return Vec::new() };
+    let Some(language) = language_of(ctx, file) else { return Vec::new() };
+    // Only JavaScript-family receivers are read, so only there is a class looked up down a trail.
+    let trail = is_receiver_language(language);
     let resolve = |source: &str, from: &str, language: Language| resolve_import_path(source, from, language, ctx);
     let mut found: IndexSet<String> = IndexSet::new();
     let mut seen: HashSet<(String, String)> = HashSet::new();
@@ -1085,7 +1087,7 @@ pub fn input_modules(ctx: &Ctx, file: &str, content: &str) -> Vec<String> {
             continue;
         }
         found.insert(module.clone());
-        if !m.is_namespace && !m.is_default && m.exported_name != "default" && seen.insert((module.clone(), m.exported_name.clone())) {
+        if trail && !m.is_namespace && !m.is_default && m.exported_name != "default" && seen.insert((module.clone(), m.exported_name.clone())) {
             queue.push((module, m.exported_name.clone(), 0));
         }
     }
