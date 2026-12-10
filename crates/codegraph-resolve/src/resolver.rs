@@ -831,8 +831,13 @@ impl ReferenceResolver {
         } else {
             self.gate_language(scoped, r)
         };
-        let resolved = prefer_go_build_twin(
-            self.gate_super_self_call(crate::name_matcher::kotlin_receiver::gate_kotlin_extension(language_gated, r, ctx), r),
+        // A Python name declared with typing.overload runs the def below its stubs (upstream #2963).
+        let resolved = crate::name_matcher::python_overloads::prefer_python_implementation(
+            prefer_go_build_twin(
+                self.gate_super_self_call(crate::name_matcher::kotlin_receiver::gate_kotlin_extension(language_gated, r, ctx), r),
+                r,
+                ctx,
+            ),
             r,
             ctx,
         );

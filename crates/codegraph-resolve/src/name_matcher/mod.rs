@@ -94,6 +94,7 @@ mod pending;
 pub mod kotlin_call_result;
 pub mod kotlin_receiver;
 pub mod python;
+pub mod python_overloads;
 pub mod util;
 pub mod calls;
 pub mod python_scope;
