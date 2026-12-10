@@ -1470,3 +1470,28 @@ pub fn split_lines(s: &str) -> Vec<String> {
 pub fn js_lower(s: &str) -> String {
     s.to_lowercase()
 }
+
+#[cfg(test)]
+mod synth_cache_limit_tests {
+    use super::synth_cache_limit;
+
+    #[test]
+    fn the_default_is_500_and_a_valid_value_is_taken() {
+        assert_eq!(synth_cache_limit(None, 5_000), 500);
+        assert_eq!(synth_cache_limit(Some("200"), 5_000), 200);
+        assert_eq!(synth_cache_limit(Some(" 1 "), 5_000), 1);
+    }
+
+    #[test]
+    fn an_invalid_value_falls_back_to_the_default() {
+        for raw in ["x", "0", "-5", "", "1.5"] {
+            assert_eq!(synth_cache_limit(Some(raw), 5_000), 500, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn a_pass_thread_never_caches_more_than_the_main_context() {
+        assert_eq!(synth_cache_limit(Some("9000"), 5_000), 5_000);
+        assert_eq!(synth_cache_limit(None, 300), 300);
+    }
+}
