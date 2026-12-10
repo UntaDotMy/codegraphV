@@ -72,6 +72,14 @@ use codegraph_types::limits::max_source_file_bytes;
 
 const DEFAULT_CACHE_LIMIT: usize = 5_000;
 
+/// The least the id → node cache of the main and worker contexts holds, whatever the entry limit.
+const ID_CACHE_FLOOR: usize = 20_000;
+
+/// The entry limit of a synthesis pass thread's caches when `CODEGRAPHV_SYNTH_CACHE_SIZE` is unset
+/// or invalid. Every pass thread warms its own copy of every cache, so the resolver's 5,000 would
+/// multiply by the thread count.
+const DEFAULT_SYNTH_CACHE_LIMIT: usize = 100;
+
 fn cache_limit() -> usize {
     std::env::var("CODEGRAPHV_RESOLVER_CACHE_SIZE")
         .ok()
@@ -79,6 +87,22 @@ fn cache_limit() -> usize {
         .filter(|n| *n > 0)
         .map(|n| n as usize)
         .unwrap_or(DEFAULT_CACHE_LIMIT)
+}
+
+/// The entry limit for a synthesis pass thread's caches: `raw` (`CODEGRAPHV_SYNTH_CACHE_SIZE`) when it
+/// is a positive whole number, else [`DEFAULT_SYNTH_CACHE_LIMIT`]; never more than `resolver`, the
+/// main context's limit. A memo only, like the resolver's: a smaller bound re-reads, never changes
+/// an edge.
+fn synth_cache_limit(raw: Option<&str>, resolver: usize) -> usize {
+    raw.and_then(|s| s.trim().parse::<i64>().ok())
+        .filter(|n| *n > 0)
+        .map_or(DEFAULT_SYNTH_CACHE_LIMIT, |n| usize::try_from(n).unwrap_or(usize::MAX))
+        .min(resolver)
+}
+
+/// The entry limit synthesis pass threads use, from the environment (see [`synth_cache_limit`]).
+pub fn synthesis_cache_limit() -> usize {
+    synth_cache_limit(std::env::var("CODEGRAPHV_SYNTH_CACHE_SIZE").ok().as_deref(), cache_limit())
 }
 
 /// Bytes of file text one worker's content memos may hold (each of the text and the lines memo);
@@ -262,7 +286,17 @@ pub struct Ctx {
 
 impl Ctx {
     pub fn new(project_root: impl Into<String>, store: Rc<Store>) -> Rc<Ctx> {
-        let limit = cache_limit();
+        Self::with_cache_limit(project_root, store, cache_limit(), ID_CACHE_FLOOR)
+    }
+
+    /// A synthesis pass thread's context: every cache bounded by `limit` entries (see
+    /// [`synthesis_cache_limit`]) and no floor under the id → node cache. Each pass thread warms its
+    /// own copy of every cache, so the resolver's limits would multiply by the thread count.
+    pub fn for_pass_thread(project_root: impl Into<String>, store: Rc<Store>, limit: usize) -> Rc<Ctx> {
+        Self::with_cache_limit(project_root, store, limit, 0)
+    }
+
+    fn with_cache_limit(project_root: impl Into<String>, store: Rc<Store>, limit: usize, id_floor: usize) -> Rc<Ctx> {
         let content_limit = std::cmp::max(64, limit / 5);
         let content_bytes = content_byte_limit();
         Rc::new(Ctx {
@@ -276,7 +310,7 @@ impl Ctx {
             lower_name_cache: RefCell::new(Bounded::new(limit)),
             qualified_name_cache: RefCell::new(Bounded::new(limit)),
             file_lines_cache: RefCell::new(Bounded::with_byte_limit(content_limit, content_bytes)),
-            node_by_id_cache: RefCell::new(Bounded::new(std::cmp::max(limit * 4, 20_000))),
+            node_by_id_cache: RefCell::new(Bounded::new(std::cmp::max(limit * 4, id_floor))),
             method_match_cache: RefCell::new(Bounded::new(limit)),
             method_owner_index_cache: RefCell::new(HashMap::new()),
             supertype_gen: Cell::new(0),
@@ -342,6 +376,11 @@ impl Ctx {
 
     pub fn store(&self) -> &Rc<Store> {
         &self.store
+    }
+
+    /// The entry limit of this context's node cache, which every entry-bounded cache shares.
+    pub fn cache_entry_limit(&self) -> usize {
+        self.node_cache.borrow().limit
     }
 
     /// Get project root.
@@ -1469,4 +1508,29 @@ pub fn split_lines(s: &str) -> Vec<String> {
 /// `String.prototype.toLowerCase` for the strings the resolver lowers.
 pub fn js_lower(s: &str) -> String {
     s.to_lowercase()
+}
+
+#[cfg(test)]
+mod synth_cache_limit_tests {
+    use super::synth_cache_limit;
+
+    #[test]
+    fn the_default_is_100_and_a_valid_value_is_taken() {
+        assert_eq!(synth_cache_limit(None, 5_000), 100);
+        assert_eq!(synth_cache_limit(Some("200"), 5_000), 200);
+        assert_eq!(synth_cache_limit(Some(" 1 "), 5_000), 1);
+    }
+
+    #[test]
+    fn an_invalid_value_falls_back_to_the_default() {
+        for raw in ["x", "0", "-5", "", "1.5"] {
+            assert_eq!(synth_cache_limit(Some(raw), 5_000), 100, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn a_pass_thread_never_caches_more_than_the_main_context() {
+        assert_eq!(synth_cache_limit(Some("9000"), 5_000), 5_000);
+        assert_eq!(synth_cache_limit(None, 60), 60);
+    }
 }
