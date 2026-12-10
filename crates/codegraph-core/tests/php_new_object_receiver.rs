@@ -7,7 +7,6 @@
 use codegraph_core::CodeGraph;
 use codegraph_types::EdgeKind;
 use std::fs;
-use std::sync::{Mutex, OnceLock};
 
 const FILES: &[(&str, &str)] = &[
     ("src/A/Client/SettingClient.php", "<?php\nnamespace App\\A\\Client;\n\nclass SettingClient\n{\n    public function getSet($id) { return $id; }\n}\n"),
@@ -25,24 +24,21 @@ const FILES: &[(&str, &str)] = &[
     ("src/A/Api/Inherited.php", "<?php\nnamespace App\\A\\Api;\nuse App\\A\\Client\\ChildClient;\nclass Inherited\n{\n    public function run() { return (new ChildClient())->ping(); }\n    // A class from outside the project: no project method is it.\n    public function reflect($f) { return (new \\ReflectionFunction($f))->getParameters(); }\n}\n"),
 ];
 
-/// One index for every test, as upstream's `beforeAll`.
-fn graph() -> &'static (tempfile::TempDir, Mutex<CodeGraph>) {
-    static G: OnceLock<(tempfile::TempDir, Mutex<CodeGraph>)> = OnceLock::new();
-    G.get_or_init(|| {
-        let dir = tempfile::tempdir().unwrap();
-        for (rel, content) in FILES {
-            let abs = dir.path().join(rel);
-            fs::create_dir_all(abs.parent().unwrap()).unwrap();
-            fs::write(abs, content).unwrap();
-        }
-        let cg = CodeGraph::init_and_index(dir.path().to_str().unwrap(), None).unwrap();
-        (dir, Mutex::new(cg))
-    })
+/// The project indexed in a fresh directory, as upstream's `beforeAll` (one per test: a
+/// `CodeGraph` is not `Send`, so tests can't share one).
+fn graph() -> (tempfile::TempDir, CodeGraph) {
+    let dir = tempfile::tempdir().unwrap();
+    for (rel, content) in FILES {
+        let abs = dir.path().join(rel);
+        fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        fs::write(abs, content).unwrap();
+    }
+    let cg = CodeGraph::init_and_index(dir.path().to_str().unwrap(), None).unwrap();
+    (dir, cg)
 }
 
 /// The qualified names of what `calls` edges from `caller` reach, sorted.
-fn callees(caller: &str) -> Vec<String> {
-    let cg = graph().1.lock().unwrap();
+fn callees(cg: &CodeGraph, caller: &str) -> Vec<String> {
     let mut out: Vec<String> = cg
         .get_all_nodes()
         .unwrap()
@@ -58,10 +54,11 @@ fn callees(caller: &str) -> Vec<String> {
 
 /// Every caller whose callees differ, reported together.
 fn check(cases: &[(&str, &[&str])]) {
+    let (_dir, cg) = graph();
     let misses: Vec<String> = cases
         .iter()
         .filter_map(|(caller, want)| {
-            let got = callees(caller);
+            let got = callees(&cg, caller);
             (got != *want).then(|| format!("{caller}: got {got:?}, want {want:?}"))
         })
         .collect();
