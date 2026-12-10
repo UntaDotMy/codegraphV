@@ -156,6 +156,24 @@ impl<'a> Walk<'a> {
             .collect()
     }
 
+    /// JS/TS also hang members on what is no type declaration (upstream bb0f254e, their #2966): a
+    /// constructor function given methods (`Ctor.prototype.m = function () {…}`, `Ctor.m = …`), and
+    /// an object literal's owner (`const api = { load() {…} }`, `module.exports = {…}`). Such an
+    /// owner is its members' `this`, read like a class's own scope, when the caller's file holds
+    /// both it and the member.
+    fn owns_member(&self, scope: &str) -> bool {
+        if !super::util::is_js_family(self.r.language) {
+            return false;
+        }
+        let members = self.members(scope);
+        let local_method = members.iter().any(|c| c.kind == NodeKind::Method && c.file_path == self.r.file_path);
+        members.iter().any(|c| c.file_path == self.r.file_path && matches!(c.kind, NodeKind::Method | NodeKind::Function))
+            && self.ctx.get_nodes_by_qualified_name(scope).iter().any(|n| {
+                n.file_path == self.r.file_path
+                    && (matches!(n.kind, NodeKind::Variable | NodeKind::Constant) || (n.kind == NodeKind::Function && local_method))
+            })
+    }
+
     /// One member of `owner`: the caller's file first; another file only when a single type in the
     /// index carries that qualified name.
     fn pick(&self, owner: &str, is_type: bool) -> Option<NodeRef> {
@@ -363,12 +381,22 @@ impl<'a> Walk<'a> {
 
     fn run(&self, caller: &NodeRef) -> Option<NodeRef> {
         let segments: Vec<&str> = caller.qualified_name.split("::").collect();
-        // A method's scopes start at its owner; a class caller (a field initializer) is its own scope.
-        let start = if is_member_owner_kind(caller.kind) { segments.len() } else { segments.len() - 1 };
+        // A method's scopes start at its owner; a class caller (a field initializer) is its own
+        // scope, and so is a constructor function's own `this.m()`.
+        let own_scope = is_member_owner_kind(caller.kind)
+            || (self.receiver == Receiver::SelfRef && caller.kind == NodeKind::Function && self.owns_member(&caller.qualified_name));
+        let start = if own_scope { segments.len() } else { segments.len() - 1 };
         for i in (1..=start).rev() {
             let scope = segments[..i].join("::");
             let is_type = !self.types_named(&scope).is_empty();
             if !is_type {
+                // `this.m()` in a member of a JS/TS owner that is no type declaration: the owner's
+                // own `m`, as a class's would be.
+                if self.receiver == Receiver::SelfRef && i == start && self.owns_member(&scope) {
+                    if let Some(own) = self.pick(&scope, false) {
+                        return Some(own);
+                    }
+                }
                 // `this.`/`super.` name a class member; only a bare call sees locals.
                 if self.receiver != Receiver::Bare {
                     continue;
