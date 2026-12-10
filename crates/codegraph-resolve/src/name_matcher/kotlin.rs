@@ -543,6 +543,43 @@ fn is_kotlin_enclosing_kind(kind: NodeKind) -> bool {
     )
 }
 
+/// Whether a bare Kotlin supertype name (`: Listener`, `: Listener by impl`) can mean
+/// `candidate`, a Kotlin type, the way Kotlin looks a type name up (upstream #3474). A top-level
+/// type is in reach from its own file and package, through an import of it or a star import of its
+/// package, and from Kotlin's default imports. A type nested in a class is in reach inside that
+/// class or a type that inherits it (`kotlin_hierarchy_at`), or through an import of it or a star
+/// import of its owner. mihon's `FilterList : List<Filter<*>> by list` delegates Kotlin's `List`,
+/// not the `object List` a display mode declares in another module.
+pub fn is_kotlin_supertype_visible(candidate: &Node, r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    if r.language != Language::Kotlin || candidate.language != Language::Kotlin {
+        return true;
+    }
+    if !re!(r"^[A-Za-z_]\w*$").is_match(&r.reference_name) || candidate.file_path == r.file_path {
+        return true;
+    }
+    let pkg = kotlin_file_scope(&candidate.file_path, ctx).pkg.clone();
+    let here = kotlin_file_scope(&r.file_path, ctx);
+    let segs: Vec<&str> = candidate.qualified_name.split("::").collect();
+    let path: &[&str] = if !pkg.is_empty() && segs[0] == pkg { &segs[1..] } else { &segs };
+    let fqn = std::iter::once(pkg.as_str()).chain(path.iter().copied()).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(".");
+    let owner_qn = segs[..segs.len() - 1].join("::");
+    let owner = if path.len() > 1 {
+        ctx.get_nodes_in_file(&candidate.file_path).iter().find(|n| n.qualified_name == owner_qn && is_member_class_kind(n.kind)).cloned()
+    } else {
+        None
+    };
+    if path.len() > 1 && owner.is_none() {
+        return true;
+    }
+    if let Some(owner) = owner {
+        if kotlin_hierarchy_at(r, ctx).contains(&owner.name) {
+            return true;
+        }
+        return here.imports.contains(&fqn) || fqn.rfind('.').is_some_and(|i| here.stars.contains(&fqn[..i]));
+    }
+    pkg == here.pkg || here.imports.contains(&fqn) || here.stars.contains(&pkg) || KOTLIN_DEFAULT_IMPORTS.contains(&pkg.as_str())
+}
+
 /// A top-level Kotlin declaration of another file is visible from the same package, a star
 /// import of its package, a named import, or the default imports.
 pub fn is_kotlin_top_level_visible(n: &Node, r: &UnresolvedRef, ctx: &Ctx) -> bool {

@@ -11,8 +11,8 @@ use crate::detection_inputs::{DetectionInputs, Recorder};
 use crate::go_module::{find_go_module_for_import, go_module_package_dir, load_go_module, GoModule};
 use crate::js_class_expressions::{build_class_expression_index, ClassExpressionIndex};
 use crate::import_resolver::{
-    extract_import_mappings, extract_re_exports, is_external_import, load_cpp_include_dirs, resolve_import_path,
-    ExternalOpts,
+    extract_import_mappings, extract_re_exports, is_esm_import_language, is_external_import, load_cpp_include_dirs,
+    resolve_import_path, ExternalOpts,
 };
 use crate::name_matcher::same_language_family;
 use crate::path_aliases::{load_project_aliases, AliasMap};
@@ -29,6 +29,7 @@ use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 /// A Jest or Vitest manual mock: a file under a `__mocks__/` directory (isManualMockPath).
@@ -195,6 +196,81 @@ pub struct ManifestScope {
     pub deps: HashSet<String>,
 }
 
+/// What `is_installed_package` reads from disk, kept until the caches are cleared (upstream
+/// df208537): a sync after an `npm install` starts over.
+#[derive(Default)]
+struct InstallMemo {
+    /// `is_registry_copy`'s answers, by `node_modules` folder and package name; None: not there.
+    registry_copies: HashMap<(PathBuf, String), Option<bool>>,
+    /// Per absolute directory: the names of what it holds, exactly as spelled; None when it can't
+    /// be listed.
+    listings: HashMap<PathBuf, Option<Rc<HashSet<String>>>>,
+    /// Per importing directory: the `node_modules` folders Node searches from it, nearest first.
+    searched_modules: HashMap<String, Rc<Vec<PathBuf>>>,
+    /// Per `node_modules` folder: its real path.
+    real_modules_dirs: HashMap<PathBuf, PathBuf>,
+    /// The package names the project's own manifests give (see `project_package_names`).
+    own_package_names: Option<Rc<HashSet<String>>>,
+    /// The name an installed package's own package.json gives, by `node_modules` folder and import
+    /// name ("" for none).
+    installed_names: HashMap<(PathBuf, String), String>,
+}
+
+/// Where the package `name` (`kit` or `@scope/kit`) sits in `modules`, joined a segment at a time.
+fn package_dir(modules: &Path, name: &str) -> PathBuf {
+    name.split('/').fold(modules.to_path_buf(), |dir, segment| dir.join(segment))
+}
+
+/// A package.json as an object, read past a byte order mark; None when it is missing, not a
+/// regular file (a FIFO or a device would block or flood the read), over the source size limit,
+/// or not a JSON object.
+fn read_package_json(path: &Path) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > max_source_file_bytes() {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    match serde_json::from_str(text.strip_prefix('\u{FEFF}').unwrap_or(&text)) {
+        Ok(serde_json::Value::Object(json)) => Some(json),
+        _ => None,
+    }
+}
+
+/// `path`'s real path, in the form the rest of the path code spells: Windows' `\\?\` prefix,
+/// under which `/` is no separator, taken off again.
+fn real_path(path: &Path) -> Option<PathBuf> {
+    let real = std::fs::canonicalize(path).ok()?;
+    #[cfg(windows)]
+    {
+        let text = real.to_string_lossy();
+        if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+            return Some(PathBuf::from(format!(r"\\{unc}")));
+        }
+        if let Some(local) = text.strip_prefix(r"\\?\") {
+            return Some(PathBuf::from(local));
+        }
+    }
+    Some(real)
+}
+
+/// Does the path from `from` to `to` (`path.relative`) name a `node_modules` folder? The
+/// components `to` keeps past what it shares with `from`; the `..` steps up never do.
+fn relative_runs_through_node_modules(from: &Path, to: &Path) -> bool {
+    let same = |a: &std::path::Component, b: &std::path::Component| {
+        // Node compares Windows paths without regard to case.
+        if cfg!(windows) {
+            a.as_os_str().to_string_lossy().to_lowercase() == b.as_os_str().to_string_lossy().to_lowercase()
+        } else {
+            a == b
+        }
+    };
+    let from: Vec<_> = from.components().collect();
+    let to: Vec<_> = to.components().collect();
+    let shared = from.iter().zip(&to).take_while(|(a, b)| same(a, b)).count();
+    to[shared..].iter().any(|c| c.as_os_str() == "node_modules")
+}
+
 /// Unwrap a store read; a failed read logs and reads as empty, as a thrown query would
 /// have ended that reference's resolution in the TypeScript engine's catch.
 pub(crate) fn q<T: Default>(what: &str, r: codegraph_db::Result<T>) -> T {
@@ -258,6 +334,7 @@ pub struct Ctx {
     go_package_dirs: RefCell<HashMap<String, Option<String>>>,
     workspace_packages: RefCell<Option<Option<Rc<WorkspacePackages>>>>,
     manifest_scopes: RefCell<HashMap<String, Rc<ManifestScope>>>,
+    install_memo: RefCell<InstallMemo>,
     /// Module-level memos (the TypeScript per-context `WeakMap`s), by memo type.
     memos: RefCell<HashMap<TypeId, Rc<dyn Any>>>,
     /// A file list standing in for the index's, for framework detection before anything is stored.
@@ -331,6 +408,7 @@ impl Ctx {
             go_package_dirs: RefCell::new(HashMap::new()),
             workspace_packages: RefCell::new(None),
             manifest_scopes: RefCell::new(HashMap::new()),
+            install_memo: RefCell::new(InstallMemo::default()),
             memos: RefCell::new(HashMap::new()),
             file_list: RefCell::new(None),
             detection: RefCell::new(None),
@@ -559,6 +637,7 @@ impl Ctx {
         self.nodes_by_kind_cache.borrow_mut().clear();
         self.file_exists_memo.borrow_mut().clear();
         self.manifest_scopes.borrow_mut().clear();
+        *self.install_memo.borrow_mut() = InstallMemo::default();
         *self.known_names.borrow_mut() = None;
         *self.known_lower_names.borrow_mut() = None;
         *self.known_files.borrow_mut() = None;
@@ -1161,6 +1240,7 @@ impl Ctx {
             }
         }
         self.is_declared_outside_package(source, from_file)
+            || (is_esm_import_language(language) && self.is_installed_package(source, from_file))
     }
 
     /// The project file a module specifier, written in `from_file`, names.
@@ -1426,6 +1506,188 @@ impl Ctx {
             Some(p) => !scope.own.contains(p) && !self.get_workspace_packages().is_some_and(|w| w.by_name.contains_key(p)),
             None => false,
         }
+    }
+
+    /// Is `source`, a package name no manifest declares, one the project has installed? A
+    /// dependency the manifest doesn't list is still a package when it sits in a `node_modules`
+    /// folder the import would search: hoisted in a monorepo, or pulled in by another package
+    /// (upstream df208537, their #3271). An alias this resolver doesn't read (a bundler's `ui`, an
+    /// import map's `helpers`) has no such folder, so it keeps the project's. So does a package of
+    /// the project's own: one a `node_modules` entry links to (see `is_registry_copy`), or a copy
+    /// of one (see `project_package_names`). Only a valid npm package name qualifies, so
+    /// `$lib/…`, `~/…`, `@/…` and `#…` keep the project's.
+    fn is_installed_package(&self, source: &str, from_file: &str) -> bool {
+        let name: String = if source.starts_with('@') {
+            source.split('/').take(2).collect::<Vec<_>>().join("/")
+        } else {
+            source.split('/').next().unwrap_or("").to_string()
+        };
+        // Capitals only in a name npm accepted before it stopped, like `JSONStream`: the folder
+        // listing below matches the spelling exactly.
+        if !re!(r"^(?:@[A-Za-z0-9][\w.~-]*/)?[A-Za-z0-9][\w.~-]*$").is_match(&name) {
+            return false;
+        }
+        let normalized = from_file.replace('\\', "/");
+        let from_dir = normalized.rfind('/').map_or("", |i| &normalized[..i]);
+        if self.manifest_scope(from_dir).own.contains(&name)
+            || self.get_workspace_packages().is_some_and(|w| w.by_name.contains_key(name.as_str()))
+        {
+            return false;
+        }
+        for modules in self.modules_searched_from(from_dir).iter() {
+            // Not there at all: no answer to keep for it.
+            if self.listing(modules).is_none() {
+                continue;
+            }
+            if let Some(copy) = self.is_registry_copy(modules, &name) {
+                return copy && !self.is_project_package_copy(modules, &name);
+            }
+        }
+        false
+    }
+
+    /// Is the package `name` installed in `modules` a copy of one of the project's own packages?
+    /// It is when a project manifest names it (see `project_package_names`), under the name it is
+    /// imported by or under the name its own package.json gives, which differs when an install put
+    /// it under another name (`"kit": "file:../libs/lib"`).
+    fn is_project_package_copy(&self, modules: &Path, name: &str) -> bool {
+        let own = self.project_package_names();
+        if own.contains(name) {
+            return true;
+        }
+        let key = (modules.to_path_buf(), name.to_string());
+        let memo = self.install_memo.borrow().installed_names.get(&key).cloned();
+        let installed_as = memo.unwrap_or_else(|| {
+            let manifest = package_dir(modules, name).join("package.json");
+            let found = read_package_json(&manifest)
+                .and_then(|json| json.get("name").and_then(|n| n.as_str()).map(str::to_string))
+                .unwrap_or_default();
+            self.install_memo.borrow_mut().installed_names.insert(key, found.clone());
+            found
+        });
+        !installed_as.is_empty() && own.contains(&installed_as)
+    }
+
+    /// The names of the project's own packages: the `name` of every package.json at or above a
+    /// directory the index holds files in, and every dependency one of them takes from the
+    /// project (`workspace:`, `file:`, `link:`, `portal:`, a bare local path), which can install
+    /// it under another name. An installed copy of one stays the project's: an install that copies
+    /// a sibling instead of linking it (yarn's `file:`, npm's install-links), or a project that
+    /// lives inside a `node_modules` folder. Read only when a name would otherwise count as
+    /// installed.
+    fn project_package_names(&self) -> Rc<HashSet<String>> {
+        if let Some(names) = self.install_memo.borrow().own_package_names.clone() {
+            return names;
+        }
+        let files: Vec<String> = match self.known_files() {
+            Some(known) => known.iter().cloned().collect(),
+            None => self.get_all_files(),
+        };
+        let mut dirs: HashSet<String> = HashSet::new();
+        for file in files {
+            let mut dir = file.replace('\\', "/");
+            loop {
+                dir = dir.rfind('/').map_or(String::new(), |i| dir[..i].to_string());
+                if !dirs.insert(dir.clone()) || dir.is_empty() {
+                    break;
+                }
+            }
+        }
+        let mut names = HashSet::new();
+        for dir in dirs {
+            // Read directly: a sweep of every directory would push source text out of the read cache.
+            let Some(json) = read_package_json(&Path::new(&self.project_root).join(&dir).join("package.json")) else { continue };
+            if let Some(serde_json::Value::String(n)) = json.get("name") {
+                names.insert(n.clone());
+            }
+            for field in ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] {
+                let Some(serde_json::Value::Object(deps)) = json.get(field) else { continue };
+                for (dep, version) in deps {
+                    // A protocol, or npm's bare local path.
+                    if version.as_str().is_some_and(|v| re!(r"^(?:(?:workspace|file|link|portal):|\.{1,2}/|~/|/)").is_match(v)) {
+                        names.insert(dep.clone());
+                    }
+                }
+            }
+        }
+        let names = Rc::new(names);
+        self.install_memo.borrow_mut().own_package_names = Some(Rc::clone(&names));
+        names
+    }
+
+    /// The `node_modules` folders Node would search from project directory `dir`, nearest first:
+    /// one in every directory at or above where `dir` really is, past the project root too (a
+    /// subdirectory indexed on its own installs into its parent). Paths only; the caller lists
+    /// each one as it gets to it, so a nearer answer leaves the rest unread.
+    fn modules_searched_from(&self, dir: &str) -> Rc<Vec<PathBuf>> {
+        if let Some(found) = self.install_memo.borrow().searched_modules.get(dir) {
+            return Rc::clone(found);
+        }
+        let written = Path::new(&self.project_root).join(dir);
+        // Searched where it is written when it has no real path.
+        let real = real_path(&written).unwrap_or(written);
+        let mut found = Vec::new();
+        let mut at: &Path = &real;
+        loop {
+            if at.file_name().is_none_or(|n| n != "node_modules") {
+                found.push(at.join("node_modules"));
+            }
+            match at.parent() {
+                Some(parent) => at = parent,
+                None => break,
+            }
+        }
+        let found = Rc::new(found);
+        self.install_memo.borrow_mut().searched_modules.insert(dir.to_string(), Rc::clone(&found));
+        found
+    }
+
+    /// Is the package `name` in the `modules` folder a copy from a registry? True for a folder
+    /// there, or a link into a `node_modules` folder (pnpm's `.pnpm` store); false for a link to
+    /// any other folder, which is a sibling package wherever the project's real path puts it (a
+    /// package linked in from a checkout elsewhere, as `npm link` does, counts as one too, and so
+    /// keeps today's behaviour); None when `modules` doesn't hold it, or holds a broken link, so
+    /// Node looks further up.
+    fn is_registry_copy(&self, modules: &Path, name: &str) -> Option<bool> {
+        let key = (modules.to_path_buf(), name.to_string());
+        if let Some(answer) = self.install_memo.borrow().registry_copies.get(&key) {
+            return *answer;
+        }
+        let listed = match name.strip_prefix('@').and_then(|_| name.split_once('/')) {
+            Some((scope, rest)) => {
+                self.listing(modules).is_some_and(|l| l.contains(scope))
+                    && self.listing(&modules.join(scope)).is_some_and(|l| l.contains(rest))
+            }
+            None => self.listing(modules).is_some_and(|l| l.contains(name)),
+        };
+        let mut answer = None;
+        if listed {
+            let known = self.install_memo.borrow().real_modules_dirs.get(modules).cloned();
+            let real_modules = known.or_else(|| {
+                let real = real_path(modules)?;
+                self.install_memo.borrow_mut().real_modules_dirs.insert(modules.to_path_buf(), real.clone());
+                Some(real)
+            });
+            // A broken link has no real path.
+            if let (Some(real_modules), Some(real_package)) = (real_modules, real_path(&package_dir(modules, name))) {
+                let base = real_modules.parent().unwrap_or(&real_modules);
+                answer = Some(relative_runs_through_node_modules(base, &real_package));
+            }
+        }
+        self.install_memo.borrow_mut().registry_copies.insert(key, answer);
+        answer
+    }
+
+    fn listing(&self, dir: &Path) -> Option<Rc<HashSet<String>>> {
+        if let Some(names) = self.install_memo.borrow().listings.get(dir) {
+            return names.clone();
+        }
+        // Not a readable directory: None.
+        let names = std::fs::read_dir(dir)
+            .ok()
+            .map(|entries| Rc::new(entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect::<HashSet<_>>()));
+        self.install_memo.borrow_mut().listings.insert(dir.to_path_buf(), names.clone());
+        names
     }
 
     fn manifest_scope(&self, dir: &str) -> Rc<ManifestScope> {

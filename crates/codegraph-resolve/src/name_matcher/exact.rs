@@ -203,6 +203,9 @@ pub fn match_by_exact_name(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> 
                 && !(is_calls(r) && is_js_family(r.language) && is_vue_component_method(n) && !is_this_call_in_own_file(n, r, ctx))
                 // A Kotlin object expression's `instantiates` names a supertype, never an enum entry.
                 && (!(inheritance_ref || (r.language == Language::Kotlin && is_kind(r, EdgeKind::Instantiates))) || is_supertype_target(n))
+                // A bare Kotlin supertype is a type the file can see the way Kotlin looks one up: a
+                // `List<T> by list` is Kotlin's `List`, not a sealed class's `object List`.
+                && !(inheritance_ref && !super::kotlin::is_kotlin_supertype_visible(n, r, ctx))
                 && !(n.file_path != r.file_path && ts_bare_type_name() && !is_ts_type_in_scope(n, r, ctx))
                 && !(ambient_declarations.contains_key(&n.id) && !declaring_file_answers(&n.file_path, &r.file_path, ctx))
                 && (!import_ref || is_importable_kind(n.kind))
@@ -560,6 +563,8 @@ pub fn match_fuzzy(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             && !(only.kind == NodeKind::Method && is_bare_go_call(r, ctx))
             && !(only.kind != NodeKind::Function && is_bare_php_call(r, ctx))
             && is_lexically_reachable(only, r, ctx)
+            // Nor a Kotlin type the supertype written here can't see.
+            && !(is_inheritance_ref(r) && !super::kotlin::is_kotlin_supertype_visible(only, r, ctx))
         {
             let cross_language = !super::same_language_family(only.language, r.language);
             return Some(ResolvedRef::new(r, only.id.clone(), if cross_language { 0.3 } else { 0.5 }, ResolvedBy::Fuzzy));

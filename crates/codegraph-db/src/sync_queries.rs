@@ -1151,18 +1151,31 @@ impl Store {
     /// Distinct `file\0name` pairs defined by the given files, in first-seen order — the shape
     /// sync's definition delta needs (CG-33). NUL-joined: a path or a symbol name can contain a
     /// space, never a NUL. Keyed by file so a name that moves between two changed files is one
-    /// removal plus one addition instead of cancelling out.
+    /// removal plus one addition instead of cancelling out. A Python name a file defines more
+    /// than once (`typing.overload` stubs and the def below them) also counts its defs, behind a
+    /// `\u{1}` in the file's half: adding or removing the implementation moves every call to the
+    /// name (upstream #2963) while the set of names stays the same.
     pub fn get_node_name_pairs_by_files(&self, file_paths: &[String]) -> Result<Vec<String>> {
         let mut pairs: IndexMap<String, ()> = IndexMap::new();
         for chunk in file_paths.chunks(SQLITE_PARAM_CHUNK_SIZE) {
             let mut stmt = self
                 .conn()
-                .prepare(&format!("SELECT DISTINCT file_path, name FROM nodes WHERE file_path IN ({})", placeholders(chunk.len())))?;
+                .prepare(&format!(
+                    "SELECT file_path, name, SUM(language = 'python' AND kind IN ('function', 'method')) AS python_defs \
+                     FROM nodes WHERE file_path IN ({}) GROUP BY file_path, name",
+                    placeholders(chunk.len())
+                ))?;
             let rows = stmt
-                .query_map(rusqlite::params_from_iter(chunk.iter()), |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+                })?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
-            for (file_path, name) in rows {
-                pairs.insert(format!("{file_path}\0{name}"), ());
+            for (file_path, name, python_defs) in rows {
+                if python_defs > 1 {
+                    pairs.insert(format!("{file_path}\u{1}{python_defs}\0{name}"), ());
+                } else {
+                    pairs.insert(format!("{file_path}\0{name}"), ());
+                }
             }
         }
         Ok(pairs.into_keys().collect())

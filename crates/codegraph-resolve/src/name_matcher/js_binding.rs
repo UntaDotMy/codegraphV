@@ -6,7 +6,7 @@
 //! code as a `String` at the byte offset a unit offset maps to.
 
 use super::infer::normalize_inferred_type_name;
-use super::js_scope::{blanked_code_units, js_block_end, js_body_end, local_binding_patterns};
+use super::js_scope::{blanked_code_units, js_block_end, js_body_end, local_binding_patterns, operand_end, operand_start};
 use super::util::{lines_of, memo_map};
 use crate::ctx::Ctx;
 use crate::types::{NodeRef, UnresolvedRef};
@@ -47,6 +47,9 @@ struct Site {
     to: usize,
     at: usize,
     kind: SiteKind,
+    /// A later declarator's declaration keyword (js_declared_names), whose `at` is the
+    /// declarator's own name.
+    decl: Option<usize>,
     reading: RefCell<Option<Option<JsBindingReading>>>,
 }
 
@@ -69,6 +72,20 @@ pub struct JsScopeFile {
     fn_decls: Vec<usize>,
     arrows: Vec<usize>,
     bindings: RefCell<HashMap<String, Rc<Vec<Site>>>>,
+    /// Per name, what every `const`/`let`/`var` of the file declares (js_declared_names), read
+    /// when first asked.
+    declared: RefCell<Option<Rc<HashMap<String, Vec<JsDeclaredName>>>>>,
+}
+
+/// A name a `const`/`let`/`var` declares: its own offset (`at`), the keyword's (`decl`), whether
+/// the declarator is the name alone (`plain`, not a destructuring) and where its `=` value
+/// starts, if it has one.
+#[derive(Debug, Clone, Copy)]
+struct JsDeclaredName {
+    at: usize,
+    decl: usize,
+    plain: bool,
+    value: Option<usize>,
 }
 
 impl JsScopeFile {
@@ -109,6 +126,7 @@ impl JsScopeFile {
             fn_decls: Vec::new(),
             arrows: Vec::new(),
             bindings: RefCell::new(HashMap::new()),
+            declared: RefCell::new(None),
         };
         file.var_decls = re!(r"\b(?:const|let|var)\s", "g").captures_iter(&file.code).filter_map(|m| m.get(0)).map(|m| file.unit(m.start())).collect();
         file.fn_decls = re!(r"\b(?:function|class)\s", "g").captures_iter(&file.code).filter_map(|m| m.get(0)).map(|m| file.unit(m.start())).collect();
@@ -194,7 +212,8 @@ pub(crate) fn js_declarations_in_scope(candidates: Vec<NodeRef>, r: &UnresolvedR
             }
             let site = sites.iter().find(|s| matches!(s.kind, SiteKind::Function | SiteKind::Declaration) && file.line_of(s.at) == n.start_line);
             let Some(site) = site else { return true };
-            if file.slice(site.at, site.at + 3) == "var" || (site.kind == SiteKind::Function && is_js_expression_at(&file, site.at)) {
+            let keyword = site.decl.unwrap_or(site.at);
+            if file.slice(keyword, keyword + 3) == "var" || (site.kind == SiteKind::Function && is_js_expression_at(&file, site.at)) {
                 return true;
             }
             site.from <= at as i64 && site.to >= at
@@ -341,15 +360,20 @@ fn js_binding_sites(name: &str, file: &JsScopeFile) -> Rc<Vec<Site>> {
         return Rc::clone(known);
     }
     let mut sites: Vec<Site> = Vec::new();
-    let push = |sites: &mut Vec<Site>, from: i64, to: usize, at: usize, kind: SiteKind| {
-        sites.push(Site { from, to, at, kind, reading: RefCell::new(None) });
+    let push_decl = |sites: &mut Vec<Site>, from: i64, to: usize, at: usize, kind: SiteKind, decl: Option<usize>| {
+        sites.push(Site { from, to, at, kind, decl, reading: RefCell::new(None) });
     };
+    let push = |sites: &mut Vec<Site>, from: i64, to: usize, at: usize, kind: SiteKind| push_decl(sites, from, to, at, kind, None);
     let block_of = |at: usize| {
         let scope = &file.scopes[file.scope_at(at)];
         (scope.start, scope.end)
     };
     let patterns = local_binding_patterns(name, "y");
+    let in_for_head = |at: usize| re!(r"\bfor\s*(?:await\s*)?\(\s*$").is_match(file.slice(at.saturating_sub(16), at));
+    let open_paren_before = |at: usize| file.units[..at].iter().rposition(|&c| c == b'(' as u16).map_or(-1, |p| p as i64);
+    let import_binding_value = re!(r"^\s*(?:await\s+)?(?:require|import)\s*\(");
     let mut resume = 0usize;
+    let mut matched: HashSet<usize> = HashSet::new();
     for &at in &file.var_decls {
         if at < resume {
             continue;
@@ -357,17 +381,32 @@ fn js_binding_sites(name: &str, file: &JsScopeFile) -> Rc<Vec<Site>> {
         let Some(m) = patterns.decl.captures_at(&file.code, file.byte(at)) else { continue };
         let whole = m.text(0).unwrap_or("");
         resume = at + JsScopeFile::len16(whole);
-        if re!(r"\bfor\s*(?:await\s*)?\(\s*$").is_match(file.slice(at.saturating_sub(16), at)) {
+        matched.insert(at);
+        if in_for_head(at) {
             // A `for` head's binding holds in the head and the statement after it.
-            let from = file.units[..at].iter().rposition(|&c| c == b'(' as u16).map_or(-1, |p| p as i64);
-            push(&mut sites, from, js_for_statement_end(&file.units, at), at, SiteKind::Other);
+            push(&mut sites, open_paren_before(at), js_for_statement_end(&file.units, at), at, SiteKind::Other);
             continue;
         }
         // `const x = require('./x')` binds an import, which the file's imports answer for.
-        let plain = !re!(r"^(?:const|let|var)\s+[{\[]").is_match(whole)
-            && !re!(r"^\s*(?:await\s+)?(?:require|import)\s*\(").is_match(m.text(1).unwrap_or(""));
+        let plain = !re!(r"^(?:const|let|var)\s+[{\[]").is_match(whole) && !import_binding_value.is_match(m.text(1).unwrap_or(""));
         let (from, to) = block_of(at);
         push(&mut sites, from, to, at, if plain { SiteKind::Declaration } else { SiteKind::Other });
+    }
+    // What the pattern reads only from the keyword, the name as the first declarator or in a
+    // destructuring with no default, misses: a later declarator (`let n = 0, ob = make()`) and a
+    // destructured name beside a default (`const { ob = make() } = o`). Each is written at its
+    // own offset (upstream 46450bc3, their #3293).
+    for d in js_declared_names(file).get(name).map(Vec::as_slice).unwrap_or_default() {
+        if matched.contains(&d.decl) {
+            continue;
+        }
+        if in_for_head(d.decl) {
+            push_decl(&mut sites, open_paren_before(d.decl), js_for_statement_end(&file.units, d.decl), d.at, SiteKind::Other, Some(d.decl));
+            continue;
+        }
+        let plain = d.plain && !d.value.is_some_and(|v| import_binding_value.is_match(file.slice(v, v + 40)));
+        let (from, to) = block_of(d.decl);
+        push_decl(&mut sites, from, to, d.at, if plain { SiteKind::Declaration } else { SiteKind::Other }, Some(d.decl));
     }
     for &at in &file.fn_decls {
         if patterns.fn_.captures_at(&file.code, file.byte(at)).is_some() {
@@ -442,6 +481,333 @@ fn js_binding_sites(name: &str, file: &JsScopeFile) -> Rc<Vec<Site>> {
     sites
 }
 
+/// Every name the file's `const`/`let`/`var` declarations declare, by name (JsDeclaredName), read
+/// once per file. A declaration is read declarator by declarator: a name or a destructuring
+/// pattern, an optional type and `=` value, then a comma for the next one (upstream 46450bc3,
+/// their #3293). It stops where the reading can't follow the code (a value holding a JSX element,
+/// whose text can hold commas of its own), keeping what it read before.
+fn js_declared_names(file: &JsScopeFile) -> Rc<HashMap<String, Vec<JsDeclaredName>>> {
+    if let Some(known) = file.declared.borrow().as_ref() {
+        return Rc::clone(known);
+    }
+    let code = &file.units;
+    let at = |i: usize| code.get(i).copied();
+    let is = |i: usize, c: char| at(i) == Some(c as u16);
+    // `=` that is neither `==` nor `=>`.
+    let assigns = |i: usize| is(i, '=') && !(is(i + 1, '=') || is(i + 1, '>'));
+    let mut declared: HashMap<String, Vec<JsDeclaredName>> = HashMap::new();
+    for &decl in &file.var_decls {
+        let mut i = decl;
+        while at(i).is_some_and(|c| (b'a' as u16..=b'z' as u16).contains(&c)) {
+            i += 1;
+        }
+        // Each declarator reads at least its name and the comma after it.
+        loop {
+            i = js_skip_space(code, i, true);
+            let mut found: Vec<(String, usize)> = Vec::new();
+            let mut plain = false;
+            if is(i, '{') || is(i, '[') {
+                let Some(close) = js_matching_bracket(code, i) else { break };
+                if !js_pattern_names(code, i, close, &mut found, 0) {
+                    break;
+                }
+                i = close + 1;
+            } else {
+                let Some(end) = js_name_end(code, i) else { break };
+                found.push((String::from_utf16_lossy(&code[i..end]), i));
+                plain = true;
+                i = end;
+            }
+            // What follows a declarator's name or pattern on its line: its type, its value, a comma
+            // before the next one, or the end of the declaration.
+            i = js_skip_space(code, i, false);
+            if is(i, '!') && is(js_skip_space(code, i + 1, false), ':') {
+                i = js_skip_space(code, i + 1, false);
+            }
+            if is(i, '\n') || is(i, '\r') {
+                // The next line carries the declaration on only with a comma or a value.
+                let next = js_skip_space(code, i, true);
+                if is(next, ',') || assigns(next) {
+                    i = next;
+                }
+            }
+            if is(i, ':') {
+                let Some(end) = js_type_end(code, i + 1) else { break };
+                i = end;
+            }
+            let mut value = None;
+            if assigns(i) {
+                value = Some(i + 1);
+                match js_declarator_value_end(file, i + 1) {
+                    Some(end) => i = end,
+                    None => {
+                        for (name, name_at) in found {
+                            declared.entry(name).or_default().push(JsDeclaredName { at: name_at, decl, plain, value });
+                        }
+                        break;
+                    }
+                }
+            } else {
+                let ends = i >= code.len() || [',', ';', ')', '\r', '\n', '}'].iter().any(|&c| is(i, c));
+                let of_in = ((is(i, 'o') && is(i + 1, 'f')) || (is(i, 'i') && is(i + 1, 'n'))) && !at(i + 2).is_some_and(is_word_unit);
+                if !ends && !of_in {
+                    break;
+                }
+            }
+            for (name, name_at) in found {
+                declared.entry(name).or_default().push(JsDeclaredName { at: name_at, decl, plain, value });
+            }
+            if !is(i, ',') {
+                break;
+            }
+            i += 1;
+        }
+    }
+    let declared = Rc::new(declared);
+    *file.declared.borrow_mut() = Some(Rc::clone(&declared));
+    declared
+}
+
+/// Where the name (`[A-Za-z_$][\w$]*`) that starts at `i` ends, if one does.
+fn js_name_end(code: &[u16], i: usize) -> Option<usize> {
+    let first = *code.get(i)?;
+    if !(first < 128 && ((first as u8).is_ascii_alphabetic() || first == b'_' as u16 || first == b'$' as u16)) {
+        return None;
+    }
+    let mut end = i + 1;
+    while code.get(end).is_some_and(|&c| is_word_unit(c)) {
+        end += 1;
+    }
+    Some(end)
+}
+
+/// The first offset at or after `i` that holds no whitespace (no line break either, when `lines`
+/// is false).
+fn js_skip_space(code: &[u16], mut i: usize, lines: bool) -> usize {
+    while let Some(&c) = code.get(i) {
+        if c == b' ' as u16 || c == b'\t' as u16 || (lines && (c == b'\n' as u16 || c == b'\r' as u16)) {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    i
+}
+
+/// Where the `(`, `[` or `{` at `open` closes, counting all three kinds.
+fn js_matching_bracket(code: &[u16], open: usize) -> Option<usize> {
+    let mut depth = 0i64;
+    for (i, &c) in code.iter().enumerate().skip(open) {
+        if c == b'(' as u16 || c == b'[' as u16 || c == b'{' as u16 {
+            depth += 1;
+        } else if c == b')' as u16 || c == b']' as u16 || c == b'}' as u16 {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+/// The names a destructuring pattern `code[open..close]` binds, into `out`: shorthand and renamed
+/// properties, elements, rest names and nested patterns, past each default
+/// (`{ ob = make(), b: [c] }` binds `ob` and `c`). False when the pattern holds something it
+/// doesn't read.
+fn js_pattern_names(code: &[u16], open: usize, close: usize, out: &mut Vec<(String, usize)>, depth: usize) -> bool {
+    if depth > 32 {
+        return false;
+    }
+    let is = |i: usize, c: char| code.get(i) == Some(&(c as u16));
+    let object = is(open, '{');
+    let mut i = open + 1;
+    loop {
+        i = js_skip_space(code, i, true);
+        while is(i, ',') {
+            i = js_skip_space(code, i + 1, true);
+        }
+        if i >= close {
+            return true;
+        }
+        if is(i, '.') && is(i + 1, '.') && is(i + 2, '.') {
+            i = js_skip_space(code, i + 3, true);
+        }
+        if object {
+            // The property's key: a name, a quoted or computed key, or a number.
+            let key_at = i;
+            let mut key: Option<(usize, usize)> = None;
+            if is(i, '[') {
+                match js_matching_bracket(code, i) {
+                    Some(end) if end <= close => i = end + 1,
+                    _ => return false,
+                }
+            } else if is(i, '"') || is(i, '\'') {
+                let quote = code[i];
+                match code[i + 1..].iter().position(|&c| c == quote).map(|p| p + i + 1) {
+                    Some(end) if end <= close => i = end + 1,
+                    _ => return false,
+                }
+            } else {
+                let mut end = i;
+                while code.get(end).is_some_and(|&c| is_word_unit(c)) {
+                    end += 1;
+                }
+                if end == i {
+                    return false;
+                }
+                key = Some((i, end));
+                i = end;
+            }
+            i = js_skip_space(code, i, true);
+            if is(i, ':') {
+                i = js_skip_space(code, i + 1, true);
+            } else {
+                // Shorthand: the key is the name it binds.
+                let Some((from, to)) = key else { return false };
+                if js_name_end(code, from).is_none() {
+                    return false;
+                }
+                out.push((String::from_utf16_lossy(&code[from..to]), key_at));
+                match js_pattern_default_end(code, i, close) {
+                    Some(next) => i = next,
+                    None => return false,
+                }
+                continue;
+            }
+        }
+        // The binding target: a name or a nested pattern.
+        if is(i, '{') || is(i, '[') {
+            match js_matching_bracket(code, i) {
+                Some(end) if end <= close && js_pattern_names(code, i, end, out, depth + 1) => i = end + 1,
+                _ => return false,
+            }
+        } else {
+            let Some(end) = js_name_end(code, i) else { return false };
+            out.push((String::from_utf16_lossy(&code[i..end]), i));
+            i = end;
+        }
+        match js_pattern_default_end(code, i, close) {
+            Some(next) => i = next,
+            None => return false,
+        }
+    }
+}
+
+/// Past an element's default (`= make()`) at `i` in a destructuring pattern that closes at
+/// `close`: the offset of the comma or the close that follows the element, or None when something
+/// else does.
+fn js_pattern_default_end(code: &[u16], i: usize, close: usize) -> Option<usize> {
+    let is = |i: usize, c: char| code.get(i) == Some(&(c as u16));
+    let mut i = js_skip_space(code, i, true);
+    if is(i, '=') && !(is(i + 1, '=') || is(i + 1, '>')) {
+        let mut depth = 0i64;
+        i += 1;
+        while i < close {
+            let c = code[i];
+            if c == b'(' as u16 || c == b'[' as u16 || c == b'{' as u16 {
+                depth += 1;
+            } else if c == b')' as u16 || c == b']' as u16 || c == b'}' as u16 {
+                depth -= 1;
+            } else if c == b',' as u16 && depth == 0 {
+                break;
+            }
+            i += 1;
+        }
+    }
+    (i >= close || is(i, ',')).then_some(i)
+}
+
+/// Past a declarator's type annotation that starts at `i` (after its `:`): the `=` before its
+/// value, or the comma, semicolon or line break that ends it, with brackets, angle brackets and a
+/// function type's `=>` read as part of the type. A line starting with `|`, `&` or `=` carries it
+/// on. None when it doesn't end.
+fn js_type_end(code: &[u16], mut i: usize) -> Option<usize> {
+    let mut depth = 0i64;
+    while i < code.len() {
+        let c = code[i];
+        if c == b'=' as u16 && code.get(i + 1) == Some(&(b'>' as u16)) {
+            i += 1;
+        } else if c == b'=' as u16 && depth == 0 {
+            return Some(i);
+        } else if [b'(', b'[', b'{', b'<'].iter().any(|&o| c == o as u16) {
+            depth += 1;
+        } else if [b')', b']', b'}', b'>'].iter().any(|&o| c == o as u16) {
+            depth -= 1;
+            if depth < 0 {
+                return Some(i);
+            }
+        } else if depth == 0 && (c == b',' as u16 || c == b';' as u16) {
+            return Some(i);
+        } else if depth == 0 && c == b'\n' as u16 {
+            let next = js_skip_space(code, i, true);
+            if !code.get(next).is_some_and(|&n| n == b'|' as u16 || n == b'&' as u16 || n == b'=' as u16) {
+                return Some(i);
+            }
+            i = next - 1;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Where the `=` value of a declarator that starts at `i` ends: at the comma before the next
+/// declarator, the semicolon, the bracket closing around the declaration (a `for` head's `)`, a
+/// block's `}`), or the line break that ends the statement where no semicolon does (as
+/// js_body_end reads it). A `{` is skipped to its scope's end, type arguments before a call's `(`
+/// are read past. None when the value can't be read: an element (`<p>Hi, ob</p>`) or an unclosed
+/// brace.
+fn js_declarator_value_end(file: &JsScopeFile, mut i: usize) -> Option<usize> {
+    let code = &file.units;
+    let mut depth = 0i64;
+    while i < code.len() {
+        let c = code[i];
+        if c == b'{' as u16 {
+            i = js_scope_end(file, i)?;
+        } else if c == b'(' as u16 || c == b'[' as u16 {
+            depth += 1;
+        } else if c == b')' as u16 || c == b']' as u16 || c == b'}' as u16 {
+            if depth == 0 {
+                return Some(i);
+            }
+            depth -= 1;
+        } else if depth == 0 && (c == b',' as u16 || c == b';' as u16) {
+            return Some(i);
+        } else if depth == 0 && c == b'<' as u16 {
+            let before = js_prev_non_space(code, i)?;
+            if !operand_end(code[before]) {
+                return None;
+            }
+            // Type arguments on one line before a call's or `new`'s `(`: `<string, number>`, one
+            // level of nesting.
+            let typed = re!(r#"<(?:[\w$. \t,|&\[\]'"?]|<[\w$. \t,|&\[\]'"?]{0,200}>){0,200}>(?=[ \t]*\()"#, "y");
+            if let Some(m) = typed.captures_at(&file.code, file.byte(i)) {
+                i += JsScopeFile::len16(m.text(0).unwrap_or("")) - 1;
+            }
+        } else if depth == 0 && c == b'\n' as u16 {
+            let before = js_prev_non_space(code, i);
+            let after = js_skip_space(code, i, true);
+            if before.is_some_and(|b| operand_end(code[b])) && (after == code.len() || operand_start(code[after])) {
+                return Some(i);
+            }
+            i = after - 1;
+        }
+        i += 1;
+    }
+    Some(code.len())
+}
+
+/// The offset of the last unit before `at` that is no whitespace.
+fn js_prev_non_space(code: &[u16], at: usize) -> Option<usize> {
+    (0..at).rev().find(|&i| !is_space_unit(code[i]))
+}
+
+/// Where the scope the `{` at `open` starts ends, or None when it doesn't close.
+fn js_scope_end(file: &JsScopeFile, open: usize) -> Option<usize> {
+    let scopes = &file.scopes[1..];
+    let k = scopes.partition_point(|s| s.start < open as i64);
+    scopes.get(k).filter(|s| s.start == open as i64 && s.end < file.units.len()).map(|s| s.end)
+}
+
 /// The binding of `name` in scope at `offset`: the one whose scope holds it innermost, and of two
 /// in one scope the declaration nearest before it.
 fn js_binding_at(name: &str, file: &JsScopeFile, offset: usize) -> Option<(Rc<Vec<Site>>, usize)> {
@@ -492,7 +858,8 @@ fn js_parameter_reading(name: &str, site: &Site, file: &JsScopeFile) -> Option<J
 /// What a `const`/`let`/`var` says its value is: the type it is written with, or the class its
 /// whole value makes with `new` — not a `new` of a parameter or variable, which names no class.
 fn js_declaration_reading(name: &str, site: &Site, file: &JsScopeFile) -> Option<JsBindingReading> {
-    let head = Re::cached(&format!(r"(?:const|let|var)\s+{}(?![\w$])\s*(?:!?\s*:\s*{TS_ANNOTATED_TYPE})?", escape_regex(name)), "y");
+    // At the keyword, or at a later declarator's own name (js_declared_names).
+    let head = Re::cached(&format!(r"(?:(?:const|let|var)\s+)?{}(?![\w$])\s*(?:!?\s*:\s*{TS_ANNOTATED_TYPE})?", escape_regex(name)), "y");
     let m = head.captures_at(&file.code, file.byte(site.at))?;
     let value_at = site.at + JsScopeFile::len16(m.text(0).unwrap_or(""));
     let rest = file.slice(value_at, value_at + 400);

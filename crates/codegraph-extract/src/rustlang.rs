@@ -128,6 +128,11 @@ pub struct Walker<'t> {
     defined_fn_names: HashSet<String>,
     imported_names: HashSet<String>,
     fn_ref_cands: Vec<Cand>,
+    /// Function values read from macro tokens (#3484): they join fn_ref_cands
+    /// behind the syntax tree's own at the flush (rustMacroFnRefCandidates).
+    macro_fn_ref_cands: Vec<Cand>,
+    /// The macros the file declares to take Rust code (rustDeclaredExpressionMacros).
+    declared_macros: HashSet<String>,
     fs_values: HashMap<String, u32>,
     fs_value_counts: HashMap<String, u32>,
     value_scopes: Vec<ValueScope<'t>>,
@@ -161,6 +166,12 @@ pub(crate) fn extract_with_text(file_path: &str, parse_text: &str, source: &str)
         defined_fn_names: HashSet::new(),
         imported_names: HashSet::new(),
         fn_ref_cands: Vec::new(),
+        macro_fn_ref_cands: Vec::new(),
+        declared_macros: if source.contains("macro_rules!") {
+            rust_declared_expression_macros(tree.root_node(), source)
+        } else {
+            HashSet::new()
+        },
         fs_values: HashMap::new(),
         fs_value_counts: HashMap::new(),
         value_scopes: Vec::new(),
@@ -1062,18 +1073,32 @@ impl<'t> Walker<'t> {
     /// extractRustMacroCalls (#3251): the calls and variant paths in the
     /// arguments of an expression macro (`format!`, `assert_eq!`, `vec!`,
     /// `write!`, `matches!`, `json!`), read from its token tree as the call
-    /// extractor names them (rust_macro_arg_refs). Ported from upstream
-    /// 4fb11bc4's kernel, which mirrors its rust-macro-calls.ts.
+    /// extractor names them (rust_macro_arg_refs), and the functions those
+    /// arguments pass as values (upstream e0dc1758, their #3484), which join the
+    /// file's other candidates, behind them, for the gate at its end. A macro the
+    /// file declares to take Rust code is read like the listed ones. Ported from
+    /// upstream 4fb11bc4's and e0dc1758's kernel, which mirrors its rust-macro-calls.ts.
     fn extract_rust_macro_refs(&mut self, node: Node<'t>) {
         if self.stack.is_empty() {
             return;
         }
-        let refs = rust_macro_arg_refs(node, self.src);
+        let refs = rust_macro_arg_refs(node, self.src, &self.declared_macros);
         if refs.is_empty() {
             return;
         }
         let from = self.top_row();
         for r in refs {
+            if r.kind == "function_ref" {
+                let p = r.at.start_position();
+                self.macro_fn_ref_cands.push(Cand {
+                    from,
+                    name: r.name,
+                    line: p.row as u32 + 1,
+                    column_byte: r.at.start_byte(),
+                    row: p.row,
+                });
+                continue;
+            }
             let kind = edge_kind_index(r.kind).unwrap();
             self.push_ref_at(from, &r.name, kind, r.at);
         }
@@ -1455,7 +1480,7 @@ impl<'t> Walker<'t> {
         }
 
         for v in values {
-            // normalizeValue: idTypes = {identifier} only, no layers/unwrap.
+            // normalizeValue: idTypes = {identifier}, special = {scoped_identifier}; no layers/unwrap.
             if v.kind() == "identifier" {
                 let name = self.text(v).to_string();
                 if name.is_empty() || is_stoplisted(&name) {
@@ -1467,6 +1492,34 @@ impl<'t> Walker<'t> {
                     name,
                     line: p.row as u32 + 1,
                     column_byte: v.start_byte(),
+                    row: p.row,
+                });
+            } else if v.kind() == "scoped_identifier" {
+                // normalizeSpecial's scoped_identifier (#3254): a function passed
+                // through its path, `g.map(Graph::counts)`, `Self::helper`,
+                // `fs::default_sep`, kept whole and placed at its last segment.
+                // Only a function-like last segment (lowercase or `_`, after an
+                // optional `r#`); a generic path or one with a comment in it is
+                // left alone. Mirrored byte-for-byte — change both.
+                let Some(name_node) = v.child_by_field_name("name") else { continue };
+                if name_node.kind() != "identifier" {
+                    continue;
+                }
+                let last = self.text(name_node);
+                let bare = last.strip_prefix("r#").unwrap_or(last);
+                if !bare.starts_with(|c: char| c.is_ascii_lowercase() || c == '_') {
+                    continue;
+                }
+                let name: String = self.text(v).chars().filter(|c| !is_js_space(*c)).collect();
+                if !is_path_value_text(&name) || is_stoplisted(&name) {
+                    continue;
+                }
+                let p = name_node.start_position();
+                self.fn_ref_cands.push(Cand {
+                    from,
+                    name,
+                    line: p.row as u32 + 1,
+                    column_byte: name_node.start_byte(),
                     row: p.row,
                 });
             }
@@ -1500,7 +1553,8 @@ impl<'t> Walker<'t> {
     }
 
     fn flush_fn_ref_candidates(&mut self) {
-        let cands = std::mem::take(&mut self.fn_ref_cands);
+        let mut cands = std::mem::take(&mut self.fn_ref_cands);
+        cands.append(&mut self.macro_fn_ref_cands);
         if cands.is_empty() || util::is_generated_file(self.file_path) {
             return;
         }
@@ -1674,6 +1728,24 @@ fn is_rust_ident(s: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// A path value's text as normalizeSpecial accepts it: `/^[A-Za-z_][\w:#]*$/`.
+fn is_path_value_text(s: &str) -> bool {
+    let mut chars = s.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':' || c == '#')
+}
+
+/// JS `\s` (WhiteSpace ∪ LineTerminator), which `.replace(/\s+/g, '')` strips:
+/// unlike Rust's `char::is_whitespace`, U+FEFF yes and U+0085 no.
+fn is_js_space(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\x0B' | '\x0C' | '\r' | ' ' | '\u{00A0}' | '\u{1680}'
+            | '\u{2000}'..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}'
+            | '\u{3000}' | '\u{FEFF}'
+    )
+}
+
 /// The receiver chain a method call is written on, when it is fields and
 /// method calls on `self` or on a name: `self.services.store`,
 /// `self.store()`, `vis.map`, `self.0`, `x.get::<u8>(1)` — each field by its
@@ -1800,7 +1872,7 @@ fn opt_str(arena: &mut Arena, s: Option<&str>) -> StrRef {
     }
 }
 
-// --- expression macros (#3251) ----------------------------------------------
+// --- expression macros (#3251, #3484) ----------------------------------------
 //
 // Ported from upstream 4fb11bc4's kernel (its rust-macro-calls.ts mirrors it).
 
@@ -1839,7 +1911,8 @@ fn macro_is_name(t: Option<&Node>, src: &str) -> bool {
 const MACRO_ARG_LITERALS: &[&str] =
     &["string_literal", "raw_string_literal", "char_literal", "integer_literal", "float_literal", "boolean_literal"];
 
-/// One reference a macro's arguments make (RustMacroRef).
+/// One reference a macro's arguments make (RustMacroRef). A `function_ref`
+/// is a candidate function value, still to pass the file's gate.
 struct MacroRef<'t> {
     name: String,
     kind: &'static str,
@@ -1942,18 +2015,263 @@ fn macro_method_call_name(base: &MExpr, method: &str) -> Option<String> {
     })
 }
 
-/// rustMacroArgRefs: none unless `mac` is one of RUST_EXPRESSION_MACROS.
-fn rust_macro_arg_refs<'t>(mac: Node<'t>, src: &'t str) -> Vec<MacroRef<'t>> {
+/// rustMacroArgRefs: none unless `mac` is one of RUST_EXPRESSION_MACROS, or
+/// one of `declared`, the file's own, written bare or through `crate::` or
+/// `self::`.
+fn rust_macro_arg_refs<'t>(mac: Node<'t>, src: &'t str, declared: &HashSet<String>) -> Vec<MacroRef<'t>> {
     let mut out = Vec::new();
     let name_node = mac.named_child(0);
     let tree = (0..mac.named_child_count()).filter_map(|i| mac.named_child(i)).find(|c| c.kind() == "token_tree");
     let (Some(name_node), Some(tree)) = (name_node, tree) else { return out };
-    let full = macro_tok_text(name_node, src);
-    let name = full.rsplit("::").next().unwrap_or(full).trim();
-    if RUST_EXPRESSION_MACROS.contains(&name) {
-        macro_scan_group(tree, name == "matches", false, src, &mut out);
+    let segments: Vec<&str> = macro_tok_text(name_node, src).split("::").map(|s| s.trim()).collect();
+    let name = segments[segments.len() - 1];
+    if RUST_EXPRESSION_MACROS.contains(&name) || (declared.contains(name) && macro_is_own_path(&segments)) {
+        macro_scan_macro(tree, name, src, declared, &mut out);
     }
     out
+}
+
+/// isOwnMacroPath: `wrap`, `crate::wrap`, `self::wrap`.
+fn macro_is_own_path(segments: &[&str]) -> bool {
+    segments.len() == 1 || (segments.len() == 2 && (segments[0] == "crate" || segments[0] == "self"))
+}
+
+/// scanMacro: `vec!`'s arguments are a list of values, `matches!`'s a value and a pattern.
+fn macro_scan_macro<'t>(tree: Node<'t>, name: &str, src: &'t str, declared: &HashSet<String>, out: &mut Vec<MacroRef<'t>>) {
+    if name == "vec" {
+        macro_capture_values(&macro_group_tokens(tree), true, src, out);
+    }
+    macro_scan_group(tree, name == "matches", false, src, declared, out);
+}
+
+/// captureValues: the function values among a call's arguments or a list's
+/// elements. A list (`list`) ends at the `;` of `[f; 3]`: what follows is its
+/// length.
+fn macro_capture_values<'t>(tokens: &[Node<'t>], list: bool, src: &'t str, out: &mut Vec<MacroRef<'t>>) {
+    let mut from = 0usize;
+    for i in 0..=tokens.len() {
+        let ty = if i < tokens.len() { tokens[i].kind() } else { "," };
+        let length = list && ty == ";";
+        if ty != "," && !length {
+            continue;
+        }
+        macro_capture_value(tokens, from, i, src, out);
+        if length {
+            break;
+        }
+        from = i + 1;
+    }
+}
+
+/// captureFieldValues: each `field: value` entry of a struct literal.
+fn macro_capture_field_values<'t>(tokens: &[Node<'t>], src: &'t str, out: &mut Vec<MacroRef<'t>>) {
+    let mut from = 0usize;
+    for i in 0..=tokens.len() {
+        if i < tokens.len() && tokens[i].kind() != "," {
+            continue;
+        }
+        if i >= from + 3 && tokens[from + 1].kind() == ":" {
+            let field = tokens[from];
+            if macro_is_name(Some(&field), src) || field.kind() == "integer_literal" {
+                macro_capture_value(tokens, from + 2, i, src, out);
+            }
+        }
+        from = i + 1;
+    }
+}
+
+/// captureValue: `tokens[from..to)` as a function value — an identifier
+/// alone, or a path alone whose last segment is written like a function's
+/// and none of whose segments is generic, placed at that last segment.
+fn macro_capture_value<'t>(tokens: &[Node<'t>], from: usize, to: usize, src: &'t str, out: &mut Vec<MacroRef<'t>>) {
+    if to <= from {
+        return;
+    }
+    let n = to - from;
+    if n == 1 {
+        let t = tokens[from];
+        if !macro_is_name(Some(&t), src) {
+            return;
+        }
+        let name = macro_tok_text(t, src);
+        if !name.is_empty() && !is_stoplisted(name) {
+            out.push(MacroRef { name: name.to_string(), kind: "function_ref", at: t });
+        }
+        return;
+    }
+    if n < 3 || n % 2 == 0 {
+        return;
+    }
+    let mut text = String::new();
+    for i in from..to {
+        let t = tokens[i];
+        if (i - from) % 2 == 1 {
+            if t.kind() != "::" {
+                return;
+            }
+            text.push_str("::");
+        } else {
+            let ok = if i == to - 1 { macro_is_name(Some(&t), src) } else { macro_is_segment(Some(&t), src) };
+            if !ok {
+                return;
+            }
+            text.push_str(macro_tok_text(t, src));
+        }
+    }
+    let last = tokens[to - 1];
+    let last_text = macro_tok_text(last, src);
+    let bare = last_text.strip_prefix("r#").unwrap_or(last_text);
+    if !bare.starts_with(|c: char| c.is_ascii_lowercase() || c == '_') || !is_path_value_text(&text) || is_stoplisted(&text) {
+        return;
+    }
+    out.push(MacroRef { name: text, kind: "function_ref", at: last });
+}
+
+/// Fragments rustc itself parses as Rust code where a macro is called (CODE_FRAGMENTS).
+const MACRO_CODE_FRAGMENTS: &[&str] = &["expr", "expr_2021", "literal", "block", "stmt"];
+
+/// rustDeclaredExpressionMacros: the macros the file declares with
+/// `macro_rules!` whose arguments are Rust code by their own rules (#3484).
+/// Every rule of every declaration of the name must bind its arguments only
+/// as `expr`, `literal`, `block` or `stmt` fragments, or as `tt` fragments it
+/// writes back as code (never drops, nor hands to another macro). The
+/// declarations are found by their keyword in the text.
+fn rust_declared_expression_macros(root: Node, src: &str) -> HashSet<String> {
+    let mut verdict: HashMap<&str, bool> = HashMap::new();
+    for (at, _) in src.match_indices("macro_rules!") {
+        let Some(keyword) = root.descendant_for_byte_range(at, at + 1) else { continue };
+        if keyword.kind() != "macro_rules!" {
+            continue;
+        }
+        let Some(def) = keyword.parent() else { continue };
+        if def.kind() != "macro_definition" {
+            continue;
+        }
+        let Some(name_node) = def.child_by_field_name("name") else { continue };
+        let name = macro_tok_text(name_node, src);
+        let ok = verdict.get(name) != Some(&false) && macro_declares_code_arguments(def, src);
+        verdict.insert(name, ok);
+    }
+    verdict.into_iter().filter(|(_, ok)| *ok).map(|(name, _)| name.to_string()).collect()
+}
+
+/// declaresCodeArguments: whether every rule of a `macro_definition` takes Rust code.
+fn macro_declares_code_arguments(def: Node, src: &str) -> bool {
+    let mut rules = 0;
+    for i in 0..def.named_child_count() {
+        let Some(rule) = def.named_child(i) else { continue };
+        if rule.kind() != "macro_rule" {
+            continue;
+        }
+        let (Some(left), Some(right)) = (rule.child_by_field_name("left"), rule.child_by_field_name("right")) else {
+            return false;
+        };
+        let mut tts: HashSet<&str> = HashSet::new();
+        if !macro_binds_code(left, src, &mut tts, 0) {
+            return false;
+        }
+        if !tts.is_empty() {
+            let mut written: HashSet<&str> = HashSet::new();
+            if !macro_writes_back_as_code(right, &tts, src, &mut written, 0) || written.len() < tts.len() {
+                return false;
+            }
+        }
+        rules += 1;
+    }
+    rules > 0
+}
+
+/// bindsCode: whether a rule's matcher binds only code fragments; its `tt` bindings go into `tts`.
+fn macro_binds_code<'s>(pattern: Node, src: &'s str, tts: &mut HashSet<&'s str>, depth: u32) -> bool {
+    if depth > 32 {
+        return false;
+    }
+    for i in 0..pattern.child_count() {
+        let Some(t) = pattern.child(i) else { continue };
+        match t.kind() {
+            "token_binding_pattern" => {
+                let (Some(name), Some(fragment)) = (t.child_by_field_name("name"), t.child_by_field_name("type")) else {
+                    return false;
+                };
+                let kind = macro_tok_text(fragment, src);
+                if kind == "tt" {
+                    tts.insert(macro_tok_text(name, src));
+                } else if !MACRO_CODE_FRAGMENTS.contains(&kind) {
+                    return false;
+                }
+            }
+            "token_tree_pattern" | "token_repetition_pattern" => {
+                if !macro_binds_code(t, src, tts, depth + 1) {
+                    return false;
+                }
+            }
+            // A binding with no fragment written: not one this reads.
+            "metavariable" => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
+/// writesBackAsCode: whether a rule's expansion writes none of `tts` in the
+/// arguments of a macro other than an expression macro. Those it writes as
+/// code go into `written`.
+fn macro_writes_back_as_code<'s>(group: Node, tts: &HashSet<&'s str>, src: &'s str, written: &mut HashSet<&'s str>, depth: u32) -> bool {
+    if depth > 32 {
+        return false;
+    }
+    for i in 0..group.child_count() {
+        let Some(t) = group.child(i) else { continue };
+        if t.kind() == "metavariable" {
+            let name = macro_tok_text(t, src);
+            if tts.contains(name) {
+                written.insert(name);
+            }
+        } else if t.kind() == "token_repetition" {
+            if !macro_writes_back_as_code(t, tts, src, written, depth + 1) {
+                return false;
+            }
+        } else if t.kind() == "token_tree" {
+            let bang = if i >= 2 { group.child(i - 1) } else { None };
+            let invoked = match bang {
+                Some(b) if b.kind() == "!" => group.child(i - 2),
+                _ => None,
+            };
+            let other = match invoked {
+                Some(n) => {
+                    (n.kind() == "identifier" || MACRO_ARG_CONTEXTUAL.contains(&n.kind()))
+                        && !RUST_EXPRESSION_MACROS.contains(&macro_tok_text(n, src))
+                }
+                None => false,
+            };
+            if other {
+                if macro_uses_any(t, tts, src, depth + 1) {
+                    return false;
+                }
+            } else if !macro_writes_back_as_code(t, tts, src, written, depth + 1) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// usesAny: whether any of the metavariables `tts` is written under `node`.
+fn macro_uses_any(node: Node, tts: &HashSet<&str>, src: &str, depth: u32) -> bool {
+    if depth > 32 {
+        return true;
+    }
+    for i in 0..node.child_count() {
+        let Some(t) = node.child(i) else { continue };
+        if t.kind() == "metavariable" {
+            if tts.contains(macro_tok_text(t, src)) {
+                return true;
+            }
+        } else if t.child_count() > 0 && macro_uses_any(t, tts, src, depth + 1) {
+            return true;
+        }
+    }
+    false
 }
 
 /// groupTokens: a group's tokens, its delimiters left out.
@@ -1976,7 +2294,7 @@ fn macro_group_delim(group: Node) -> &'static str {
 }
 
 /// scanGroup.
-fn macro_scan_group<'t>(group: Node<'t>, matches_args: bool, pattern: bool, src: &'t str, out: &mut Vec<MacroRef<'t>>) {
+fn macro_scan_group<'t>(group: Node<'t>, matches_args: bool, pattern: bool, src: &'t str, declared: &HashSet<String>, out: &mut Vec<MacroRef<'t>>) {
     stack_guard!();
     let tokens = macro_group_tokens(group);
     let mut in_pattern = pattern;
@@ -1995,7 +2313,7 @@ fn macro_scan_group<'t>(group: Node<'t>, matches_args: bool, pattern: bool, src:
             i += 1;
             continue;
         }
-        let next = macro_parse_chain(&tokens, i, in_pattern, src, out);
+        let next = macro_parse_chain(&tokens, i, in_pattern, src, declared, out);
         i = if next > i { next } else { i + 1 };
     }
 }
@@ -2042,7 +2360,7 @@ fn macro_is_segment(t: Option<&Node>, src: &str) -> bool {
 }
 
 /// parseChain: the expression that starts at `i`; returns the index past it.
-fn macro_parse_chain<'t>(tokens: &[Node<'t>], mut i: usize, in_pattern: bool, src: &'t str, out: &mut Vec<MacroRef<'t>>) -> usize {
+fn macro_parse_chain<'t>(tokens: &[Node<'t>], mut i: usize, in_pattern: bool, src: &'t str, declared: &HashSet<String>, out: &mut Vec<MacroRef<'t>>) -> usize {
     stack_guard!();
     if !macro_starts_expr(tokens, i, src) {
         return i;
@@ -2054,7 +2372,11 @@ fn macro_parse_chain<'t>(tokens: &[Node<'t>], mut i: usize, in_pattern: bool, sr
         expr = MExpr::Lit;
         i += 1;
     } else if start.kind() == "token_tree" {
-        macro_scan_group(start, false, in_pattern, src, out);
+        // An array's elements are values; a pattern's (`[first, rest]`) are not.
+        if !in_pattern && macro_group_delim(start) == "[" {
+            macro_capture_values(&macro_group_tokens(start), true, src, out);
+        }
+        macro_scan_group(start, false, in_pattern, src, declared, out);
         expr = MExpr::Other;
         i += 1;
     } else {
@@ -2087,8 +2409,12 @@ fn macro_parse_chain<'t>(tokens: &[Node<'t>], mut i: usize, in_pattern: bool, sr
         }
         if tokens.get(i).map(|t| t.kind()) == Some("!") && tokens.get(i + 1).map(|t| t.kind()) == Some("token_tree") {
             let name = segs[segs.len() - 1].0;
-            if RUST_EXPRESSION_MACROS.contains(&name) {
-                macro_scan_group(tokens[i + 1], name == "matches", false, src, out);
+            let own = declared.contains(name) && !leading && {
+                let texts: Vec<&str> = segs.iter().map(|s| s.0).collect();
+                macro_is_own_path(&texts)
+            };
+            if RUST_EXPRESSION_MACROS.contains(&name) || own {
+                macro_scan_macro(tokens[i + 1], name, src, declared, out);
             }
             expr = MExpr::Other;
             i += 2;
@@ -2131,20 +2457,24 @@ fn macro_parse_chain<'t>(tokens: &[Node<'t>], mut i: usize, in_pattern: bool, sr
                     MExpr::Path(p) => out.push(MacroRef { name: p.clone(), kind: "calls", at: start }),
                     _ => {}
                 }
+                macro_capture_values(&macro_group_tokens(t), false, src, out);
             }
-            macro_scan_group(t, false, in_pattern, src, out);
+            macro_scan_group(t, false, in_pattern, src, declared, out);
             expr = MExpr::Call(Box::new(std::mem::replace(&mut expr, MExpr::Other)));
             i += 1;
             continue;
         }
         if t.kind() == "token_tree" && macro_group_delim(t) == "[" {
-            macro_scan_group(t, false, false, src, out);
+            macro_scan_group(t, false, false, src, declared, out);
             expr = MExpr::Other;
             i += 1;
             continue;
         }
         if t.kind() == "token_tree" && macro_group_delim(t) == "{" {
-            macro_scan_group(t, false, in_pattern, src, out);
+            if !in_pattern && matches!(expr, MExpr::Name(_) | MExpr::Path(_)) {
+                macro_capture_field_values(&macro_group_tokens(t), src, out);
+            }
+            macro_scan_group(t, false, in_pattern, src, declared, out);
             expr = MExpr::Other;
             i += 1;
             continue;
@@ -2184,8 +2514,9 @@ fn macro_parse_chain<'t>(tokens: &[Node<'t>], mut i: usize, in_pattern: bool, sr
                     if let Some(name) = macro_method_call_name(&expr, member) {
                         out.push(MacroRef { name, kind: "calls", at: start });
                     }
+                    macro_capture_values(&macro_group_tokens(args), false, src, out);
                 }
-                macro_scan_group(args, false, false, src, out);
+                macro_scan_group(args, false, false, src, declared, out);
                 expr = MExpr::Method(Box::new(std::mem::replace(&mut expr, MExpr::Other)), member.to_string());
                 i = j + 1;
                 continue;

@@ -2393,7 +2393,7 @@ pub fn rust_chained_call_by_name(r: &UnresolvedRef) -> Option<(UnresolvedRef, Rc
 /// reference keeps the receiver's chain (`chain`, root first): that chain as the file's blanked
 /// text writes it, a call's arguments and turbofish included, over lines too. None where the text
 /// doesn't read as the chain and then the call.
-fn rust_chained_receiver(
+pub(crate) fn rust_chained_receiver(
     scopes: &RustScopes,
     start: usize,
     chain: &[String],

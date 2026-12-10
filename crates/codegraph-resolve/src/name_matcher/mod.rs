@@ -94,6 +94,7 @@ mod pending;
 pub mod kotlin_call_result;
 pub mod kotlin_receiver;
 pub mod python;
+pub mod python_overloads;
 pub mod util;
 pub mod calls;
 pub mod python_scope;
@@ -161,14 +162,17 @@ pub use scala::{is_scala_package_object_member_visible, scala_supertypes_of};
 pub use csharp::{csharp_using_alias, is_csharp_nested_type_in_scope, is_csharp_type_visible};
 pub use objc::{is_objc_file_local_elsewhere, objc_member_receiver_type, objc_receiver_reaches, objc_supertypes_of};
 pub use kotlin::{is_kotlin_number_bitwise, is_kotlin_top_level_visible, kotlin_file_scope};
-pub use python_attr::{is_python_from_import_module, is_python_import_statement_module, match_python_attr_call, match_python_factory_chain, python_attr_ref_resolves};
+pub use python_attr::{
+    is_python_from_import_module, is_python_import_statement_module, match_python_attr_call, match_python_factory_chain, python_attr_ref_resolves,
+    python_self_call_reaches,
+};
 pub use pending::*;
 pub use method::{match_method_call, resolve_method_on_type};
 pub use function_ref::match_function_ref;
 pub use reference::match_reference;
 pub use rust::{
     is_rust_associated_item, is_rust_call_unreachable, is_rust_declared_type_kind, is_rust_foreign_impl_callable, is_rust_name_from_std, is_rust_name_in_scope, is_rust_path_call_reachable,
-    is_rust_project_named, is_rust_trait_impl_method, match_rust_as_mut_chain_call, match_rust_use_bound_name, rust_path_target, match_rust_generic_path, match_rust_pinned_call, match_rust_self_call,
+    is_rust_other_types_method, is_rust_project_named, is_rust_trait_impl_member, is_rust_trait_impl_method, match_rust_as_mut_chain_call, match_rust_use_bound_name, rust_path_target, match_rust_generic_path, match_rust_pinned_call, match_rust_self_call,
     match_rust_self_field_call, match_rust_self_path, match_rust_typed_receiver_call, match_rust_typed_self_field_call,
     match_rust_written_receiver_call, rust_chained_call_by_name, rust_field_type_name,
 };
