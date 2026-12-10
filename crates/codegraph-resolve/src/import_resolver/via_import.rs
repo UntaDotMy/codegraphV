@@ -1113,6 +1113,9 @@ pub fn resolve_via_import(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     if imports.is_empty() && ctx.read_file(&r.file_path).is_none() {
         return None;
     }
+    // A bare Python name reads only the imports that bind it where it is: a from-import inside
+    // another function doesn't (upstream d2f3f07e).
+    let imports = crate::name_matcher::python::python_bare_imports_in_scope(r, imports, ctx);
     if r.language == Language::Go {
         if let Some(go) = resolve_go_cross_package_reference(r, &imports, ctx) {
             return Some(go);
