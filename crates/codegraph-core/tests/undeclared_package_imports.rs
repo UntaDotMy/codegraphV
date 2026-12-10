@@ -23,7 +23,9 @@ fn write(root: &Path, files: &[(&str, &str)]) {
 fn link(target: &Path, at: &Path) {
     #[cfg(windows)]
     {
-        let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(at).arg(target).output().unwrap().status.success();
+        // Spelled with `\` throughout: cmd would read a `/app` inside a path as a switch.
+        let (at, target): (std::path::PathBuf, std::path::PathBuf) = (at.components().collect(), target.components().collect());
+        let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&at).arg(&target).output().unwrap().status.success();
         assert!(made, "mklink /J {} {}", at.display(), target.display());
     }
     #[cfg(not(windows))]
@@ -38,7 +40,7 @@ fn open(root: &Path) -> CodeGraph {
 fn index(files: &[(&str, &str)], project_dir: &str) -> (tempfile::TempDir, CodeGraph) {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), files);
-    let cg = open(&dir.path().join(project_dir));
+    let cg = if project_dir.is_empty() { open(dir.path()) } else { open(&dir.path().join(project_dir)) };
     (dir, cg)
 }
 
