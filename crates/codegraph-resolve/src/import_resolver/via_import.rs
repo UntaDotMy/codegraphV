@@ -1194,6 +1194,29 @@ pub fn resolve_via_import(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
                         if guessed {
                             continue;
                         }
+                        // Nor is a member of a FUNCTION imported by name a call of the function:
+                        // `stream.onAbort()` after `import { stream } from './streaming'` reads a
+                        // property of the function object (upstream 34ce0f49, their #2953), which a
+                        // namespace merged with the function may declare (vscode's
+                        // `observableFromEvent.batchEventsGlobally()`). `fn.call(…)` and
+                        // `fn.apply(…)` run it, and `fn.bind(…)` hands it on.
+                        let member = &r.reference_name[imp.local_name.len() + 1..];
+                        if target.kind == NodeKind::Function
+                            && !imp.is_default
+                            && is_esm_import_language(r.language)
+                            && !re!(r"^(?:call|apply|bind)$").is_match(member)
+                        {
+                            let merged = if has_namespace(&target.file_path, &target.name, ctx) {
+                                let path: Vec<String> = member.split('.').map(str::to_string).collect();
+                                type_member_in(&target.file_path, std::slice::from_ref(&target.name), &path, ctx)
+                            } else {
+                                None
+                            };
+                            if let Some(merged) = merged {
+                                return Some(imported(r, &merged.id, 0.9));
+                            }
+                            continue;
+                        }
                     }
                     return Some(imported(r, &target.id, 0.9));
                 }

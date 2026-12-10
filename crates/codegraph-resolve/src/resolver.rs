@@ -93,6 +93,14 @@ name_set!(GO_BUILT_INS, [
     "string", "bool", "byte", "rune", "any",
 ]);
 
+/// Languages whose `this.m()` the extractor records by the bare method name (`is_js_this_call`).
+fn is_js_self_call_language(language: Language) -> bool {
+    matches!(
+        language,
+        Language::TypeScript | Language::Tsx | Language::JavaScript | Language::Jsx | Language::Vue | Language::Svelte | Language::Astro
+    )
+}
+
 const PASCAL_UNIT_PREFIXES: [&str; 15] = [
     "System.", "Winapi.", "Vcl.", "Fmx.", "Data.", "Datasnap.",
     "Soap.", "Xml.", "Web.", "REST.", "FireDAC.", "IBX.",
@@ -1019,7 +1027,9 @@ impl ReferenceResolver {
                 return self.gate_language(match_function_ref(r, ctx), r);
             }
             let via_import = self.gate_language(resolve_via_import(r, ctx), r);
-            if let Some(via_import) = via_import {
+            // A local of the name in scope is the value handed on, which match_function_ref finds
+            // (#2949).
+            if let Some(via_import) = via_import.filter(|v| !is_import_shadowed_by_js_binding(v, r, ctx)) {
                 if let Some(target) = self.node_by_id(&via_import.target_node_id) {
                     if matches!(target.kind, NodeKind::Function | NodeKind::Method)
                         || (r.language == Language::Python && target.kind == NodeKind::Class)
@@ -1115,14 +1125,23 @@ impl ReferenceResolver {
             return chain_result;
         }
 
-        let self_call = r.language == Language::Python
-            && r.is_kind(EdgeKind::Calls)
+        // `self.get_ip()` is a method call on the instance even when the file also imports a
+        // function named `get_ip`: the import never names it. Nor does TS/JS's `this.findAll()`
+        // name the file's `import { findAll }` (upstream 34ce0f49, their #2954).
+        let self_call = r.is_kind(EdgeKind::Calls)
+            && (r.language == Language::Python || is_js_self_call_language(r.language))
             && ctx.get_import_mappings(&r.file_path, r.language).iter().any(|m| m.local_name == r.reference_name)
-            && is_python_self_call(r, ctx);
+            && (is_python_self_call(r, ctx) || is_js_this_call(r, ctx));
         // A parameter/local named like an imported module is not that module (upstream b700a3ee).
         let shadowed_import = r.language == Language::Python
             && crate::name_matcher::python::python_import_receiver_shadowed(r, ctx);
-        let import_result = if self_call || shadowed_import { None } else { self.gate_language(resolve_via_import(r, ctx), r) };
+        let mut import_result = if self_call || shadowed_import { None } else { self.gate_language(resolve_via_import(r, ctx), r) };
+        // A name the calling code binds in scope at the reference (a parameter, a local, a nested
+        // function, in the calling function or one around it) is that binding, which the name match
+        // below finds (#2949), and so is the receiver of `stream.onAbort()` (#2953).
+        if import_result.as_ref().is_some_and(|i| is_import_shadowed_by_js_binding(i, r, ctx)) {
+            import_result = None;
+        }
         if let Some(import_result) = import_result {
             if import_result.confidence >= 0.9 {
                 return Some(import_result);
