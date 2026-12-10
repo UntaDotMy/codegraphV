@@ -235,10 +235,11 @@ fn an_index_releases_memory_once_its_parallel_passes_end() {
     let before = RELEASES.with(std::cell::Cell::get);
     let (_dir, _cg) = index(JSX);
     let released = RELEASES.with(std::cell::Cell::get) - before;
-    // The passes run on threads only where there is more than one core.
+    // One release on this thread once parsing ends, and one once the parallel passes end. The
+    // passes run on threads only where there is more than one core.
     if std::thread::available_parallelism().map_or(1, |n| n.get()) > 1 {
-        assert!(released >= 1, "the index's parallel passes released nothing");
+        assert_eq!(released, 2, "after parsing, and once the parallel passes end");
     } else {
-        assert_eq!(released, 0, "no pass threads ran, so nothing to release");
+        assert_eq!(released, 1, "after parsing only: no pass threads ran");
     }
 }
