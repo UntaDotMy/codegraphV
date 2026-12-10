@@ -54,9 +54,9 @@ scripts/agent-eval/audit.sh <VERSION> <repo-name> <repo-url> "<question>" <MODE>
 ```
 
 **Step 6 — report.** When the job finishes, read the log and report per arm:
-- Headless (`parse-run.mjs`): total tool calls, file `Read`s, Grep/Bash,
+- Headless (`cargo xtask parse-run`): total tool calls, file `Read`s, Grep/Bash,
   codegraph-tool calls, duration, **total cost**.
-- Interactive (`parse-session.mjs`): the `VERDICT: codegraph_explore used Nx |
+- Interactive (`cargo xtask parse-session`): the `VERDICT: codegraphV_explore used Nx |
   Read N | Grep/Bash N` and `TOKENS:` lines.
 - Both paths also print the three feedback metrics — residual context occupancy,
   explore sufficiency, allocation efficiency — and a headless A/B ends with a
