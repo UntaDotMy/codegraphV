@@ -119,7 +119,7 @@ would have called these arms equivalent.
 
 **The table is "did it move?"; the per-run blocks are "why?"** Only the blocks
 name the query that fell short and the file the agent went and read instead,
-which is usually enough to reproduce a miss with `probe-explore.mjs`.
+which is usually enough to reproduce a miss with `codegraphV explore -p <repo> "<query>"`.
 
 ### Which bucket points at which fix
 

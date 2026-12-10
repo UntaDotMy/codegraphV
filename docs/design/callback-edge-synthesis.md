@@ -11,8 +11,9 @@ reach the screen" actually exist in the graph.
 > were since **removed** — `codegraph_explore` is the single surfacing tool now. Its
 > "Flow" section (`buildFlowFromNamedSymbols`) and the `codegraph_node` trail surface
 > these synthesized edges; the `trace(a, b)` notation below means "the a→b flow,"
-> which you now verify with `codegraph_explore` / `probe-explore.mjs` (the
-> `probe-trace.mjs` / `probe-context.mjs` dev probes went away with the tools).
+> which you now verify with `codegraph_explore` or `codegraphV explore -p <repo> "<query>"` (the
+> `probe-trace.mjs` / `probe-context.mjs` dev probes went away with the tools, and
+> `probe-explore.mjs` / `probe-node.mjs` were removed on 2026-12-10).
 
 ---
 
@@ -35,18 +36,15 @@ We synthesize `dispatcher → callback` edges that static parsing misses. It wor
 
 **How to reproduce / test:**
 ```bash
-npm run build
-rm -rf /tmp/codegraph-corpus/excalidraw/.codegraph
-( cd /tmp/codegraph-corpus/excalidraw && codegraph init -i )
+codegraphV index /tmp/codegraph-corpus/excalidraw
 # synthesized edges (provenance='heuristic', metadata.synthesizedBy in {callback,event-emitter,…,http-client,queue-job,event-bus}):
-sqlite3 /tmp/codegraph-corpus/excalidraw/.codegraph/codegraph.db \
+sqlite3 /tmp/codegraph-corpus/excalidraw/.codegraphV/codegraph.db \
   "select s.name||' → '||t.name||'  '||coalesce(e.metadata,'') from edges e \
    join nodes s on e.source=s.id join nodes t on e.target=t.id where e.provenance='heuristic';"
 # end-to-end flow (the synthesized edge shows up in explore's Flow section + node trail):
-node scripts/agent-eval/probe-explore.mjs /tmp/codegraph-corpus/excalidraw "triggerUpdate triggerRender"
+codegraphV explore -p /tmp/codegraph-corpus/excalidraw "triggerUpdate triggerRender"
 ```
-Probe scripts (dev-only, in `scripts/agent-eval/`): `probe-node.mjs` (symbol + trail),
-`probe-explore.mjs` (relevant source + the flow among named symbols). EventEmitter
+The trail of one symbol: `codegraphV callers <sym> -p <repo>` and `codegraphV callees <sym> -p <repo>`. EventEmitter
 fixture lives at `/tmp/cb-fixture/bus.js` (ephemeral — recreate or move into `__tests__/`).
 
 ---

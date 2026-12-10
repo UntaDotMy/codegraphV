@@ -293,7 +293,7 @@ the agent's real query — that mismatch is what this refinement corrects.)
    regressed Django to **9% costlier** ($0.71). Defining a supertype is instead
    an **override** that lets a named family file skeletonize anyway.
 6. **Validating skeletonization with the deterministic probe query only.** The
-   probe (`probe-explore.mjs "<symbol bag>"`) and the *agent's* real explore
+   probe (the former `probe-explore.mjs "<symbol bag>"`) and the *agent's* real explore
    query name symbols differently, so they form different spines and skeletonize
    different files. The probe said "Django: 0 skeletons / reads flat"; the real
    agent query skeletonized `compiler.py` and Read it back. **Always confirm with

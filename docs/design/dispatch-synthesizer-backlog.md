@@ -135,7 +135,7 @@ For each shape, before marking ✅:
    non-zero + node count stable (no explosion) on the pattern repos; **0 on the control**.
 3. **Precision spot-check**: sample ~12 edges; source & target must both be real and the
    indirection must actually exist in the source body.
-4. **Seed a flow**: `scripts/agent-eval/probe-explore.mjs` with the shape's endpoint
+4. **Seed a flow**: `codegraphV explore -p <repo> "<query>"` with the shape's endpoint
    symbol names → the Flow section shows the path through the synthesized hop.
 5. **Agent A/B** (only for the headline repo, not every control): `--model sonnet
    --effort high`, n≥2/arm, record Read/Grep/duration.
