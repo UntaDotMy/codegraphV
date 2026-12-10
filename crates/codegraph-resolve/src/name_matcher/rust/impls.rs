@@ -370,6 +370,78 @@ fn rust_path_dependencies(ctx: &Ctx) -> Rc<HashSet<String>> {
     })
 }
 
+/// Whether a Rust path value `S::m` (upstream b2862791, their #3254) reached an inherent method of
+/// another type than the project's `S` names: `S::new` resolved to `T::new` when `S`'s own `new`
+/// is derived or macro-written. A trait's own method (`F::fold_x` with `F: Fold`) and a path
+/// through a renamed import or an alias (`G::counts`, `use … as G`) name no project type of their
+/// own.
+pub fn is_rust_other_types_method(target: &Node, ty: &str, ctx: &Ctx) -> bool {
+    if target.language != Language::Rust || target.kind != NodeKind::Method || ty == "Self" {
+        return false;
+    }
+    let segments: Vec<&str> = target.qualified_name.split("::").collect();
+    let owner = segments.len().checked_sub(2).map(|i| segments[i]);
+    if owner == Some(ty) || super::types::rust_trait_of(target, ctx).is_some() {
+        return false;
+    }
+    ctx.get_nodes_by_name(ty)
+        .iter()
+        .any(|n| n.language == Language::Rust && matches!(n.kind, NodeKind::Struct | NodeKind::Enum | NodeKind::Union))
+}
+
+/// Whether a Rust method passed as a value through its path (`map(T::m)`, upstream b2862791,
+/// their #3254) sits in an `impl Trait for T` block, where the index can't say it is the one Rust
+/// picks: a derived or macro-written impl it doesn't hold (`#[derive(Default)]`, thiserror's
+/// `#[from]`), another impl the argument's type would choose (`From<A>` beside `From<B>`, std's
+/// own `From<&str> for String`), or the type's own method of the name (`Path::exists` beside a
+/// project trait's). The block is the innermost `impl` or `trait` around the method in the file's
+/// code, comments and strings blanked, its header read whole: `for` on a later line, an attribute
+/// before it, a one-line impl.
+pub fn is_rust_trait_impl_member(method: &Node, ctx: &Ctx) -> bool {
+    if method.language != Language::Rust || method.kind != NodeKind::Method {
+        return false;
+    }
+    let Some(scopes) = super::types::rust_scopes_of(&method.file_path, ctx) else { return is_rust_trait_impl_method(method, ctx) };
+    // No block around a method: its header was misread (a `{ N }` const argument taken for the
+    // body). Which impl it is can't be said.
+    let Some(block) = crate::rust_scopes::rust_impl_at(&scopes, super::types::rust_node_offset(method, ctx)) else { return true };
+    if matches!(block.kind, crate::rust_scopes::ImplKind::Trait) {
+        return false;
+    }
+    // `impl<G> Trait<A> for T where … {`: past the generics, a `for` outside the brackets before
+    // `where` or the body (`->` closes none).
+    let code = scopes.code.as_bytes();
+    let mut p = block.at + 4;
+    while code.get(p).is_some_and(|c| c.is_ascii_whitespace()) {
+        p += 1;
+    }
+    if code.get(p) == Some(&b'<') {
+        p += block.generics.len() + 2;
+    }
+    let whole = scopes.code.get(p..block.from).unwrap_or("");
+    let head = match re!(r"\bwhere\b").find(whole) {
+        Some(m) => &whole[..m.start()],
+        None => whole,
+    };
+    let h = head.as_bytes();
+    let mut depth = 0i64;
+    for (i, &c) in h.iter().enumerate() {
+        if c == b'<' || c == b'(' || c == b'[' {
+            depth += 1;
+        } else if c == b')' || c == b']' || (c == b'>' && (i == 0 || h[i - 1] != b'-')) {
+            depth -= 1;
+        } else if depth == 0
+            && c == b'f'
+            && !(i > 0 && (h[i - 1].is_ascii_alphanumeric() || h[i - 1] == b'_'))
+            // `impl dyn for<'a> Tr<'a>` is a bound's `for`, not a trait impl's.
+            && re!(r"^for\b(?!\s*<)").is_match(&head[i..])
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Whether `candidate` is a method of an `impl Trait for Type` block.
 pub fn is_rust_trait_impl_method(candidate: &Node, ctx: &Ctx) -> bool {
     if candidate.kind != NodeKind::Method {
