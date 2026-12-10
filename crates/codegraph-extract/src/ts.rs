@@ -263,6 +263,26 @@ impl<'t> Node<'t> {
         self.off.point(self.inner.end_byte(), self.inner.end_position())
     }
 
+    /// The smallest node under this one that spans the source bytes `start..end`, as
+    /// `tree_sitter::Node::descendant_for_byte_range` answers, but in source offsets: it descends
+    /// by each child's mapped range, so a tree parsed from UTF-16 is read right as well.
+    pub fn descendant_for_byte_range(&self, start: usize, end: usize) -> Option<Node<'t>> {
+        if start < self.start_byte() || end > self.end_byte() {
+            return None;
+        }
+        let mut node = *self;
+        let mut cursor = self.inner.walk();
+        loop {
+            let inner = node
+                .children(&mut cursor)
+                .find(|child| child.start_byte() <= start && end <= child.end_byte() && child.start_byte() < child.end_byte());
+            match inner {
+                Some(child) => node = child,
+                None => return Some(node),
+            }
+        }
+    }
+
     pub fn walk(&self) -> TreeCursor<'t> {
         self.inner.walk()
     }
