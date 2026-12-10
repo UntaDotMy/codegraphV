@@ -223,11 +223,11 @@ pub fn js_block_open_at_end(code: &[u16], at: usize) -> bool {
     js_block_end(code, at) == code.len()
 }
 
-fn operand_end(c: u16) -> bool {
+pub(super) fn operand_end(c: u16) -> bool {
     unit_is_word(c) || [u('$'), u(')'), u(']'), u('}'), u('\''), u('"'), u('`')].contains(&c)
 }
 
-fn operand_start(c: u16) -> bool {
+pub(super) fn operand_start(c: u16) -> bool {
     unit_is_word(c) || [u('$'), u('\''), u('"'), u('`')].contains(&c)
 }
 
@@ -382,27 +382,66 @@ pub fn is_import_shadowed_by_js_binding(result: &ResolvedRef, r: &UnresolvedRef,
         r.reference_kind,
         ReferenceKind::Edge(EdgeKind::Calls | EdgeKind::References | EdgeKind::Instantiates) | ReferenceKind::FunctionRef
     );
-    if !is_js_family(r.language) || !kind_ok || !is_js_ident(&r.reference_name) {
+    if !is_js_family(r.language) || !kind_ok {
+        return false;
+    }
+    // A member call, `stream.onAbort()`, is answered through the import of its receiver, which is
+    // read where the call is written as a bare name is (upstream 34ce0f49, their #2953).
+    if !re!(r"^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$").is_match(&r.reference_name) {
+        return false;
+    }
+    let name = r.reference_name.split('.').next().unwrap_or("");
+    let member = name.len() < r.reference_name.len();
+    if member && !is_calls(r) {
         return false;
     }
     let Some(target) = ctx.node_by_id(&result.target_node_id) else { return false };
-    if target.name != r.reference_name || matches!(target.kind, NodeKind::Interface | NodeKind::TypeAlias) {
+    // (A parameter or local is a value: it hides no interface or type alias, `let coords: Bounds`.)
+    if (!member && target.name != name) || matches!(target.kind, NodeKind::Interface | NodeKind::TypeAlias) {
         return false;
     }
-    let Some(func) = ctx.node_by_id(&r.from_node_id) else { return false };
-    if !is_callable_kind(func.kind) || func.start_line > r.line || func.end_line < r.line {
+    if member && !ctx.get_import_mappings(&r.file_path, r.language).iter().any(|m| m.local_name == name) {
         return false;
     }
-    if target.file_path == r.file_path && target.start_line >= func.start_line && target.start_line <= func.end_line {
+    // No function binds a name its file never does (read once per file and name).
+    if !is_locally_bound_js_name(name, &r.file_path, ctx) {
         return false;
     }
-    if !is_locally_bound_js_name(&r.reference_name, &r.file_path, ctx) {
+    if !member && is_calls(r) && bare_call_receiver(r, ctx).is_some() {
         return false;
     }
-    if is_calls(r) && bare_call_receiver(r, ctx).is_some() {
-        return false;
+    js_binding_around_reference(name, r, ctx, Some(&*target))
+}
+
+/// Whether a binding of `name` holds at a JS/TS reference in the function it is made in or in
+/// any function around that one (#2949: `skipValue`'s call of the `skipString` its enclosing
+/// function declares), read innermost first, each through `js_binding_encloses_reference`. A
+/// function holding `target`, the declaration the import resolved to, ends the walk: what it
+/// binds is that.
+pub(crate) fn js_binding_around_reference(name: &str, r: &UnresolvedRef, ctx: &Ctx, target: Option<&Node>) -> bool {
+    let nodes = ctx.get_nodes_in_file(&r.file_path);
+    let mut scopes: Vec<&NodeRef> = nodes
+        .iter()
+        .filter(|n| {
+            matches!(n.kind, NodeKind::Function | NodeKind::Method)
+                && (n.start_line < r.line || (n.start_line == r.line && n.start_column <= r.column))
+                && (n.end_line > r.line || (n.end_line == r.line && n.end_column >= r.column))
+        })
+        .collect();
+    scopes.sort_by(|a, b| {
+        (a.end_line.saturating_sub(a.start_line)).cmp(&b.end_line.saturating_sub(b.start_line)).then(b.start_line.cmp(&a.start_line))
+    });
+    for func in scopes {
+        if let Some(target) = target {
+            if target.file_path == r.file_path && target.start_line >= func.start_line && target.start_line <= func.end_line {
+                return false;
+            }
+        }
+        if js_binding_encloses_reference(name, func, r, ctx) {
+            return true;
+        }
     }
-    js_binding_encloses_reference(&r.reference_name, &func, r, ctx)
+    false
 }
 
 // -- File-wide binding scan -------------------------------------------------------------------
