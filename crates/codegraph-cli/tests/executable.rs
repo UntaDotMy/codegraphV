@@ -243,9 +243,9 @@ fn an_index_releases_what_parsing_freed_before_it_resolves() {
 
 #[test]
 fn a_sync_releases_memory_but_leaves_the_c_heap_untrimmed() {
-    // With C code's heap trimmed after each sync, codegraph's one-file sync peaked 26 MB higher
-    // in file-backed memory and the server 35 MB higher, even from the slot that favours it (swap
-    // run 48520788857); only a full parse trims it.
+    // With C code's heap trimmed after each sync, codegraph's one-file sync peaked 26-39 MB higher
+    // in file-backed memory in three equivalence runs, one with `main` in the head slot (swap run
+    // 48520788857); the cause is not known. Only a full parse trims it.
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.ts"), "export function a() { return 1; }\n").unwrap();
     run(dir.path(), &["init", "."]);

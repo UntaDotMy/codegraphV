@@ -159,12 +159,14 @@ fn timings() -> bool {
 
 /// Return what a parse, a sync or synthesis freed to the OS: a long-lived process (the MCP server,
 /// a watcher) otherwise keeps it in the allocator's heaps between edits, and an index would carry
-/// what parsing freed into resolution. Both the binary's allocator and C code's heap.
-fn release_after(work: &str) {
+/// what parsing freed into resolution. `trim_c_heap` also trims C code's heap: only after a full
+/// parse, where it lowered the index's peak. With a trim after each sync too, codegraph's one-file
+/// sync peaked 26-39 MB higher in file-backed memory in three equivalence runs (cause unknown).
+fn release_after(work: &str, trim_c_heap: bool) {
     let before = if timings() { codegraph_types::memory::rss_anon_mb() } else { None };
     let started = Instant::now();
     let released = codegraph_types::memory::release_memory();
-    let trimmed = codegraph_types::memory::trim_c_heap();
+    let trimmed = trim_c_heap && codegraph_types::memory::trim_c_heap();
     if timings() {
         let mb = |v: Option<u64>| v.map_or("n/a".to_string(), |mb| format!("{mb} MB"));
         let thread = if std::thread::current().name() == Some("main") { "main" } else { "spawned" };
@@ -572,7 +574,7 @@ impl CodeGraph {
             eprintln!("[phase-timing] fts-rebuild: {}ms", t.elapsed().as_millis());
         }
         // Parsing and the index builds above are done with most of what they allocated.
-        release_after("parse");
+        release_after("parse", true);
         let mut result = indexed?;
 
         // Re-detect frameworks now that the index is populated: framework resolvers whose
@@ -838,7 +840,7 @@ impl CodeGraph {
         self.file_lock.borrow_mut().release();
         // A sync that found nothing changed (a tool call checking freshness) freed next to nothing.
         if outcome.as_ref().is_ok_and(|r| r.files_added + r.files_modified + r.files_removed > 0) {
-            release_after("sync");
+            release_after("sync", false);
         }
         outcome
     }
@@ -888,7 +890,7 @@ impl CodeGraph {
         self.indexing.set(false);
         self.file_lock.borrow_mut().release();
         if matches!(outcome, Ok(true)) {
-            release_after("deferred synthesis");
+            release_after("deferred synthesis", false);
         }
         outcome.map(|_| None)
     }
