@@ -165,6 +165,808 @@ fn is_routine(n: &NodeRef) -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// `with` statements
+// ---------------------------------------------------------------------------
+
+/// A `with` statement of a file: its subjects as written (`with A, B do` has two) and the span of
+/// its body, as UTF-16 offsets into the file's lines joined by `\n`.
+struct WithStatement {
+    subjects: Vec<String>,
+    /// Just after its `do`.
+    start: usize,
+    /// Where its statement ends: its `;`, or the `end`, `until`, `except`, `finally` or `else`
+    /// after it.
+    end: usize,
+    /// The `with` statement whose body holds this one.
+    parent: Option<usize>,
+}
+
+/// A file's `with` statements (see scan_with_statements), and where each of its lines starts in
+/// its text.
+struct WithOutline {
+    statements: Vec<WithStatement>,
+    line_starts: Vec<usize>,
+}
+
+/// One subject of a `with` statement: statement `.0`'s `.1`-th.
+type Subject = (usize, usize);
+
+/// The routine member a bare call in a `with` body reaches as a member of a subject (Delphi looks
+/// a name up in the subjects first, the innermost one first, before the routine, its class or its
+/// units): in `with TJsonWriter.CreateOwnedStream(tmp) do SetText(result)`, the writer's `SetText`
+/// (see with_subject_type). The member may be data. None when no subject's type declares the name,
+/// and when a subject nearer the call than one that does has a type the project doesn't declare
+/// whole (an RTL class, a class with an ancestor outside the project, a type the subject's text
+/// doesn't say), whose members aren't known.
+fn with_subject_member(lower: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<NodeRef> {
+    let outline = with_outline_of(&r.file_path, ctx);
+    let statements = with_statements_at(&outline, r);
+    if statements.is_empty() {
+        return None;
+    }
+    let cls = class_of_call(r, ctx);
+    // The subjects in the order a name is looked up in them: `with A, B do` is `with A do with B do`.
+    let mut subjects: Vec<Subject> = Vec::new();
+    for &s in &statements {
+        for k in (0..outline.statements[s].subjects.len()).rev() {
+            subjects.push((s, k));
+        }
+    }
+    for p in 0..subjects.len() {
+        let ty = with_subject_type(&outline, &subjects, p, cls.as_ref(), r, ctx)?;
+        if let Some(member) = member_in_hierarchy(&ty, lower, ctx) {
+            return Some(member);
+        }
+        if !hierarchy_in_project(&ty, ctx) {
+            return None;
+        }
+    }
+    None
+}
+
+/// The `with` statements whose bodies hold a reference, the innermost first.
+fn with_statements_at(outline: &WithOutline, r: &UnresolvedRef) -> Vec<usize> {
+    let statements = &outline.statements;
+    if statements.is_empty() {
+        return Vec::new();
+    }
+    let Some(&line_start) = (r.line as usize).checked_sub(1).and_then(|i| outline.line_starts.get(i)) else {
+        return Vec::new();
+    };
+    let at = line_start + r.column as usize;
+    // The last statement whose body starts at or before the reference; the statements holding the
+    // reference are it or the ones around it.
+    let mut k = statements.partition_point(|s| s.start <= at).checked_sub(1);
+    let mut holding = Vec::new();
+    while let Some(i) = k {
+        if statements[i].end > at {
+            holding.push(i);
+        }
+        k = statements[i].parent;
+    }
+    holding
+}
+
+fn with_outline_of(file_path: &str, ctx: &Ctx) -> Rc<WithOutline> {
+    let m = memos(ctx);
+    if let Some(hit) = get(&m.with_outlines, file_path) {
+        return hit;
+    }
+    let lines = lines_of(ctx, file_path);
+    let mut line_starts = Vec::with_capacity(lines.len());
+    let mut offset = 0;
+    for line in lines.iter() {
+        line_starts.push(offset);
+        offset += utf16_len(line) + 1;
+    }
+    let joined = lines.join("\n");
+    let mut statements = Vec::new();
+    if re!(r"\bwith\b", "i").is_match(&joined) {
+        let text: Vec<u16> = joined.encode_utf16().collect();
+        // What a routine header at the start of a line follows is over, however the blocks before
+        // it balanced (see header_class_at).
+        let resets: Vec<usize> = header_classes(file_path, ctx)
+            .iter()
+            .map(|h| (h.line as usize).checked_sub(1).and_then(|i| line_starts.get(i).copied()).unwrap_or(text.len()))
+            .collect();
+        statements = scan_with_statements(&text, &resets);
+    }
+    let outline = Rc::new(WithOutline { statements, line_starts });
+    put(&m.with_outlines, file_path.to_string(), Rc::clone(&outline));
+    outline
+}
+
+const U_TAB: u16 = 9;
+const U_LF: u16 = 10;
+const U_CR: u16 = 13;
+const U_SPACE: u16 = 32;
+const U_AMP: u16 = 38;
+const U_QUOTE: u16 = 39;
+const U_LPAREN: u16 = 40;
+const U_RPAREN: u16 = 41;
+const U_STAR: u16 = 42;
+const U_COMMA: u16 = 44;
+const U_DOT: u16 = 46;
+const U_SLASH: u16 = 47;
+const U_SEMI: u16 = 59;
+const U_LBRACKET: u16 = 91;
+const U_RBRACKET: u16 = 93;
+const U_LBRACE: u16 = 123;
+const U_RBRACE: u16 = 125;
+
+fn is_word_start(c: u16) -> bool {
+    (65..=90).contains(&c) || (97..=122).contains(&c) || c == 95
+}
+
+fn is_word_part(c: u16) -> bool {
+    is_word_start(c) || (48..=57).contains(&c)
+}
+
+fn index_of_units(text: &[u16], token: &[u16], from: usize) -> Option<usize> {
+    let last = text.len().checked_sub(token.len())?;
+    (from..=last).find(|&i| text[i..i + token.len()] == *token)
+}
+
+/// The offset after the comment or string that starts at `i` (`{…}`, directives too, `(*…*)`,
+/// `//…`, `'…'` with `''` for a quote, ending at its line's end when unterminated), or `i` when
+/// none does.
+fn trivia_end(text: &[u16], i: usize) -> usize {
+    let at = |j: usize| text.get(j).copied().unwrap_or(0);
+    let c = at(i);
+    if c == U_LBRACE {
+        return text[i + 1..].iter().position(|&d| d == U_RBRACE).map_or(text.len(), |e| i + 1 + e + 1);
+    }
+    if c == U_LPAREN && at(i + 1) == U_STAR {
+        return index_of_units(text, &[U_STAR, U_RPAREN], i + 2).map_or(text.len(), |e| e + 2);
+    }
+    if c == U_SLASH && at(i + 1) == U_SLASH {
+        return text[i + 2..].iter().position(|&d| d == U_LF).map_or(text.len(), |e| i + 2 + e);
+    }
+    if c == U_QUOTE {
+        let mut j = i + 1;
+        while j < text.len() {
+            let d = text[j];
+            if d == U_QUOTE {
+                if at(j + 1) != U_QUOTE {
+                    return j + 1;
+                }
+                j += 2;
+            } else if d == U_LF {
+                return j;
+            } else {
+                j += 1;
+            }
+        }
+        return j;
+    }
+    i
+}
+
+struct OpenWith {
+    index: usize,
+    depth: usize,
+    parens: usize,
+    ifs: usize,
+}
+
+/// The `with` statements of a Pascal text, in the order they start. A statement's body runs from
+/// its `do` to the `;` that ends the statement, or to the `end`, `until`, `except` or `finally` of
+/// the block it is in, or to an `else` that isn't one of its own `if`s'. `begin`, `try`, `case`,
+/// `asm` and `repeat` open blocks; a block's `end` with none open (a record's, a class's) is passed
+/// over. At each offset in `resets` (the routine headers at the start of a line) every open
+/// statement and block ends.
+fn scan_with_statements(text: &[u16], resets: &[usize]) -> Vec<WithStatement> {
+    let mut statements: Vec<WithStatement> = Vec::new();
+    let mut blocks: Vec<String> = Vec::new();
+    let mut open: Vec<OpenWith> = Vec::new();
+    let mut parens = 0usize;
+    fn close_while(
+        statements: &mut [WithStatement],
+        open: &mut Vec<OpenWith>,
+        at: usize,
+        ends: impl Fn(&OpenWith) -> bool,
+    ) {
+        while open.last().is_some_and(&ends) {
+            let o = open.pop().unwrap();
+            statements[o.index].end = at;
+        }
+    }
+    let mut reset = 0;
+    let n = text.len();
+    let mut i = 0;
+    while i < n {
+        if reset < resets.len() && i >= resets[reset] {
+            close_while(&mut statements, &mut open, resets[reset], |_| true);
+            blocks.clear();
+            parens = 0;
+            while reset < resets.len() && resets[reset] <= i {
+                reset += 1;
+            }
+        }
+        let c = text[i];
+        if matches!(c, U_SPACE | U_TAB | U_LF | U_CR) {
+            i += 1;
+            continue;
+        }
+        let skip = trivia_end(text, i);
+        if skip > i {
+            i = skip;
+            continue;
+        }
+        if !is_word_start(c) {
+            if c == U_LPAREN || c == U_LBRACKET {
+                parens += 1;
+            } else if c == U_RPAREN || c == U_RBRACKET {
+                parens = parens.saturating_sub(1);
+                close_while(&mut statements, &mut open, i, |o| o.parens > parens);
+            } else if c == U_SEMI {
+                let depth = blocks.len();
+                close_while(&mut statements, &mut open, i, |o| o.depth >= depth && o.parens >= parens);
+            }
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        while j < n && is_word_part(text[j]) {
+            j += 1;
+        }
+        let top = blocks.last().cloned();
+        let before = if i > 0 { text[i - 1] } else { 0 };
+        // A keyword written as a name (`&begin`, `Foo.End`) is a name, and an assembler block is
+        // over only at its `end`.
+        let word = if before == U_AMP || before == U_DOT {
+            String::new()
+        } else {
+            String::from_utf16_lossy(&text[i..j]).to_ascii_lowercase()
+        };
+        if top.as_deref() == Some("asm") && word != "end" {
+            i = j;
+            continue;
+        }
+        let depth = blocks.len();
+        match word.as_str() {
+            "begin" | "try" | "case" | "asm" | "repeat" => blocks.push(word.clone()),
+            "end" => {
+                close_while(&mut statements, &mut open, i, |o| o.depth >= depth);
+                blocks.pop();
+            }
+            "until" => {
+                if top.as_deref() == Some("repeat") {
+                    close_while(&mut statements, &mut open, i, |o| o.depth >= depth);
+                    blocks.pop();
+                }
+            }
+            "except" | "finally" => close_while(&mut statements, &mut open, i, |o| o.depth >= depth),
+            "if" => {
+                if let Some(o) = open.last_mut() {
+                    if o.depth == depth && o.parens == parens {
+                        o.ifs += 1;
+                    }
+                }
+            }
+            "else" => {
+                // The `else` of an `if` in a statement's body, else the statement's end.
+                while let Some(o) = open.last_mut() {
+                    if o.depth < depth || o.parens != parens {
+                        break;
+                    }
+                    if o.ifs > 0 {
+                        o.ifs -= 1;
+                        break;
+                    }
+                    let o = open.pop().unwrap();
+                    statements[o.index].end = i;
+                }
+            }
+            "with" => {
+                if let Some((subjects, end)) = with_subjects_at(text, j) {
+                    statements.push(WithStatement { subjects, start: end, end: n, parent: open.last().map(|o| o.index) });
+                    open.push(OpenWith { index: statements.len() - 1, depth, parens, ifs: 0 });
+                    j = end;
+                }
+            }
+            _ => {}
+        }
+        i = j;
+    }
+    statements
+}
+
+/// A `with` statement's subjects, from just after its `with` to its `do`, and the offset after
+/// the `do`; None when no `do` closes them within a couple of thousand characters.
+fn with_subjects_at(text: &[u16], from: usize) -> Option<(Vec<String>, usize)> {
+    let mut subjects = Vec::new();
+    let clean = |s: &[u16]| -> String {
+        let s = String::from_utf16_lossy(s);
+        let s = re!(r"\{[^}]*\}|\(\*[\s\S]*?\*\)|\/\/[^\n]*", "g").replace_all_str(&s, " ");
+        js_trim(&re!(r"\s+", "g").replace_all_str(&s, " ")).to_string()
+    };
+    let mut depth: i64 = 0;
+    let mut part_start = from;
+    let limit = text.len().min(from + 2000);
+    let mut i = from;
+    while i < limit {
+        let c = text[i];
+        let skip = trivia_end(text, i);
+        if skip > i {
+            i = skip;
+            continue;
+        }
+        if is_word_start(c) {
+            let mut j = i + 1;
+            while j < text.len() && is_word_part(text[j]) {
+                j += 1;
+            }
+            if depth == 0
+                && j - i == 2
+                && String::from_utf16_lossy(&text[i..j]).eq_ignore_ascii_case("do")
+                && (i == 0 || text[i - 1] != U_AMP)
+            {
+                subjects.push(clean(&text[part_start..i]));
+                return Some((subjects, j));
+            }
+            i = j;
+            continue;
+        }
+        if c == U_LPAREN || c == U_LBRACKET {
+            depth += 1;
+        } else if c == U_RPAREN || c == U_RBRACKET {
+            depth -= 1;
+            if depth < 0 {
+                return None;
+            }
+        } else if c == U_COMMA && depth == 0 {
+            subjects.push(clean(&text[part_start..i]));
+            part_start = i + 1;
+        } else if c == U_SEMI && depth == 0 {
+            return None;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// One link of a `with` subject: `Items[I]` is `Items`, indexed; `TFoo.Create(Self)` two, the
+/// second called.
+struct SubjectLink {
+    name: String,
+    called: bool,
+    indexed: bool,
+}
+
+/// The class (or record or interface) the project declares that a `with` statement's subject is a
+/// value of, read as Delphi reads it: `Self`; a local or parameter of the calling routine, by its
+/// declared type; a member of the routine's class, its unit or the units it uses, by its declared
+/// type or its result's; then member by member through a chain (`Owner.Items[I]`, an indexed
+/// array or generic list giving its element). A class's constructor gives an instance of the
+/// class, a typecast (`TFoo(Sender)`, `Sender as TFoo`) its type, a class's name the class. A
+/// subject's first name is first a member of a subject around it, as any name in a `with` body
+/// is. None when the type is one the project doesn't declare, or the text doesn't say.
+///
+/// `subjects` are the subjects around a reference, the innermost first; the one typed is the
+/// `p`-th, and the ones after it are around it.
+fn with_subject_type(
+    outline: &WithOutline,
+    subjects: &[Subject],
+    p: usize,
+    cls: Option<&NodeRef>,
+    r: &UnresolvedRef,
+    ctx: &Ctx,
+) -> Option<NodeRef> {
+    let (s, k) = subjects[p];
+    let statement = &outline.statements[s];
+    let m = memos(ctx);
+    let key = format!("{}|{}|{}", r.file_path, statement.start, k);
+    if let Some(hit) = get(&m.subject_types, &key) {
+        return hit;
+    }
+    // Guards a cycle while the subjects around it are typed.
+    put(&m.subject_types, key.clone(), None);
+    let mut text: Vec<u16> = statement.subjects[k].encode_utf16().collect();
+    while text.first() == Some(&U_LPAREN) && closing_bracket(&text, 0) == Some(text.len() - 1) {
+        let inner = String::from_utf16_lossy(&text[1..text.len() - 1]);
+        text = js_trim(&inner).encode_utf16().collect();
+    }
+    let text = String::from_utf16_lossy(&text);
+    let ty = if let Some(cast) = re!(r"^(?:.*\S)\s+as\s+&?([A-Za-z_][\w.]*)$", "i").captures(&text) {
+        class_named(cast.text(1).unwrap_or(""), &r.file_path, ctx)
+    } else {
+        // A member of a subject around this one, the innermost first.
+        let outer = |lower: &str| -> Option<NodeRef> {
+            (p + 1..subjects.len()).find_map(|q| {
+                let around = with_subject_type(outline, subjects, q, cls, r, ctx)?;
+                member_in_hierarchy(&around, lower, ctx)
+            })
+        };
+        subject_links(&text).and_then(|links| type_of_links(&links, cls, r, ctx, &outer))
+    };
+    put(&m.subject_types, key, ty.clone());
+    ty
+}
+
+/// The offset of the bracket that closes the one at `open` (`(`/`[`).
+fn closing_bracket(text: &[u16], open: usize) -> Option<usize> {
+    let mut depth = 0i64;
+    let mut i = open;
+    while i < text.len() {
+        let skip = trivia_end(text, i);
+        if skip > i {
+            i = skip;
+            continue;
+        }
+        let c = text[i];
+        if c == U_LPAREN || c == U_LBRACKET {
+            depth += 1;
+        } else if c == U_RPAREN || c == U_RBRACKET {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The links of a `with` subject (see SubjectLink), or None for any other expression.
+fn subject_links(text: &str) -> Option<Vec<SubjectLink>> {
+    let text: Vec<u16> = text.encode_utf16().collect();
+    let mut links = Vec::new();
+    let mut i = 0;
+    let blanks = |i: &mut usize| {
+        while *i < text.len() && char::from_u32(u32::from(text[*i])).is_some_and(is_js_space) {
+            *i += 1;
+        }
+    };
+    loop {
+        blanks(&mut i);
+        let mut j = i;
+        if text.get(j) == Some(&U_AMP) {
+            j += 1;
+        }
+        if !text.get(j).is_some_and(|&c| is_word_start(c)) {
+            return None;
+        }
+        let name_start = j;
+        while j < text.len() && is_word_part(text[j]) {
+            j += 1;
+        }
+        let mut link = SubjectLink { name: String::from_utf16_lossy(&text[name_start..j]), called: false, indexed: false };
+        i = j;
+        blanks(&mut i);
+        // A generic type's arguments: `TList<TFoo>.Create`.
+        if text.get(i) == Some(&u16::from(b'<')) {
+            i = index_of_units(&text, &[u16::from(b'>')], i)? + 1;
+        }
+        loop {
+            blanks(&mut i);
+            match text.get(i).copied() {
+                Some(c) if c == U_LPAREN || c == U_LBRACKET => {
+                    let close = closing_bracket(&text, i)?;
+                    if c == U_LPAREN {
+                        link.called = true;
+                    } else {
+                        link.indexed = true;
+                    }
+                    i = close + 1;
+                }
+                // Delphi reaches a pointer's members through it: `P^.Name` is `P.Name`.
+                Some(c) if c == u16::from(b'^') => i += 1,
+                _ => break,
+            }
+        }
+        links.push(link);
+        blanks(&mut i);
+        if i >= text.len() {
+            return Some(links);
+        }
+        if text[i] != U_DOT {
+            return None;
+        }
+        i += 1;
+    }
+}
+
+/// What a `with` subject's links reach (see with_subject_type).
+fn type_of_links(
+    links: &[SubjectLink],
+    cls: Option<&NodeRef>,
+    r: &UnresolvedRef,
+    ctx: &Ctx,
+    outer: &dyn Fn(&str) -> Option<NodeRef>,
+) -> Option<NodeRef> {
+    let head = &links[0];
+    let lower = js_lower(&head.name);
+    let mut rest = &links[1..];
+    let mut ty: Option<NodeRef>;
+    // A class written as a value (`TFoo.Create`), whose members are its class's.
+    let mut class_ref = false;
+    let around = if lower == "self" || lower == "result" { None } else { outer(&lower) };
+    if lower == "self" {
+        ty = cls.cloned();
+    } else if lower == "result" {
+        // A function's result, of the type the function declares.
+        ty = type_of_text(&result_type_text(r, ctx).unwrap_or_default(), &r.file_path, head.indexed, ctx, 0);
+    } else if let Some(around) = around {
+        (ty, class_ref) = value_of_declaration(&around, head, ctx);
+    } else {
+        let local = if head.called { None } else { local_type_text(&lower, r, ctx) };
+        if let Some(local) = local {
+            ty = type_of_text(&local, &r.file_path, head.indexed, ctx, 0);
+        } else {
+            let decl = nested_routine_in_scope(&lower, r, ctx)
+                .map(|f| f.node)
+                .or_else(|| cls.and_then(|c| member_in_hierarchy(c, &lower, ctx)))
+                .or_else(|| own_unit_declaration(&r.file_path, &lower, ctx))
+                .or_else(|| {
+                    used_unit_files(&r.file_path, ctx).iter().rev().find_map(|file| unit_declaration(file, &lower, ctx, &r.file_path))
+                });
+            let unit_file = if decl.is_some() { None } else { unit_file_named(&lower, &r.file_path, ctx) };
+            if let Some(decl) = decl {
+                (ty, class_ref) = value_of_declaration(&decl, head, ctx);
+            } else if let (Some(unit_file), Some(first)) = (unit_file, rest.first()) {
+                // `UnitName.Name`: what the unit declares.
+                let in_unit = unit_declaration(&unit_file, &js_lower(&first.name), ctx, &r.file_path)?;
+                (ty, class_ref) = value_of_declaration(&in_unit, first, ctx);
+                rest = &rest[1..];
+            } else {
+                // A class the unit's `uses` don't show, by its name alone.
+                ty = if re!(r"^T[A-Z]").is_match(&head.name) { class_named(&head.name, &r.file_path, ctx) } else { None };
+                class_ref = !head.called;
+            }
+        }
+    }
+    for link in rest {
+        let current = ty.as_ref()?;
+        let name = js_lower(&link.name);
+        let member = member_in_hierarchy(current, &name, ctx);
+        // A constructor called on a class gives an instance of it: one the class declares, or
+        // `Create`, which every class inherits.
+        let constructs = match &member {
+            Some(member) => routine_keyword(member, ctx).as_deref() == Some("constructor"),
+            None => name == "create",
+        };
+        if class_ref && constructs {
+            class_ref = false;
+            continue;
+        }
+        let member = member?;
+        ty = value_type_of(&member, link.indexed, ctx);
+        class_ref = false;
+    }
+    ty
+}
+
+/// What a subject's first link is when it names a declaration: a class (a value of it when
+/// called, a typecast), or a value of a type.
+fn value_of_declaration(decl: &NodeRef, link: &SubjectLink, ctx: &Ctx) -> (Option<NodeRef>, bool) {
+    if is_class_kind(decl.kind) {
+        return (Some(Rc::clone(decl)), !link.called);
+    }
+    if decl.kind == NodeKind::TypeAlias {
+        return (class_named(&decl.name, &decl.file_path, ctx), !link.called);
+    }
+    (value_type_of(decl, link.indexed, ctx), false)
+}
+
+/// The class a member's value is of: a field's, a variable's or a property's declared type, a
+/// function's result; indexed, the element of an array or a generic list, or what an array
+/// property gives.
+fn value_type_of(member: &NodeRef, indexed: bool, ctx: &Ctx) -> Option<NodeRef> {
+    if is_routine(member) {
+        let result = member.return_type.clone().or_else(|| {
+            re!(r"(?:^|\))\s*:\s*([^;]+?)\s*;?\s*$")
+                .captures(member.signature.as_deref().unwrap_or(""))
+                .and_then(|c| c.text(1).map(str::to_string))
+        })?;
+        return type_of_text(&result, &member.file_path, indexed, ctx, 0);
+    }
+    // An array property's declared type is its element's: `property Items[I: Integer]: TItem`.
+    let array_property = indexed && member.kind == NodeKind::Property && {
+        let lines = lines_of(ctx, &member.file_path);
+        let line = (member.start_line as usize).checked_sub(1).and_then(|i| lines.get(i)).map_or("", String::as_str);
+        Re::cached(&format!(r"\bproperty\s+{}\s*\[", escape_regex(&member.name)), "i").is_match(line)
+    };
+    type_of_text(&declared_type_text(member, ctx), &member.file_path, indexed && !array_property, ctx, 0)
+}
+
+/// The class a written type names (through its aliases, see class_named); for an indexed value,
+/// the element of an array (`array of TFoo`, an alias of one like `TFooDynArray = array of
+/// TFoo;`), of a generic collection (`TObjectList<TFoo>`, a dictionary's value) or what a class's
+/// default array property gives.
+fn type_of_text(text: &str, from_file: &str, indexed: bool, ctx: &Ctx, depth: u32) -> Option<NodeRef> {
+    // Delphi reaches a pointer's members through it (`F: ^TRec`).
+    let t = re!(r"^\^\s*").replace_all_str(js_trim(text), "");
+    // The type's name, which a property's `read`/`write` may follow; a generic instance's
+    // (`TList<TFoo>`) is no class the project declares by that name.
+    let name = re!(r"^&?([A-Za-z_][\w.]*)(?![\w.]|\s*<)").captures(&t).and_then(|c| c.text(1).map(str::to_string));
+    if !indexed {
+        return class_named(&name?, from_file, ctx);
+    }
+    let element = re!(r"^(?:packed\s+)?array\s*(?:\[[^\]]*\]\s*)?of\s+&?([A-Za-z_][\w.]*)", "i")
+        .captures(&t)
+        .and_then(|c| c.text(1).map(str::to_string))
+        .or_else(|| {
+            re!(r"^[A-Za-z_][\w.]*\s*<\s*(?:[^<>]*,\s*)?&?([A-Za-z_][\w.]*)\s*>")
+                .captures(&t)
+                .and_then(|c| c.text(1).map(str::to_string))
+        });
+    if let Some(element) = element {
+        return class_named(&element, from_file, ctx);
+    }
+    let name = name?;
+    if depth > 3 {
+        return None;
+    }
+    let simple = js_lower(name.rsplit('.').next().unwrap_or(&name));
+    for alias in types_named(&simple, ctx) {
+        if alias.kind != NodeKind::TypeAlias {
+            continue;
+        }
+        if let Some(ty) = type_of_text(&aliased_type_text(&alias, ctx), &alias.file_path, true, ctx, depth + 1) {
+            return Some(ty);
+        }
+    }
+    let cls = class_named(&name, from_file, ctx)?;
+    default_property_type(&cls, ctx)
+}
+
+/// What a class's default array property gives (`property Items[I: Integer]: TFoo …; default;`).
+fn default_property_type(cls: &NodeRef, ctx: &Ctx) -> Option<NodeRef> {
+    let m = memos(ctx);
+    if let Some(hit) = get(&m.default_properties, &cls.id) {
+        return hit;
+    }
+    put(&m.default_properties, cls.id.clone(), None);
+    let mut ty = None;
+    for c in ancestors_of(cls, ctx).iter() {
+        let owner = js_lower(&c.qualified_name);
+        let property = ctx.get_nodes_in_file(&c.file_path).iter().find(|n| {
+            if n.kind != NodeKind::Property || owner_of(n) != owner {
+                return false;
+            }
+            let lines = lines_of(ctx, &n.file_path);
+            let at = n.start_line as usize;
+            let both = format!(
+                "{} {}",
+                at.checked_sub(1).and_then(|i| lines.get(i)).map_or("", String::as_str),
+                lines.get(at).map_or("", String::as_str)
+            );
+            let text = re!(r"\/\/.*$|\{[^}]*\}", "gm").replace_all_str(&both, " ");
+            re!(r"\bproperty\s+\w+\s*\[[^\]]*\][^;]*;\s*default\s*;", "i").is_match(&text)
+        }).cloned();
+        if let Some(property) = property {
+            ty = value_type_of(&property, false, ctx);
+            break;
+        }
+    }
+    put(&m.default_properties, cls.id.clone(), ty.clone());
+    ty
+}
+
+/// The result type, as written, of the function making a call: the routine the reference comes
+/// from, or, for code the graph gives to the file (a helper's method), the one whose header is
+/// above it.
+fn result_type_text(r: &UnresolvedRef, ctx: &Ctx) -> Option<String> {
+    let routine = routine_node(&r.from_node_id, ctx);
+    let signature = match &routine {
+        Some(routine) => routine.signature.clone().unwrap_or_default(),
+        None => {
+            let lines = lines_of(ctx, &r.file_path);
+            let from = routine_header_at(&r.file_path, r.line, ctx) as usize;
+            // A header's parameters may go on over a few lines.
+            let mut text = String::new();
+            let mut i = from;
+            while i <= r.line as usize && i < from + 6 && i <= lines.len() {
+                if let Some(line) = i.checked_sub(1).and_then(|k| lines.get(k)) {
+                    text.push(' ');
+                    text.push_str(&re!(r"\/\/.*$|\{[^}]*\}", "g").replace_all_str(line, " "));
+                }
+                if re!(r";\s*$").is_match(&text) && text.split('(').count() <= text.split(')').count() {
+                    break;
+                }
+                i += 1;
+            }
+            re!(r"^\s*(?:class\s+)?function\s+[\w.<>, ]*?(?=[(:])", "i").replace_all_str(&text, "")
+        }
+    };
+    if let Some(ty) = routine.as_ref().and_then(|r| r.return_type.clone()) {
+        return Some(ty);
+    }
+    re!(r"(?:^|\))\s*:\s*([^;]+?)\s*;?\s*$")
+        .captures(js_trim(&signature))
+        .and_then(|c| c.text(1).map(str::to_string))
+}
+
+/// The declared type, as written, of a parameter or a local the calling routine declares above a
+/// reference, the nearest one (`Writer: TWriter;`, `A, Writer: TWriter`, `var Writer :=
+/// TWriter.Create;`); not one a routine nested in it declares for itself. None when it declares
+/// none.
+fn local_type_text(lower: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<String> {
+    let lines = lines_of(ctx, &r.file_path);
+    let from = routine_header_at(&r.file_path, r.line, ctx);
+    let name = escape_regex(lower);
+    let mentions = Re::cached(&format!(r"\b{name}\b"), "i");
+    let declares = Re::cached(&format!(r"(?:^|[^.\w]){name}(?:\s*,\s*&?[A-Za-z_]\w*)*\s*:(?!=)\s*([^;=)]*)"), "i");
+    let created = Re::cached(&format!(r"\bvar\s+{name}\s*:=\s*&?([A-Za-z_][\w.]*)\s*\.\s*create\b"), "i");
+    let elsewhere: Vec<(u32, u32)> =
+        nested_routine_spans(&r.file_path, ctx).iter().copied().filter(|&(start, end)| r.line < start || r.line > end).collect();
+    let mut found = None;
+    let mut i = from.max(1);
+    while i <= r.line && i as usize <= lines.len() {
+        let raw = &lines[i as usize - 1];
+        if mentions.is_match(raw) && !elsewhere.iter().any(|&(start, end)| i >= start && i <= end) {
+            let text = re!(r"\/\/.*$|\{[^}]*\}|\(\*.*?\*\)|'(?:[^']|'')*'", "g").replace_all_str(raw, " ");
+            let m = declares.captures(&text).or_else(|| created.captures(&text));
+            if let Some(ty) = m.and_then(|m| m.text(1).map(|t| js_trim(t).to_string())).filter(|t| !t.is_empty()) {
+                found = Some(ty);
+            }
+        }
+        i += 1;
+    }
+    found
+}
+
+/// The lines (first, last) of the routines a file nests in others.
+fn nested_routine_spans(file_path: &str, ctx: &Ctx) -> Rc<Vec<(u32, u32)>> {
+    let m = memos(ctx);
+    if let Some(hit) = get(&m.nested_spans, file_path) {
+        return hit;
+    }
+    let spans: Vec<(u32, u32)> = ctx
+        .get_nodes_in_file(file_path)
+        .iter()
+        .filter(|n| is_nested_routine(n, ctx))
+        .map(|n| (n.start_line, n.end_line))
+        .collect();
+    let spans = Rc::new(spans);
+    put(&m.nested_spans, file_path.to_string(), Rc::clone(&spans));
+    spans
+}
+
+/// Roots every class or interface has, whose members a call by name doesn't reach in the project.
+const IMPLICIT_ROOTS: [&str; 5] = ["tobject", "tinterfacedobject", "iinterface", "iunknown", "idispatch"];
+
+/// Whether the project declares a class's whole hierarchy, so a name its classes don't declare
+/// isn't its member (save TObject's): no ancestor is outside the project, and it is no helper,
+/// whose members include its helped type's, nor an old-style object or an interface with an
+/// ancestor of its own, whose ancestors aren't read.
+fn hierarchy_in_project(cls: &NodeRef, ctx: &Ctx) -> bool {
+    let m = memos(ctx);
+    if let Some(hit) = get(&m.whole_hierarchies, &cls.id) {
+        return hit;
+    }
+    let mut whole = true;
+    for c in ancestors_of(cls, ctx).iter() {
+        let lines = lines_of(ctx, &c.file_path);
+        let first = (c.start_line as usize).saturating_sub(1);
+        let head = lines.iter().skip(first).take(2).cloned().collect::<Vec<_>>().join(" ");
+        let head = re!(r"\{[^}]*\}|\/\/.*$", "gm").replace_all_str(&head, " ");
+        let parent_interface = re!(r"=\s*(?:disp)?interface\s*\(\s*&?([A-Za-z_][\w.]*)", "i")
+            .captures(&head)
+            .and_then(|c| c.text(1).map(|t| js_lower(t.rsplit('.').next().unwrap_or(t))));
+        if re!(r"=\s*(?:packed\s+)?(?:class|record)\s+helper\b|=\s*(?:packed\s+)?object\s*\(", "i").is_match(&head)
+            || parent_interface.is_some_and(|p| !IMPLICIT_ROOTS.contains(&p.as_str()))
+        {
+            whole = false;
+            break;
+        }
+        // A class's first supertype is its ancestor; the others are interfaces it implements.
+        if let Some(base) = declared_supertypes(c, ctx).first() {
+            if !re!(r"^I[A-Z]").is_match(base)
+                && !IMPLICIT_ROOTS.contains(&js_lower(base).as_str())
+                && class_named(base, &c.file_path, ctx).is_none()
+            {
+                whole = false;
+                break;
+            }
+        }
+    }
+    put(&m.whole_hierarchies, cls.id.clone(), whole);
+    whole
+}
+
+// ---------------------------------------------------------------------------
 // Memos (one per context view; dropped with the context's caches)
 // ---------------------------------------------------------------------------
 
@@ -173,6 +975,8 @@ struct Header {
     line: u32,
     class_qn: Option<String>,
     routine: bool,
+    /// The routine the header names (`TFoo::Bar`), None for a line that ends routines.
+    qn: Option<String>,
 }
 
 struct Outline {
@@ -217,6 +1021,13 @@ struct Memos {
     nested_in_scope: Map<Option<Found>>,
     routine_nodes: Map<Option<NodeRef>>,
     routine_qns: Map<bool>,
+    with_outlines: Map<Rc<WithOutline>>,
+    subject_types: Map<Option<NodeRef>>,
+    nested_spans: Map<Rc<Vec<(u32, u32)>>>,
+    whole_hierarchies: Map<bool>,
+    helped: Map<Option<NodeRef>>,
+    default_properties: Map<Option<NodeRef>>,
+    uses_includes: Map<Rc<Vec<String>>>,
 }
 
 fn memos(ctx: &Ctx) -> Rc<Memos> {
@@ -374,11 +1185,41 @@ pub fn gate_pascal_call(result: ResolvedRef, r: &UnresolvedRef, ctx: &Ctx) -> Op
     let Some(target) = ctx.node_by_id(&result.target_node_id) else {
         return Some(result);
     };
+    let bare = is_bare_call(r, ctx);
+    if bare {
+        if let Some(member) = with_subject_member(&js_lower(&r.reference_name), r, ctx) {
+            // A subject's data runs only when it holds a routine.
+            if !is_routine(&member) && !(is_data_kind(member.kind) && is_procedural_data(&member, ctx)) {
+                return None;
+            }
+            // An overload of it the strategy chose stands: the arguments' count decides between
+            // them, not the order they are declared in.
+            if member.id == target.id
+                || (member.qualified_name == target.qualified_name
+                    && member.kind == target.kind
+                    && member.file_path == target.file_path)
+            {
+                return Some(pascal_overload_for(result, r, ctx));
+            }
+            let mut result = result;
+            result.target_node_id = member.id.clone();
+            result.confidence = 0.9;
+            result.resolved_by = ResolvedBy::InstanceMethod;
+            return Some(pascal_overload_for(result, r, ctx));
+        }
+    }
     if is_data_kind(target.kind) {
         return gate_pascal_data_call(&target, result, r, ctx);
     }
     if is_nested_routine(&target, ctx) {
         return gate_pascal_nested_target(result, r, ctx).map(|nested| pascal_overload_for(nested, r, ctx));
+    }
+    if bare
+        && is_routine(&target)
+        && scope_known(&r.file_path, ctx)
+        && declaration_in_scope(&js_lower(&r.reference_name), class_of_call(r, ctx).as_ref(), r, ctx).is_none()
+    {
+        return None;
     }
     Some(pascal_overload_for(result, r, ctx))
 }
@@ -788,7 +1629,9 @@ fn condition_depth_after(text: &str, mut depth: u32) -> u32 {
 /// in the source text, else the reference's method's class.
 fn class_of_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<NodeRef> {
     if let Some(qn) = header_class_at(&r.file_path, r.line, ctx) {
-        if let Some(cls) = class_by_qualified_name(&qn, &r.file_path, ctx) {
+        if let Some(cls) =
+            class_by_qualified_name(&qn, &r.file_path, ctx).or_else(|| helped_type(&qn, &r.file_path, ctx))
+        {
             return Some(cls);
         }
     }
@@ -798,6 +1641,44 @@ fn class_of_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<NodeRef> {
     } else {
         None
     }
+}
+
+/// The class a helper the unit declares helps (`TFooHelper = class helper for TFoo`, `record
+/// helper for`), whose members the helper's methods reach by name: a helper is no class of the
+/// graph, so its methods' code is the file's. None for any other name.
+fn helped_type(qualified_name: &str, file_path: &str, ctx: &Ctx) -> Option<NodeRef> {
+    let m = memos(ctx);
+    let key = format!("{file_path}|{qualified_name}");
+    if let Some(hit) = get(&m.helped, &key) {
+        return hit;
+    }
+    let mut helped = None;
+    let own = own_unit_files(file_path, ctx);
+    let simple = js_lower(qualified_name.rsplit("::").next().unwrap_or(qualified_name));
+    for alias in pascal_named(&simple, ctx).iter() {
+        if alias.kind != NodeKind::TypeAlias || !own.contains(&alias.file_path) {
+            continue;
+        }
+        let lines = lines_of(ctx, &alias.file_path);
+        let line = (alias.start_line as usize).checked_sub(1).and_then(|i| lines.get(i)).map_or("", String::as_str);
+        let line = re!(r"\/\/.*$|\{[^}]*\}", "g").replace_all_str(line, " ");
+        let ty = re!(r"=\s*(?:class|record)\s+helper\s*(?:\([^)]*\)\s*)?for\s+&?([A-Za-z_][\w.]*)", "i")
+            .captures(&line)
+            .and_then(|c| c.text(1).map(str::to_string));
+        if let Some(ty) = ty {
+            helped = class_named(&ty, &alias.file_path, ctx);
+            break;
+        }
+    }
+    put(&m.helped, key, helped.clone());
+    helped
+}
+
+/// Whether what a file's code sees is known: a unit's or a program's file, or an include file
+/// whose unit includes it. One no file of the project includes with `{$I}` (an Inno Setup
+/// script's, pulled in by `#include`) may see declarations its includer's other files make.
+fn scope_known(file_path: &str, ctx: &Ctx) -> bool {
+    !re!(r"\.inc$", "i").is_match(file_path) || unit_files_of(file_path, ctx).first().is_none_or(|f| f.as_str() != file_path)
 }
 
 fn header_classes(file_path: &str, ctx: &Ctx) -> Rc<Vec<Header>> {
@@ -822,6 +1703,7 @@ fn header_classes(file_path: &str, ctx: &Ctx) -> Rc<Vec<Header>> {
                 line: i as u32 + 1,
                 class_qn: None,
                 routine: false,
+                qn: None,
             });
             continue;
         }
@@ -837,6 +1719,7 @@ fn header_classes(file_path: &str, ctx: &Ctx) -> Rc<Vec<Header>> {
             line: i as u32 + 1,
             class_qn,
             routine: true,
+            qn: Some(parts.join("::")),
         });
     }
     let h = Rc::new(headers);
@@ -847,13 +1730,19 @@ fn header_classes(file_path: &str, ctx: &Ctx) -> Rc<Vec<Header>> {
 /// The class the nearest routine header at or above a line names, or None when it is a free
 /// routine's, or the unit's code resumes there.
 fn header_class_at(file_path: &str, line: u32, ctx: &Ctx) -> Option<String> {
-    let headers = header_classes(file_path, ctx);
+    header_at(&header_classes(file_path, ctx), line)?.class_qn.clone()
+}
+
+/// The qualified name of the routine the nearest routine header at or above a line names
+/// (`TFoo::Bar`), or None as for header_class_at.
+fn header_routine_at(file_path: &str, line: u32, ctx: &Ctx) -> Option<String> {
+    header_at(&header_classes(file_path, ctx), line)?.qn.clone()
+}
+
+/// The last of a file's header lines (see header_class_at) at or above a line.
+fn header_at(headers: &[Header], line: u32) -> Option<&Header> {
     let idx = headers.partition_point(|h| h.line <= line);
-    if idx == 0 {
-        None
-    } else {
-        headers[idx - 1].class_qn.clone()
-    }
+    idx.checked_sub(1).map(|i| &headers[i])
 }
 
 // ---------------------------------------------------------------------------
@@ -874,19 +1763,32 @@ fn nested_routine_in_scope(lower: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<
     {
         return None;
     }
+    let caller = routine_node(&r.from_node_id, ctx);
+    let from_header = if caller.is_some() { None } else { header_routine_at(&r.file_path, r.line, ctx) };
     let m = memos(ctx);
-    let key = format!("{}|{}", r.from_node_id, lower);
+    let key = format!("{}|{}|{}", r.from_node_id, from_header.as_deref().unwrap_or(""), lower);
     if let Some(hit) = get(&m.nested_in_scope, &key) {
         return hit;
     }
     let mut found = None;
-    if let Some(caller) = routine_node(&r.from_node_id, ctx) {
-        if caller.language == Language::Pascal {
-            let chain = js_lower(&caller.qualified_name);
+    let chain = match (&caller, &from_header) {
+        (Some(caller), _) if caller.language == Language::Pascal => Some(js_lower(&caller.qualified_name)),
+        (None, Some(header)) => Some(js_lower(header)),
+        _ => None,
+    };
+    if let Some(chain) = chain {
+        {
             let mut best: Option<NodeRef> = None;
             let mut depth: i64 = -1;
             for n in named.iter() {
-                if n.file_path != caller.file_path || !is_nested_routine(n, ctx) {
+                // A routine whose header is above the code is no node: what is nested in it is one
+                // by its name alone.
+                let nested = if caller.is_some() {
+                    is_nested_routine(n, ctx)
+                } else {
+                    n.kind == NodeKind::Function && n.language == Language::Pascal && n.qualified_name.contains("::")
+                };
+                if n.file_path != r.file_path || !nested {
                     continue;
                 }
                 // A body that starts after the call is still in scope when it was
@@ -1593,18 +2495,65 @@ fn used_unit_files(from_file: &str, ctx: &Ctx) -> Rc<Vec<String>> {
     }
     let unit = unit_files_of(from_file, ctx);
     let mut files: Vec<String> = Vec::new();
-    for own in unit.iter() {
-        for imp in outline_of(own, ctx).imports.iter() {
-            if let Some(file) = unit_file_named(&js_lower(&imp.name), own, ctx) {
-                if !unit.contains(&file) && !files.contains(&file) {
-                    files.push(file);
-                }
+    let mut add = |name: &str, own: &str| {
+        if let Some(file) = unit_file_named(&js_lower(name), own, ctx) {
+            if !unit.contains(&file) && !files.contains(&file) {
+                files.push(file);
             }
+        }
+    };
+    for own in unit.iter() {
+        // What an include file in a clause lists comes first: `uses {$I mormot.uses.inc}
+        // mormot.core.base, …`.
+        for name in units_included_in_uses(own, ctx).iter() {
+            add(name, own);
+        }
+        for imp in outline_of(own, ctx).imports.iter() {
+            add(&imp.name, own);
         }
     }
     let files = Rc::new(files);
     put(&m.used_files, from_file.to_string(), Rc::clone(&files));
     files
+}
+
+/// The units an include file in one of a file's `uses` clauses lists (`uses {$I
+/// mormot.uses.inc} …`), which the parse doesn't see: every name its text lists, whatever
+/// conditions it is under.
+fn units_included_in_uses(file_path: &str, ctx: &Ctx) -> Rc<Vec<String>> {
+    let m = memos(ctx);
+    if let Some(hit) = get(&m.uses_includes, file_path) {
+        return hit;
+    }
+    let mut names = Vec::new();
+    let text = lines_of(ctx, file_path).join("\n");
+    if re!(r"\{\$I(?:NCLUDE)?\s", "i").is_match(&text) {
+        for clause in re!(r"\buses\b([^;]*);", "gi").captures_iter(&text) {
+            let clause = clause.text(1).unwrap_or("");
+            for directive in re!(r#"\{\$I(?:NCLUDE)?\s+['"]?([^'"}\s*]+)"#, "gi").captures_iter(clause) {
+                let written = directive.text(1).unwrap_or("").replace('\\', "/");
+                let mut name = js_lower(written.rsplit('/').next().unwrap_or(&written));
+                if !name.contains('.') {
+                    name.push_str(".inc");
+                }
+                let files = project_files(ctx);
+                let Some(inc) = nearest(files.by_name.get(&name).map_or(&[][..], Vec::as_slice), file_path) else {
+                    continue;
+                };
+                let listed = re!(r"\{[^}]*\}|\(\*[\s\S]*?\*\)|\/\/[^\n]*", "g")
+                    .replace_all_str(&lines_of(ctx, &inc).join("\n"), " ");
+                for part in listed.split(',') {
+                    let part = js_trim(part);
+                    if re!(r"^[A-Za-z_][\w.]*$").is_match(part) {
+                        names.push(part.to_string());
+                    }
+                }
+            }
+        }
+    }
+    let names = Rc::new(names);
+    put(&m.uses_includes, file_path.to_string(), Rc::clone(&names));
+    names
 }
 
 fn own_unit_declaration(from_file: &str, lower: &str, ctx: &Ctx) -> Option<NodeRef> {
