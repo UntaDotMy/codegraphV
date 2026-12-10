@@ -6,8 +6,8 @@
 #
 # Usage: run-all.sh <repo-path> "<question>" [headless|tmux|all]
 #
-# Each headless arm reports the three feedback metrics (parse-run.mjs prints all
-# three under every run, and compare-arms.mjs puts the arms side by side at the
+# Each headless arm reports the three feedback metrics (`cargo xtask parse-run` prints all
+# three under every run, and `cargo xtask compare-arms` puts the arms side by side at the
 # end when both ran):
 #   residual context occupancy (CG-7)  window still held by the arm's retrieval
 #   explore sufficiency        (CG-8)  was the response ENOUGH — the agent's next act
@@ -20,7 +20,7 @@
 # Turn 1 runs normally; every later turn `--resume`s the same session, so the
 # earlier turns' tool output is still in the window (that is the whole point:
 # residual context occupancy, the cost a single-question run cannot see).
-# Segments land in run-<label>.jsonl, run-<label>.t2.jsonl, … and parse-run.mjs
+# Segments land in run-<label>.jsonl, run-<label>.t2.jsonl, … and `cargo xtask parse-run`
 # stitches them back into one session.
 #
 # Env:   CG_BIN          codegraph binary (default: command -v codegraph)
@@ -44,6 +44,7 @@ TURNS+=("$rest")
 CG_BIN="${CG_BIN:-$(command -v codegraph)}"
 OUT="${AGENT_EVAL_OUT:-/tmp/agent-eval}"
 HARNESS="$(cd "$(dirname "$0")" && pwd)"
+source "$HARNESS/xtask.sh"
 mkdir -p "$OUT"
 
 # Neutralize any ambient CodeGraph prompt-hook (~/.claude) in BOTH arms:
@@ -119,7 +120,7 @@ headless() {
     fi
   done
   tail -2 "$OUT/run-$label.err" 2>/dev/null
-  node "$HARNESS/parse-run.mjs" "${files[@]}" 2>&1 || true
+  "$XTASK" parse-run "${files[@]}" 2>&1 || true
   echo
 }
 
@@ -133,7 +134,7 @@ if [ "$MODE" = headless ] || [ "$MODE" = all ]; then
   # whether it moved at all. CG_ARMS=with|without leaves one arm's logs from an
   # earlier invocation in $OUT, and comparing against those is the point of the
   # split — so this runs whichever arms have logs, not only a fresh pair.
-  node "$HARNESS/compare-arms.mjs" "$OUT" headless-with headless-without 2>&1 || true
+  "$XTASK" compare-arms "$OUT" headless-with headless-without 2>&1 || true
 fi
 
 if [ "$MODE" = tmux ] || [ "$MODE" = all ]; then

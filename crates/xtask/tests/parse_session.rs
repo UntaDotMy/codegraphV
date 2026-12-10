@@ -1,8 +1,9 @@
-//! `cargo xtask parse-session` end to end: each case in `fixtures/parse_session/` is one project's log
-//! folder. The test lays it out under a temporary home at the folder Claude Code would use for a
-//! temporary project, sets the files' times from `mtimes.tsv`, runs the built binary on the project
-//! and compares with what Node printed for `scripts/agent-eval/parse-session.mjs` on the same layout
-//! (`<case>.out`, Node's bytes), after the label map below.
+//! `cargo xtask parse-session` end to end: each case in `fixtures/parse_session/` is one project's
+//! log folder. The test lays it out under a temporary home at the folder Claude Code would use for
+//! a temporary project, sets the files' times from `mtimes.tsv`, runs the built binary on the
+//! project and compares with what Node printed for the former
+//! `scripts/agent-eval/parse-session.mjs` on the same layout (`<case>.out`, Node's bytes), after
+//! the label map below.
 //!
 //! What each case traps:
 //! - `newest`: the newer of two sessions; a file that is not `.jsonl` is ignored.

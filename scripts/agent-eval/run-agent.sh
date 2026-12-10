@@ -13,6 +13,7 @@ REPO="$1"; LABEL="$2"; PROMPT="$3"
 CG_BIN="${CG_BIN:-$(command -v codegraph || echo /usr/local/bin/codegraph)}"
 OUT_DIR="${AGENT_EVAL_OUT:-/tmp/agent-eval}"; mkdir -p "$OUT_DIR"
 OUT="$OUT_DIR/run-${LABEL}.jsonl"
+source "$(cd "$(dirname "$0")" && pwd)/xtask.sh"
 
 MCP_CONFIG=$(cat <<JSON
 {"mcpServers":{"codegraph":{"command":"${CG_BIN}","args":["serve","--mcp","--path","${REPO}"]}}}
@@ -31,4 +32,4 @@ claude -p "$PROMPT" \
   > "$OUT" 2>"$OUT_DIR/run-${LABEL}.err"
 
 echo "exit: $? | wrote $OUT ($(wc -l < "$OUT") lines)"
-node "$(cd "$(dirname "$0")" && pwd)/parse-run.mjs" "$OUT" 2>/dev/null || true
+"$XTASK" parse-run "$OUT" 2>/dev/null || true

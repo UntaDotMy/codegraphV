@@ -32,7 +32,7 @@
 #      by ABSOLUTE PATH — so block the invocation itself. Written into the output
 #      dir as a run artifact rather than a repo file, same as the MCP configs.
 #
-# Neither layer is a substitute for the counter: parse-run.mjs flags any Bash
+# Neither layer is a substitute for the counter: `cargo xtask parse-run` flags any Bash
 # command that named codegraph, separating attempts it blocked (no output entered
 # the window) from calls that RETURNED output. Prevention fails silently the next
 # time the binary lands somewhere new; the counter does not.

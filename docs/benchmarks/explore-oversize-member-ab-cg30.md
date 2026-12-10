@@ -1,5 +1,9 @@
 # Agent A/B — bounded oversize cluster member (task CG-30)
 
+> The `scripts/agent-eval/probe-*.mjs` scripts and `allocation-fixtures.json` this report names drove the
+> TypeScript renderer; they were removed on 2026-12-10. The Rust renderer is measured by `cargo xtask bench`
+> (recall, located targets and answer tokens on three repositories).
+
 **Date:** 2026-08-06 · **New:** `bugfix/CG-30` · **Baseline:** `main` @ `d6d1728` ·
 **Harness:** `scripts/agent-eval/ab-new-vs-baseline.sh`, `--model sonnet --effort high`,
 **both arms codegraph-on**, CLI blocked (0 contamination in every run),

@@ -54,15 +54,15 @@ table still renders against whichever arm's logs are already in `$AGENT_EVAL_OUT
 
 **A campaign — `bench-readme.sh`.** The 7 README repos, three turns each,
 `RUNS` per arm, through `run-all.sh` — so every run in a campaign carries all
-three metrics. Aggregate with `parse-bench-readme.mjs`. One has been run:
+three metrics. Aggregate with `cargo xtask parse-bench-readme`. One has been run:
 [the 2026-08-05 baseline](residual-context-occupancy.md#baseline-the-7-readme-repos)
 (sonnet, 3 turns, 4 runs/arm) — read its regime box before comparing anything to
 it, and note that it is **not** the regime the README's table was published in.
 
-**A log you already have.** `parse-run.mjs <run.jsonl> [run.tN.jsonl …]` prints
+**A log you already have.** `cargo xtask parse-run <run.jsonl> [run.tN.jsonl …]` prints
 the three blocks for any stream-json log; `--brief` drops the numbered call
-transcript. `parse-session.mjs <project-dir>` does sufficiency and allocation
-for an *interactive* session. `compare-arms.mjs <out-dir> <label>…` builds the
+transcript. `cargo xtask parse-session <project-dir>` does sufficiency and allocation
+for an *interactive* session. `cargo xtask compare-arms <out-dir> <label>…` builds the
 table from logs on disk, at any time, for any labels.
 
 **Model policy, both harnesses, not negotiable:** `--model sonnet --effort high`
@@ -212,7 +212,7 @@ somewhere new.
 ## Tests
 
 ```bash
-node scripts/agent-eval/parse-run.mjs --selftest     # 68/68
+cargo test --locked -p xtask parse_run   # the former --selftest's checks, by name
 ```
 
 Covers all three metrics over synthetic transcripts with known answers: the

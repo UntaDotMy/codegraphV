@@ -10,7 +10,7 @@
 #
 # Reliable attach (works nested): each arm pre-warms a persistent daemon and skips
 # the startup re-exec (CODEGRAPH_WASM_RELAUNCHED=1), so claude connects before the
-# agent's first turn. Judge by ACTUAL codegraph usage in parse-run.mjs's "by type",
+# agent's first turn. Judge by ACTUAL codegraph usage in `cargo xtask parse-run`'s "by type",
 # not claude's init snapshot (which can read pending even when it then connects).
 #
 # Usage: ab-hook.sh <indexed-repo> "<implementation task>" [runs-per-arm]
@@ -27,7 +27,7 @@ ENGINE="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="$ENGINE/dist/bin/codegraph.js"
 HOOK="$ENGINE/scripts/agent-eval/redirect-read-hook.sh"
 OUT="${AGENT_EVAL_OUT:-/tmp/ab-hook}"
-PARSE="$ENGINE/scripts/agent-eval/parse-run.mjs"
+source "$ENGINE/scripts/agent-eval/xtask.sh"
 
 command -v claude >/dev/null || { echo "claude CLI not on PATH"; exit 1; }
 command -v jq >/dev/null || { echo "jq not on PATH (the hook needs it)"; exit 1; }
@@ -74,7 +74,7 @@ run_one() { # arm-label, run-index, use-hook(0|1)
       --output-format stream-json --verbose --permission-mode bypassPermissions \
       --model "${MODEL:-sonnet}" --effort "${EFFORT:-high}" --max-budget-usd 4 --strict-mcp-config --mcp-config "$c" ${extra[@]+"${extra[@]}"} \
       </dev/null > "$OUT/run-$label-$idx.jsonl" 2>"$OUT/run-$label-$idx.err" )
-  node "$PARSE" "$OUT/run-$label-$idx.jsonl" 2>&1 | grep -E "by type|Result" || echo "  (parse failed — see $OUT/run-$label-$idx.jsonl)"
+  "$XTASK" parse-run "$OUT/run-$label-$idx.jsonl" 2>&1 | grep -E "by type|Result" || echo "  (parse failed — see $OUT/run-$label-$idx.jsonl)"
   pkill -9 -f "serve --mcp --path $tgt" 2>/dev/null
   echo
 }
