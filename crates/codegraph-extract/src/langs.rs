@@ -13,8 +13,8 @@
 
 use tree_sitter::Language;
 
-// Vendored kotlin grammar (build.rs-compiled C — no usable crate exists;
-// see grammars/kotlin and the kotlin checklist §Grammar prep).
+// Vendored kotlin grammar, fwcd main@d6af96d (build.rs-compiled C — no crate carries it;
+// see docs/grammars/tree-sitter-kotlin.md and the kotlin checklist §Grammar prep).
 extern "C" {
     fn tree_sitter_kotlin() -> *const ();
 }
