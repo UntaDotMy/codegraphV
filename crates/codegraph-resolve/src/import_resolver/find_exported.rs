@@ -292,7 +292,10 @@ pub fn is_static_member_container(kind: NodeKind) -> bool {
 
 /// `Container.member` through an imported container: the member declared in the container's file.
 pub fn resolve_static_member(container: &NodeRef, r: &UnresolvedRef, local_name: &str, ctx: &Ctx) -> Option<NodeRef> {
-    if !is_static_member_container(container.kind) {
+    // A JS constructor function's static methods (`Model.insertMany = function () {…}`, upstream
+    // bb0f254e, their #2966) are reached the same way; what it nests is not.
+    let constructor_fn = container.kind == NodeKind::Function && super::exports::is_js_family_path(&container.file_path);
+    if !is_static_member_container(container.kind) && !constructor_fn {
         return None;
     }
     let after = &r.reference_name[local_name.len() + 1..];
@@ -306,7 +309,7 @@ pub fn resolve_static_member(container: &NodeRef, r: &UnresolvedRef, local_name:
     let candidates: Vec<NodeRef> = ctx
         .get_nodes_by_qualified_name(&format!("{}::{member}", container.qualified_name))
         .iter()
-        .filter(|n| n.file_path == container.file_path)
+        .filter(|n| n.file_path == container.file_path && (!constructor_fn || (n.kind == NodeKind::Method && n.is_static == Some(true))))
         .cloned()
         .collect();
     if candidates.is_empty() {

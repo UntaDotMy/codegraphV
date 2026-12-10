@@ -1,6 +1,7 @@
 //! A JS file that gives an object a member itself, `Sha256.prototype.update = function…`,
-//! holds what the index has no node for (upstream 5cd8a9a8). The one method of that name
-//! elsewhere is no likelier then.
+//! holds what the index has no node for when the file doesn't declare `Sha256` (upstream
+//! 5cd8a9a8; a constructor it declares has its methods as nodes, upstream bb0f254e). The one
+//! method of that name elsewhere is no likelier then.
 use codegraph_core::CodeGraph;
 use codegraph_types::EdgeKind;
 use std::fs;
@@ -31,7 +32,7 @@ fn a_lone_method_name_is_no_guess_in_a_file_that_assigns_it_itself() {
     .unwrap();
     fs::write(
         dir.path().join("app/bundle.js"),
-        "(function () {\n  function Sha256() {}\n  Sha256.prototype.update = function (message) {\n    return this;\n  };\n  window.sha = Sha256;\n})();\n\nexport const sha256Algorithm = {\n  append: (buffer, data) => buffer.update(data),\n};\n",
+        "(function () {\n  var Sha256 = window.Sha256;\n  Sha256.prototype.update = function (message) {\n    return this;\n  };\n  window.sha = Sha256;\n})();\n\nexport const sha256Algorithm = {\n  append: (buffer, data) => buffer.update(data),\n};\n",
     )
     .unwrap();
     fs::write(
