@@ -28,12 +28,14 @@ const CASES: &[(&str, &str, &str, u32, u32)] = &[
         8,
         3,
     ),
+    // Extraction keeps a feature test's `#else` branch, the build without the feature
+    // (`blank_c_unbalanced_conditional_branches`), so the call's guard is that branch's `if (ok)`.
     (
         "c: an #ifdef/#else pair that opens the if in each branch",
         "c",
         "void go(int ok, int dbg) {\n#ifdef DEBUG\n    if (ok && dbg) {\n#else\n    if (ok) {\n#endif\n        run();\n    }\n}\n",
         7,
-        3,
+        5,
     ),
     (
         "c: a lone macro statement before the if",
