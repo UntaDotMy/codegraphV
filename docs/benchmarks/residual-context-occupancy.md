@@ -32,13 +32,13 @@ What would I change to add a per-route middleware that runs before the global on
 
 # The 7 README repos (default: 3 turns per session, RUNS=4 per arm):
 CORPUS=/tmp/codegraph-corpus RUNS=2 scripts/agent-eval/bench-readme.sh
-node scripts/agent-eval/parse-bench-readme.mjs /tmp/ab-readme
+cargo xtask parse-bench-readme /tmp/ab-readme
 ```
 
 `||` separates turns. Turn 1 runs normally; each later turn `--resume`s the same
 session, so the earlier turns' tool output is still in the window — which is the
 entire point. Segments land in `run-<label>.jsonl`, `run-<label>.t2.jsonl`, …
-and `parse-run.mjs` stitches them back into one session (`--resume` does not
+and `cargo xtask parse-run` stitches them back into one session (`--resume` does not
 replay prior messages, so they concatenate cleanly).
 
 `CG_TURNS=1` restores the original single-question A/B. `CG_WINDOW_TOKENS`
@@ -157,8 +157,8 @@ of symlinks to every entry except `codegraph`, which keeps PATH order and
 precedence intact. The run aborts if `claude` or `node` did not survive.
 
 Prevention alone would fail silently the next time the binary lands somewhere
-new, so there is detection as well: `parse-run.mjs` flags any Bash command naming
-codegraph, and `parse-bench-readme.mjs` drops contaminated without-arm runs from
+new, so there is detection as well: `cargo xtask parse-run` flags any Bash command naming
+codegraph, and `cargo xtask parse-bench-readme` drops contaminated without-arm runs from
 the aggregate (`CG_INCLUDE_CONTAMINATED=1` keeps them).
 
 **Anyone re-reading older A/B results from this harness should assume the
@@ -190,7 +190,7 @@ Reproduce with:
 
 ```bash
 CORPUS=/tmp/codegraph-corpus scripts/agent-eval/bench-readme.sh   # RUNS=4 CG_TURNS=3
-node scripts/agent-eval/parse-bench-readme.mjs /tmp/ab-readme
+cargo xtask parse-bench-readme /tmp/ab-readme
 ```
 
 ### The finding: codegraph's residual is 82% HIGHER, on all seven repos

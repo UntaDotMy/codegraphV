@@ -207,7 +207,7 @@ of bars 2 and 3.
 RUNS=3 AGENT_EVAL_OUT=/tmp/ab-express \
   scripts/agent-eval/ab-new-vs-baseline.sh <express> "<question>" main
 
-node scripts/agent-eval/parse-run.mjs /tmp/ab-express/run-new-2.jsonl --answer 'lib/**'
+cargo xtask parse-run /tmp/ab-express/run-new-2.jsonl --answer 'lib/**'
 
 # the deterministic core of the failure, no agent needed:
 CODEGRAPH_EXPLORE_DEBUG=1 node dist/bin/codegraph.js \
@@ -463,7 +463,7 @@ RUNS=3 MODEL=sonnet EFFORT=high AGENT_EVAL_OUT=/tmp/ab-express \
   scripts/agent-eval/ab-new-vs-baseline.sh <express> \
   "Use codegraph to answer: how does res.send decide Content-Type and ETag?" 49c11fc
 
-node scripts/agent-eval/parse-run.mjs /tmp/ab-express/run-new-2.jsonl --answer 'lib/**'
+cargo xtask parse-run /tmp/ab-express/run-new-2.jsonl --answer 'lib/**'
 
 # the deterministic core, no agent needed:
 CODEGRAPH_EXPLORE_DEBUG=1 node dist/bin/codegraph.js \

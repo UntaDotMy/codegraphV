@@ -210,6 +210,7 @@ pub enum Refresh {
 thread_local! {
     static LAST_REFRESH: Cell<Option<Refresh>> = const { Cell::new(None) };
     static FAIL_STAGING: Cell<bool> = const { Cell::new(false) };
+    static LAST_PASS_CACHE_LIMIT: Cell<Option<usize>> = const { Cell::new(None) };
     static LAST_START_ORDER: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -260,6 +261,13 @@ fn pass_ms_json(store: &Store, passes: &[SynthPass], results: &[(Vec<Edge>, std:
 /// The path the last refresh on this thread took; reading it clears it.
 pub fn take_last_refresh() -> Option<Refresh> {
     LAST_REFRESH.with(Cell::take)
+}
+
+/// The largest cache entry limit a pass thread of the last parallel run started on this thread
+/// built its context with; reading it clears it (tests).
+#[doc(hidden)]
+pub fn take_last_pass_cache_limit() -> Option<usize> {
+    LAST_PASS_CACHE_LIMIT.with(Cell::take)
 }
 
 pub(crate) fn note_refresh(refresh: Refresh) {
@@ -480,18 +488,23 @@ fn on_threads(
 ) -> Vec<Option<(Vec<Edge>, std::time::Duration)>> {
     use std::sync::{atomic::{AtomicUsize, Ordering}, Mutex};
     let slots: Vec<Mutex<Option<(Vec<Edge>, std::time::Duration)>>> = passes.iter().map(|_| Mutex::new(None)).collect();
+    // Read once, before any thread starts: every pass thread of a run uses the same limit.
+    let cache_limit = crate::ctx::synthesis_cache_limit();
+    // What the threads' contexts were built with, as they report it.
+    let built_limit = AtomicUsize::new(0);
     {
         let next = AtomicUsize::new(0);
         std::thread::scope(|scope| {
             for n in 0..threads {
-                let (next, slots) = (&next, &slots);
+                let (next, slots, built_limit) = (&next, &slots, &built_limit);
                 let body = move || {
                     let Ok(store) = Store::open(db_path, codegraph_db::OpenOptions { read_only: true }) else { return };
                     if !prepare(&store) {
                         return;
                     }
                     let store = Rc::new(store);
-                    let ctx = Ctx::new(root.to_string(), store.clone());
+                    let ctx = Ctx::for_pass_thread(root.to_string(), store.clone(), cache_limit);
+                    built_limit.fetch_max(ctx.cache_entry_limit(), Ordering::Relaxed);
                     // One read transaction for all of this thread's passes (nothing writes while
                     // they run): outside one, every statement takes SQLite's WAL read lock anew.
                     let _ = store.begin_batch();
@@ -517,6 +530,8 @@ fn on_threads(
             while_waiting();
         });
     }
+    let built_limit = built_limit.into_inner();
+    LAST_PASS_CACHE_LIMIT.with(|c| c.set((built_limit > 0).then_some(built_limit)));
     slots.into_iter().map(|slot| slot.into_inner().unwrap_or_else(|e| e.into_inner())).collect()
 }
 

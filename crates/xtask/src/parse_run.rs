@@ -4,8 +4,9 @@
 //! after each explore call (sufficiency), and how much of what explore returned the final answer
 //! drew on (allocation).
 //!
-//! Ported from `scripts/agent-eval/parse-run.mjs`, which explains each measurement. The report
-//! matches Node's byte for byte, except that labels name the product codegraphV. Tool names in the
+//! Ported from the former `scripts/agent-eval/parse-run.mjs`;
+//! `docs/benchmarks/agent-eval-feedback-metrics.md` explains each measurement. The report matches
+//! Node's byte for byte, except that labels name the product codegraphV. Tool names in the
 //! transcript are data and print as they are. `CG_WINDOW_TOKENS` sets the nominal window.
 
 use crate::js;

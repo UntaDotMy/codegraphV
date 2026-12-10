@@ -33,7 +33,7 @@ NEW_BIN="${4:?new binary required}"
 RUNS="${5:-2}"
 HARNESS="$(cd "$(dirname "$0")" && pwd)"
 OUT="${AGENT_EVAL_OUT:-/tmp/ab-rust-builds}"
-PARSE="$HARNESS/parse-run.mjs"
+source "$HARNESS/xtask.sh"
 
 command -v claude >/dev/null || { echo "claude CLI not on PATH"; exit 1; }
 [ -x "$BASE_BIN" ] || { echo "baseline binary not executable: $BASE_BIN"; exit 1; }
@@ -115,7 +115,7 @@ PY
         --strict-mcp-config --mcp-config "$cfg" --settings "$ARM_SETTINGS" \
         </dev/null > "$OUT/run-$label-$i.jsonl" 2>"$OUT/run-$label-$i.err" )
     echo "-- $label run $i --"
-    node "$PARSE" --brief "$OUT/run-$label-$i.jsonl" 2>&1 || echo "  (parse failed — see $OUT/run-$label-$i.jsonl)"
+    "$XTASK" parse-run --brief "$OUT/run-$label-$i.jsonl" 2>&1 || echo "  (parse failed — see $OUT/run-$label-$i.jsonl)"
     ( cd "$tgt" && "$bin" daemon --path "$tgt" --stop >/dev/null 2>&1 )
   done
   echo
@@ -123,5 +123,5 @@ PY
 
 echo "== BASELINE arm =="; prepare_arm base "$BASE_BIN" && run_arm base "$BASE_BIN"
 echo "== NEW arm ==";      prepare_arm new "$NEW_BIN"   && run_arm new "$NEW_BIN"
-node "$HARNESS/compare-arms.mjs" "$OUT" base new 2>&1 || true
+"$XTASK" compare-arms "$OUT" base new 2>&1 || true
 echo "###### DONE. Full logs in: $OUT"

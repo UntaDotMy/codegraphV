@@ -4,7 +4,7 @@
 //! allocation efficiency (what share of returned bytes the answer used). The per-run blocks
 //! `parse-run` prints are the "why did it move?" view; this is the "did it move?" view.
 //!
-//! Ported 1:1 from `scripts/agent-eval/compare-arms.mjs`; its labels name codegraphV.
+//! Ported 1:1 from the former `scripts/agent-eval/compare-arms.mjs`; its labels name codegraphV.
 //!
 //! Run discovery handles both shapes the harnesses write, per label:
 //! - `run-<label>-<i>.jsonl`: N independent runs;

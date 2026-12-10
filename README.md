@@ -332,8 +332,10 @@ two builds — and score the transcript. Entry point:
 | [`run-all.sh`](scripts/agent-eval/run-all.sh) | with codegraphV vs without. |
 | [`ab-sufficiency.sh`](scripts/agent-eval/ab-sufficiency.sh), [`ab-impl.sh`](scripts/agent-eval/ab-impl.sh), [`ab-adoption.sh`](scripts/agent-eval/ab-adoption.sh), [`ab-hook.sh`](scripts/agent-eval/ab-hook.sh) | Purpose-built arms (sufficiency, implementation, adoption, hook). |
 
-`parse-run.mjs` scores a transcript; `compare-arms.mjs` prints the side-by-side table. Both have a
-`--selftest` that must stay green.
+`cargo xtask parse-run` scores a transcript; `cargo xtask compare-arms` prints the side-by-side table;
+`cargo xtask parse-session` scores an interactive session. The runners need cargo: they build xtask
+in release on first use (`scripts/agent-eval/xtask.sh`). `ab-hook.sh` and `ab-new-vs-baseline.sh`
+also need Node, for the TypeScript reference build they compare.
 
 ### Audit reports
 
@@ -424,6 +426,7 @@ come with character pages and a source hash that detects edits between pages.
 | `CODEGRAPHV_MAX_FILE_MB` | largest source file indexed, in MB (default 10, `0` = no limit) |
 | `CODEGRAPHV_PARSE_TIMEOUT_MS` | how long one file may parse before it is recorded as a parse error, in ms (default 10000, plus as much again per MiB of source; `0` = no limit) |
 | `CODEGRAPHV_RESOLVER_CACHE_MB` | file text each resolve worker may cache, in MB (default 8) |
+| `CODEGRAPHV_SYNTH_CACHE_SIZE` | entries each synthesis pass thread may hold per resolver cache (default 100, at most `CODEGRAPHV_RESOLVER_CACHE_SIZE`, default 5000) |
 | `CODEGRAPHV_INSTALL_DIR`, `CODEGRAPHV_VERSION` | install-script / upgrade location and version |
 
 ## Privacy

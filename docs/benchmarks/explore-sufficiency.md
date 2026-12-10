@@ -27,14 +27,14 @@ Harness-only. Nothing is emitted from the product and nothing leaves the machine
 
 ## Running it
 
-Every run prints it — `run-all.sh` and anything else that calls `parse-run.mjs`:
+Every run prints it — `run-all.sh` and anything else that calls `cargo xtask parse-run`:
 
 ```bash
 scripts/agent-eval/run-all.sh /tmp/codegraph-corpus/express \
   "How does res.send decide the Content-Type and ETag?"
 
 # Or over a log you already have:
-node scripts/agent-eval/parse-run.mjs /tmp/agent-eval/run-headless-with.jsonl
+cargo xtask parse-run /tmp/agent-eval/run-headless-with.jsonl
 ```
 
 ```
@@ -48,7 +48,7 @@ node scripts/agent-eval/parse-run.mjs /tmp/agent-eval/run-headless-with.jsonl
     2. "response.js res.send function body" [3 files] → Read response.js
 ```
 
-Interactive runs get the same block from `parse-session.mjs <project-dir>`.
+Interactive runs get the same block from `cargo xtask parse-session <project-dir>`.
 
 The per-call lines matter as much as the counts: they name the query that fell
 short and the file the agent went and read instead, which is usually enough to
@@ -74,7 +74,7 @@ parent's own calls. Reactions are matched within one thread, or a subagent's
 first grep gets scored as the parent's verdict on an explore it never saw. In
 interactive sessions the subagent lives in its own file instead; each
 `agent-*.meta.json` carries the `toolUseId` of the Task that spawned it, and
-`parse-session.mjs` stitches the threads back together with it.
+`cargo xtask parse-session` stitches the threads back together with it.
 
 **A delegation is judged by what the subagent did first.** `Agent`/`Task` →
 first substantive call, shown as `Agent → Bash search`. Scoring the delegation
@@ -158,7 +158,7 @@ one delegating a subagent that immediately grepped for `sceneNonce` → 67%
 are all nonce data-flow, deliberately uncovered) — the metric found it without
 being told.
 
-`node scripts/agent-eval/parse-run.mjs --selftest` covers the classifier over
+`cargo test --locked -p xtask parse_run` covers the classifier over
 synthetic transcripts with known answers: every bucket, the same-message rule,
 the thread rule, delegation, shell reads and searches, and errored calls.
 

@@ -5,7 +5,7 @@
 # with-vs-without). The agent works on a throwaway copy of the target, so your
 # repos are never touched.
 #
-# Each run reports the tool mix AND the three feedback metrics; compare-arms.mjs
+# Each run reports the tool mix AND the three feedback metrics; `cargo xtask compare-arms`
 # then puts both arms side by side:
 #   residual context occupancy (CG-7)  window still held by the arm's retrieval
 #   explore sufficiency        (CG-8)  was the response ENOUGH — the agent's next act
@@ -33,7 +33,7 @@
 #
 # Gotcha: claude's `system/init` snapshot can read status:"pending" / 0 tools
 # even when the server then connects fine — judge by ACTUAL codegraph usage in
-# parse-run.mjs's "by type", not the init line.
+# `cargo xtask parse-run`'s "by type", not the init line.
 #
 # Usage: ab-new-vs-baseline.sh <indexed-repo> "<task>" [baseline-ref]
 #   <indexed-repo>  a repo with a .codegraph index (copied per arm)
@@ -61,7 +61,7 @@ HARNESS="$(cd "$(dirname "$0")" && pwd)"
 ENGINE="$(cd "$HARNESS/../.." && pwd)"
 BIN="$ENGINE/dist/bin/codegraph.js"
 OUT="${AGENT_EVAL_OUT:-/tmp/ab-new-vs-baseline}"
-PARSE="$HARNESS/parse-run.mjs"
+source "$HARNESS/xtask.sh"
 
 command -v claude >/dev/null || { echo "claude CLI not on PATH"; exit 1; }
 [ -d "$TARGET/.codegraph" ] || { echo "target not indexed: run 'codegraph init $TARGET' first"; exit 1; }
@@ -127,8 +127,8 @@ run_arm() { # label, target-copy — runs the task $RUNS times against one build
     echo "-- run $i --"
     # --brief: tool counts, result, and the three metric blocks, minus the
     # numbered call transcript (RUNS>=2 is otherwise mostly call listings; the
-    # full sequence is one `parse-run.mjs $OUT/run-$label-$i.jsonl` away).
-    node "$PARSE" --brief "$OUT/run-$label-$i.jsonl" 2>&1 || echo "  (parse failed — see $OUT/run-$label-$i.jsonl)"
+    # full sequence is one `cargo xtask parse-run $OUT/run-$label-$i.jsonl` away).
+    "$XTASK" parse-run --brief "$OUT/run-$label-$i.jsonl" 2>&1 || echo "  (parse failed — see $OUT/run-$label-$i.jsonl)"
     pkill -9 -f "serve --mcp --path $tgt" 2>/dev/null
   done
   echo
@@ -154,7 +154,7 @@ run_arm baseline "$OUT/t-base"
 # number moved (which query fell short, which file nothing cited); this says
 # whether it moved at all, with the range across RUNS — never read the median
 # of one run.
-node "$HARNESS/compare-arms.mjs" "$OUT" new baseline 2>&1 || true
+"$XTASK" compare-arms "$OUT" new baseline 2>&1 || true
 
 echo "###### DONE. Read the ARM COMPARISON above first, then the per-run blocks"
 echo "###### for the queries and files behind any number that moved."
