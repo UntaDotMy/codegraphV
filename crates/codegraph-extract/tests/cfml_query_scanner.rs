@@ -11,8 +11,11 @@
 //! 2. The tag scanner is shared by the cfml and cfquery grammars, and names tags (`<cfscript>`,
 //!    `<cfquery>`, `<cffunction>`, `<cfsavecontent>`, `<cfxml>`, `<cfcomponent>`, `</#x#>`) with
 //!    tokens only the cfml grammar has. Inside a query body the cfquery parser looked such a token
-//!    up past the end of its own table: read as an unrelated node in wasm, an assertion that aborts
-//!    the process in a native build. The cfquery scanner now refuses those tokens.
+//!    up past the end of its own table. Upstream's engine read an unrelated node there; this build
+//!    runs the wasm scanner under the native tree-sitter runtime, whose assertion
+//!    (`symbol < self->token_count`) aborts the whole process, so before the fix the last two
+//!    tests here did not fail, they killed the test binary. The cfquery scanner now refuses those
+//!    tokens.
 //!
 //! A regression is an infinite loop inside wasm that nothing in the process can interrupt, so
 //! every parse here runs on its own thread under a deadline: the test fails instead of the suite
