@@ -178,7 +178,7 @@ pub use rust::{
 pub use exact::{
     is_objc_declared_type_ref, match_by_exact_name, match_by_file_path, match_by_qualified_name, match_fuzzy, prefer_call_site_file,
 };
-pub use calls::{is_go_bare_name, is_python_self_call};
+pub use calls::{is_go_bare_name, is_js_this_call, is_python_self_call};
 pub use js_scope::is_import_shadowed_by_js_binding;
 pub use reach::crosses_workspace_root;
 pub use js_store::{is_unresolved_js_member_call, match_js_store_binding_call};

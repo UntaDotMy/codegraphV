@@ -1,7 +1,7 @@
 //! What a name imported into a JS/TS file is bound to: namespace and out-of-repo imports,
 //! re-exports, and destructured dynamic imports (`const { a } = await import('./x')`).
 
-use super::js_scope::{blanked_code_units, js_block_end, js_body_end};
+use super::js_scope::{blanked_code_units, is_locally_bound_js_name, js_binding_around_reference, js_block_end, js_body_end};
 use super::object_literal::ByteUnits;
 use super::util::*;
 use crate::ctx::Ctx;
@@ -37,10 +37,35 @@ pub fn is_this_call_in_own_file(n: &Node, r: &UnresolvedRef, ctx: &Ctx) -> bool 
     Re::cached(&format!(r"\bthis\s*\??\.\s*{}\s*\(", escape_regex(&n.name)), "").is_match(&line)
 }
 
-/// The root of `receiver` is one of the file's import bindings.
+/// Is the root of a member call's receiver (`CameraManager` in `CameraManager.x`) one of the
+/// file's imports where the call is written? A parameter or a local of that name in scope there
+/// is the receiver instead: hono's `stream(c, async (stream) => { stream.write(…) })` (upstream
+/// 34ce0f49, their #2953).
 pub fn is_import_binding(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool {
     let root = receiver.split('.').next().unwrap_or("");
-    ctx.get_import_mappings(&r.file_path, r.language).iter().any(|m| m.local_name == root)
+    if !ctx.get_import_mappings(&r.file_path, r.language).iter().any(|m| m.local_name == root) {
+        return false;
+    }
+    !(is_js_family(r.language) && is_locally_bound_js_name(root, &r.file_path, ctx) && js_binding_around_reference(root, r, ctx, None))
+}
+
+/// Is a member call's receiver a plain name the file imports by name from a project module,
+/// bound to a FUNCTION there, where the call is written? A member of a function object is no
+/// method of any class: `(stream as any).onAbort()` is not `StreamApi.onAbort`, whatever the one
+/// `onAbort` is (#2953). The import resolver links `fn.call(…)` and `fn.apply(…)`.
+pub fn is_imported_function_receiver(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    if !is_js_ident(receiver) || !is_import_binding(receiver, r, ctx) {
+        return false;
+    }
+    let mappings = ctx.get_import_mappings(&r.file_path, r.language);
+    let Some(binding) = mappings.iter().find(|m| m.local_name == receiver) else { return false };
+    if binding.is_namespace || binding.is_default || ctx.is_out_of_repo_import(&binding.source, &r.file_path, r.language) {
+        return false;
+    }
+    let probe = UnresolvedRef { reference_name: receiver.to_string(), ..r.clone() };
+    crate::import_resolver::resolve_import(&probe, ctx)
+        .and_then(|bound| ctx.node_by_id(&bound.target_node_id))
+        .is_some_and(|n| n.kind == NodeKind::Function)
 }
 
 /// The module `name` is re-exported from, when exactly one `export { name } from` names it.

@@ -80,6 +80,13 @@ pub fn is_python_self_call(r: &UnresolvedRef, ctx: &Ctx) -> bool {
     r.language == Language::Python && bare_call_receiver(r, ctx).is_some_and(|b| b.receiver == "self")
 }
 
+/// Whether a JS/TS call recorded by its bare name was written on the instance, `this.findAll(q)`
+/// (or `super.…`). The extractor drops the `this.`, so the file's `import { findAll }` would
+/// otherwise claim the method call (upstream 34ce0f49, their #2954).
+pub fn is_js_this_call(r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    is_js_family(r.language) && bare_call_receiver(r, ctx).is_some_and(|b| b.receiver == "self")
+}
+
 /// A `this.x.name()` call whose written receiver the graph collapsed to the caller's own class.
 pub fn is_collapsed_non_recursion(r: &UnresolvedRef, ctx: &Ctx) -> bool {
     let Some(written) = bare_call_receiver(r, ctx) else { return false };
@@ -195,6 +202,11 @@ pub fn is_receiver_less_call(r: &UnresolvedRef, ctx: &Ctx) -> bool {
         return true;
     }
     if last == ')' && is_js_family(r.language) {
+        return true;
+    }
+    // Nor is a spread's or a rest's `...`: `{...register('email')}` calls `register` as bare as
+    // `register('email')` does (upstream a7fb6d89, their #2962).
+    if head.ends_with("...") && is_js_family(r.language) {
         return true;
     }
     let word_start = head.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
