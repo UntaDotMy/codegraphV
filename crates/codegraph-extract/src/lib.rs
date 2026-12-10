@@ -71,6 +71,7 @@ mod pascal;
 pub use decode::decode_tables;
 pub use pascal::is_system_name as is_pascal_system_name;
 pub use preparse::rust_source_for_walk;
+pub use preparse::jsx_reserved::{rename_reserved_jsx_names, JSX_RESERVED_WORDS};
 pub use langs::{grammar_for, LANGUAGES as NATIVE_LANGUAGES};
 pub use stack::with_error_tolerance;
 

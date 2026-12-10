@@ -21,6 +21,7 @@ mod conly;
 mod cpp;
 mod cshared;
 pub(crate) mod jsre;
+pub(crate) mod jsx_reserved;
 pub(crate) mod rustmac;
 pub(crate) mod shadow;
 mod small;
@@ -55,6 +56,10 @@ pub fn pre_parse(file_path: &str, source: &str, language: Language) -> String {
                 small::blank_export_type_star(&s)
             })
         }
+        // A reserved word as a JSX name, which tree-sitter-javascript refuses, renamed at the same
+        // length (#3498); the walker reads the file as written. Bytes, not the shadow: every word
+        // it renames and every delimiter it reads is ASCII.
+        "javascript" | "jsx" => jsx_reserved::rename_reserved_jsx_names(source),
         "c" => with_shadow(source, conly::pre_parse_c),
         "objc" => with_shadow(source, cshared::pre_parse_objc),
         "cpp" => with_shadow(source, |s| cpp::pre_parse_cpp(s, Some(file_path))),

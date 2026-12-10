@@ -11,7 +11,7 @@
 //! position, and a JSX name is not one to it. Each of those is a parse error: the statement around
 //! the element is lost, with the component it declared and the calls it made. The TSX grammar
 //! reads them all, so `.tsx` never had the fault. Ported from `__tests__/jsx-reserved-names.test.ts`.
-use codegraph_extract::extract_source;
+use codegraph_extract::{extract_source, rename_reserved_jsx_names, JSX_RESERVED_WORDS};
 use codegraph_types::{ExtractionResult, Language};
 
 // Reserved words only as attribute names inside function bodies: nothing stored holds one.
@@ -145,4 +145,193 @@ fn a_name_of_the_files_own_that_ends_like_a_stand_in_changes_nothing() {
 #[test]
 fn reads_a_tsx_file_as_before_its_grammar_takes_the_words() {
     assert_eq!(symbols(&extract("src/Title.tsx", IN_BODIES, Language::Tsx)), ["function Title@3", "function Fancy@8", "function Other@10"]);
+}
+
+// -- The renaming itself (arrives with the fix, so never red first) --------------------------------
+
+// Generated from upstream's __tests__/jsx-reserved-names.test.ts at 3974d58a.
+const RENAMED: &[(&str, &str)] = &[
+    ("const el = <div class=\"title\">{this.label}</div>;", "const el = <div $___$=\"title\">{this.label}</div>;"),
+    ("const el = <label for=\"name\" />;", "const el = <label $_$=\"name\" />;"),
+    ("const el = <Cell in={x} do=\"y\" />;", "const el = <Cell _$={x} _$=\"y\" />;"),
+    ("const el = <NotFound default />;", "const el = <NotFound $_____$ />;"),
+    ("const el = <Home default path=\"/\" />;", "const el = <Home $_____$ path=\"/\" />;"),
+    ("const el = <Tab new {...rest}>x</Tab>;", "const el = <Tab $_$ {...rest}>x</Tab>;"),
+    ("const el = <div a=\"1\"class=\"x\" />;", "const el = <div a=\"1\"$___$=\"x\" />;"),
+    ("const el = (\n  <label\n    for=\"name\"\r\n    class={styles.label}\n  >\n    {text}\n  </label>\n);", "const el = (\n  <label\n    $_$=\"name\"\r\n    $___$={styles.label}\n  >\n    {text}\n  </label>\n);"),
+    ("const el = <ul class=\"l\">{items.map((i) => <li class={i.c} for={i.f}>{i.t}</li>)}</ul>;", "const el = <ul $___$=\"l\">{items.map((i) => <li $___$={i.c} $_$={i.f}>{i.t}</li>)}</ul>;"),
+    ("const el = <A icon=<b class=\"x\" /> />;", "const el = <A icon=<b $___$=\"x\" /> />;"),
+    ("const el = <div attr:class=\"x\" class:on={y} xlink:href=\"z\" />;", "const el = <div attr:$___$=\"x\" $___$:on={y} xlink:href=\"z\" />;"),
+    ("const el = <this.props.as size=\"s\" />;", "const el = <$__$.props.as size=\"s\" />;"),
+    ("const el = <this.Wrapper>x</this.Wrapper>;", "const el = <$__$.Wrapper>x</$__$.Wrapper>;"),
+    ("const el = <Icons.default class=\"i\" />;", "const el = <Icons.$_____$ $___$=\"i\" />;"),
+    ("const el = <div /* a */ class=\"x\" // b\n for=\"y\" />;", "const el = <div /* a */ $___$=\"x\" // b\n $_$=\"y\" />;"),
+    ("function f() { return <div class=\"a\" />; }", "function f() { return <div $___$=\"a\" />; }"),
+    ("const f = () => <div class=\"a\" />;", "const f = () => <div $___$=\"a\" />;"),
+    ("const el = ok ? <a class=\"a\" /> : <b class=\"b\" />;", "const el = ok ? <a $___$=\"a\" /> : <b $___$=\"b\" />;"),
+    ("const el = ok && <a class=\"a\" />;", "const el = ok && <a $___$=\"a\" />;"),
+    ("render(<a class=\"a\" />, [<b for=\"b\" />]);", "render(<a $___$=\"a\" />, [<b $_$=\"b\" />]);"),
+    ("const s = `a ${<b class=\"x\" />} c`;", "const s = `a ${<b $___$=\"x\" />} c`;"),
+    ("function* g() { yield <a class=\"a\" />; }", "function* g() { yield <a $___$=\"a\" />; }"),
+    ("export default <div class=\"a\" />;", "export default <div $___$=\"a\" />;"),
+    ("const re = /<\\/?[a-z]+ class=\"/; const half = (a + b) / 2; if (a < b) {}\nconst el = <i class=\"x\" />;", "const re = /<\\/?[a-z]+ class=\"/; const half = (a + b) / 2; if (a < b) {}\nconst el = <i $___$=\"x\" />;"),
+    ("const mask = 1<<bits, low = n<<=shift; const el = <i class=\"x\" />;", "const mask = 1<<bits, low = n<<=shift; const el = <i $___$=\"x\" />;"),
+    ("const a = \"x\\\"y\\\\\", b = 'it\\'s', c = \"one \\\n two\", d = \"three \\\r\n four\";\nconst el = <i class=\"x\" />;", "const a = \"x\\\"y\\\\\", b = 'it\\'s', c = \"one \\\n two\", d = \"three \\\r\n four\";\nconst el = <i $___$=\"x\" />;"),
+    ("const quoted = (s) => /\"/.test(s); // don't\n/* \" */ const half = a / b, q = \"/\";\nconst el = <i class=\"x\" />;", "const quoted = (s) => /\"/.test(s); // don't\n/* \" */ const half = a / b, q = \"/\";\nconst el = <i $___$=\"x\" />;"),
+    ("const t = `cost: $5 \\` ${<b for=\"y\" />} \"`;\nconst el = <i class=\"x\" />;", "const t = `cost: $5 \\` ${<b $_$=\"y\" />} \"`;\nconst el = <i $___$=\"x\" />;"),
+    ("const el = <p class=\"a\">Don't \"quote\" me</p>;\nconst b = <i for=\"x\" />;", "const el = <p $___$=\"a\">Don't \"quote\" me</p>;\nconst b = <i $_$=\"x\" />;"),
+    ("export default {\n  render() {\n    return <div class=\"title\">{this.label}</div>;\n  }\n};", "export default {\n  render() {\n    return <div $___$=\"title\">{this.label}</div>;\n  }\n};"),
+];
+const LEFT_ALONE: &[&str] = &[
+    "class Foo { for() { return new Foo(); } }",
+    "class Foo {}\nconst o = { class: 1, for: 2, default: 3, new: 4 };\no.class = o.for in o;\nconst el = <div id=\"a\" />;",
+    "const html = '<div class=\"x\"></div>' + \"<label for=\\\"y\\\"></label>\";",
+    "const t = html`<div class=\"x\" for=\"y\">${name}</div>`;",
+    "// <div class=\"x\" />\n/* <label for=\"y\" /> */\nconst el = <div id=\"a\" />;",
+    "const re = /<div class=\"x\"><\\/div>/g;",
+    "const el = <p>class = \"x\", for = y, default</p>;",
+    "if (a <b && c > d) { s = \"</\"; }",
+    "for (i = 0; i <n; i++) s += \"/>\";",
+    "while (i++ <n) s += \"/>\";",
+    "var n=1<<a;s+=\"/>\";class b{}",
+    "const more = mod.default <limit ? \"</\" : 1;",
+    "const el = <div className=\"a\" htmlFor=\"b\" data-for=\"c\" aria-in=\"d\">{x}</div>;",
+];
+const GIVEN_UP: &[&str] = &[
+    "const el = <div class=\"x\">;",
+    "const el = <div class=\"x\" />;\nconst s = \"oops;\n",
+    "const el = <div class=\"x\" />;\nconst s = `oops;\n",
+    "const el = <div class=\"x\" 5 />;",
+    "const el = <div class=\"x\" />; }",
+];
+const ORDINARY_NAMES: &[&str] = &["className", "htmlFor", "id", "await", "yield", "let", "static", "async", "of", "get", "set", "enum", "data-for", "aria-in", "class-name", "classes", "forId", "isNew"];
+
+/// Every character but a line break, as a dot: the same lines.
+fn lines_of(s: &str) -> String {
+    s.chars().map(|c| if c == '\n' || c == '\r' { c } else { '.' }).collect()
+}
+
+#[test]
+fn gives_a_reserved_word_in_a_jsx_name_a_stand_in_of_its_length() {
+    for (source, expected) in RENAMED {
+        let renamed = rename_reserved_jsx_names(source);
+        assert_eq!(&renamed, expected, "{source}");
+        assert_eq!(renamed.len(), source.len(), "{source}");
+        // The same lines: nothing but the letters of a name changed.
+        assert_eq!(lines_of(&renamed), lines_of(source), "{source}");
+    }
+}
+
+#[test]
+fn renames_every_reserved_word_and_no_other() {
+    for word in JSX_RESERVED_WORDS {
+        let source = format!("const el = <div {word}=\"x\" a />;");
+        let renamed = rename_reserved_jsx_names(&source);
+        assert!(!renamed.contains(&format!(" {word}=")), "{word}");
+        assert_eq!(renamed.len(), source.len(), "{word}");
+    }
+    for word in ORDINARY_NAMES {
+        let source = format!("const el = <div {word}=\"x\" />;");
+        assert_eq!(rename_reserved_jsx_names(&source), source, "{word}");
+    }
+}
+
+#[test]
+fn leaves_the_word_alone_wherever_it_is_not_a_jsx_name() {
+    for source in LEFT_ALONE {
+        assert_eq!(rename_reserved_jsx_names(source), *source);
+    }
+}
+
+#[test]
+fn renames_nothing_in_a_file_it_cannot_read_to_the_end() {
+    for source in GIVEN_UP {
+        assert_eq!(rename_reserved_jsx_names(source), *source);
+    }
+}
+
+#[test]
+fn reads_a_long_file_once_and_a_deep_one_without_overflowing() {
+    // A script on one line, as a bundler writes it.
+    let unit = "function f(a,b){return a<b?<i class=\"x\" for={b}>{a}</i>:<b default/>}";
+    let long = unit.repeat(40_000);
+    let started = std::time::Instant::now();
+    let renamed = rename_reserved_jsx_names(&long);
+    assert_eq!(renamed.len(), long.len());
+    assert!(renamed.starts_with("function f(a,b){return a<b?<i $___$=\"x\" $_$={b}>{a}</i>:<b $_____$/>}"));
+    assert!(renamed.ends_with("<b $_____$/>}"));
+    // 2.8 MB: a linear pass takes a few hundredths of a second.
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+    // Elements nested past any real file: given up on, not a stack overflow.
+    let deep = format!("const el = {}{};", "<a class=\"x\">".repeat(20_000), "</a>".repeat(20_000));
+    assert_eq!(rename_reserved_jsx_names(&deep), deep);
+}
+
+/// The scan reads past nothing: cut anywhere, every case still ends, and keeps its length.
+#[test]
+fn every_prefix_of_a_case_ends_with_its_length_kept() {
+    let all = RENAMED.iter().map(|(s, _)| *s).chain(LEFT_ALONE.iter().copied()).chain(GIVEN_UP.iter().copied());
+    for source in all {
+        for cut in source.char_indices().map(|(i, _)| i).chain(std::iter::once(source.len())) {
+            let prefix = &source[..cut];
+            assert_eq!(rename_reserved_jsx_names(prefix).len(), prefix.len(), "{prefix:?}");
+        }
+    }
+}
+
+/// A non-ASCII character is part of a name, as a unit past 127 is upstream: `é` before `class`
+/// makes one name, which is no reserved word.
+#[test]
+fn reads_a_non_ascii_name_as_one_name() {
+    assert_eq!(rename_reserved_jsx_names("const el = <div éclass=\"x\" for=\"y\" />;"), "const el = <div éclass=\"x\" $_$=\"y\" />;");
+    assert_eq!(rename_reserved_jsx_names("const é = 1; const el = <p class=\"π\">ü</p>;"), "const é = 1; const el = <p $___$=\"π\">ü</p>;");
+}
+
+// -- The grammar the list is read from -----------------------------------------------------------
+
+/// Whether the bundled JavaScript grammar reads `source` without an error.
+fn parses_cleanly(source: &str) -> bool {
+    let grammar = codegraph_extract::grammar_for("javascript").expect("javascript grammar");
+    let tree = codegraph_extract::with_error_tolerance(true, || codegraph_extract::ts::parse(&grammar, "javascript", source)).expect("parse");
+    !tree.root_node().has_error()
+}
+
+#[test]
+fn the_grammar_refuses_exactly_the_words_the_list_holds() {
+    // Every word the language reserves or gives a meaning somewhere. When this fails after a
+    // grammar bump, the list (or the whole renaming) is out of date.
+    let words = "abstract accessor arguments as async await boolean break byte case catch char class const continue debugger \
+        default delete do double else enum eval export extends false final finally float for from function get goto \
+        if implements import in instanceof int interface let long meta native new null of package private protected \
+        public return satisfies set short static super switch synchronized target this throw throws transient true \
+        try typeof undefined using var void volatile while with yield";
+    let mut refused: Vec<&str> = words.split_whitespace().filter(|w| !parses_cleanly(&format!("const el = <div {w}=\"x\" />;"))).collect();
+    refused.sort();
+    let mut listed = JSX_RESERVED_WORDS.to_vec();
+    listed.sort();
+    assert_eq!(refused, listed);
+}
+
+#[test]
+fn reads_each_of_them_under_its_stand_in_as_an_attribute_a_namespace_and_a_link_of_an_element_name() {
+    for word in JSX_RESERVED_WORDS {
+        for source in [
+            format!("const el = <div {word}=\"x\" />;"),
+            format!("const el = <div {word} />;"),
+            format!("const el = <div a:{word}=\"x\" {word}:b={{y}} />;"),
+            format!("const el = <Mod.{word} a=\"1\">x</Mod.{word}>;"),
+        ] {
+            assert!(!parses_cleanly(&source), "{source}");
+            assert!(parses_cleanly(&rename_reserved_jsx_names(&source)), "{source}");
+        }
+    }
+}
+
+#[test]
+fn the_grammar_still_refuses_the_words_in_the_files_and_reads_their_stand_ins() {
+    // When the first assertion fails, the grammar reads them and the renaming can go.
+    for source in [IN_BODIES, IN_STORED_TEXT] {
+        assert!(!parses_cleanly(source));
+        assert!(parses_cleanly(&rename_reserved_jsx_names(source)));
+    }
 }
