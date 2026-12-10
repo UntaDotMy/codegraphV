@@ -211,3 +211,32 @@ fn ui_and_web_are_not_commands() {
         );
     }
 }
+
+#[test]
+fn an_index_releases_what_parsing_freed_before_it_resolves() {
+    // Parsing and SQLite's index builds free most of what they allocated when the parse phase
+    // ends; the index hands that back before resolution grows the heap again.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("a.ts"),
+        "export function a() { return b(); }\nexport function b() { return 1; }\n",
+    )
+    .unwrap();
+    let output = binary()
+        .args(["init", "."])
+        .current_dir(dir.path())
+        .env("CODEGRAPHV_SYNTH_TIMINGS", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let release = stderr
+        .find("release after parse: ran")
+        .unwrap_or_else(|| panic!("no release after parse:\n{stderr}"));
+    let reinit = stderr
+        .find("[phase-timing] resolver-reinit")
+        .unwrap_or_else(|| panic!("no resolver-reinit line:\n{stderr}"));
+    assert!(release < reinit, "the release came after resolution started:\n{stderr}");
+}
