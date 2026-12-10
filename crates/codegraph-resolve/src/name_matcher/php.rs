@@ -398,8 +398,9 @@ fn php_anonymous_class_spans(file: &str, ctx: &Ctx) -> Rc<Vec<(usize, usize)>> {
 
 memo_map!(PhpAnonymousSpansMemo, String, Rc<Vec<(usize, usize)>>);
 
-/// PHP source with every string literal's and comment's bytes blanked to spaces (newlines kept),
-/// so a byte offset in it is one in the source.
+/// PHP source with its comments, string contents and heredoc bodies blanked to spaces (newlines
+/// kept), so a byte offset in it is one in the source and the braces left are code. `#[` opens an
+/// attribute, not a comment. A port of upstream's phpCodeText.
 fn php_blank_code(text: &str) -> String {
     let b = text.as_bytes();
     let mut out = b.to_vec();
@@ -413,13 +414,24 @@ fn php_blank_code(text: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         let c = b[i];
-        if c == b'"' || c == b'\'' {
+        if c == b'"' || c == b'\'' || c == b'`' {
             let mut j = i + 1;
             while j < b.len() && b[j] != c {
                 j += if b[j] == b'\\' { 2 } else { 1 };
             }
             blank(&mut out, i + 1, j.min(b.len()));
             i = j + 1;
+        } else if c == b'<' && text[i..].starts_with("<<<") {
+            let Some(head) = re!(r#"^<<<[ \t]*(["']?)([A-Za-z_]\w*)\1\r?\n"#).captures(&text[i..]) else {
+                i += 3;
+                continue;
+            };
+            let from = i + head.get(0).map_or(3, |m| m.end());
+            let label = head.text(2).unwrap_or("");
+            let end = Re::cached(&format!(r"^[ \t]*{label}\b"), "m").find(&text[from..]).map(|m| from + m.start());
+            let stop = end.unwrap_or(b.len());
+            blank(&mut out, from, stop);
+            i = stop;
         } else if (c == b'#' && b.get(i + 1) != Some(&b'[')) || (c == b'/' && b.get(i + 1) == Some(&b'/')) {
             let j = b[i..].iter().position(|&x| x == b'\n').map_or(b.len(), |p| p + i);
             blank(&mut out, i, j);
