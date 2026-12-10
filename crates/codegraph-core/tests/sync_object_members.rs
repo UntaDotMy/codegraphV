@@ -57,12 +57,36 @@ fn targets_of(cg: &CodeGraph, ref_name: &str) -> Vec<String> {
     out
 }
 
-/// The row ids of the resolution edges `file` makes through `name`: a re-opened edge is deleted
-/// and inserted again, under a new id.
-fn edge_ids_through(cg: &CodeGraph, file: &str, name: &str) -> Vec<i64> {
-    let mut ids: Vec<i64> = cg.store().get_resolution_edges_through(file, &[name.to_string()]).unwrap().into_iter().map(|e| e.edge_id).collect();
-    ids.sort();
-    ids
+/// The resolution edges `file` makes through a member of `name` (`name.member`), as
+/// `(row id, refName, target file)`: a re-opened edge is deleted and inserted again under a new
+/// id. Only an edge into a file the sync did not re-extract keeps its id otherwise: the edges into
+/// an edited file are re-attached to its new nodes under new ids (#899).
+fn member_edges_through(cg: &CodeGraph, file: &str, name: &str) -> Vec<(i64, String, String)> {
+    let mut out: Vec<(i64, String, String)> = cg
+        .store()
+        .get_resolution_edges_through(file, &[name.to_string()])
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| {
+            let ref_name = e.edge.metadata.as_ref()?.get("refName")?.as_str()?.to_string();
+            ref_name.starts_with(&format!("{name}.")).then(|| (e.edge_id, ref_name, e.target_file_path.unwrap_or_default()))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// How many references the sync's object-member pass re-opens for an edit of `file`, run on the
+/// graph as it stands and `file` as it is on disk.
+fn object_member_reopens(cg: &CodeGraph, root: &std::path::Path, file: &str) -> usize {
+    let read_lines = |path: &str| fs::read_to_string(root.join(path)).ok().map(|text| codegraph_resolve::ctx::split_lines(&text));
+    codegraph_resolve::module_importers::reopen_references_through_object_members(
+        cg.store(),
+        &codegraph_resolve::module_importers::ImportReader::new(root.to_str().unwrap()),
+        &[codegraph_resolve::module_importers::ChangedFile { path: file.to_string(), language: codegraph_types::Language::TypeScript }],
+        &read_lines,
+    )
+    .unwrap()
 }
 
 fn write(root: &std::path::Path, files: &[(&str, &str)]) {
@@ -154,25 +178,41 @@ fn a_member_naming_an_import_under_another_name_is_left_alone_by_an_edit_that_ke
         ],
     );
     let mut cg = CodeGraph::init_and_index(dir.path().to_str().unwrap(), None).unwrap();
-    let before = edge_ids_through(&cg, "src/page.ts", "api");
-    assert!(!before.is_empty(), "page reaches getUser through api");
+    // Its target is in users.ts, which the edit leaves alone, so a re-open is the only thing that
+    // gives it a new id.
+    let before = member_edges_through(&cg, "src/page.ts", "api");
+    assert_eq!(before.iter().map(|(_, r, f)| format!("{r} {f}")).collect::<Vec<_>>(), ["api.fetchUser src/users.ts"]);
     write(dir.path(), &[("src/api.ts", &api("export const later = 2;\n"))]);
     cg.sync(&IndexOptions::default(), None).unwrap();
-    assert_eq!(edge_ids_through(&cg, "src/page.ts", "api"), before, "no edge through api was re-opened");
+    assert_eq!(member_edges_through(&cg, "src/page.ts", "api"), before, "no edge through api was re-opened");
     assert_eq!(targets_of(&cg, "api.fetchUser"), ["page -> function src/users.ts::getUser"]);
     assert_converges(&mut cg);
 }
 
+/// The edges into lib.ts are re-attached under new ids on any edit of it (#899), so row ids cannot
+/// tell here whether the pass re-opened one. The pass itself is asked instead, on the synced graph:
+/// it reads the same edges and the same text it read inside the sync, so what it would re-open
+/// there it re-opens here. This measures the settled graph, not the pass inside the sync.
 #[test]
 fn an_edit_that_leaves_the_members_alone_reopens_nothing() {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), &[CALLER, ("src/lib.ts", &lib("foo, bar"))]);
     let mut cg = CodeGraph::init_and_index(dir.path().to_str().unwrap(), None).unwrap();
-    let before = edge_ids_through(&cg, "src/lib.test.ts", "__testing");
-    assert!(!before.is_empty(), "t reaches bar through __testing");
     write(dir.path(), &[("src/lib.ts", &lib("foo, bar").replace("return 2;", "return 2 + 0;"))]);
     cg.sync(&IndexOptions::default(), None).unwrap();
-    assert_eq!(edge_ids_through(&cg, "src/lib.test.ts", "__testing"), before, "no edge through __testing was re-opened");
+    assert_eq!(object_member_reopens(&cg, dir.path(), "src/lib.ts"), 0, "no edge through __testing is re-opened");
     assert_eq!(targets_of(&cg, "__testing.bar"), ["t -> function src/lib.ts::bar"]);
     assert_converges(&mut cg);
+}
+
+/// The control for the test above: the same question, asked where the literal no longer has the
+/// member the call landed on, is answered with that call.
+#[test]
+fn the_pass_reopens_the_call_through_a_member_the_literal_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), &[CALLER, ("src/lib.ts", &lib("foo, bar"))]);
+    let cg = CodeGraph::init_and_index(dir.path().to_str().unwrap(), None).unwrap();
+    assert_eq!(targets_of(&cg, "__testing.bar"), ["t -> function src/lib.ts::bar"]);
+    write(dir.path(), &[("src/lib.ts", &lib("foo"))]);
+    assert_eq!(object_member_reopens(&cg, dir.path(), "src/lib.ts"), 1, "the call to bar is re-opened");
 }
