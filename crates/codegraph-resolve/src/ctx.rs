@@ -78,7 +78,7 @@ const ID_CACHE_FLOOR: usize = 20_000;
 /// The entry limit of a synthesis pass thread's caches when `CODEGRAPHV_SYNTH_CACHE_SIZE` is unset
 /// or invalid. Every pass thread warms its own copy of every cache, so the resolver's 5,000 would
 /// multiply by the thread count.
-const DEFAULT_SYNTH_CACHE_LIMIT: usize = 500;
+const DEFAULT_SYNTH_CACHE_LIMIT: usize = 100;
 
 fn cache_limit() -> usize {
     std::env::var("CODEGRAPHV_RESOLVER_CACHE_SIZE")
@@ -1515,8 +1515,8 @@ mod synth_cache_limit_tests {
     use super::synth_cache_limit;
 
     #[test]
-    fn the_default_is_500_and_a_valid_value_is_taken() {
-        assert_eq!(synth_cache_limit(None, 5_000), 500);
+    fn the_default_is_100_and_a_valid_value_is_taken() {
+        assert_eq!(synth_cache_limit(None, 5_000), 100);
         assert_eq!(synth_cache_limit(Some("200"), 5_000), 200);
         assert_eq!(synth_cache_limit(Some(" 1 "), 5_000), 1);
     }
@@ -1524,13 +1524,13 @@ mod synth_cache_limit_tests {
     #[test]
     fn an_invalid_value_falls_back_to_the_default() {
         for raw in ["x", "0", "-5", "", "1.5"] {
-            assert_eq!(synth_cache_limit(Some(raw), 5_000), 500, "{raw:?}");
+            assert_eq!(synth_cache_limit(Some(raw), 5_000), 100, "{raw:?}");
         }
     }
 
     #[test]
     fn a_pass_thread_never_caches_more_than_the_main_context() {
         assert_eq!(synth_cache_limit(Some("9000"), 5_000), 5_000);
-        assert_eq!(synth_cache_limit(None, 300), 300);
+        assert_eq!(synth_cache_limit(None, 60), 60);
     }
 }
