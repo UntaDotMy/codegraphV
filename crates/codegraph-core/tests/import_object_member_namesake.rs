@@ -110,3 +110,51 @@ fn a_default_binding_is_the_module_binding_and_object_calls_still_reach_their_me
     assert_eq!(calls_from(&cg, "walk.ts", "walk"), ["m.ts:d::f:1"]);
     cg.close();
 }
+
+/// Upstream 59eb0d28's "links destructuring exports however their pattern, annotation and object are written".
+#[test]
+fn links_destructuring_exports_however_their_pattern_annotation_and_object_are_written() {
+    let (_dir, cg) = index(&[
+        ("m.ts", "export const d = { f() {}, g() {}, h() {}, k() {}, inner: { b: 1 } };\nexport const { f }: { f: () => void } = d;\nexport const {\n  g, // the g\n  inner: { b },\n  h = make(1, 2),\n} = d;\nexport const { k } = d as typeof d;\nfunction make(a: number, b: number) { return () => a + b; }\n"),
+        ("n.ts", "export const e = { p() {}, q() {}, r() {} };\nexport const { p, q }: { p: () => void; q: () => void } = e;\nexport const { r = '}' } = (e);\n"),
+        ("walk.ts", "import { f, g, h, k } from './m';\nimport { p, q, r } from './n';\nexport function walk() { f(); g(); h(); k(); p(); q(); r(); }\n"),
+    ]);
+    assert_eq!(calls_from(&cg, "walk.ts", "walk"), ["m.ts:d::f:1", "m.ts:d::g:1", "m.ts:d::h:1", "m.ts:d::k:1", "n.ts:e::p:1", "n.ts:e::q:1", "n.ts:e::r:1"]);
+    cg.close();
+}
+
+/// Upstream 59eb0d28's "links a method pulled out of an object and exported by a clause, a default or module.exports".
+#[test]
+fn links_a_method_pulled_out_of_an_object_and_exported_by_a_clause_a_default_or_module_exports() {
+    let (_dir, cg) = index(&[
+        ("m.ts", "export type Api = { f(): void };\nexport const Api = { f() {} };\nexport const { f } = Api;\n"),
+        ("n.ts", "const d = { g() {}, h() {} };\nconst { g, h } = d;\nexport { g, h as hh };\n"),
+        ("o.ts", "const d = { k() {} };\nconst { k } = d;\nexport default k;\n"),
+        ("p.js", "const o = { q() {} };\nconst { q } = o;\nmodule.exports = q;\n"),
+        ("walk.ts", "import { f } from './m';\nimport { g, hh } from './n';\nimport K from './o';\nconst Q = require('./p');\nexport function walk() { f(); g(); hh(); K(); Q(); }\n"),
+    ]);
+    assert_eq!(calls_from(&cg, "walk.ts", "walk"), ["m.ts:Api::f:2", "n.ts:d::g:1", "n.ts:d::h:1", "o.ts:d::k:1", "p.js:o::q:1"]);
+    cg.close();
+}
+
+/// Upstream 59eb0d28's "links what `module.exports = g` names, not an object's method declared first".
+#[test]
+fn links_what_module_exports_g_names_not_an_object_s_method_declared_first() {
+    let (_dir, cg) = index(&[
+        ("m.js", "const o = { g() { return 1; } };\nfunction g() { return o; }\nmodule.exports = g;\n"),
+        ("walk.js", "const G = require('./m');\nfunction walk() { return G(); }\nmodule.exports = { walk };\n"),
+    ]);
+    assert_eq!(calls_from(&cg, "walk.js", "walk"), ["m.js:g:2"]);
+    cg.close();
+}
+
+/// Upstream 59eb0d28's "does not guess an exported object's method".
+#[test]
+fn does_not_guess_an_exported_object_s_method() {
+    let (_dir, cg) = index(&[
+        ("m.ts", "export const d = { helper() {} };\ndeclare function memo<T>(c: T): T;\nfunction Card() {}\nexport default memo(Card);\n"),
+        ("walk.ts", "import X from './m';\nexport function walk() { return X(); }\n"),
+    ]);
+    assert_eq!(calls_from(&cg, "walk.ts", "walk"), Vec::<String>::new());
+    cg.close();
+}

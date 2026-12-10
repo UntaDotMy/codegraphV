@@ -326,6 +326,177 @@ fn python_value_callees(value: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether a Python `self.x()` or `cls.x()` call, recorded by its bare name, can mean `target`, the
+/// answer a strategy gave by that name (upstream 905b1fd7, their #2958). The call names a member
+/// of the instance or the class: a method the class has or inherits, or an attribute holding a
+/// callable. So:
+/// - a method of the class, of a project base or of a subclass is the call;
+/// - when the class or a base binds `x` itself (`self.x = …`, `cls.x = …`, `x = …` in its body),
+///   the call is that value, and `target` only when the value names it under its own name:
+///   `self.x = x` with a module-level `x`, `x = staticmethod(x)`, `self.Graph = nx.Graph`.
+///   flask's `self.create_app = create_app` takes the parameter, and `self.out = Layer()` an
+///   instance: neither is a function named `create_app` or `out` elsewhere;
+/// - otherwise a module-level function or variable is out of reach, but for a function of the
+///   caller's own file, which the file can put on the class;
+/// - a class stays (an attribute holds one under its own name), and so does another class's
+///   method when nothing binds `x`: a mixin calls one of the class it is mixed into.
+pub fn python_self_call_reaches(target: &Node, r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    if r.language != Language::Python || !r.is_kind(codegraph_types::EdgeKind::Calls) || target.kind == NodeKind::Class {
+        return true;
+    }
+    if !re!(r"^[A-Za-z_]\w*$").is_match(&r.reference_name) {
+        return true;
+    }
+    let receiver = super::calls::bare_call_receiver(r, ctx).map(|b| b.receiver);
+    if !matches!(receiver.as_deref(), Some("self" | "cls")) {
+        return true;
+    }
+    let owner = ctx
+        .get_nodes_in_file(&r.file_path)
+        .iter()
+        .filter(|n| n.kind == NodeKind::Class && n.start_line <= r.line && n.end_line >= r.line)
+        .max_by_key(|n| n.start_line)
+        .cloned();
+    let Some(owner) = owner else { return true };
+    if target.kind == NodeKind::Method {
+        let holder_name = target.qualified_name.rfind("::").filter(|&c| c > 0).map_or("", |c| &target.qualified_name[..c]);
+        if !holder_name.is_empty() {
+            let is_holder = |c: &Node| c.file_path == target.file_path && c.qualified_name == holder_name;
+            if is_holder(&owner) || python_class_lineage_nodes(&owner, r, ctx).iter().any(|c| is_holder(c)) {
+                return true;
+            }
+            // A subclass's override is what the call runs on its instances: django's ListMixin
+            // calls `self._set_single()`, which LineString defines.
+            let holder = ctx
+                .get_nodes_by_qualified_name(holder_name)
+                .iter()
+                .find(|n| n.kind == NodeKind::Class && n.file_path == target.file_path)
+                .cloned();
+            if holder.is_some_and(|h| python_derives_from(&h, &owner, r, ctx, &mut HashSet::new())) {
+                return true;
+            }
+        }
+    }
+    let values = python_attribute_values(&owner, &r.reference_name, r, ctx);
+    if !values.is_empty() {
+        return values.iter().any(|v| python_value_names(v, target, r, ctx));
+    }
+    if target.qualified_name.contains("::") {
+        return true;
+    }
+    target.kind == NodeKind::Function && target.file_path == r.file_path
+}
+
+memo_map!(PythonLineageMemo, String, Rc<Vec<NodeRef>>);
+
+/// The project classes a Python class derives from, nearest first, without the class itself.
+fn python_class_lineage_nodes(cls: &Node, r: &UnresolvedRef, ctx: &Ctx) -> Rc<Vec<NodeRef>> {
+    memoized::<PythonLineageMemo>(ctx, cls.id.clone(), || {
+        let mut out: Vec<NodeRef> = Vec::new();
+        let mut queue: std::collections::VecDeque<NodeRef> = super::python::python_bases(cls, r, ctx).into();
+        let mut seen: HashSet<String> = HashSet::from([cls.id.clone()]);
+        while seen.len() < 32 {
+            let Some(c) = queue.pop_front() else { break };
+            if !seen.insert(c.id.clone()) {
+                continue;
+            }
+            queue.extend(super::python::python_bases(&c, r, ctx));
+            out.push(c);
+        }
+        Rc::new(out)
+    })
+}
+
+/// A value a Python class binds to an attribute: its text (`''` for a tuple's element, which
+/// nothing can name) and where it is written.
+/// Public only because its memo type (`memo_map!`) is; the fields stay private.
+#[derive(Debug, Clone)]
+pub struct PythonAttributeValue {
+    value: String,
+    file_path: String,
+    line: u32,
+}
+
+memo_map!(PythonAttributeValuesMemo, (String, String), Rc<Vec<PythonAttributeValue>>);
+
+/// The values a Python class, or a project base of it, binds to its attribute `member`:
+/// `self.member = value` / `cls.member = value` in any method, or `member = value` in the class
+/// body. A tuple target (`self.repo, self.run = f()`) gives each name a value nothing can name.
+fn python_attribute_values(cls: &NodeRef, member: &str, r: &UnresolvedRef, ctx: &Ctx) -> Rc<Vec<PythonAttributeValue>> {
+    memoized::<PythonAttributeValuesMemo>(ctx, (cls.id.clone(), member.to_string()), || {
+        let mut out: Vec<PythonAttributeValue> = Vec::new();
+        let attr = Re::cached(&format!(r"^\(?\s*(?:self|cls)\s*\.\s*{}\s*\)?$", escape_regex(member)), "");
+        let lineage = python_class_lineage_nodes(cls, r, ctx);
+        for c in std::iter::once(cls).chain(lineage.iter()) {
+            let lines = python_member_lines(&c.file_path, ctx);
+            let starts = python_statement_starts(&c.file_path, ctx);
+            let own: HashSet<usize> = python_own_lines(Some(c.as_ref()), &c.file_path, ctx).into_iter().collect();
+            for i in (c.start_line as usize)..(c.end_line as usize).min(lines.len()) {
+                if !starts.get(i).copied().unwrap_or(false) || !lines[i].contains(member) {
+                    continue;
+                }
+                let Some(assignment) = super::python::python_assignment(&python_blank_strings(&lines[i])) else { continue };
+                if assignment.augmented {
+                    continue;
+                }
+                for target in &assignment.targets {
+                    let t = js_trim(target.split(':').next().unwrap_or(""));
+                    let inner = t.strip_prefix('(').and_then(|x| x.strip_suffix(')')).unwrap_or(t);
+                    let parts: Vec<String> = python_top_level_parts(inner).into_iter().map(|p| js_trim(p).to_string()).collect();
+                    let binds = parts.iter().any(|p| attr.is_match(p)) || (own.contains(&i) && parts.iter().any(|p| p == member));
+                    if binds {
+                        out.push(PythonAttributeValue {
+                            value: if parts.len() == 1 { js_trim(&assignment.value).to_string() } else { String::new() },
+                            file_path: c.file_path.clone(),
+                            line: i as u32 + 1,
+                        });
+                    }
+                }
+            }
+        }
+        Rc::new(out)
+    })
+}
+
+/// `text` split at its top-level commas (none inside brackets).
+fn python_top_level_parts(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut from = 0;
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(&text[from..i]);
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&text[from..]);
+    parts
+}
+
+/// Whether an attribute's value names `target` under the target's own name: `create_app`,
+/// `mod.create_app`, `staticmethod(create_app)`. A bare name the function around the binding binds
+/// itself (a parameter, a local) is that value, not the module-level one.
+fn python_value_names(bound: &PythonAttributeValue, target: &Node, r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    let value = re!(r"^(?:static|class)method\s*\(\s*([\s\S]*?)\s*\)$")
+        .captures(&bound.value)
+        .and_then(|c| c.text(1).map(str::to_string))
+        .unwrap_or_else(|| bound.value.clone());
+    let Some(m) = re!(r"^((?:[A-Za-z_]\w*\s*\.\s*)*)([A-Za-z_]\w*)$").captures(&value) else { return false };
+    if m.text(2) != Some(target.name.as_str()) {
+        return false;
+    }
+    if m.text(1).is_some_and(|q| !q.is_empty()) {
+        return true;
+    }
+    let at = UnresolvedRef { file_path: bound.file_path.clone(), line: bound.line, column: 0, ..r.clone() };
+    !python_binds_locally(&target.name, &at, ctx, false)
+}
+
 /// A line with its string contents blanked (one space per UTF-16 unit), quotes kept.
 fn python_blank_strings(line: &str) -> String {
     let chars: Vec<char> = line.chars().collect();
