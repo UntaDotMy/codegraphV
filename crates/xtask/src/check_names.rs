@@ -1,8 +1,8 @@
 //! `cargo xtask check-names`: the Rust build is codegraphV, so no user-visible text may still use
 //! the original's names. Checks (or with `--fix` renames, in place) the string literals of
 //! `crates/*/src/**/*.rs` — never identifiers, comments or crate names — and the text assets the
-//! binary embeds (`crates/*/src/assets/*`). A port of `scripts/check_names.py`: the same rules,
-//! scan and output, and its allowances plus those for `crates/xtask`.
+//! binary embeds (`crates/*/src/assets/*`). Ported from the former `scripts/check_names.py`: the
+//! same rules, scan and output, and its allowances plus those for `crates/xtask`.
 
 #[path = "../check_names_rules.rs"]
 mod rules;

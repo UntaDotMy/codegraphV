@@ -14,7 +14,7 @@ node scripts/rust-golden/verify.mjs                  # Rust↔TS graph parity (s
 ```
 - Windows: never build a Cargo target while its probe executable runs. Checkouts may be CRLF; split on `\r?\n` in tests.
 - Tests use real files in `tempfile` dirs and real SQLite; no DB mocking.
-- Benchmarks/gates: `scripts/bench/` (`bench.py`, `index_speed.py`, `efficiency_gate.py`, `lang_parity.py`, `gate_explore.py`). `scripts/check_names.py`: no user-visible text may use the original's names.
+- Benchmarks/gates: `scripts/bench/` (`bench.py`, `index_speed.py`, `efficiency_gate.py`, `lang_parity.py`, `gate_explore.py`). `cargo xtask check-names`: no user-visible text may use the original's names.
 
 ## Map
 - Runtime data `.codegraphV/`; env `CODEGRAPHV_*`; MCP server `codegraphV`, tools `codegraphV_*`. `codegraph.json` keeps its name.
