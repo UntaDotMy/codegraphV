@@ -17,6 +17,7 @@ SESSION="cgt_${LABEL}"
 OUT_DIR="${AGENT_EVAL_OUT:-/tmp/agent-eval}"; mkdir -p "$OUT_DIR"
 OUT="$OUT_DIR/itrun-${LABEL}.txt"
 HERE="$(cd "$(dirname "$0")" && pwd)"
+source "$HERE/xtask.sh"
 
 cap() { tmux capture-pane -p -t "$SESSION" -S -40; }
 
@@ -130,4 +131,4 @@ grep -oE "[0-9.]+k?/[0-9.]+M" "$OUT" | tail -1 | sed 's/^/Context /'
 tmux kill-session -t "$SESSION" 2>/dev/null
 
 # Clean tool breakdown from the session logs (main + subagents).
-node "$HERE/parse-session.mjs" "$REPO" 2>/dev/null || true
+"$XTASK" parse-session "$REPO" 2>/dev/null || true
