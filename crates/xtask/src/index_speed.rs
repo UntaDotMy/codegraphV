@@ -1,5 +1,5 @@
 //! `cargo xtask index-speed`: times a full index with two binaries on the same source, runs
-//! interleaved, and requires `median(new) <= max_ratio * median(old)`. Ported from
+//! interleaved, and requires `median(new) <= max_ratio * median(old)`. Ported from the former
 //! `scripts/bench/index_speed.py`.
 
 use crate::gate::{median, Indexer};

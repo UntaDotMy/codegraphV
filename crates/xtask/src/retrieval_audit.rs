@@ -1,11 +1,10 @@
 //! `cargo xtask retrieval-audit`: two `retrieval_bench` builds (the `codegraph-mcp` example)
-//! compared on one indexed project (ported from `scripts/bench/retrieval_audit.mjs`). Each build
-//! runs three times, in alternating order; every run times query-path extraction on synthetic
-//! path lists and complete explore calls on the project (the build sets its samples and
-//! repetitions; the report records them).
-//! The comparison is refused when the cases or their inputs differ between runs, when a
-//! query-path answer changes, or when an explore answer's source line count changes: a speed
-//! comparison of different work means nothing.
+//! compared on one indexed project (ported from the former `scripts/bench/retrieval_audit.mjs`).
+//! Each build runs three times, in alternating order; every run times query-path extraction on
+//! synthetic path lists and complete explore calls on the project (the build sets its samples and
+//! repetitions; the report records them). The comparison is refused when the cases or their inputs
+//! differ between runs, when a query-path answer changes, or when an explore answer's source line
+//! count changes: a speed comparison of different work means nothing.
 
 use crate::gate::median;
 // The same two arms and alternation as the session audit.

@@ -1,5 +1,5 @@
 {
-  "_doc": "Repos and flow queries for scripts/bench/bench.py. A target is `name` or `name@path-substring`; its definition sites come from source text (bench.find_definitions). `cargo` = a crate dir under ~/.cargo/registry/src/*/, `git: HEAD` = this repo via git archive.",
+  "_doc": "Repos and flow queries for `cargo xtask bench` (and the gates that read its repos). A target is `name` or `name@path-substring`; its definition sites come from source text (`find_definitions` in crates/xtask/src/truth.rs). `cargo` = a crate dir under ~/.cargo/registry/src/*/, `git: HEAD` = this repo via git archive.",
   "repos": [
     {
       "name": "serde_json",

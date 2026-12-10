@@ -1,6 +1,6 @@
 //! One sample file per supported language, indexed through the built binary: each must be stored
 //! under its language with at least one symbol besides its file node, so a grammar that fails to
-//! build, embed or load shows up here. Ported from `scripts/bench/lang_probe.py`.
+//! build, embed or load shows up here. Ported from the former `scripts/bench/lang_probe.py`.
 use codegraph_core::{CodeGraph, OpenOptions};
 use codegraph_types::NodeKind;
 use std::collections::HashMap;

@@ -1,6 +1,6 @@
 //! `cargo xtask efficiency-gate`: the new binary must build the same graph as the old one, with
-//! wall time, CPU-seconds and peak commit each within a ratio of the old's medians. Ported from
-//! `scripts/bench/efficiency_gate.py`.
+//! wall time, CPU-seconds and peak commit each within a ratio of the old's medians. Ported from the
+//! former `scripts/bench/efficiency_gate.py`.
 
 use crate::compare_index;
 use crate::gate::{median, tail, Indexer, Usage};

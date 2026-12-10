@@ -57,11 +57,11 @@ pub fn measure(
     })
 }
 
-/// The command's own process, without what it started: what `scripts/bench/proc_measure.py`
-/// read, and what the index gates compare. Windows reads the process handle (`GetProcessTimes`,
-/// peak commit as `PeakPagefileUsage`, peak working set). Unix has only `wait4`'s usage, which
-/// also covers the descendants the command waited for; peak commit and working set are both
-/// its largest RSS there.
+/// The command's own process, without what it started: what the former
+/// `scripts/bench/proc_measure.py` read, and what the index gates compare. Windows reads the
+/// process handle (`GetProcessTimes`, peak commit as `PeakPagefileUsage`, peak working set). Unix
+/// has only `wait4`'s usage, which also covers the descendants the command waited for; peak commit
+/// and working set are both its largest RSS there.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Main {
     pub cpu_ms: f64,

@@ -105,6 +105,8 @@ then run:
 node scripts/bench/retrieval_audit.mjs target/audit/retrieval_bench-before.exe target/release/examples/retrieval_bench.exe . target/audit/retrieval-comparison.json
 ```
 
+The script was removed on 2026-12-10; `cargo xtask retrieval-audit` is its port.
+
 Each arm runs three times in alternating order, with nine samples of five calls after
 warm-up. Path-extraction answer hashes must match; explore source-line counts are
 checked, and separate regression tests verify verbatim source and rereading ranges.
