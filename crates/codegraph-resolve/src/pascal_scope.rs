@@ -293,6 +293,7 @@ const U_LBRACKET: u16 = 91;
 const U_RBRACKET: u16 = 93;
 const U_LBRACE: u16 = 123;
 const U_RBRACE: u16 = 125;
+const U_DOLLAR: u16 = 36;
 
 fn is_word_start(c: u16) -> bool {
     (65..=90).contains(&c) || (97..=122).contains(&c) || c == 95
@@ -1035,6 +1036,7 @@ struct Memos {
     helper_members: Map<Option<NodeRef>>,
     helpers: RefCell<Option<Rc<HashMap<String, Vec<NodeRef>>>>>,
     helper_names: RefCell<Option<Rc<HashSet<String>>>>,
+    interface_names: Map<Option<Rc<HashSet<String>>>>,
     default_properties: Map<Option<NodeRef>>,
     uses_includes: Map<Rc<Vec<String>>>,
 }
@@ -1234,27 +1236,157 @@ pub fn gate_pascal_call(result: ResolvedRef, r: &UnresolvedRef, ctx: &Ctx) -> Op
         }
     }
     if bare && is_routine(&target) {
-        let decl = declaration_in_scope(&js_lower(&r.reference_name), class_of_call(r, ctx).as_ref(), r, ctx);
-        if decl.is_none() && scope_known(&r.file_path, ctx) {
+        let lower = js_lower(&r.reference_name);
+        let Some(decl) = declaration_in_scope(&lower, class_of_call(r, ctx).as_ref(), r, ctx) else {
+            return if scope_known(&r.file_path, ctx) { None } else { Some(pascal_overload_for(result, r, ctx)) };
+        };
+        // What the scope declares first is what the name means, whatever namesake the strategy
+        // chose: a routine; data that runs the routine it holds; never a type (`TFoo(X)` is a
+        // typecast) nor other data; and a parameter or local of the calling routine before any of
+        // them (DelphiMVCFramework's `Log('…')` on a `Log: TProc<string>`).
+        let declared = if is_routine(&decl.node) {
+            Rc::clone(&decl.node)
+        } else {
+            routine_alternative(&decl.node, ctx).unwrap_or_else(|| Rc::clone(&decl.node))
+        };
+        if same_routine(&declared, &target, ctx) {
+            return Some(pascal_overload_for(result, r, ctx));
+        }
+        if !is_nested_routine(&declared, ctx) && declared_as_local(&lower, r, ctx) {
             return None;
         }
-        // A method the helper in scope adds to the calling class, which a guess by name can't tell
-        // from a namesake on another class (a descendant's).
-        if let Some(decl) = decl {
-            if is_routine(&decl.node)
-                && decl.node.id != target.id
-                && helper_owned(&decl.node, ctx)
-                && !(decl.node.qualified_name == target.qualified_name && decl.node.file_path == target.file_path)
-            {
-                let mut result = result;
-                result.target_node_id = decl.node.id.clone();
-                result.confidence = decl.confidence;
-                result.resolved_by = decl.resolved_by;
+        if !is_routine(&declared) && !(is_data_kind(declared.kind) && is_procedural_data(&declared, ctx)) {
+            return None;
+        }
+        // Routines of one name in several units the code sees are one set of overloads (mORMot's
+        // `ConsoleWrite(Text, Color)` in mormot.core.os and `ConsoleWrite(Fmt, Args)` in
+        // mormot.core.text): the strategy's choice among them stands while the call's arguments fit
+        // it, else the one taking them exactly, else one they fit.
+        let mut chosen = Rc::clone(&declared);
+        if is_routine(&declared) && !declared.qualified_name.contains("::") {
+            let overloads: Vec<NodeRef> = pascal_named(&lower, ctx)
+                .iter()
+                .filter(|n| {
+                    n.kind == NodeKind::Function
+                        && !n.qualified_name.contains("::")
+                        && unit_routine_in_scope(n, &r.file_path, ctx)
+                })
+                .cloned()
+                .collect();
+            if overloads.iter().any(|n| n.id == target.id) && fits_arguments(&target, r, ctx) {
+                return Some(pascal_overload_for(result, r, ctx));
+            }
+            let fitting: Vec<&NodeRef> = overloads.iter().filter(|n| fits_arguments(n, r, ctx)).collect();
+            chosen = fitting
+                .iter()
+                .find(|n| takes_exactly(n, r, ctx))
+                .or_else(|| fitting.iter().find(|n| n.id == declared.id))
+                .or_else(|| fitting.first())
+                .map(|n| Rc::clone(n))
+                .unwrap_or_else(|| Rc::clone(&declared));
+            if same_routine(&chosen, &target, ctx) {
                 return Some(pascal_overload_for(result, r, ctx));
             }
         }
+        let mut result = result;
+        result.target_node_id = chosen.id.clone();
+        result.confidence = decl.confidence;
+        result.resolved_by = decl.resolved_by;
+        return Some(pascal_overload_for(result, r, ctx));
     }
     Some(pascal_overload_for(result, r, ctx))
+}
+
+/// Whether the routine making a call declares the called name as a parameter or a local of its
+/// own, or one of the routines it is nested in does, above the call (`procedure Show(Log:
+/// TProc<string>)`): not a routine's header (`function Max: Integer`), nor what a routine nested
+/// beside it declares.
+fn declared_as_local(lower: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    let lines = lines_of(ctx, &r.file_path);
+    let from = routine_header_at(&r.file_path, r.line, ctx);
+    let name = escape_regex(lower);
+    let mentions = Re::cached(&format!(r"\b{name}\b"), "i");
+    let declares = Re::cached(
+        &format!(
+            r"(?<![.\w])(?<!\b(?:procedure|function|constructor|destructor|operator)\s+(?:[\w<>]+\s*\.\s*)*){name}(?:\s*,\s*&?[A-Za-z_]\w*)*\s*:(?!=)"
+        ),
+        "i",
+    );
+    let elsewhere: Vec<(u32, u32)> =
+        nested_routine_spans(&r.file_path, ctx).iter().copied().filter(|&(start, end)| r.line < start || r.line > end).collect();
+    let mut i = from.max(1);
+    while i <= r.line && i as usize <= lines.len() {
+        let raw = &lines[i as usize - 1];
+        if mentions.is_match(raw) && !elsewhere.iter().any(|&(start, end)| i >= start && i <= end) {
+            let text = re!(r"\/\/.*$|\{[^}]*\}|\(\*.*?\*\)|'(?:[^']|'')*'", "g").replace_all_str(raw, " ");
+            if declares.is_match(&text) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Whether a unit's routine is one a file sees: its own unit's, or one a unit it uses declares in
+/// its interface.
+fn unit_routine_in_scope(routine: &NodeRef, from_file: &str, ctx: &Ctx) -> bool {
+    let unit = unit_files_of(&routine.file_path, ctx).first().cloned();
+    let own = own_unit_files(from_file, ctx);
+    if unit.as_ref().is_some_and(|u| own.contains(u)) || own.contains(&routine.file_path) {
+        return true;
+    }
+    unit.as_ref().is_some_and(|u| used_unit_files(from_file, ctx).contains(u)) && exported_routine(routine, ctx)
+}
+
+/// Whether a call's argument count fits a routine's parameters; true when either can't be read.
+fn fits_arguments(routine: &NodeRef, r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    match (pascal_call_argument_count(r, ctx), pascal_parameter_range(routine.signature.as_deref())) {
+        (Some(count), Some((least, most))) => count >= least && count <= most,
+        _ => true,
+    }
+}
+
+/// Whether a routine takes exactly a call's argument count, none of them left to a default.
+fn takes_exactly(routine: &NodeRef, r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    matches!(
+        (pascal_call_argument_count(r, ctx), pascal_parameter_range(routine.signature.as_deref())),
+        (Some(count), Some((least, most))) if least == count && most == count
+    )
+}
+
+/// Whether two routine nodes are the same routine, or overloads of it: the same node, or of one
+/// qualified name (whatever its case) in one unit. A routine declared in a unit's file and
+/// implemented in one of its include files is two nodes (mORMot's `mormot.core.base.pas` and
+/// `mormot.core.base.asmx64.inc`).
+fn same_routine(a: &NodeRef, b: &NodeRef, ctx: &Ctx) -> bool {
+    if a.id == b.id {
+        return true;
+    }
+    if !is_routine(a) || !is_routine(b) || js_lower(&a.qualified_name) != js_lower(&b.qualified_name) {
+        return false;
+    }
+    a.file_path == b.file_path || unit_files_of(&a.file_path, ctx).first() == unit_files_of(&b.file_path, ctx).first()
+}
+
+/// A routine of a unit's declaration's name that its unit declares too: two declarations of one
+/// name in one unit are `{$ifdef}` alternatives, and the routine is the one with a body to read
+/// (mORMot's `MoveFast`, a variable holding `Move` or the asm procedure
+/// `mormot.core.base.asmx64.inc` implements, and `ToByte`, a type or an inline function).
+fn routine_alternative(decl: &NodeRef, ctx: &Ctx) -> Option<NodeRef> {
+    if decl.qualified_name.contains("::") {
+        return None;
+    }
+    let unit = unit_files_of(&decl.file_path, ctx).first().cloned();
+    let qn = js_lower(&decl.qualified_name);
+    pascal_named(&js_lower(&decl.name), ctx)
+        .iter()
+        .find(|n| {
+            n.kind == NodeKind::Function
+                && js_lower(&n.qualified_name) == qn
+                && unit_files_of(&n.file_path, ctx).first() == unit.as_ref()
+        })
+        .cloned()
 }
 
 /// Whether a member is a helper's (`TFooHelper = class helper for TFoo`).
@@ -2747,6 +2879,8 @@ fn member_in_hierarchy(cls: &NodeRef, lower: &str, ctx: &Ctx) -> Option<NodeRef>
 /// A unit's top-level declaration of a name (its enum values included), as code in `from_file`
 /// sees it.
 fn unit_declaration(file_path: &str, lower: &str, ctx: &Ctx, from_file: &str) -> Option<NodeRef> {
+    // Another unit sees only the routines a unit's interface section declares.
+    let other_unit = from_file != file_path && !own_unit_files(from_file, ctx).iter().any(|f| f == file_path);
     let named = pascal_named(lower, ctx);
     let decls: Vec<&NodeRef> = named
         .iter()
@@ -2757,6 +2891,7 @@ fn unit_declaration(file_path: &str, lower: &str, ctx: &Ctx, from_file: &str) ->
                 && !(from_file != file_path
                     && n.kind == NodeKind::Function
                     && unit_routine_column(file_path, ctx).is_some_and(|col| n.start_column > col))
+                && !(other_unit && n.kind == NodeKind::Function && !exported_routine(n, ctx))
         })
         .collect();
     decls
@@ -2765,6 +2900,136 @@ fn unit_declaration(file_path: &str, lower: &str, ctx: &Ctx, from_file: &str) ->
         .or_else(|| decls.iter().find(|n| !needs_arguments(n)))
         .or_else(|| decls.first())
         .map(|n| Rc::clone(n))
+}
+
+/// Whether other units see a unit's routine: one its unit's interface section declares
+/// (`function Foo…` above `implementation`), whatever file implements it. One its implementation
+/// alone declares is the unit's own (mORMot's `IdemPChar` in `mormot.core.os.posix.inc`, which
+/// `mormot.core.os`'s implementation includes). A file without sections (a program, a script)
+/// hides nothing.
+fn exported_routine(routine: &NodeRef, ctx: &Ctx) -> bool {
+    let Some(unit) = unit_files_of(&routine.file_path, ctx).first().cloned() else {
+        return true;
+    };
+    interface_routine_names(&unit, ctx).is_none_or(|names| names.contains(&js_lower(&routine.name)))
+}
+
+/// The names of the routines a unit file's interface section declares, lowercased, the include
+/// files it pulls in there too; None when it has no implementation section. Only code counts (a
+/// comment may start a line with "implementation"), and a `{$ifdef}` branch that starts the
+/// implementation starts it for that branch alone: mORMot's `mormot.lib.sspi.pas` is `{$ifdef
+/// OSPOSIX} implementation {$else} …its interface… implementation … {$endif}`. A name any branch
+/// declares there counts.
+fn interface_routine_names(unit_file: &str, ctx: &Ctx) -> Option<Rc<HashSet<String>>> {
+    let m = memos(ctx);
+    if let Some(hit) = get(&m.interface_names, unit_file) {
+        return hit;
+    }
+    let mut names = HashSet::new();
+    let (_, implementation) = scan_interface(unit_file, true, &mut names, ctx, 0);
+    let result = implementation.then(|| Rc::new(names));
+    put(&m.interface_names, unit_file.to_string(), result.clone());
+    result
+}
+
+/// An open `{$if…}` while scan_interface reads: the section it opened in, whether a branch of it
+/// so far ended in the interface, and whether it has an `{$else}`.
+struct OpenCondition {
+    from: bool,
+    any_interface: bool,
+    has_else: bool,
+}
+
+/// Adds the routine names a Pascal file declares while in an interface section to `names` (see
+/// interface_routine_names), starting in one or not; whether it ends in one, and whether it starts
+/// an implementation.
+fn scan_interface(
+    file_path: &str,
+    mut in_interface: bool,
+    names: &mut HashSet<String>,
+    ctx: &Ctx,
+    depth: u32,
+) -> (bool, bool) {
+    let text: Vec<u16> = lines_of(ctx, file_path).join("\n").encode_utf16().collect();
+    let mut implementation = false;
+    let mut open: Vec<OpenCondition> = Vec::new();
+    // After `procedure` or `function` in the interface, the next word is a routine's name,
+    // whatever comments and directives come between: mORMot's `{$ifdef OSLINUXANDROID} function
+    // {$endif} CpuThreads: cardinal;`.
+    let mut name_due = false;
+    let mut i = 0;
+    while i < text.len() {
+        let c = text[i];
+        let end = trivia_end(&text, i);
+        if end > i {
+            if c == U_LBRACE && text.get(i + 1) == Some(&U_DOLLAR) {
+                let directive = String::from_utf16_lossy(&text[i..end.min(i + 400)]);
+                let word = re!(r"^\{\$(\w+)").captures(&directive).and_then(|m| m.text(1).map(str::to_ascii_lowercase));
+                match word.as_deref() {
+                    Some("if" | "ifdef" | "ifndef" | "ifopt") => {
+                        open.push(OpenCondition { from: in_interface, any_interface: false, has_else: false });
+                    }
+                    Some(w @ ("else" | "elseif")) if !open.is_empty() => {
+                        let top = open.last_mut().unwrap();
+                        top.any_interface |= in_interface;
+                        top.has_else |= w == "else";
+                        in_interface = top.from;
+                    }
+                    Some("endif" | "ifend") if !open.is_empty() => {
+                        let top = open.pop().unwrap();
+                        in_interface = top.any_interface || in_interface || (!top.has_else && top.from);
+                    }
+                    _ if in_interface && depth < 3 => {
+                        if let Some(inc) = re!(r#"^\{\$(?:I|INCLUDE)\s+['"]?([^'"}\s*]+)"#, "i").captures(&directive) {
+                            let written = inc.text(1).unwrap_or("").replace('\\', "/");
+                            let mut name = js_lower(written.rsplit('/').next().unwrap_or(&written));
+                            if !name.contains('.') {
+                                name.push_str(".inc");
+                            }
+                            let files = project_files(ctx);
+                            let file = nearest(files.by_name.get(&name).map_or(&[][..], Vec::as_slice), file_path);
+                            if let Some(file) = file.filter(|f| f != file_path) {
+                                let (after, implements) = scan_interface(&file, in_interface, names, ctx, depth + 1);
+                                in_interface = after;
+                                implementation |= implements;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            i = end;
+            continue;
+        }
+        if !is_word_start(c) {
+            // Blanks and an identifier's `&` keep a name due; anything else ends it.
+            if !matches!(c, U_SPACE | U_TAB | U_LF | U_CR | U_AMP) {
+                name_due = false;
+            }
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        while j < text.len() && is_word_part(text[j]) {
+            j += 1;
+        }
+        let word = String::from_utf16_lossy(&text[i..j]).to_ascii_lowercase();
+        if name_due {
+            names.insert(word);
+            name_due = false;
+        } else if word == "implementation" {
+            in_interface = false;
+            implementation = true;
+            // Outside any `{$if…}`, the rest is the implementation.
+            if open.is_empty() {
+                break;
+            }
+        } else if in_interface && (word == "procedure" || word == "function") {
+            name_due = true;
+        }
+        i = j;
+    }
+    (in_interface, implementation)
 }
 
 fn unit_routine_column(file_path: &str, ctx: &Ctx) -> Option<u32> {
