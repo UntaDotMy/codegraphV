@@ -197,6 +197,11 @@ pub fn is_receiver_less_call(r: &UnresolvedRef, ctx: &Ctx) -> bool {
     if last == ')' && is_js_family(r.language) {
         return true;
     }
+    // Nor is a spread's or a rest's `...`: `{...register('email')}` calls `register` as bare as
+    // `register('email')` does (upstream a7fb6d89, their #2962).
+    if head.ends_with("...") && is_js_family(r.language) {
+        return true;
+    }
     let word_start = head.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
     BARE_CALL_KEYWORDS.contains(&&head[word_start.len()..])
 }

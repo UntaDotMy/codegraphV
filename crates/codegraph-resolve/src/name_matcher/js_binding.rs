@@ -9,7 +9,7 @@ use super::infer::normalize_inferred_type_name;
 use super::js_scope::{blanked_code_units, js_block_end, js_body_end, local_binding_patterns};
 use super::util::{lines_of, memo_map};
 use crate::ctx::Ctx;
-use crate::types::UnresolvedRef;
+use crate::types::{NodeRef, UnresolvedRef};
 use codegraph_jsre::{escape_regex, re, Re};
 use codegraph_search::generated::is_minified_content;
 use codegraph_types::jscompat::is_js_space;
@@ -168,6 +168,50 @@ impl JsScopeFile {
     fn line_of(&self, offset: usize) -> u32 {
         (self.line_starts.partition_point(|&s| s <= offset).max(1)) as u32
     }
+}
+
+/// A bare JS/TS call's candidates without the calling file's declarations of the name that are
+/// out of scope where the call is written, when the file declares the name more than once: two
+/// `setup` helpers, each in its own `describe(…)` callback, which is no node, so neither has a
+/// container that `is_lexically_reachable` could read, and the nearer one took both blocks' calls
+/// (upstream a7fb6d89, their #2944). A declaration is the `function`, `class` or `const`/`let` of
+/// the name alone written on the node's first line (`js_binding_sites`), in scope through the
+/// block it is written in. A `var` (scoped to its function, not its block) or a declaration the
+/// reader doesn't find stays a candidate.
+pub(crate) fn js_declarations_in_scope(candidates: Vec<NodeRef>, r: &UnresolvedRef, ctx: &Ctx) -> Vec<NodeRef> {
+    if candidates.iter().filter(|n| n.file_path == r.file_path).count() < 2 {
+        return candidates;
+    }
+    let Some(file) = js_scope_file(&r.file_path, ctx) else { return candidates };
+    let sites = js_binding_sites(&r.reference_name, &file);
+    let line_start = (r.line as usize).checked_sub(1).and_then(|i| file.line_starts.get(i).copied()).unwrap_or(file.units.len());
+    let at = line_start + r.column as usize;
+    candidates
+        .into_iter()
+        .filter(|n| {
+            if n.file_path != r.file_path {
+                return true;
+            }
+            let site = sites.iter().find(|s| matches!(s.kind, SiteKind::Function | SiteKind::Declaration) && file.line_of(s.at) == n.start_line);
+            let Some(site) = site else { return true };
+            if file.slice(site.at, site.at + 3) == "var" || (site.kind == SiteKind::Function && is_js_expression_at(&file, site.at)) {
+                return true;
+            }
+            site.from <= at as i64 && site.to >= at
+        })
+        .collect()
+}
+
+/// Whether the `function` or `class` keyword at `at` starts an expression, whose name binds only
+/// inside it: `readBinary = function readBinary(f) {…}`, `(function x() {…})`, `return class Y {…}`
+/// — an operand's place, after an operator, an opening bracket, a comma, a colon or a keyword that
+/// takes a value.
+fn is_js_expression_at(file: &JsScopeFile, at: usize) -> bool {
+    let mut before = file.slice(at.saturating_sub(64), at).trim_end_matches(is_js_space);
+    if re!(r"(?:^|[^\w$])async$").is_match(before) {
+        before = before[..before.len() - 5].trim_end_matches(is_js_space);
+    }
+    re!(r"(?:[=(,:?\[!&|+\-*/%<>~^]|=>|(?:^|[^\w$.])(?:return|yield|await|new|typeof|void|delete|in|of|case))$").is_match(before)
 }
 
 /// Per context, the files `js_scope_file` read last, most recent last.
