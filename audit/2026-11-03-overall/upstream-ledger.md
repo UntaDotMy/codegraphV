@@ -265,7 +265,7 @@ Statuses:
 - **Missing:** an upstream feature codegraphV does not have yet.
 - **Pending:** not yet checked.
 
-Counts: not applicable: 85, bug present: 76, pending: 44, merge commit: 20, unchecked: 19, partly present: 6, to evaluate: 4, likely present: 3, fixed: 2, handled differently: 2, missing: 1, not affected: 1.
+Counts: not applicable: 85, bug present: 75, pending: 44, merge commit: 20, unchecked: 19, partly present: 6, to evaluate: 4, fixed: 3, likely present: 3, handled differently: 2, missing: 1, not affected: 1.
 
 | Commit | Date | Upstream subject | Status | Evidence | How |
 |---|---|---|---|---|---|
