@@ -5,8 +5,8 @@
 //! boundary: an Angular service's spec stubs `HttpClient`, so a change to the controller it calls
 //! doesn't affect it. Following them turned one backend change into the whole frontend's test
 //! run. `affected` now leaves them out, and `--cross-tier` follows them again. The library call
-//! keeps its answer. Ported from `__tests__/cli-affected-cross-tier.test.ts`; run through the
-//! built binary.
+//! keeps its answer; `get_file_dependents_in_process` is the one that leaves them out. Ported
+//! from `__tests__/cli-affected-cross-tier.test.ts`; run through the built binary.
 use codegraph_core::CodeGraph;
 use std::fs;
 use std::path::Path;
@@ -72,5 +72,6 @@ fn keeps_the_library_calls_answer() {
     let mut dependents = cg.get_file_dependents("server/routes.js").unwrap();
     dependents.sort();
     assert_eq!(dependents, ["client/api.js", "server/routes.test.js"]);
+    assert_eq!(cg.get_file_dependents_in_process("server/routes.js").unwrap(), ["server/routes.test.js"]);
     cg.close();
 }

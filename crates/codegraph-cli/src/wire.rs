@@ -143,6 +143,7 @@ pub fn affected(
     files: &[String],
     depth: u32,
     filter: Option<&str>,
+    cross_tier: bool,
 ) -> Result<Value> {
     let changed: Vec<_> = files
         .iter()
@@ -180,7 +181,10 @@ pub fn affected(
             if d >= depth {
                 continue;
             }
-            for dep in cg.get_file_dependents(&file)? {
+            // A test on the other side of an HTTP call or an event to another process mocks that
+            // boundary, so it isn't affected unless asked (upstream 532a3657, their #3320).
+            let dependents = if cross_tier { cg.get_file_dependents(&file)? } else { cg.get_file_dependents_in_process(&file)? };
+            for dep in dependents {
                 if !visited.insert(dep.clone()) {
                     continue;
                 }

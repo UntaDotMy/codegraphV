@@ -126,6 +126,12 @@ impl CodeGraph {
     pub fn get_file_dependents(&self, path: &str) -> Result<Vec<String>> {
         Ok(self.graph_manager().get_file_dependents(path)?)
     }
+    /// The files that depend on `path` within its own process: without a client's HTTP call onto
+    /// a route, or an event onto its handler in another process. `affected` walks these by
+    /// default, because a test on the other side of such a link mocks it (upstream 532a3657).
+    pub fn get_file_dependents_in_process(&self, path: &str) -> Result<Vec<String>> {
+        Ok(self.graph_manager().get_file_dependents_in_process(path)?)
+    }
     pub fn find_circular_dependencies(&self) -> Result<Vec<Vec<String>>> {
         Ok(self.graph_manager().find_circular_dependencies()?)
     }

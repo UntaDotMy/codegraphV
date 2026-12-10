@@ -98,6 +98,12 @@ impl<'a> GraphQueryManager<'a> {
         Ok(self.store.get_dependent_file_paths(file_path)?)
     }
 
+    /// [`Self::get_file_dependents`] without links across a process boundary (see
+    /// `Store::get_dependent_file_paths_in_process`).
+    pub fn get_file_dependents_in_process(&self, file_path: &str) -> Result<Vec<String>> {
+        Ok(self.store.get_dependent_file_paths_in_process(file_path)?)
+    }
+
     pub fn get_exported_symbols(&self, file_path: &str) -> Result<Vec<Node>> {
         Ok(self
             .store

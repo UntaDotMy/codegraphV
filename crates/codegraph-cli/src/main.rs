@@ -237,6 +237,10 @@ enum Command {
         json: bool,
         #[arg(short, long)]
         quiet: bool,
+        /// Also follow links across a process boundary: a client's HTTP call to its server's
+        /// route, a Tauri command or an event to its handler in another process.
+        #[arg(long)]
+        cross_tier: bool,
     },
     /// Build task context from the graph.
     Context {
@@ -977,6 +981,7 @@ fn run() -> Result<()> {
             filter,
             json: as_json,
             quiet,
+            cross_tier,
         } => {
             let cg = open_read_only(&project, true)?;
             if stdin {
@@ -990,7 +995,7 @@ fn run() -> Result<()> {
                         .map(str::to_string),
                 );
             }
-            let affected = wire::affected(&cg, &files, depth, filter.as_deref())?;
+            let affected = wire::affected(&cg, &files, depth, filter.as_deref(), cross_tier)?;
             let tests = affected["affectedTests"].as_array().unwrap();
             if as_json {
                 print_json(&affected)?;
