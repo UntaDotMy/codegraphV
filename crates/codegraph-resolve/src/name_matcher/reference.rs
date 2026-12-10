@@ -609,6 +609,14 @@ fn match_reference_inner(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             return None;
         }
     }
+    // `(new Foo())->bar()`: a method of the class built there, or nothing (upstream adad3152).
+    if r.language == Language::Php && r.is_kind(EdgeKind::Calls) {
+        match super::php::match_php_new_receiver_call(r, ctx) {
+            Tri::Undefined => {}
+            Tri::Null => return None,
+            Tri::Value(v) => return Some(v),
+        }
+    }
     if is_unresolved_js_member_call(r) {
         return match_object_path_call(r, ctx);
     }
