@@ -3,7 +3,9 @@
 //! ArkTS, Pascal, VB.NET, COBOL, Erlang, Terraform and the three CFML grammars have
 //! no crate at the revision the TypeScript engine shipped, and two of them are patched and
 //! regenerated (docs/grammars/). These are the very `.wasm` files that build shipped, byte for
-//! byte, so the parse tables are identical by construction. build.rs embeds them deflated; each
+//! byte, so the parse tables are identical by construction. The cfscript and cfquery files are
+//! the ones upstream rebuilt with two scanner fixes in 7c838508, parse tables unchanged
+//! (docs/grammars/tree-sitter-cfml.md). build.rs embeds them deflated; each
 //! is inflated and compiled by wasmtime once per process, the first time a file of its language
 //! is parsed (about 0.2–1.3 s), then shared by every thread. A parser that uses one needs a wasm
 //! store of its own: see `ts::with_parser`.

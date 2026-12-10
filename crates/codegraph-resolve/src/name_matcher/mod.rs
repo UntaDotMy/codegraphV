@@ -161,7 +161,7 @@ pub use scala::{is_scala_package_object_member_visible, scala_supertypes_of};
 pub use csharp::{csharp_using_alias, is_csharp_nested_type_in_scope, is_csharp_type_visible};
 pub use objc::{is_objc_file_local_elsewhere, objc_member_receiver_type, objc_receiver_reaches, objc_supertypes_of};
 pub use kotlin::{is_kotlin_number_bitwise, is_kotlin_top_level_visible, kotlin_file_scope};
-pub use python_attr::{is_python_from_import_module, match_python_attr_call, match_python_factory_chain, python_attr_ref_resolves};
+pub use python_attr::{is_python_from_import_module, is_python_import_statement_module, match_python_attr_call, match_python_factory_chain, python_attr_ref_resolves};
 pub use pending::*;
 pub use method::{match_method_call, resolve_method_on_type};
 pub use function_ref::match_function_ref;
@@ -175,7 +175,7 @@ pub use rust::{
 pub use exact::{
     is_objc_declared_type_ref, match_by_exact_name, match_by_file_path, match_by_qualified_name, match_fuzzy, prefer_call_site_file,
 };
-pub use calls::{is_go_bare_name, is_python_self_call};
+pub use calls::{is_go_bare_name, is_js_this_call, is_python_self_call};
 pub use js_scope::is_import_shadowed_by_js_binding;
 pub use reach::crosses_workspace_root;
 pub use js_store::{is_unresolved_js_member_call, match_js_store_binding_call};

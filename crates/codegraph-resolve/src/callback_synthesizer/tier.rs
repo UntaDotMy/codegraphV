@@ -16,6 +16,7 @@ use crate::ctx::Ctx;
 use crate::frameworks::expo_router::{read_string_at, HOLE};
 use crate::import_resolver::resolve_import_path;
 use crate::meta;
+use crate::name_matcher::same_language_family;
 use crate::synth_utils::{enclosing_fn, enclosing_value};
 use crate::types::{NodeList, NodeRef};
 use codegraph_jsre::{re, Caps, Re};
@@ -419,6 +420,7 @@ const CHAIN_START: &str = r"(?<![A-Za-z_$])(?<![A-Za-z_$][\w$]{1,200})";
 /// A dotted receiver chain: `this.api.client`.
 const RECEIVER_CHAIN: &str = r"((?:this\s*\.\s*)?[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)";
 
+#[derive(Clone)]
 struct HttpRoute {
     node: NodeRef,
     method: String,
@@ -458,12 +460,24 @@ fn http_routes(ctx: &Ctx) -> Vec<HttpRoute> {
 }
 
 /// How well the client's segments match a route's; `None` when they do not. A literal match beats
-/// a parameter's.
+/// a parameter's, and a parameter's a catch-all's.
+///
+/// A route is matched by what it spells: one of its literal segments has to be a segment the
+/// request spells too (upstream b7c57f76). A route made only of parameters and catch-alls (`/**`,
+/// `/*splat`, `/[...slug]`, `/:bucket/:object`, Laravel's `/{any}`) has the shape of every request
+/// of its length (a fallback page, a proxy, a 404, a file server), so a request that reaches no
+/// other route is no evidence it was meant for that one, and is as likely another server's: every
+/// call firebase-tools makes to Google's APIs landed on its storage emulator's `ALL /**`. Such a
+/// route also tied with the one that does spell the request's prefix (`/api/*` against
+/// `/:bucket/:object` for `/api/reports`), and a tie links nothing. With a literal before the
+/// wildcard (`/api/*`, `/files/*path`) a route still serves every request under it, and `/` is
+/// spelled by both sides.
 fn score_path(client: &[String], route: &[String]) -> Option<i32> {
     let param_seg = re!(r"^(?::|\{|\[|<|\*)|\?$");
     let catch_all = re!(r"^(?:\*|\[\.\.\.|\{\*|:[\w$]+\*$|\{[\w$]+:\*\}|\*[\w$]*$)");
     let mut score = 0;
     let mut i = 0;
+    let mut spelled = route.is_empty();
     for seg in route {
         if catch_all.is_match(seg) {
             if i >= client.len() {
@@ -482,12 +496,13 @@ fn score_path(client: &[String], route: &[String]) -> Option<i32> {
             score += 2;
         } else if c == seg {
             score += 3;
+            spelled = true;
         } else {
             return None;
         }
         i += 1;
     }
-    if i == client.len() {
+    if i == client.len() && spelled {
         Some(score)
     } else {
         None
@@ -540,18 +555,48 @@ fn join_segments<'a>(parts: impl Iterator<Item = &'a str>) -> String {
     format!("/{}", parts.filter(|s| !s.is_empty()).collect::<Vec<_>>().join("/"))
 }
 
+/// The host of an absolute URL's authority (`user@host:8080` → `host`), lowercased.
+fn url_host(authority: &str) -> String {
+    let host = authority.rfind('@').map_or(authority, |at| &authority[at + 1..]);
+    re!(r":[^:\]]*$").replace_first(host, |_| String::new()).to_lowercase()
+}
+
+/// Whether an absolute URL's host can be the project's own server (upstream 3d27a988, their
+/// #2974): a loopback host (a server the project runs itself, in development), a host the code
+/// fills in (`https://${host}/…`), or the host of the client's own base URL. Any other host
+/// written out is somebody else's API, like `api.github.com`, whose paths (`/users/:id`) only look
+/// like the project's routes.
+fn own_host(authority: &str, base_url: Option<&str>) -> bool {
+    if authority.contains(HOLE) {
+        return true;
+    }
+    let host = url_host(authority);
+    if host.is_empty() || re!(r"^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]|::1|0\.0\.0\.0)$", "i").is_match(&host) {
+        return true;
+    }
+    let base = base_url.and_then(|b| re!(r"^(?:[a-z][a-z0-9+.-]*:)?//([^/]*)", "i").captures(b)).and_then(|c| c.text(1).map(String::from));
+    base.is_some_and(|base| !base.contains(HOLE) && url_host(&base) == host)
+}
+
 /// The path a client call names, as segments, with `${…}` as `*`; `suffix` when a base URL came
 /// first. `None` when the path is not literal enough: a relative path with no base, or nothing
-/// but holes.
-fn client_path(raw: &str, base_url: Option<&str>) -> Option<ClientPath> {
+/// but holes, or when it names another host than the project's ([`own_host`]). A base URL itself
+/// (`is_base`) is read on any host: the client's calls go there, and its path prefix
+/// (`https://api.example.com/v2`) is theirs.
+fn client_path(raw: &str, base_url: Option<&str>, is_base: bool) -> Option<ClientPath> {
     let mut p: String = raw.to_string();
     if let Some(cut) = p.find(['?', '#']) {
         p.truncate(cut);
     }
     let mut suffix = false;
-    let absolute = re!(r"^(?:[a-z][a-z0-9+.-]*:)?//[^/]*(/.*)?$", "i").captures(&p).map(|m| m.text(1).map(String::from).unwrap_or_else(|| "/".to_string()));
-    if let Some(a) = absolute {
-        p = a;
+    let absolute = re!(r"^(?:[a-z][a-z0-9+.-]*:)?//([^/]*)(/.*)?$", "i")
+        .captures(&p)
+        .map(|m| (m.text(1).unwrap_or("").to_string(), m.text(2).map(String::from).unwrap_or_else(|| "/".to_string())));
+    if let Some((authority, path)) = absolute {
+        if !is_base && !own_host(&authority, base_url) {
+            return None;
+        }
+        p = path;
     } else if !p.starts_with('/') {
         if p.starts_with(HOLE) {
             let rest = p[HOLE.len_utf8()..].to_string();
@@ -561,7 +606,7 @@ fn client_path(raw: &str, base_url: Option<&str>) -> Option<ClientPath> {
             p = rest;
             suffix = true;
         } else if let Some(base_url) = base_url {
-            match client_path(base_url, None) {
+            match client_path(base_url, None, true) {
                 None => {
                     // A base that is itself a hole: match by the tail.
                     if !base_url.contains(HOLE) {
@@ -580,7 +625,7 @@ fn client_path(raw: &str, base_url: Option<&str>) -> Option<ClientPath> {
         }
     } else if let Some(base_url) = base_url {
         // An instance with a literal path base: axios joins `baseURL + url`.
-        match client_path(base_url, None) {
+        match client_path(base_url, None, true) {
             Some(base) if !base.segs.is_empty() => {
                 suffix = base.suffix;
                 p = join_segments(base.segs.iter().map(String::as_str).chain(p.split('/')));
@@ -715,7 +760,7 @@ fn collect_http_sites(ctx: &Ctx, facts: &FileFacts, sites: &mut Vec<HttpSite>, c
             method = Some(method_in(&args[1..].join(",")).unwrap_or_else(|| "GET".to_string()));
         }
         let Some(literal) = leading_string(&first) else { return };
-        let Some(path) = client_path(&literal, base_url) else { return };
+        let Some(path) = client_path(&literal, base_url, false) else { return };
         sites.push(HttpSite {
             func,
             file: facts.file.clone(),
@@ -1779,7 +1824,17 @@ pub fn test_request_edges(ctx: &Ctx) -> Vec<Edge> {
     }
     let mut edges = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
+    // A suite's request is served by the program it tests: a Java or Kotlin test's MockMvc call by
+    // the JVM app's routes, a Laravel test's by PHP's. A route in another language that also
+    // matches the path (a TypeScript server's catch-all `GET /*`, say) is a different program, and
+    // an edge to it made `affected` select that suite for a change to the web app's code
+    // (upstream 0ae76391, their #3320). The routes are filtered once per language.
+    let mut routes_for: HashMap<Language, Vec<HttpRoute>> = HashMap::new();
     for site in sites {
+        let language = site.from.language;
+        let own = routes_for
+            .entry(language)
+            .or_insert_with(|| routes.iter().filter(|r| same_language_family(r.node.language, language)).cloned().collect());
         let probe = HttpSite {
             func: site.from.clone(),
             file: site.from.file_path.clone(),
@@ -1791,7 +1846,7 @@ pub fn test_request_edges(ctx: &Ctx) -> Vec<Edge> {
             suffix: false,
             display: site.display.clone(),
         };
-        let Some(route) = match_http(&probe, &routes) else { continue };
+        let Some(route) = match_http(&probe, own) else { continue };
         if !seen.insert(format!("{}>{}", site.from.id, route.node.id)) {
             continue;
         }
