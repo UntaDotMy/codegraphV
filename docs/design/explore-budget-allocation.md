@@ -276,20 +276,16 @@ ones the proportional split says were over-served.
 
 Two fixtures pin the failure mode so it can never silently return. They were written to
 **fail** — that is what they were for. CG-10 closed the ranking half of both and CG-12 the
-byte-split half; **both now pass** and are live regressions. The numbers quoted below are
+byte-split half; **both passed**, and stayed regression checks until the probe was removed. The numbers quoted below are
 the **pre-CG-10 baseline**; see the two "Measured effect" tables above for where they stand.
 
-They are declared in `scripts/agent-eval/allocation-fixtures.json` and run by
-`scripts/agent-eval/probe-allocation.mjs`, which drives the CG-4 diagnostic through a JSONL
-sidecar (so it measures the shipping allocator, not a re-derivation), groups the rendered
-files into `answer` vs `incidental`, and checks declared share thresholds. Needs a current
-`npm run build`; exits 1 while any assertion fails.
-
-```bash
-node scripts/agent-eval/probe-allocation.mjs                # both
-node scripts/agent-eval/probe-allocation.mjs payroll-go     # one
-node scripts/agent-eval/probe-allocation.mjs --json         # machine-readable
-```
+They were declared in `scripts/agent-eval/allocation-fixtures.json` and run by
+`scripts/agent-eval/probe-allocation.mjs`, which drove the CG-4 diagnostic of the TypeScript
+renderer through a JSONL sidecar, grouped the rendered files into `answer` vs `incidental`, and
+checked declared share thresholds. Both were removed on 2026-12-10. On the Rust renderer,
+`crates/codegraph-mcp/tests/explore_helpers.rs` checks the allocator's arithmetic and
+`cargo xtask bench` measures recall, located targets and answer tokens; per-file shares on
+these two fixtures are no longer measured.
 
 ### 1. `payroll-go` — the reporter's shape
 
@@ -384,7 +380,7 @@ lever were removed?" rather than around line coverage.
 | `__tests__/explore-proportional-allocation.test.ts` | `allocateExploreBudget` in isolation — the split, the cliff, the tier invariant, envelope safety, spine weighting, degenerate inputs |
 | `__tests__/explore-allocation-e2e.test.ts` | The same behaviours through the real render loop on real indexed projects — the self-query fixture's shape, degenerate result sets, the diffuse-query control |
 | `__tests__/explore-allocation-1500.test.ts` | The reporter's Go shape (CG-6 fixture 1), plus the hard-ceiling stress case |
-| `scripts/agent-eval/probe-allocation.mjs` | Both CG-6 fixtures against the built `dist/`, including the **live** self-query arm that reads this repo's own index |
+| `scripts/agent-eval/probe-allocation.mjs` (removed 2026-12-10) | Both CG-6 fixtures against the built `dist/`, including the **live** self-query arm that reads this repo's own index |
 
 The split between the last two is deliberate. The self-query fixture reads a moving target
 (this repo), so its exact numbers drift with the tree and it belongs out of band, where a
