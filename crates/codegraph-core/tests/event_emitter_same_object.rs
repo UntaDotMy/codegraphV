@@ -265,6 +265,18 @@ fn a_shared_bus_links_production_s_own_handler_never_a_manual_mock_s() {
     assert!(!from_bus.contains(&"onSavedMock@packages/api/__mocks__/handlers.ts".to_string()), "{from_bus:?}");
 }
 
+#[test]
+fn a_sync_that_adds_the_handler_a_python_registration_imports_links_it() {
+    // Outside JavaScript a receiver has no identity, so an emit and an `on` pair in one file; the
+    // handler that file imports is still read from its own module.
+    let before: &[(&str, &str)] = &[
+        ("src/service.py", "from handlers import record\n\n\ndef save(doc):\n    bus.on('saved', record)\n    bus.emit('saved', doc)\n    return doc\n"),
+        ("src/handlers.py", "def other(x):\n    return x\n"),
+    ];
+    let edits: &[(&str, &str)] = &[("src/handlers.py", "def other(x):\n    return x\n\n\ndef record(x):\n    return x\n")];
+    assert_eq!(hops(&sync_matches_fresh_index(before, edits)), ["save@src/service.py -> record@src/handlers.py"]);
+}
+
 /// Index `before`, apply `edits`, sync, and compare the emitter edges with a fresh index of the
 /// tree as it now is.
 fn sync_matches_fresh_index(before: &[(&str, &str)], edits: &[(&str, &str)]) -> Vec<Row> {
