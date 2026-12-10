@@ -6,7 +6,6 @@
 use codegraph_core::CodeGraph;
 use codegraph_types::{EdgeKind, NodeKind};
 use std::fs;
-use std::sync::{Mutex, OnceLock};
 
 const FILES: &[(&str, &str)] = &[
     ("lib.php", "<?php\nclass PriceConverter\n{\n    public static function calcBasePrice($amount)\n    {\n        return $amount * 2;\n    }\n}\n"),
@@ -15,24 +14,22 @@ const FILES: &[(&str, &str)] = &[
     ("book.php", "<?php\nrequire_once 'lib.php';\n\nfunction book_order($amount)\n{\n    require 'steps/create.php';\n    return $total;\n}\n\nfunction entry_point()\n{\n    return book_order(10);\n}\n\nclass Pipeline\n{\n    public function finish($path)\n    {\n        include_once('steps/finish.php');\n        require $path;\n        return true;\n    }\n}\n"),
 ];
 
-/// One index for every test, as upstream's `beforeAll`.
-fn graph() -> &'static (tempfile::TempDir, Mutex<CodeGraph>) {
-    static G: OnceLock<(tempfile::TempDir, Mutex<CodeGraph>)> = OnceLock::new();
-    G.get_or_init(|| {
-        let dir = tempfile::tempdir().unwrap();
-        for (rel, content) in FILES {
-            let abs = dir.path().join(rel);
-            fs::create_dir_all(abs.parent().unwrap()).unwrap();
-            fs::write(abs, content).unwrap();
-        }
-        let cg = CodeGraph::init_and_index(dir.path().to_str().unwrap(), None).unwrap();
-        (dir, Mutex::new(cg))
-    })
+/// The project indexed in a fresh directory, as upstream's `beforeAll` (one per test: a
+/// `CodeGraph` is not `Send`, so tests can't share one).
+fn graph() -> (tempfile::TempDir, CodeGraph) {
+    let dir = tempfile::tempdir().unwrap();
+    for (rel, content) in FILES {
+        let abs = dir.path().join(rel);
+        fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        fs::write(abs, content).unwrap();
+    }
+    let cg = CodeGraph::init_and_index(dir.path().to_str().unwrap(), None).unwrap();
+    (dir, cg)
 }
 
 #[test]
 fn links_the_function_or_the_method_to_the_file_it_includes_a_top_level_include_stays_the_file_s() {
-    let cg = graph().1.lock().unwrap();
+    let (_dir, cg) = graph();
     let mut got: Vec<String> = Vec::new();
     for s in cg.get_all_nodes().unwrap() {
         for e in cg.get_outgoing_edges(&s.id).unwrap() {
@@ -58,7 +55,7 @@ fn links_the_function_or_the_method_to_the_file_it_includes_a_top_level_include_
 
 #[test]
 fn lets_impact_climb_from_the_included_file_s_code_to_the_function_and_its_callers() {
-    let cg = graph().1.lock().unwrap();
+    let (_dir, cg) = graph();
     let method = cg
         .get_all_nodes()
         .unwrap()
