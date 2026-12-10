@@ -273,6 +273,103 @@ pub fn rust_trait_impl_header(method: &Node, ctx: &Ctx) -> Option<Rc<RustImplHea
 
 memo_map!(TraitImplMethodMemo, String, bool);
 
+/// Whether the receiver of a Rust method call holds only what std or a dependency makes, so a
+/// project type's own (inherent) method can't be what the call reaches (upstream 49e0c09f, their
+/// #3483): `resp.status().is_success()` on a `resp: reqwest::blocking::Response`, or
+/// `status.is_success()` after `let status: StatusCode = resp.status();`, is reqwest's
+/// `StatusCode::is_success`, never a project `LocalResp::is_success`. An outside crate can't name
+/// the project's types, so a value of an outside type that isn't generic, and what its methods
+/// return when a chain calls them with no arguments and no turbofish, holds none of them. A link a
+/// project trait could provide (`resp.local()` through `impl Wrap for Response`) may hand out a
+/// project value and ends the reading; so does a crate the manifests depend on by `path`, which
+/// may be one of the project's own.
+fn rust_receiver_is_outside_only(r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    let Some(scopes) = super::types::rust_scopes_of(&r.file_path, ctx) else { return false };
+    let Some(&line_start) = scopes.line_starts.get((r.line as usize).wrapping_sub(1)) else { return false };
+    let start = line_start + r.column as usize;
+    let name = &r.reference_name;
+    let receiver = match ctx.rust_chain_of(r) {
+        Some(chain) => super::calls::rust_chained_receiver(&scopes, start, &chain, name),
+        None => name.rfind('.').filter(|&dot| dot > 0).map(|dot| name[..dot].to_string()),
+    };
+    receiver.is_some_and(|v| rust_outside_only_value(&v, start, &scopes, r, ctx, 0))
+}
+
+/// Whether a Rust value, as written at `at`, holds only std's or a dependency's types
+/// (rust_receiver_is_outside_only).
+fn rust_outside_only_value(value: &str, at: usize, scopes: &crate::rust_scopes::RustScopes, r: &UnresolvedRef, ctx: &Ctx, depth: u32) -> bool {
+    use super::types::{rust_read_type, rust_type_lookup, rust_use_path, RustReadKind, RustTypeRead, RustWrittenType};
+    if depth > 6 {
+        return false;
+    }
+    let v = js_trim(value);
+    let v = js_trim(v.strip_suffix('?').unwrap_or(v));
+    if let Some(call) = re!(r"^([\s\S]+?)\s*\.\s*([a-z_]\w*)\s*\(\s*\)$").captures(v) {
+        let name = call.text(2).unwrap_or("");
+        let project_trait = ctx.get_nodes_by_name(name).iter().any(|n| {
+            n.language == Language::Rust
+                && n.kind == NodeKind::Method
+                && n.name == name
+                && (super::types::rust_trait_of(n, ctx).is_some() || is_rust_trait_impl_method(n, ctx))
+        });
+        return !project_trait && rust_outside_only_value(call.text(1).unwrap_or(""), at, scopes, r, ctx, depth + 1);
+    }
+    if !re!(r"^[a-z_]\w*$").is_match(v) || v == "self" {
+        return false;
+    }
+    let Some((binding, ambiguous)) = crate::rust_scopes::rust_binding_at(scopes, v, at) else { return false };
+    let Some(ty) = binding.ty.as_ref().filter(|_| !ambiguous) else { return false };
+    let RustTypeRead::Read(read) = rust_read_type(&RustWrittenType::plain(ty.clone(), r.file_path.clone(), binding.at), r, ctx) else {
+        return false;
+    };
+    let RustReadKind::Named { name, path, args } = &read.kind else { return false };
+    if !args.is_empty() || !read.wrappers.is_empty() {
+        return false;
+    }
+    let root = match path.first() {
+        Some(first) => Some(rust_use_path(first, &r.file_path, Some(binding.at), ctx).and_then(|p| p.into_iter().next()).unwrap_or_else(|| first.clone())),
+        None => rust_use_path(name, &r.file_path, Some(binding.at), ctx).and_then(|p| p.into_iter().next()),
+    };
+    if root.is_some_and(|root| rust_path_dependencies(ctx).contains(&root)) {
+        return false;
+    }
+    rust_type_lookup(name, path, &read.written.file, ctx, Some(read.written.at)).outside
+}
+
+memo_map!(RustPathDependencyMemo, (), Rc<HashSet<String>>);
+
+/// The crates the project's manifests depend on by a `path` inside the project, by the name code
+/// writes them: one that is no workspace member (`shared = { path = "shared" }`) or a member under
+/// another key (`core2 = { package = "mycore", path = "core" }`) is indexed with the project,
+/// though the crates it counts as its own leave it out. A `path` that leaves the project
+/// (`../ext`) is a dependency like any other.
+fn rust_path_dependencies(ctx: &Ctx) -> Rc<HashSet<String>> {
+    use codegraph_types::nodepath::posix;
+    memoized::<RustPathDependencyMemo>(ctx, (), || {
+        let mut deps: HashSet<String> = HashSet::new();
+        let mut manifests: Vec<String> = vec!["Cargo.toml".to_string()];
+        for dir in crate::frameworks::cargo_workspace::get_cargo_workspace_crate_map(ctx).values() {
+            manifests.push(format!("{dir}/Cargo.toml"));
+        }
+        let mut seen: HashSet<String> = HashSet::new();
+        for manifest in manifests {
+            if !seen.insert(manifest.clone()) {
+                continue;
+            }
+            let text = ctx.read_file(&manifest).map(|t| t.to_string()).unwrap_or_default();
+            for dep in rust_manifest_dependencies(&text) {
+                let Some(p) = dep.path else { continue };
+                let dir = posix::dirname(&manifest);
+                let at = posix::normalize(&posix::join(&[dir.as_str(), p.as_str()]));
+                if at != ".." && !at.starts_with("../") && !posix::is_absolute(&at) {
+                    deps.insert(dep.key);
+                }
+            }
+        }
+        Rc::new(deps)
+    })
+}
+
 /// Whether `candidate` is a method of an `impl Trait for Type` block.
 pub fn is_rust_trait_impl_method(candidate: &Node, ctx: &Ctx) -> bool {
     if candidate.kind != NodeKind::Method {
@@ -466,7 +563,10 @@ pub fn is_rust_call_unreachable(target: &Node, r: &UnresolvedRef, guessed: bool,
             && is_rust_project_named_in(named, &RUST_OWNER_KINDS, ctx);
     }
     let trait_ = rust_impl_trait_of(target, ctx);
-    if trait_.is_empty() || is_rust_project_trait_named(&trait_, ctx) {
+    if trait_.is_empty() {
+        return super::types::rust_trait_of(target, ctx).is_none() && rust_receiver_is_outside_only(r, ctx);
+    }
+    if is_rust_project_trait_named(&trait_, ctx) {
         return false;
     }
     // The receiver: the last link of a kept chain, else the one written before the name.
