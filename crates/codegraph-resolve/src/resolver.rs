@@ -700,7 +700,31 @@ impl ReferenceResolver {
         self.ctx.with_view(mockless, class_free, || self.resolve_one_in(r))
     }
 
+    /// A Rust function passed through its path (`map(Graph::counts)`, upstream b2862791, their
+    /// #3254) names what the same path written as a call names, gates included: the call's module,
+    /// `use` and `Self` rules decide, and a std type that only shares a project type's name reaches
+    /// nothing. Only a function, an inherent method or a trait's own method counts, never one in an
+    /// `impl Trait for T` block (`is_rust_trait_impl_member`), nor another project type's inherent
+    /// method (`is_rust_other_types_method`).
+    fn resolve_rust_path_value(&self, r: &UnresolvedRef) -> Option<ResolvedRef> {
+        let as_call = UnresolvedRef { reference_kind: ReferenceKind::Edge(EdgeKind::Calls), ..r.clone() };
+        let hit = self.resolve_one_in(&as_call)?;
+        let target = self.node_by_id(&hit.target_node_id)?;
+        if !matches!(target.kind, NodeKind::Function | NodeKind::Method) || is_rust_trait_impl_member(&target, &self.ctx) {
+            return None;
+        }
+        let segments: Vec<&str> = r.reference_name.split("::").collect();
+        let ty = segments[segments.len() - 2];
+        if is_rust_other_types_method(&target, ty.strip_prefix("r#").unwrap_or(ty), &self.ctx) {
+            return None;
+        }
+        Some(ResolvedRef::new(r, target.id.clone(), hit.confidence, ResolvedBy::FunctionRef))
+    }
+
     fn resolve_one_in(&self, r: &UnresolvedRef) -> Option<ResolvedRef> {
+        if r.reference_kind == ReferenceKind::FunctionRef && r.language == Language::Rust && r.reference_name.contains("::") {
+            return self.resolve_rust_path_value(r);
+        }
         let ctx = &*self.ctx;
         // A Rust call kept with its receiver chain (`self.services.store.put`, `self.store().put`,
         // #2836) resolves as the call by its method's name did before the extractor kept the
