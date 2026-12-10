@@ -1,0 +1,67 @@
+repo        n(w/wo)  time WITH→WITHOUT      tools W→WO   tokens W→WO (saved)     cost W→WO (saved)
+vscode      (incomplete: w=0 wo=0)
+excalidraw  1/2      1m 35s→1m 60s         1→1         2.0M→21k (-9399%)       $2.50→$0.30 (-733%)
+django      1/3      40s→46s               1→1         26k→21k (-23%)          $0.10→$0.10 (0%)  [2 raced runs excluded]
+tokio       3/3      42s→1m 0s             1→2         27k→31k (13%)           $0.12→$0.20 (40%)
+okhttp      2/2      20s→25s               2→2         32k→31k (-3%)           $0.10→$0.10 (0%)
+gin         (incomplete: w=1 wo=0)
+alamofire   (incomplete: w=0 wo=0)
+
+AVERAGE saved:  cost -173%  ·  tokens -2353%  ·  time 21%  ·  tool calls 19%
+
+
+RESIDUAL CONTEXT OCCUPANCY — retrieval tokens still in the window at end of run
+(WITH = codegraph responses · WITHOUT = Read + Grep/Glob + Bash responses)
+SINGLE-TURN sessions — see the caveat below
+
+repo        turns   final ctx W→WO        residual W→WO         % of ctx W→WO     % of window W→WO
+vscode      (incomplete)
+excalidraw  2/2     1.0M→11k             2k→1k (-121%)         0.2%→9.4%         1.2%→0.5%
+django      2/2     14k→11k              2k→1k (-96%)          11.4%→7.3%        0.8%→0.4%
+tokio       2/3     15k→11k              3k→1k (-333%)         20.3%→6.6%        1.5%→0.4%
+okhttp      2.5/3   13k→11k              1k→1k (-113%)         10.7%→6.4%        0.7%→0.3%
+gin         (incomplete)
+alamofire   (incomplete)
+
+AVERAGE: retrieval residual 166% HIGHER with codegraph  ·  share-of-context 58% HIGHER
+  ^ codegraph front-loads one large verbatim payload that STAYS resident, where Read/Grep
+    churn many small results that evict. Read alongside the cost/token table above: fewer
+    total tokens processed can coexist with a larger persistent footprint. This is the axis
+    issue #1500 reported.
+FIXED overhead: codegraph's tool schema + MCP instructions cost +249000 tok
+  of context before any tool is called (median WITH ctxBase - median WITHOUT ctxBase, averaged
+  over repos). It is paid whether or not the agent ever calls codegraph.
+
+per run (retrieval residual · tool mix — cg=explore rd=Read gr=Grep bs=Bash):
+  excalidraw  W: 2k cg1                                         WO: 1k rd1 | 1k rd1
+  django      W: 2k cg1                                         WO: 1k rd1 | 0k rd1 bs1 | 1k rd1
+  tokio       W: 2k cg1 | 5k cg1 | 3k cg1                       WO: 1k rd1 gr1 | 1k rd1 gr1 | 1k rd1 gr1
+  okhttp      W: 1k cg1 | 2k cg2                                WO: 1k rd1 bs1 | 1k rd1 bs1
+  gin         W: 5k cg15 rd5 gr4                                WO: 
+
+CAVEAT: every row is a SINGLE-turn session, so the residual is measured at the
+moment the one question is answered. Occupancy is a cost that compounds over the turns
+that FOLLOW; a single-turn number does not settle it. Re-run with "||"-separated
+follow-ups (see run-all.sh) to measure the regime this metric is actually about.
+
+
+EXPLORE SUFFICIENCY + ALLOCATION EFFICIENCY — with-arm only, pooled over runs
+(sufficiency = what the agent did NEXT · allocation = share of returned bytes the answer cited)
+
+repo        calls   again  read-ret  read-miss  grep   MOVED ON     alloc eff   envelope
+vscode      (no with-arm runs)
+excalidraw  1       0 0%     0 0%     0 0%     0 0%     1 100%       100.0%      9k
+django      1       0 0%     0 0%     0 0%     0 0%     1 100%       100.0%      6k
+tokio       3       0 0%     0 0%     0 0%     0 0%     3 100%       100.0%      40k
+okhttp      3       1 33%    0 0%     0 0%     0 0%     2 67%        72.7%       11k
+gin         15      1 7%     2 13%    3 20%    4 27%    5 33%        20.0%       14k
+alamofire   (no with-arm runs)
+
+POOLED (23 answered explore calls): explore again 2 (9%) · Read a file we returned 2 (9%) · Read a file we did not return 3 (13%) · Grep/Glob 4 (17%) · moved on / answered 12 (52%)
+POOLED allocation efficiency: 82.3% over 23 calls / 80k chars
+
+HOW TO READ: "read-ret" (Read a file we RETURNED) is an allocation miss — right file,
+wrong bytes; "read-miss" and "grep" are recall misses. "again" is ambiguous by construction.
+Allocation efficiency is RELATIVE — attribution is by citation, so it compares BUILDS on the
+same questions and is not a claim that codegraph wasted the remainder. Full guidance:
+docs/benchmarks/agent-eval-feedback-metrics.md

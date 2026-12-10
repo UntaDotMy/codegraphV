@@ -1,0 +1,64 @@
+repo        n(w/wo)  time WITH→WITHOUT      tools W→WO   tokens W→WO (saved)     cost W→WO (saved)
+vscode      (incomplete: w=0 wo=0)
+excalidraw  (incomplete: w=0 wo=0)
+django      (incomplete: w=0 wo=0)
+tokio       1/1      20s→20s               1→1         20k→20k (0%)            $0.10→$0.10 (0%)
+okhttp      (incomplete: w=0 wo=0)
+gin         1/1      20s→20s               1→1         20k→20k (0%)            $0.10→$0.10 (0%)
+alamofire   (incomplete: w=0 wo=0)
+
+AVERAGE saved:  cost 0%  ·  tokens 0%  ·  time 0%  ·  tool calls 0%
+
+
+RESIDUAL CONTEXT OCCUPANCY — retrieval tokens still in the window at end of run
+(WITH = codegraph responses · WITHOUT = Read + Grep/Glob + Bash responses)
+SINGLE-TURN sessions — see the caveat below
+
+repo        turns   final ctx W→WO        residual W→WO         % of ctx W→WO     % of window W→WO
+vscode      (incomplete)
+excalidraw  (incomplete)
+django      (incomplete)
+tokio       2/2     10k→10k              0k→0k (-4%)           2.9%→2.8%         0.2%→0.1%
+okhttp      (incomplete)
+gin         2/2     10k→10k              0k→0k (-4%)           2.9%→2.8%         0.2%→0.1%
+alamofire   (incomplete)
+
+AVERAGE: retrieval residual 4% HIGHER with codegraph  ·  share-of-context 4% HIGHER
+  ^ codegraph front-loads one large verbatim payload that STAYS resident, where Read/Grep
+    churn many small results that evict. Read alongside the cost/token table above: fewer
+    total tokens processed can coexist with a larger persistent footprint. This is the axis
+    issue #1500 reported.
+FIXED overhead: codegraph's tool schema + MCP instructions cost -2 tok
+  of context before any tool is called (median WITH ctxBase - median WITHOUT ctxBase, averaged
+  over repos). It is paid whether or not the agent ever calls codegraph.
+
+per run (retrieval residual · tool mix — cg=explore rd=Read gr=Grep bs=Bash):
+  tokio       W: 0k cg1                                         WO: 0k rd1
+  gin         W: 0k cg1                                         WO: 0k rd1
+
+CAVEAT: every row is a SINGLE-turn session, so the residual is measured at the
+moment the one question is answered. Occupancy is a cost that compounds over the turns
+that FOLLOW; a single-turn number does not settle it. Re-run with "||"-separated
+follow-ups (see run-all.sh) to measure the regime this metric is actually about.
+
+
+EXPLORE SUFFICIENCY + ALLOCATION EFFICIENCY — with-arm only, pooled over runs
+(sufficiency = what the agent did NEXT · allocation = share of returned bytes the answer cited)
+
+repo        calls   again  read-ret  read-miss  grep   MOVED ON     alloc eff   envelope
+vscode      (no with-arm runs)
+excalidraw  (no with-arm runs)
+django      (no with-arm runs)
+tokio       1       0 0%     0 0%     0 0%     0 0%     1 100%       100.0%      1k
+okhttp      (no with-arm runs)
+gin         1       0 0%     0 0%     0 0%     0 0%     1 100%       100.0%      1k
+alamofire   (no with-arm runs)
+
+POOLED (2 answered explore calls): explore again 0 (0%) · Read a file we returned 0 (0%) · Read a file we did not return 0 (0%) · Grep/Glob 0 (0%) · moved on / answered 2 (100%)
+POOLED allocation efficiency: 100.0% over 2 calls / 2k chars
+
+HOW TO READ: "read-ret" (Read a file we RETURNED) is an allocation miss — right file,
+wrong bytes; "read-miss" and "grep" are recall misses. "again" is ambiguous by construction.
+Allocation efficiency is RELATIVE — attribution is by citation, so it compares BUILDS on the
+same questions and is not a claim that codegraph wasted the remainder. Full guidance:
+docs/benchmarks/agent-eval-feedback-metrics.md

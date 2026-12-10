@@ -1,0 +1,8 @@
+single	-	single
+raced	CG_INCLUDE_RACED=1	single
+racedtrue	CG_INCLUDE_RACED=true	single
+contaminated	CG_INCLUDE_CONTAMINATED=1	single
+window	CG_WINDOW_TOKENS=1000000	single
+multi	-	multi
+half	-	half
+missing	-	nope

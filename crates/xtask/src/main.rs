@@ -14,6 +14,7 @@ mod js;
 mod mcp_session;
 mod measure;
 mod memory_budget;
+mod parse_bench_readme;
 mod parse_run;
 mod report_gate;
 mod retrieval_audit;
@@ -231,6 +232,16 @@ enum Task {
         /// Comma list of fixture sizes in files, each 2 to 50000.
         #[arg(long, value_delimiter = ',', default_value = "50,500,5000")]
         sizes: Vec<usize>,
+    },
+    /// Aggregate the README A/B (`bench-readme.sh` output): per repo, the median run per arm
+    /// (time, tool calls, tokens, cost, residual context occupancy) and the pooled explore
+    /// sufficiency and allocation. `CG_INCLUDE_RACED=1` keeps with-runs that hit the MCP cold-start
+    /// race, `CG_INCLUDE_CONTAMINATED=1` keeps without-runs that reached the CLI, and
+    /// `CG_WINDOW_TOKENS` sets the nominal window [default: 200000].
+    ParseBenchReadme {
+        /// The output root: `<root>/<repo>/run<N>/run-headless-{with,without}.jsonl`.
+        #[arg(default_value = "/tmp/ab-readme")]
+        root: String,
     },
     /// Report one Claude Code stream-json session: tool calls, token use, residual context
     /// occupancy per tool family, explore sufficiency and allocation. `CG_WINDOW_TOKENS` sets the
@@ -523,6 +534,24 @@ fn main() {
                 0
             })
             .map_err(|error| (error, 2))
+        }
+        Task::ParseBenchReadme { root } => {
+            let flag = |name: &str| std::env::var(name).is_ok_and(|v| v == "1");
+            parse_run::window_tokens(std::env::var("CG_WINDOW_TOKENS").ok().as_deref())
+                .and_then(|window| {
+                    parse_bench_readme::report(
+                        &root,
+                        window,
+                        flag("CG_INCLUDE_RACED"),
+                        flag("CG_INCLUDE_CONTAMINATED"),
+                    )
+                })
+                .map(|output| {
+                    eprint!("{}", output.stderr);
+                    print!("{}", output.stdout);
+                    0
+                })
+                .map_err(|error| (error, 2))
         }
         Task::ParseRun {
             files,

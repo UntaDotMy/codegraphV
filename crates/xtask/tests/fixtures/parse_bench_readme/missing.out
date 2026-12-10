@@ -1,0 +1,58 @@
+repo        n(w/wo)  time WITH→WITHOUT      tools W→WO   tokens W→WO (saved)     cost W→WO (saved)
+vscode      (incomplete: w=0 wo=0)
+excalidraw  (incomplete: w=0 wo=0)
+django      (incomplete: w=0 wo=0)
+tokio       (incomplete: w=0 wo=0)
+okhttp      (incomplete: w=0 wo=0)
+gin         (incomplete: w=0 wo=0)
+alamofire   (incomplete: w=0 wo=0)
+
+AVERAGE saved:  cost 0%  ·  tokens 0%  ·  time 0%  ·  tool calls 0%
+
+
+RESIDUAL CONTEXT OCCUPANCY — retrieval tokens still in the window at end of run
+(WITH = codegraph responses · WITHOUT = Read + Grep/Glob + Bash responses)
+SINGLE-TURN sessions — see the caveat below
+
+repo        turns   final ctx W→WO        residual W→WO         % of ctx W→WO     % of window W→WO
+vscode      (incomplete)
+excalidraw  (incomplete)
+django      (incomplete)
+tokio       (incomplete)
+okhttp      (incomplete)
+gin         (incomplete)
+alamofire   (incomplete)
+
+AVERAGE: retrieval residual 0% lower with codegraph  ·  share-of-context 0% lower
+FIXED overhead: codegraph's tool schema + MCP instructions cost +0 tok
+  of context before any tool is called (median WITH ctxBase - median WITHOUT ctxBase, averaged
+  over repos). It is paid whether or not the agent ever calls codegraph.
+
+per run (retrieval residual · tool mix — cg=explore rd=Read gr=Grep bs=Bash):
+
+CAVEAT: every row is a SINGLE-turn session, so the residual is measured at the
+moment the one question is answered. Occupancy is a cost that compounds over the turns
+that FOLLOW; a single-turn number does not settle it. Re-run with "||"-separated
+follow-ups (see run-all.sh) to measure the regime this metric is actually about.
+
+
+EXPLORE SUFFICIENCY + ALLOCATION EFFICIENCY — with-arm only, pooled over runs
+(sufficiency = what the agent did NEXT · allocation = share of returned bytes the answer cited)
+
+repo        calls   again  read-ret  read-miss  grep   MOVED ON     alloc eff   envelope
+vscode      (no with-arm runs)
+excalidraw  (no with-arm runs)
+django      (no with-arm runs)
+tokio       (no with-arm runs)
+okhttp      (no with-arm runs)
+gin         (no with-arm runs)
+alamofire   (no with-arm runs)
+
+POOLED (0 answered explore calls): explore again — · Read a file we returned — · Read a file we did not return — · Grep/Glob — · moved on / answered —
+POOLED allocation efficiency: — over 0 calls / 0k chars
+
+HOW TO READ: "read-ret" (Read a file we RETURNED) is an allocation miss — right file,
+wrong bytes; "read-miss" and "grep" are recall misses. "again" is ambiguous by construction.
+Allocation efficiency is RELATIVE — attribution is by citation, so it compares BUILDS on the
+same questions and is not a claim that codegraph wasted the remainder. Full guidance:
+docs/benchmarks/agent-eval-feedback-metrics.md
