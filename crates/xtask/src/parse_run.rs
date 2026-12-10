@@ -2677,3 +2677,5 @@ mod tests {
         assert!(serde_json::from_str::<Value>(r#"{"t":"\ud83d"}"#).is_err());
     }
 }
+
+const LEAK: &str = "codegraph";
