@@ -364,7 +364,110 @@ mod tests {
     const LIMITS: Limits = Limits {
         max_ratio: 1.10,
         min_reports: 3,
+        cpu_budgets: Vec::new(),
+        max_core_share: None,
     };
+
+    fn gate_with(baseline: &[Value], candidate: &[Value], limits: &Limits) -> (i32, String) {
+        let mut out = Vec::new();
+        let code = judge(baseline, candidate, limits, &mut out).unwrap();
+        (code, String::from_utf8(out).unwrap())
+    }
+
+    fn budget(repo: &str, ms: f64) -> Limits {
+        Limits {
+            cpu_budgets: vec![(repo.to_string(), ms)],
+            ..LIMITS
+        }
+    }
+
+    fn share(share: f64) -> Limits {
+        Limits {
+            max_core_share: Some(share),
+            ..LIMITS
+        }
+    }
+
+    #[test]
+    fn a_cpu_budget_passes_at_the_limit_and_fails_just_over() {
+        // The candidate's median index CPU is 2000 ms.
+        let reports = three(|| vec![repo("tokio")]);
+        let (code, text) = gate_with(&reports, &reports, &budget("tokio", 2000.0));
+        assert_eq!(code, 0, "{text}");
+        assert!(text.contains("PASS tokio: index CPU 2000 ms within budget 2000 ms"), "{text}");
+        let (code, text) = gate_with(&reports, &reports, &budget("tokio", 1999.0));
+        assert_eq!(code, 1, "{text}");
+        assert!(text.contains("FAIL tokio: index CPU 2000 ms over budget 1999 ms"), "{text}");
+    }
+
+    #[test]
+    fn a_cpu_budget_for_a_repository_no_report_has_fails() {
+        let reports = three(|| vec![repo("tokio")]);
+        let (code, text) = gate_with(&reports, &reports, &budget("codegraph", 5000.0));
+        assert_eq!(code, 1, "{text}");
+        assert!(text.contains("FAIL codegraph: a CPU budget is set, but no report has it"), "{text}");
+    }
+
+    #[test]
+    fn the_core_share_passes_at_the_limit_and_fails_just_under_it() {
+        // 2000 ms of CPU over 1000 ms of wall is 2 cores; the machine has 12.
+        let reports = three(|| vec![repo("tokio")]);
+        let (code, text) = gate_with(&reports, &reports, &share(2.0 / 12.0));
+        assert_eq!(code, 0, "{text}");
+        assert!(text.contains("PASS tokio: index used 2.00 cores, limit 2.00 of 12"), "{text}");
+        let (code, text) = gate_with(&reports, &reports, &share(0.16));
+        assert_eq!(code, 1, "{text}");
+        assert!(text.contains("FAIL tokio: index used 2.00 cores, limit 1.92 of 12"), "{text}");
+    }
+
+    #[test]
+    fn the_core_share_is_each_reports_own_ratio_then_the_median() {
+        // CPU / wall per report: 1, 3, 1, so the median is 1 core. The ratio of the medians
+        // (3000 ms over 1000 ms) would pair one run's CPU with another's wall and say 3.
+        let shapes = [(1000.0, 1000.0), (3000.0, 1000.0), (3000.0, 3000.0)];
+        let reports: Vec<Value> = shapes
+            .iter()
+            .map(|&(cpu, wall)| {
+                let mut r = repo("tokio");
+                r.cpu = cpu;
+                r.wall = wall;
+                report(&[r])
+            })
+            .collect();
+        let base = three(|| vec![repo("tokio")]);
+        let (_, text) = gate_with(&base, &reports, &share(2.0 / 12.0));
+        assert!(text.contains("PASS tokio: index used 1.00 cores, limit 2.00 of 12"), "{text}");
+    }
+
+    #[test]
+    fn the_core_share_fails_without_a_cpu_count() {
+        let reports: Vec<Value> = (0..3)
+            .map(|_| report_on(json!({"platform": "win32"}), &[repo("tokio")]))
+            .collect();
+        let (code, text) = gate_with(&reports, &reports, &share(0.5));
+        assert_eq!(code, 1, "{text}");
+        assert!(text.contains("FAIL tokio: the reports carry no machine CPU count"), "{text}");
+    }
+
+    #[test]
+    fn invalid_cpu_limits_are_refused() {
+        let reports = three(|| vec![repo("tokio")]);
+        let refused = |limits: Limits| {
+            let mut out = Vec::new();
+            judge(&reports, &reports, &limits, &mut out).expect_err("must be refused")
+        };
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(refused(budget("tokio", bad)).contains("CPU budget"), "{bad}");
+        }
+        for bad in [0.0, 1.5, f64::NAN] {
+            assert!(refused(share(bad)).contains("core share"), "{bad}");
+        }
+        let twice = Limits {
+            cpu_budgets: vec![("tokio".into(), 1.0), ("tokio".into(), 2.0)],
+            ..LIMITS
+        };
+        assert!(refused(twice).contains("tokio"));
+    }
 
     fn three(repos: impl Fn() -> Vec<Repo>) -> Vec<Value> {
         (0..3).map(|_| report(&repos())).collect()
