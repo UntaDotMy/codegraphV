@@ -200,6 +200,47 @@ fn an_allowance_holds_only_where_it_is_pinned() {
 }
 
 #[test]
+fn the_xtask_allowances_hold_only_on_their_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "crates/xtask/src/parse_run.rs",
+        concat!(
+            "const NAME: &str = \"codegraph\";\n",
+            "const LABEL: &str = \"codegraph\";\n",
+            "fn t() { near(\"codegraph residual\", 1.0); }\n",
+            "fn u() { say(\"codegraph residual\"); }\n",
+        ),
+    );
+    write(
+        dir.path(),
+        "crates/xtask/src/sync_equivalence.rs",
+        concat!(
+            "const REPOS: &[(&str, &str)] = &[(\"codegraph\", \"crates/codegraph-types/src/kinds.rs\")];\n",
+            "const ARM: &str = \"codegraph\";\n",
+        ),
+    );
+    // The same literal in another crate's file is not covered by an xtask allowance.
+    write(
+        dir.path(),
+        "crates/demo/src/parse_run.rs",
+        "const NAME: &str = \"codegraph\";\n",
+    );
+    let (out, code) = check(dir.path(), false);
+    assert_eq!(
+        findings(&out),
+        [
+            "crates/demo/src/parse_run.rs:1",
+            "crates/xtask/src/parse_run.rs:2",
+            "crates/xtask/src/parse_run.rs:4",
+            "crates/xtask/src/sync_equivalence.rs:2"
+        ],
+        "{out}"
+    );
+    assert_eq!(code, 1);
+}
+
+#[test]
 fn files_are_listed_in_pythons_path_order() {
     let dir = tempfile::tempdir().unwrap();
     for rel in ["explore.rs", "explore/mod.rs", "B.rs", "a_b.rs"] {

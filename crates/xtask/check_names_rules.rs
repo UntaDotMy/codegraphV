@@ -1,5 +1,6 @@
 // The rename rules and allowances of `cargo xtask check-names`, copied verbatim from
-// `scripts/check_names.py`. They live outside `src/`, as the script lived outside the folders it
+// `scripts/check_names.py`, plus the allowances for `crates/xtask` (the last entries of ALLOWED),
+// which the script does not have. They live outside `src/`, as the script lived outside the folders it
 // scans: these literals name the original on purpose, and the check never reads this file.
 // Patterns are PCRE with UTF and Unicode properties, which read Python's lookarounds, `\w` and
 // `\b` the same way.
@@ -35,7 +36,8 @@ pub fn rules() -> Vec<(String, &'static str)> {
 
 /// (path suffix, exact literal or `None` for the whole file, line pattern): the original's names,
 /// on purpose. A line pattern narrows an exact literal to the declarations and tests that are
-/// MEANT to hold it; see `scripts/check_names.py` for why each entry exists.
+/// MEANT to hold it; see `scripts/check_names.py` for why each of its entries exists, and the
+/// comments below for the `crates/xtask` ones.
 pub const ALLOWED: &[(&str, Option<&str>, Option<&str>)] = &[
     (
         "crates/codegraph-types/src/paths.rs",
@@ -64,5 +66,60 @@ pub const ALLOWED: &[(&str, Option<&str>, Option<&str>)] = &[
         "crates/codegraph-sync/src/git_hooks.rs",
         Some("# <<< codegraph sync hook <<<"),
         Some(r"\bconst\s+LEGACY_END\b"),
+    ),
+    // The agent-eval transcript parser matches the tool names Claude Code records, which still
+    // carry the original's name in transcripts made with it.
+    (
+        "crates/xtask/src/parse_run.rs",
+        Some("codegraph"),
+        Some(r"\bconst\s+NAME\b"),
+    ),
+    // Test transcripts with the original's tool names, which the parser must still recognise.
+    (
+        "crates/xtask/src/parse_run.rs",
+        Some("mcp__codegraph__codegraph_explore"),
+        Some(r"\bconst\s+EXPLORE\b"),
+    ),
+    (
+        "crates/xtask/src/parse_run.rs",
+        Some("mcp__codegraph__codegraph_search"),
+        Some(r"\bis_explore_tool\b"),
+    ),
+    // Check labels of the parser's tests, kept as the script's self-test named them.
+    (
+        "crates/xtask/src/parse_run.rs",
+        Some("codegraph residual"),
+        Some(r"\bnear\("),
+    ),
+    (
+        "crates/xtask/src/parse_run.rs",
+        Some("codegraph residual (deduped)"),
+        None,
+    ),
+    (
+        "crates/xtask/src/parse_run.rs",
+        Some("FIFO evicted the older codegraph result"),
+        None,
+    ),
+    // "codegraph" is a corpus key: the benchmark repo named after the original (this repo).
+    (
+        "crates/xtask/src/main.rs",
+        Some("codegraph"),
+        Some(r#"\bdefault_value\s*=\s*"codegraph""#),
+    ),
+    (
+        "crates/xtask/src/sync_equivalence.rs",
+        Some("codegraph"),
+        Some(r#"\(\s*"codegraph"\s*,\s*"crates/"#),
+    ),
+    (
+        "crates/xtask/src/server_memory.rs",
+        Some("codegraph"),
+        Some(r#"\brow\(\s*"codegraph""#),
+    ),
+    (
+        "crates/xtask/src/server_memory.rs",
+        Some("| codegraph | head | 31 | 2.7, 64 | no sync seen, 71 | 187 | 721 | 2 (1) |"),
+        Some(r#"\brow\(\s*"codegraph""#),
     ),
 ];
