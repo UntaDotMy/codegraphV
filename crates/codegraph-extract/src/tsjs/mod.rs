@@ -244,6 +244,18 @@ pub struct Walker<'t> {
 const MAX_VALUE_REF_NODES: usize = 20_000;
 
 pub fn extract(file_path: &str, source: &str, language: &str) -> Result<EmitOut, String> {
+    extract_with_text(file_path, source, source, language)
+}
+
+/// [`extract`] parsing `source` and reading every text it stores from `as_written`, the file as
+/// written. A preParse that renames at the same length (a reserved word as a JSX name, see
+/// `preparse/jsx_reserved.rs`) gives the grammar names it reads, and nothing it renamed reaches
+/// the graph: the two texts differ only inside the renamed names, so every node's byte range
+/// means the same in both.
+pub fn extract_with_text(file_path: &str, source: &str, as_written: &str, language: &str) -> Result<EmitOut, String> {
+    if source.len() != as_written.len() {
+        return Err(format!("{file_path}: the parsed text and the text as written differ in length"));
+    }
     let variant = Variant::from_language(language)
         .ok_or_else(|| format!("tsjs walker does not handle language: {language}"))?;
     let grammar = langs::grammar_for(language)
@@ -251,6 +263,7 @@ pub fn extract(file_path: &str, source: &str, language: &str) -> Result<EmitOut,
 
     let t0 = std::time::Instant::now();
     let tree = crate::ts::parse(&grammar, language, source)?;
+    let source = as_written;
 
     let mut w = Walker {
         src: source,

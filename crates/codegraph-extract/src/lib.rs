@@ -107,7 +107,8 @@ fn walk_source_for(pre: &str, language: Language) -> String {
 }
 
 /// [`extract_file`] with the file as written beside its pre-parsed `source`: Pascal
-/// signatures read the source as written (`signatureAsWritten`).
+/// signatures read the source as written (`signatureAsWritten`), and so does everything the
+/// JavaScript walker stores (`readAsWritten`).
 fn extract_file_with(file_path: &str, source: &str, as_written: &str, language: Language) -> Result<ExtractionResult, String> {
     let lang = language.as_str();
     let started = std::time::Instant::now();
@@ -133,7 +134,9 @@ fn extract_file_with(file_path: &str, source: &str, as_written: &str, language: 
         "cobol" => cobol::extract(file_path, source),
         "vbnet" => vbnet::extract(file_path, source),
         "pascal" => pascal::extract(file_path, source, as_written),
-        "typescript" | "tsx" | "javascript" | "jsx" | "arkts" | "cfscript" | "cfquery" => tsjs::extract(file_path, source, lang),
+        // JavaScript's preParse renames at the same length; the walker reads the file as written.
+        "javascript" | "jsx" => tsjs::extract_with_text(file_path, source, as_written, lang),
+        "typescript" | "tsx" | "arkts" | "cfscript" | "cfquery" => tsjs::extract(file_path, source, lang),
         other => Err(format!("no native walker for language {other}")),
     })?;
     let mut result = decode::decode_tables(&out, file_path, language)?;
