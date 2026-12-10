@@ -263,7 +263,7 @@ Statuses:
 - **To evaluate:** changes to `explore`'s design, which in codegraphV differs; each needs a retrieval-bench A/B before porting.
 - **Pending:** not yet checked.
 
-Counts: pending: 106, not applicable: 79, bug present: 34, merge commit: 20, unchecked: 14, to evaluate: 4, partly present: 3, not affected: 1, likely present: 1, handled differently: 1.
+Counts: pending: 106, not applicable: 79, bug present: 34, merge commit: 20, unchecked: 14, to evaluate: 4, handled differently: 2, partly present: 2, not affected: 1, likely present: 1.
 
 | Commit | Date | Upstream subject | Status | Evidence | How |
 |---|---|---|---|---|---|
@@ -325,7 +325,7 @@ Counts: pending: 106, not applicable: 79, bug present: 34, merge commit: 20, unc
 | `5fd2d019` | 2026-10-31 | fix(resolution): a relative require of a folder loads its package.json main (#2964) | pending | not yet checked | - |
 | `19f906a7` | 2026-11-18 | fix(js): a variable holding a required module's call result is not the module (#3378) | pending | not yet checked | - |
 | `df208537` | 2026-11-12 | fix(resolution): an undeclared package that is installed is the package's (#3271) | pending | not yet checked | - |
-| `cc17b69a` | 2026-11-18 | fix(extraction): a parse that never ends is cancelled, so init exits and sync can't spin (#3374) | partly present | CI probe 48512241833, main build: tsx <a {{b:>c:d(e f) - index stops after 10 s but fails as a whole (exit 1, Indexing did not complete); sync case running | run |
+| `cc17b69a` | 2026-11-18 | fix(extraction): a parse that never ends is cancelled, so init exits and sync can't spin (#3374) | handled differently | CI probe 48514157681, main build: tsx <a {{b:>c:d(e f) - the parse is cancelled at 10 s (CODEGRAPHV_PARSE_TIMEOUT_MS) in index and in sync; sync exits 0 with the file failed; an index whose only file times out exits 1 (Indexing did not complete), with other files present not run | run |
 | `f2fad8c1` | 2026-11-18 | fix(resolution): a folder's package.json main is read only for JS/TS, through a BOM, and followed by sync | pending | not yet checked | - |
 | `6e4fd767` | 2026-11-18 | feat(prompt-hook): the hook asks the project's running daemon for its explore (#3284) | pending | not yet checked | - |
 | `5a8f6729` | 2026-11-18 | fix(prompt-hook): a daemon that can't start the explore at once says so, and the hook runs its own | pending | not yet checked | - |
@@ -345,7 +345,7 @@ Counts: pending: 106, not applicable: 79, bug present: 34, merge commit: 20, unc
 | `67178d8f` | 2026-11-19 | feat(php): link includes built from $_SERVER['DOCUMENT_ROOT'] under a codegraph.json webRoot (#3413) | pending | not yet checked | - |
 | `eb992b52` | 2026-11-19 | feat(php): work out the web root from the project's own includes when codegraph.json sets none (#3416) | pending | not yet checked | - |
 | `69bbb389` | 2026-11-19 | fix(kotlin): read calls named after a modifier keyword, on a newer grammar (#3419) | unchecked (own fixture passed; upstream's cases not run) | open() (modifier-keyword name) links open | run |
-| `337a41f5` | 2026-11-20 | feat(explore): answer a one-symbol question with its definition and every use (#3407) (#3423) | to evaluate (explore design) | codegraphV explore differs by design; needs retrieval-bench A/B before porting | code read |
+| `337a41f5` | 2026-11-20 | feat(explore): answer a one-symbol question with its definition and every use (#3407) (#3423) | to evaluate (explore design) | codegraphV explore differs by design; needs retrieval-bench A/B before porting | subject only |
 | `ee73cec6` | 2026-11-20 | release: 1.6.4 (#3424) | not applicable (by subject) | subject names upstream documentation, changelog or release; the diff was not read | subject only |
 | `20d6e938` | 2026-11-20 | docs: the one-symbol explore answer in the README, and a command name in the 1.6.4 notes (#3426) | not applicable (by subject) | subject names upstream documentation, changelog or release; the diff was not read | subject only |
 | `b4392571` | 2026-11-20 | docs(site): document what 1.6.4 adds (#3425) | not applicable (by subject) | subject names upstream documentation, changelog or release; the diff was not read | subject only |
@@ -370,19 +370,19 @@ Counts: pending: 106, not applicable: 79, bug present: 34, merge commit: 20, unc
 | `9e729910` | 2026-11-26 | fix(cli): take the index lock before replacing the database | pending | not yet checked | - |
 | `3c230869` | 2026-11-27 | fix(rust): a call on a closure's parameter links the method of the type it is handed (#3497) | bug present | r.stop() in is_none_or closure links nothing with two stop methods | run |
 | `d1679fea` | 2026-11-27 | fix(index): say which source files were left out for their size (#3503) | pending | not yet checked | - |
-| `03383f9d` | 2026-11-28 | perf(index): a large file indexes in the time its size asks for; index files up to 4 MB (#3504) | bug present (SLOW) | CI probe 48512241833, main build: 30,000-function Python file indexes in 112 s | run |
+| `03383f9d` | 2026-11-28 | perf(index): a large file indexes in the time its size asks for; index files up to 4 MB (#3504) | bug present (slow) | CI probe 48512241833, main build: 30,000 plain Python functions (about 1.05 MB) index in 112 s on a CI runner; upstream measured 27 s at 0.9 MB before its fix, on its own machine. Its 12,000-row table (421 ms) and 32 KB hex string (53 ms) shapes, own sizes, were fast | run |
 | `f84c70ad` | 2026-11-28 | fix(objc): read a React Native extern shim as the implementation it expands to (#3506) | pending | not yet checked | - |
 | `2ac6a591` | 2026-11-28 | fix(tanstack): read the root of a code-based route tree in each form it is written (#3507) | pending | not yet checked | - |
 | `688385a5` | 2026-11-28 | release: 1.6.5 (#3508) | not applicable (by subject) | subject names upstream documentation, changelog or release; the diff was not read | subject only |
 | `aedff9ab` | 2026-11-28 | docs(changelog): promote [Unreleased] into [1.6.5] | not applicable (by subject) | subject names upstream documentation, changelog or release; the diff was not read | subject only |
-| `05a8d23c` | 2026-11-29 | fix(explore): size an answer to the code a query names, and let a host cap it (#3514) | to evaluate (explore design) | codegraphV explore differs by design; needs retrieval-bench A/B before porting | code read |
-| `a3d7c167` | 2026-11-29 | fix(explore): an answer sized to named symbols never drops one of them (#3515) | to evaluate (explore design) | codegraphV explore differs by design; needs retrieval-bench A/B before porting | code read |
+| `05a8d23c` | 2026-11-29 | fix(explore): size an answer to the code a query names, and let a host cap it (#3514) | to evaluate (explore design) | codegraphV explore differs by design; needs retrieval-bench A/B before porting | subject only |
+| `a3d7c167` | 2026-11-29 | fix(explore): an answer sized to named symbols never drops one of them (#3515) | to evaluate (explore design) | codegraphV explore differs by design; needs retrieval-bench A/B before porting | subject only |
 | `0dddc9ae` | 2026-11-29 | perf(js): a minified script no longer stalls the pass that links events to listeners (#3516) | bug present (did not finish) | CI probe 48512241833, main build: echarts 5.5.1 echarts.common.min.js, index did not finish within 120 s on the runner | run |
 | `8493781d` | 2026-11-29 | test: a regression gate for speed, graph and answers | pending | not yet checked | - |
 | `3343abe3` | 2026-11-29 | Merge pull request #3517 from colbymchenry/regression-gate | merge commit | its changes are the commits it merges, listed on their own rows | subject only |
 | `07cdb0a4` | 2026-11-29 | fix(typescript): read variance annotations on a type parameter without a parse error | pending | not yet checked | - |
 | `7aabfdf0` | 2026-11-29 | docs(changelog): thirteen fixes reported by @inth3shadows | not applicable (by subject) | subject names upstream documentation, changelog or release; the diff was not read | subject only |
-| `4b6a11a1` | 2026-11-29 | fix(explore): the one-symbol answer shows the project's definition and only its real uses (#3519) | to evaluate (explore design) | codegraphV explore differs by design; needs retrieval-bench A/B before porting | code read |
+| `4b6a11a1` | 2026-11-29 | fix(explore): the one-symbol answer shows the project's definition and only its real uses (#3519) | to evaluate (explore design) | codegraphV explore differs by design; needs retrieval-bench A/B before porting | subject only |
 | `d64820c9` | 2026-11-29 | Merge pull request #3520 from colbymchenry/ts-variance-annotations | merge commit | its changes are the commits it merges, listed on their own rows | subject only |
 | `22865d0f` | 2026-11-29 | fix(indexing): a FIFO under a name CodeGraph reads is skipped, not waited on (#3521) | unchecked | CI probe: a FIFO named b.ts in the project; index finished in 54 ms (own shape) | run |
 | `41cd7759` | 2026-11-29 | fix(go): a local given what a local closure returns has the type the closure writes (#3522) | bug present | v := mk() (closure returning *T); v.Run() links nothing | run |
