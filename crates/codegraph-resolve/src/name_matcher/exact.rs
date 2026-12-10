@@ -4,6 +4,7 @@
 use super::enclosing_member::match_enclosing_scope_member;
 use super::calls::{is_bare_go_call, is_bare_js_call, is_bare_php_call, is_bare_r_call};
 use super::cpp_tu::c_source_ext;
+use super::js_binding::js_declarations_in_scope;
 use super::js_imports::{is_out_of_repo_binding, is_this_call_in_own_file, is_vue_component_method};
 use super::js_scope::is_locally_bound_js_name;
 use super::js_store::{match_js_store_binding_call, match_destructured_call_result};
@@ -214,6 +215,8 @@ pub fn match_by_exact_name(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> 
         .collect();
     let ranked = if objc_declared_type {
         objc_type_declarations(filtered, r)
+    } else if bare_js {
+        js_declarations_in_scope(filtered, r, ctx)
     } else {
         match shape.rank_exact(&filtered, r, ctx) {
             Some(pool) => pool,
