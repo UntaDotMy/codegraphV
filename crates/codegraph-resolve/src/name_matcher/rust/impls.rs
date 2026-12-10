@@ -399,6 +399,94 @@ pub fn is_rust_trait_in_scope(trait_: &str, r: &UnresolvedRef, target: &Node, ct
     traits.iter().any(|t| rust_glob_covers(&uses, t, r))
 }
 
+/// Whether a Rust method takes `self` in any form (`self`, `&self`, `&'a mut self`, `mut self`,
+/// `self: Pin<&mut Self>`), read off its signature; true when there is no signature to read.
+fn rust_takes_self(method: &Node) -> bool {
+    let signature = method.signature.as_deref().unwrap_or("");
+    !signature.starts_with('(') || re!(r"^\(\s*(?:&\s*(?:'\w+\s+)?)?(?:mut\s+)?self\b").is_match(signature)
+}
+
+/// The trait the `impl Trait for T` block around a Rust method implements, by the last segment of
+/// its path (`fmt::Display` → `Display`); empty for an inherent impl, a trait's own body or no
+/// block. Read from the innermost `impl` around the method in the file's code, so a local
+/// `impl Drop for Guard` in an earlier method's body is no part of it, and a header that rustfmt
+/// wraps is read whole.
+fn rust_impl_trait_of(method: &Node, ctx: &Ctx) -> String {
+    let Some(scopes) = super::types::rust_scopes_of(&method.file_path, ctx) else {
+        return String::new();
+    };
+    let offset = super::types::rust_node_offset(method, ctx);
+    let Some(block) = crate::rust_scopes::rust_impl_at(&scopes, offset) else {
+        return String::new();
+    };
+    if block.kind != crate::rust_scopes::ImplKind::Impl {
+        return String::new();
+    }
+    let header = scopes.code.get(block.at..block.from).unwrap_or("");
+    parse_rust_impl_header(header).map(|h| h.trait_).unwrap_or_default()
+}
+
+/// Whether a Rust call can't mean `target`, a project method, in a way the name alone shows
+/// (upstream be3a0e08, #3252):
+/// - an associated function without `self` (`Graph::build(n)`) is called only through its path,
+///   never as `x.build()` (an outside builder's chain) or a bare `build()`;
+/// - a guess by the name (`guessed`: no type was read for the receiver) never takes a method of an
+///   `impl Trait for T` whose trait is not the project's (`impl Write for Log`), unless the
+///   receiver is named after `T` (`log.flush()`): std's `Write`, `Default` or `Iterator` is
+///   implemented by types outside the project too, so `enc.finish()?.flush()`, a std builder's
+///   `.write(true)` or `stdout.flush()` on an outside crate's value says nothing of `Log`;
+/// - a guess for `Type::m` where `Type` is a project struct, enum or union never takes another
+///   type's own method: its `m` comes from a derive or a macro (`Rules::default()` on a
+///   `#[derive(Default)] struct Rules`).
+pub fn is_rust_call_unreachable(target: &Node, r: &UnresolvedRef, guessed: bool, ctx: &Ctx) -> bool {
+    if target.language != Language::Rust
+        || target.kind != NodeKind::Method
+        || !r.is_kind(codegraph_types::EdgeKind::Calls)
+    {
+        return false;
+    }
+    let path = r.reference_name.contains("::");
+    if !path && !rust_takes_self(target) {
+        return true;
+    }
+    if !guessed {
+        return false;
+    }
+    let owner = match target.qualified_name.rfind("::") {
+        None => "",
+        Some(cut) => target.qualified_name[..cut].rsplit("::").next().unwrap_or(""),
+    };
+    if path {
+        let segments: Vec<&str> = r.reference_name.split("::").collect();
+        let named = segments[segments.len() - 2];
+        return named.starts_with(|c: char| c.is_ascii_uppercase())
+            && named != "Self"
+            && named != owner
+            && super::types::rust_trait_of(target, ctx).is_none()
+            && is_rust_project_named_in(named, &RUST_OWNER_KINDS, ctx);
+    }
+    let trait_ = rust_impl_trait_of(target, ctx);
+    if trait_.is_empty() || is_rust_project_trait_named(&trait_, ctx) {
+        return false;
+    }
+    // The receiver: the last link of a kept chain, else the one written before the name.
+    let name = &r.reference_name;
+    let receiver: String = match ctx.rust_chain_of(r) {
+        Some(chain) => {
+            let last = chain.last().map(String::as_str).unwrap_or("");
+            last.strip_suffix("()").unwrap_or(last).to_string()
+        }
+        None => match name.rfind('.') {
+            Some(dot) if dot > 0 => crate::name_matcher::method::receiver_link(&name[..dot]).to_string(),
+            _ => String::new(),
+        },
+    };
+    // (`self` is the impl's own type, which the self strategies read.)
+    receiver != "self"
+        && (receiver.is_empty()
+            || !crate::name_matcher::method::shares_receiver_word(&receiver, &target.qualified_name))
+}
+
 /// `false` when `target` is a project method that implements a project trait for a std type the
 /// call site does not name (so the call is on std, not on the project's impl).
 pub fn is_rust_foreign_impl_callable(target: &Node, r: &UnresolvedRef, ctx: &Ctx) -> bool {

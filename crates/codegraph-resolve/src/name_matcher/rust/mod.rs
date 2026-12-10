@@ -15,7 +15,7 @@ pub use calls::{
     match_rust_typed_self_field_call, match_rust_written_receiver_call, rust_chained_call_by_name, rust_field_type_name,
 };
 pub use impls::{
-    is_rust_declared_type_kind, is_rust_foreign_impl_callable, is_rust_project_named, is_rust_trait_impl_method, rust_trait_impl_header,
+    is_rust_call_unreachable, is_rust_declared_type_kind, is_rust_foreign_impl_callable, is_rust_project_named, is_rust_trait_impl_method, rust_trait_impl_header,
 };
 pub use scope::is_rust_name_in_scope;
 pub use types::rust_trait_of;

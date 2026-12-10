@@ -2500,6 +2500,12 @@ impl ReferenceResolver {
         if !bare && !is_rust_path_call_reachable(&target, r, ctx) {
             return None;
         }
+        // What the name alone can't reach: an associated function by a method call, an outside
+        // trait's impl or another type's method by a guess (#3252).
+        let guessed = result.by_name || matches!(result.resolved_by, ResolvedBy::ExactMatch | ResolvedBy::Fuzzy);
+        if is_rust_call_unreachable(&target, r, guessed, ctx) {
+            return None;
+        }
         is_rust_foreign_impl_callable(&target, r, ctx).then_some(result)
     }
 
