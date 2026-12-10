@@ -1193,6 +1193,30 @@ fn is_word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
+/// A Go call on what `new(T)` or `make(T, …)` hands back, which the extractor keeps with the
+/// named type the builtin writes: `new(Route).Host("x")` arrives as `new(Route).Host` (upstream
+/// #3237). It was `new().Host`, a package factory's shape, and with no `new` function to type it
+/// the method went to the `Host` that sorted nearest.
+///
+/// Resolved on the type written, read where the call is (its package, an import, a type
+/// parameter's constraint): that type's method, its interface's, or one embedding promotes into
+/// it. Null, never a guess by the name, for a type from outside the project or one the index
+/// can't tell. Undefined for any other ref.
+pub fn match_go_builtin_receiver_call(r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRef> {
+    if r.language != Language::Go || !is_calls(r) {
+        return Tri::Undefined;
+    }
+    let Some(m) = re!(r"^(?:new|make)\((.+)\)\.([A-Za-z_]\w*)$").captures(&r.reference_name) else { return Tri::Undefined };
+    let index = go_scope_index(&r.file_path, ctx);
+    let at = index.as_deref().filter(|_| r.line > 0).map_or(0, |ix| go_ref_offset(ix, ctx, r));
+    // `new(T)` is a `*T` and `make(T, …)` a `T`: T's methods either way.
+    let method = UnresolvedRef { reference_name: m[2].to_string(), ..r.clone() };
+    match go_method_on_element(&go_type_text_at(&m[1], &r.file_path, at, index.as_deref(), ctx), &method, ctx) {
+        Tri::Value(found) => Tri::Value(ResolvedRef { original: r.clone(), ..found }),
+        _ => Tri::Null,
+    }
+}
+
 /// `xs[i].Method()`: the method on the indexed element.
 pub fn match_go_indexed_call(r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRef> {
     if r.language != Language::Go || !is_calls(r) || !re!(r"^[A-Za-z_]\w*$").is_match(&r.reference_name) {
