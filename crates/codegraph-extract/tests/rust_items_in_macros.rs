@@ -88,7 +88,6 @@ fn a_macro_rules_definition_declares_no_item() {
     assert!(structs.is_empty(), "invented structs: {structs:?}");
 }
 
-
 #[test]
 fn methods_inside_a_macro_in_an_impl_body_are_indexed() {
     // tokio 1.53.1 `src/net/tcp/listener.rs`: `impl TcpListener { cfg_not_wasip1! { pub async fn
