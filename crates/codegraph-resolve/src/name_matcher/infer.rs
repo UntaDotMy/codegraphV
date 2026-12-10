@@ -136,7 +136,13 @@ fn build_local_receiver_type_patterns(language: Language, r: &str) -> Vec<Arc<Re
                 s(
                     r"(?:^|;)\s*@R@\s*=(?!=)\s*([A-Z]\w*)\.objects\.(?:create|get|first|last|latest|earliest|get_by_natural_key)\s*\(",
                 ),
-                s(r"(?:^|;)\s*@R@\s*=(?!=)\s*([A-Z][\w.]*)\s*\((?![^\n]*,\s*$)"),
+                // The class may be reached through its module (`lg = log.Logger(…)`) when that path
+                // names a project class (python_pattern_type_holds, upstream 5969542c).
+                s(r"(?:^|;)\s*@R@\s*=(?!=)\s*((?:[a-z_]\w*\.)*[A-Z][\w.]*)\s*\((?![^\n]*,\s*$)"),
+                // with Logger(…) as lg: / async with log.Logger(…) as lg: — one item of several too.
+                // The local holds what `__enter__` / `__aenter__` returns, the instance unless the
+                // project's own says otherwise (upstream 5969542c).
+                s(r"(?:^|;)\s*(?:async\s+)?with\s+(?:[^#]*?,\s*)?((?:[a-z_]\w*\.)*[A-Z]\w*)\s*\((?:[^()]|\([^()]*\))*\)\s+as\s+@R@\b"),
                 s(r#"\b@R@\b\s*:\s*["']([A-Z][\w.]*)["']"#),
                 s(r"\b@R@\b\s*:\s*([A-Z][\w.]*)"),
             ],
@@ -584,6 +590,11 @@ pub fn infer_local_receiver_type(
         for re in patterns.iter() {
             if let Some(m) = re.captures(line) {
                 if let Some(t) = m.text(1).filter(|t| !t.is_empty()) {
+                    // A Python match holds only where its class is the project's and a `with`
+                    // hands out the instance (upstream 5969542c).
+                    if r.language == Language::Python && !super::python::python_pattern_type_holds(m.text(0).unwrap_or(""), t, r, ctx) {
+                        continue;
+                    }
                     if let Some(ty) = accept(t) {
                         return Some(ty);
                     }

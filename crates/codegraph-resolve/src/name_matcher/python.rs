@@ -169,6 +169,70 @@ pub fn python_ref_class(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<Node
     }
 }
 
+/// Whether a Python local the receiver patterns typed holds an instance of the class they read
+/// (upstream 5969542c, their #2957). Built through its module, `client = pkg.AsyncClient()`, the
+/// path must name a project class: an outside module's class says nothing of a project class
+/// sharing its last name. Bound by `with … as client` (or `async with`), the local holds what the
+/// class's `__enter__` (`__aenter__`) returns: the instance, unless the project's own method, the
+/// class's or a base's, returns anything but `self` (`with Pool() as conn` hands out a
+/// connection). An outside class's `with` says nothing either. `matched` is the whole pattern
+/// match, `raw` the class as written.
+pub fn python_pattern_type_holds(matched: &str, raw: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    let with_item = re!(r"(?:^|[\s;:])(async\s+)?with\s[\s\S]*\sas\s+\w+$").captures(matched);
+    let through_module = re!(r"^[a-z_]\w*\.").is_match(raw);
+    if with_item.is_none() && !through_module {
+        return true;
+    }
+    let Some(cls) = python_ref_class(raw, r, ctx) else { return false };
+    let Some(with_item) = with_item else { return true };
+    let enter = if with_item.text(1).is_some_and(|a| !a.is_empty()) { "__aenter__" } else { "__enter__" };
+    python_class_method(&cls, enter, r, ctx).is_none_or(|method| python_returns_only_self(&method, ctx))
+}
+
+/// A Python class's own method of that name, or else the nearest project base's (breadth first,
+/// at most sixteen classes).
+pub fn python_class_method(cls: &Node, name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<NodeRef> {
+    let own = |c: &Node| -> Option<NodeRef> {
+        ctx.get_nodes_by_qualified_name(&format!("{}::{name}", c.qualified_name))
+            .iter()
+            .find(|n| n.kind == NodeKind::Method && n.file_path == c.file_path)
+            .cloned()
+    };
+    let mut seen: HashSet<String> = HashSet::from([cls.id.clone()]);
+    if let Some(found) = own(cls) {
+        return Some(found);
+    }
+    let mut queue: std::collections::VecDeque<NodeRef> = python_bases(cls, r, ctx).into();
+    while let Some(c) = queue.pop_front() {
+        if seen.len() >= 16 {
+            break;
+        }
+        if !seen.insert(c.id.clone()) {
+            continue;
+        }
+        if let Some(found) = own(&*c) {
+            return Some(found);
+        }
+        queue.extend(python_bases(&c, r, ctx));
+    }
+    None
+}
+
+/// Whether a Python method returns, and every `return` in it gives `self` (a body on the `def`
+/// line too). `\s*$` rather than `.*$` ends the value, so a CRLF line's `\r` is no part of it.
+fn python_returns_only_self(method: &Node, ctx: &Ctx) -> bool {
+    let lines = python_member_lines(&method.file_path, ctx);
+    let from = (method.start_line as usize).saturating_sub(1).min(lines.len());
+    let to = (method.end_line as usize).min(lines.len());
+    let values: Vec<String> = lines[from..to.max(from)]
+        .iter()
+        .filter_map(|l| {
+            re!(r"(?:^|[:;])\s*return\b(.*?)\s*$").captures(&mask_python_strings(l)).map(|m| js_trim(m.text(1).unwrap_or("")).to_string())
+        })
+        .collect();
+    !values.is_empty() && values.iter().all(|v| v == "self")
+}
+
 /// Read only the class header, including wrapped bases and PEP 695 parameters.
 /// Quotes and comments cannot close a list; the class extent bounds malformed input.
 pub(super) fn python_base_list(cls: &Node, ctx: &Ctx) -> Option<String> {

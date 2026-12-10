@@ -865,6 +865,18 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
                 inferred_type = None;
             }
         }
+        // A Python local built through a module (`client = pkg.b.AsyncClient()`) is of the class
+        // that path names, which its last name alone doesn't pick: the project may have another
+        // `AsyncClient` in another module (upstream 5969542c).
+        if r.language == Language::Python && dot && inferred_type.is_some() {
+            if let Some(raw) = decl.raw.as_deref().filter(|raw| re!(r"^[a-z_]\w*\.").is_match(raw)) {
+                let method = super::python::python_ref_class(raw, r, ctx)
+                    .and_then(|cls| super::python::python_class_method(&cls, &method_name, r, ctx));
+                if let Some(method) = method {
+                    return Some(ResolvedRef::new(r, method.id.clone(), 0.9, ResolvedBy::InstanceMethod));
+                }
+            }
+        }
         if r.language == Language::Cpp {
             let declared =
                 match_cpp_declared_type_call(&object_or_class, &method_name, &cpp_decl, r, ctx);
