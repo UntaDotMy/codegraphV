@@ -1625,9 +1625,26 @@ pub enum Walked {
 }
 
 pub fn rust_submodule(m: &RustModule, name: &str, ctx: &Ctx, depth: u32) -> Option<RustModule> {
+    rust_submodule_in(m, name, ctx, depth, &mut RustWalk::new())
+}
+
+/// The lookups one walk of a `use` path has made that can lead back to themselves: the `use`s
+/// that pass a name on (`rust_submodule_in`), kept by module, name and depth. Each answers the
+/// same whenever it is asked again, so it is made once. A path that starts with the name it
+/// brings in (rustfmt's import tests write `use a::{d, e, b, a, f};`, `use g::a;`, `use h::{a};`)
+/// looks itself up through every such `use` at every depth down to the cut, and without this the
+/// walk was those `use`s to the eighth power (upstream 73cd6e48). A lookup at depth 0 is asked
+/// once for each segment of the path, so it is not kept.
+type RustWalk = HashMap<RustWalkKey, Option<RustModule>>;
+
+/// A module, not a choice of cfg alternatives (everything a lookup in it reads of it: file, dir,
+/// block, root, alt), the name looked up in it, and the depth.
+type RustWalkKey = (String, String, Option<usize>, bool, Option<String>, String, u32);
+
+fn rust_submodule_in(m: &RustModule, name: &str, ctx: &Ctx, depth: u32, walk: &mut RustWalk) -> Option<RustModule> {
     if let Some(choices) = &m.choices {
         let modules: Vec<RustModule> =
-            choices.iter().filter_map(|c| rust_submodule(c, name, ctx, depth)).collect();
+            choices.iter().filter_map(|c| rust_submodule_in(c, name, ctx, depth, walk)).collect();
         return rust_cfg_choice(modules);
     }
     let dir = rust_join(&m.dir, name);
@@ -1693,15 +1710,32 @@ pub fn rust_submodule(m: &RustModule, name: &str, ctx: &Ctx, depth: u32) -> Opti
     if depth >= 8 {
         return None;
     }
+    // Only here can a lookup lead back to itself, so only here is it kept (RustWalk). The key is
+    // made when the first `use` to follow is found: `None` until then, `Some(None)` at depth 0.
+    let mut key: Option<Option<RustWalkKey>> = None;
+    let mut found = None;
     for p in layout.paths.get(name).map(Vec::as_slice).unwrap_or(&[]) {
         if p.scope.is_some() || rust_block_at(&layout.blocks, p.at) != m.block {
             continue;
         }
-        if let Walked::Module(passed) = rust_walk_modules(&p.segs, m, ctx, depth + 1) {
-            return Some(passed);
+        if key.is_none() {
+            let made = (depth > 0).then(|| {
+                (m.file.clone(), m.dir.clone(), m.block, m.root, m.alt.clone(), name.to_string(), depth)
+            });
+            if let Some(hit) = made.as_ref().and_then(|k| walk.get(k)) {
+                return hit.clone();
+            }
+            key = Some(made);
+        }
+        if let Walked::Module(passed) = rust_walk_modules_in(&p.segs, m, ctx, depth + 1, walk) {
+            found = Some(passed);
+            break;
         }
     }
-    None
+    if let Some(Some(made)) = key {
+        walk.insert(made, found.clone());
+    }
+    found
 }
 
 /// One module for the cfg alternatives `mods`; none for none.
@@ -1755,6 +1789,10 @@ fn rust_super_module(m: &RustModule, ctx: &Ctx) -> Option<RustModule> {
 
 /// Follow `segs` (`crate`, `self`, `super`, a child module, a dependency crate…) from `from`.
 pub fn rust_walk_modules(segs: &[String], from: &RustModule, ctx: &Ctx, depth: u32) -> Walked {
+    rust_walk_modules_in(segs, from, ctx, depth, &mut RustWalk::new())
+}
+
+fn rust_walk_modules_in(segs: &[String], from: &RustModule, ctx: &Ctx, depth: u32, walk: &mut RustWalk) -> Walked {
     let Some(first) = segs.first() else {
         return Walked::Module(from.clone());
     };
@@ -1768,7 +1806,7 @@ pub fn rust_walk_modules(segs: &[String], from: &RustModule, ctx: &Ctx, depth: u
     } else if is_rust_std_root(first) {
         return Walked::Outside;
     } else {
-        at = rust_submodule(from, first, ctx, depth);
+        at = rust_submodule_in(from, first, ctx, depth, walk);
         if at.is_none() {
             let graph = rust_crate_graph(ctx);
             let own = rust_crate_dir_of(&from.file, &graph);
@@ -1796,7 +1834,7 @@ pub fn rust_walk_modules(segs: &[String], from: &RustModule, ctx: &Ctx, depth: u
         } else if seg == "super" {
             rust_super_module(&cur, ctx)
         } else {
-            rust_submodule(&cur, seg, ctx, depth)
+            rust_submodule_in(&cur, seg, ctx, depth, walk)
         };
     }
     match at {
