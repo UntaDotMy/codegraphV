@@ -2055,6 +2055,18 @@ fn match_by_method_name(
         if r.language == Language::VbNet && tied.len() > 1 && best_score >= 2 {
             best = break_vb_tie(&tied, r, ctx);
         }
+        // A C# extension method's overloads tie on the receiver's words; the arguments decide,
+        // before the caller is ruled out: jellyfin's `path.NormalizePath(Path.DirectorySeparatorChar)`
+        // inside the overload taking none is the one taking a `char`.
+        if r.language == Language::CSharp && best_score >= 2 {
+            if let Some(picked) = &best {
+                match super::csharp::csharp_extension_overload(picked, r, ctx) {
+                    Tri::Null => return None,
+                    Tri::Value(overload) => best = Some(overload),
+                    Tri::Undefined => {}
+                }
+            }
+        }
         if let Some(best) = best {
             if best_score >= 2 && best.id != r.from_node_id {
                 if r.language == Language::Cpp

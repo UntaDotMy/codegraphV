@@ -42,7 +42,6 @@ static SPLIT_PRIMARY_CONSTRUCTOR: LazyLock<Re> = LazyLock::new(|| {
 });
 static WHEN_GUARD: LazyLock<Re> =
     LazyLock::new(|| Re::multiline(r#"^([ \t]*!?(?:is|in)[ \t]+(?:(?!->)[^\n])*?[\w>?)\]'"])([ \t]+)if(?=[ \t(])"#));
-static MULTI_DOLLAR_STRING: LazyLock<Re> = LazyLock::new(|| Re::new(r#"(?<![\w$"])\$\$+(?=")"#));
 static NULLABLE_RECEIVER_FN: LazyLock<Re> = LazyLock::new(|| Re::new(r"([\w>])\?\.\(\)(?=\s*->)"));
 static FUN_INTERFACE: LazyLock<Re> = LazyLock::new(|| {
     Re::multiline(r"^([ \t]*(?:(?:public|private|internal|protected|expect|actual)[ \t]+)*)fun([ \t]+interface\b)")
@@ -95,9 +94,11 @@ fn rewrite_newer_kotlin_syntax(source: &str) -> String {
     if out.contains("..<") {
         out = out.replace("..<", ".. ");
     }
-    if out.contains("$$") {
-        out = MULTI_DOLLAR_STRING.replace_all(&out, |c| Some(spaces(c.get(0).unwrap().as_str().len())));
-    }
+    // A multi-dollar string (2.1), `$$"?(@.a == $x)"`, lost its prefix here too until upstream
+    // 69bbb389. The grammar since reads it, and dropping the prefix turned its literal `${…}` back
+    // into interpolation: Spring's `@Value($$"${app.flag:false}")` then broke the file. The
+    // rewrites that stay work around tree-sitter-kotlin 0.3.8; the grammar vendored since reads
+    // each form itself, and they keep every offset, so dropping them is a change of its own.
     if out.contains("?.()") {
         out = NULLABLE_RECEIVER_FN.replace_all(&out, |c| Some(format!("{}.( )", c.get(1).unwrap().as_str())));
     }
@@ -244,7 +245,8 @@ mod tests {
             "  is H2,   dialect.mode == X ->"
         );
         assert_eq!(rewrite_newer_kotlin_syntax("x: Op<Boolean>?.() -> Unit"), "x: Op<Boolean>.( ) -> Unit");
-        assert_eq!(rewrite_newer_kotlin_syntax(r#"val s = $$"a""#), r#"val s =   "a""#);
+        // The grammar reads a multi-dollar string itself, so it stays as written.
+        assert_eq!(rewrite_newer_kotlin_syntax(r#"val s = $$"a""#), r#"val s = $$"a""#);
         assert_eq!(blank_kotlin_qualified_receivers("f: (A.Builder.() -> Unit)"), "f: (  Builder.() -> Unit)");
         assert_eq!(
             blank_kotlin_fun_interface("internal fun interface Reply {\n    fun send(): Boolean\n}\nval fun_interface = 1\n"),
