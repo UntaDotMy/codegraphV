@@ -3509,3 +3509,195 @@ end.
         assert_eq!(callers("Deref"), strs(&["TFake::GetParams"]));
     }
 }
+
+/// The cases these commits changed in upstream test files that predate them, as the commits leave
+/// them: 06803b28 moved `pascal-param-attributes`' method lines to the implementations and added a
+/// `pascal-reference-boundaries` case; 8763586c had `pascal-nested-routines`' broken-parse script
+/// use the unit it calls into.
+mod pascal_edited_cases {
+    use super::*;
+
+    // The issue's own unit (#2545), with its bodies calling `Self.Before`.
+    const MIN_PAS: &str = r#"unit Min;
+
+interface
+
+type
+  TMin = class
+  public
+    procedure Before;
+    procedure WithRef(const [ref] AValue: Integer; const AOther: string);
+    procedure After;
+  end;
+
+  TNext = class
+  public
+    procedure Other;
+  end;
+
+const
+  CAfterClass = 1;
+
+implementation
+
+procedure TMin.Before;
+begin
+end;
+
+procedure TMin.WithRef(const [ref] AValue: Integer; const AOther: string);
+begin
+  Self.Before;
+end;
+
+procedure TMin.After;
+begin
+  Self.Before;
+end;
+
+procedure TNext.Other;
+begin
+end;
+
+end.
+"#;
+
+    /// `qualifiedName:startLine` of each node of `kind`, sorted.
+    fn members(code: &str, kind: NodeKind) -> Vec<String> {
+        let result = extract_from_source("Min.pas", code, Language::Pascal, &[], &[]);
+        let mut out: Vec<String> =
+            result.nodes.iter().filter(|n| n.kind == kind).map(|n| format!("{}:{}", n.qualified_name, n.start_line)).collect();
+        out.sort();
+        out
+    }
+
+    /// 06803b28, pascal-param-attributes: keeps every class member after a `const [ref]` parameter
+    #[test]
+    fn param_attributes_keeps_every_class_member_after_a_const_ref_parameter() {
+        assert_eq!(
+            members(MIN_PAS, NodeKind::Method),
+            strs(&["TMin::After:32", "TMin::Before:23", "TMin::WithRef:27", "TNext::Other:37"])
+        );
+        // The parameter after the attribute is not a field of the class.
+        assert!(members(MIN_PAS, NodeKind::Field).is_empty());
+        assert_eq!(members(MIN_PAS, NodeKind::Constant), strs(&["CAfterClass:19"]));
+    }
+
+    /// 06803b28, pascal-param-attributes: keeps the member after a `[ref]` parameter that ends its
+    /// list on its own line
+    #[test]
+    fn param_attributes_keeps_the_member_after_a_ref_parameter_that_ends_its_list() {
+        let code = MIN_PAS
+            .replace(
+                "procedure WithRef(const [ref] AValue: Integer; const AOther: string);",
+                "procedure WithRef(const [ref] AValue: Integer);",
+            )
+            .replace(
+                "procedure TMin.WithRef(const [ref] AValue: Integer; const AOther: string);",
+                "procedure TMin.WithRef(const [ref] AValue: Integer);",
+            );
+        assert_eq!(
+            members(&code, NodeKind::Method),
+            strs(&["TMin::After:32", "TMin::Before:23", "TMin::WithRef:27", "TNext::Other:37"])
+        );
+    }
+
+    /// The calls and references a routine makes, as `kind:Target`, once each, sorted.
+    fn dependencies(cg: &CodeGraph, qualified: &str) -> Vec<String> {
+        let mut routines = cg.get_nodes_by_kind(NodeKind::Method).unwrap();
+        routines.extend(cg.get_nodes_by_kind(NodeKind::Function).unwrap());
+        let node = routines.into_iter().find(|n| n.qualified_name == qualified).unwrap_or_else(|| panic!("{qualified}"));
+        let mut out: Vec<String> = cg
+            .get_outgoing_edges(&node.id)
+            .unwrap()
+            .into_iter()
+            .filter(|e| matches!(e.kind, EdgeKind::Calls | EdgeKind::References))
+            .map(|e| format!("{}:{}", e.kind.as_str(), cg.get_node(&e.target).unwrap().unwrap().qualified_name))
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// 06803b28, pascal-reference-boundaries: keeps inherited field receiver calls after relocating
+    /// method ranges: %s
+    #[test]
+    fn reference_boundaries_keeps_inherited_field_receiver_calls_after_relocating_method_ranges() {
+        for call in ["Receiver.Run;", "Receiver.Run();"] {
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(
+                dir.path().join("Main.pas"),
+                format!(
+                    "unit Main;\ninterface\ntype\n TField = class procedure Run; end;\n TBase = class Receiver: TField; end;\n TConsumer = class(TBase) procedure UseField; end;\nimplementation\nprocedure TField.Run; begin end;\nprocedure TConsumer.UseField;\nbegin {call} end;\nend."
+                ),
+            )
+            .unwrap();
+            let cg = CodeGraph::init_and_index(dir.path().to_str().unwrap(), None).unwrap();
+            assert_eq!(dependencies(&cg, "TConsumer::UseField"), strs(&["calls:TField::Run"]), "{call}");
+            cg.close();
+        }
+    }
+
+    /// 8763586c, pascal-nested-routines: takes a routine a broken parse nests, at the start of its
+    /// line, for one of the unit
+    #[test]
+    fn nested_routines_takes_a_routine_a_broken_parse_nests_for_one_of_the_unit() {
+        // The missing `;` after `procedure First` leaves `Second` inside it in the tree.
+        let script = r#"uses Lib;
+
+procedure First
+begin
+end;
+
+function Second : Integer
+var
+   i : Integer;
+begin
+   i := 1;
+   Result := Helper(i);
+end;
+
+type
+   TThing = class
+      method Run : String;
+      method Stop;
+   end;
+
+method TThing.Run : String
+begin
+   Result := '';
+end;
+
+method TThing.Stop
+const
+   c = 2;
+begin
+end;
+"#;
+        let lib = "unit Lib;\n\ninterface\n\nfunction Helper(N: Integer): Integer;\n\nimplementation\n\nfunction Helper(N: Integer): Integer; begin Result := N; end;\n\nend.\n";
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("Lib.pas"), lib).unwrap();
+        fs::write(dir.path().join("Script.pas"), script).unwrap();
+        let cg = CodeGraph::init_and_index(dir.path().to_str().unwrap(), None).unwrap();
+        let functions = cg.get_nodes_by_kind(NodeKind::Function).unwrap();
+        let names: Vec<&str> =
+            functions.iter().filter(|n| n.file_path == "Script.pas").map(|n| n.qualified_name.as_str()).collect();
+        assert!(names.contains(&"Second"), "{names:?}");
+        assert!(!names.contains(&"First::Second"), "{names:?}");
+        let second = functions.iter().find(|n| n.qualified_name == "Second").unwrap();
+        let mut calls: Vec<String> = cg
+            .get_outgoing_edges(&second.id)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == EdgeKind::Calls)
+            .map(|e| {
+                let n = cg.get_node(&e.target).unwrap().unwrap();
+                let base = n.file_path.rsplit('/').next().unwrap_or(&n.file_path).to_string();
+                format!("{base}:{}", n.qualified_name)
+            })
+            .collect();
+        calls.sort();
+        calls.dedup();
+        assert_eq!(calls, strs(&["Lib.pas:Helper"]));
+        cg.close();
+    }
+}
