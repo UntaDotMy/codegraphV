@@ -152,14 +152,23 @@ impl Store {
     }
     /// All cross-file relations count as dependencies except containment.
     pub fn get_dependency_file_paths(&self, file_path: &str) -> Result<Vec<String>> {
-        self.dependency_paths(file_path, false)
+        self.dependency_paths(file_path, false, false)
     }
 
     pub fn get_dependent_file_paths(&self, file_path: &str) -> Result<Vec<String>> {
-        self.dependency_paths(file_path, true)
+        self.dependency_paths(file_path, true, false)
     }
 
-    fn dependency_paths(&self, file_path: &str, incoming: bool) -> Result<Vec<String>> {
+    /// [`Self::get_dependent_file_paths`] without the edges the tier pass links across a process
+    /// boundary (their metadata carries `tier`): a client's HTTP call onto its server's route, a
+    /// Tauri command or an event onto its handler in another process. Test selection wants that: a frontend's tests
+    /// mock the backend they call, so a backend change doesn't affect them (upstream 532a3657,
+    /// their #3320).
+    pub fn get_dependent_file_paths_in_process(&self, file_path: &str) -> Result<Vec<String>> {
+        self.dependency_paths(file_path, true, true)
+    }
+
+    fn dependency_paths(&self, file_path: &str, incoming: bool, skip_tiers: bool) -> Result<Vec<String>> {
         let (from, to) = if incoming {
             ("tgt", "src")
         } else {
@@ -168,7 +177,12 @@ impl Store {
         let sql = format!(
             "SELECT DISTINCT {to}.file_path AS fp FROM edges e
              JOIN nodes src ON src.id = e.source JOIN nodes tgt ON tgt.id = e.target
-             WHERE {from}.file_path = ? AND e.kind != 'contains' AND {to}.file_path != ?"
+             WHERE {from}.file_path = ? AND e.kind != 'contains' AND {to}.file_path != ?{}",
+            if skip_tiers {
+                " AND (e.metadata IS NULL OR CASE WHEN json_valid(e.metadata) THEN json_extract(e.metadata, '$.tier') END IS NULL)"
+            } else {
+                ""
+            }
         );
         let mut stmt = self.conn().prepare_cached(&sql)?;
         let rows = stmt
