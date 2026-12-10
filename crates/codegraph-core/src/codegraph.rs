@@ -1422,8 +1422,26 @@ impl CodeGraph {
             eprintln!("[phase-timing] sync-name-matched-imports: {}ms ({} refs re-opened)", t.elapsed().as_millis(), name_matched);
         }
         if let Some(paths) = &result.re_exports_changed_file_paths {
-            let modules: Vec<_> = edited_modules.into_iter().filter(|m| paths.contains(&m.path)).collect();
+            let modules: Vec<_> = edited_modules.iter().filter(|m| paths.contains(&m.path)).cloned().collect();
             codegraph_resolve::module_importers::reopen_references_through_retargeted_modules(store, &reader, &modules)?;
+        }
+
+        // A call through an object literal another module exports, `api.bar()` with
+        // `export const api = { foo, bar }`, binds to the member the literal names, or to the
+        // object when it names none. An edit that adds, drops or rebinds a member declares no name
+        // (`{ foo }` to `{ foo, bar }`), so nothing above re-opens the caller's unchanged file
+        // (upstream bbaf7185): read each edited literal and send back what its importers'
+        // references now disagree with. CODEGRAPHV_NO_REBIND=1 turns it off with the rebind.
+        let t = Instant::now();
+        let through_members = if edited_modules.is_empty() || env_flag("CODEGRAPHV_NO_REBIND") {
+            0
+        } else {
+            let root = Path::new(&self.project_root);
+            let read_lines = |file: &str| std::fs::read_to_string(root.join(file)).ok().map(|text| codegraph_resolve::ctx::split_lines(&text));
+            codegraph_resolve::module_importers::reopen_references_through_object_members(store, &reader, &edited_modules, &read_lines)?
+        };
+        if timings() {
+            eprintln!("[phase-timing] sync-object-members: {}ms ({} refs re-opened)", t.elapsed().as_millis(), through_members);
         }
         Ok(())
     }

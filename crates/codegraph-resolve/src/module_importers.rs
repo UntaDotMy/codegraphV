@@ -17,13 +17,14 @@
 use crate::alias_binding::{default_export_binding, extract_local_export_aliases};
 use crate::ambient_modules::{is_declaration_file, scan_ambient_modules};
 use crate::import_resolver::{extract_import_mappings, extract_re_exports, python_module_path, REEXPORT_MAX_DEPTH};
+use crate::name_matcher::object_literal::object_literal_members;
 use crate::resurrect_ref::resurrect_ref_from_dropped_edge;
 use crate::types::{ImportMapping, ReExport};
 use codegraph_db::reference_tail::module_reference_keys;
 use codegraph_db::sync_queries::ResolutionEdge;
 use codegraph_db::Store;
 use codegraph_jsre::re;
-use codegraph_types::{EdgeKind, Language, NodeKind, UnresolvedReference};
+use codegraph_types::{EdgeKind, Language, Node, NodeKind, UnresolvedReference};
 use indexmap::{IndexMap, IndexSet};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -246,6 +247,118 @@ pub fn reopen_references_through_retargeted_modules(store: &Store, reader: &Impo
         }
     }
     Ok(reopened)
+}
+
+/// Re-open, for the sync's sweep, the references through an object literal an edit changed the
+/// members of (upstream bbaf7185, their #3015). `api.bar()` after `import { api } from './api'`,
+/// with `export const api = { foo, bar }`, binds to the member the literal names, and to the
+/// object itself when it names none. The caller's file is unchanged, and an edit that adds, drops
+/// or rebinds a member declares no name (`{ foo }` to `{ foo, bar }`, or `{ bar: baz }`), so
+/// neither the rebind nor the passes above re-open the call: it kept the old answer until the
+/// caller's file changed or the project was indexed again.
+///
+/// Each object literal `files` export (a constant or variable another file imports) is read from
+/// its new text, and the references its importers make through it go back only where that text
+/// disagrees with where they landed:
+///  - on the object, though the literal now has the member;
+///  - on anything else, though it has the member no more;
+///  - on another name than the identifier the member now names;
+///  - outside the literal, though the member is now written inline.
+///
+/// An edit that leaves the members alone re-opens nothing, and a file with no imported literal
+/// costs its text read once. A literal whose members a spread or a computed key hides is left as
+/// it was. Returns the number re-opened.
+pub fn reopen_references_through_object_members(
+    store: &Store,
+    reader: &ImportReader,
+    files: &[ChangedFile],
+    read_lines: &dyn Fn(&str) -> Option<Vec<String>>,
+) -> DbResult<usize> {
+    let mut stale: Vec<ResolutionEdge> = Vec::new();
+    for file in files {
+        if !is_barrel_language(file.language) {
+            continue;
+        }
+        let mut lines: Option<Option<Vec<String>>> = None;
+        // What an identifier a member names may resolve to under its own name: `{ fetchUser }`
+        // after `import { getUser as fetchUser }` lands on `getUser`.
+        let mut declared_as: Option<HashMap<String, HashSet<String>>> = None;
+        for holder in store.get_nodes_by_file(&file.path)? {
+            if holder.kind != NodeKind::Constant && holder.kind != NodeKind::Variable {
+                continue;
+            }
+            let Some(text) = lines.get_or_insert_with(|| read_lines(&file.path)).as_deref() else { break };
+            let Some(members) = object_literal_members(&holder, text) else { continue };
+            let declared = declared_as.get_or_insert_with(|| imported_names(&reader.entry(&file.path, file.language).mappings));
+            let mut names: IndexMap<String, IndexSet<String>> = IndexMap::new();
+            for import in store.get_imports_into(&holder.id, &holder.file_path)? {
+                let Some(ref_name) = import.ref_name else { continue };
+                if !is_barrel_language(import.language) {
+                    continue;
+                }
+                names.entry(import.file_path).or_default().insert(ref_name);
+            }
+            for (importer, bound) in &names {
+                let bound_names: Vec<String> = bound.iter().cloned().collect();
+                for edge in store.get_resolution_edges_through(importer, &bound_names)? {
+                    let member = {
+                        let Some(ref_name) = edge.edge.metadata.as_ref().and_then(|m| m.get("refName")).and_then(|v| v.as_str()) else { continue };
+                        let Some(dot) = ref_name.find('.') else { continue };
+                        if dot == 0 || !bound.contains(&ref_name[..dot]) {
+                            continue;
+                        }
+                        // The member a chain goes through first, as the resolver reads it.
+                        ref_name[dot + 1..].split('.').next().unwrap_or("").to_string()
+                    };
+                    if member_edge_is_stale(store, &edge, &holder, &members, &member, declared)? {
+                        stale.push(edge);
+                    }
+                }
+            }
+        }
+    }
+    reopen_edge_list(store, &stale)
+}
+
+/// Each local name a file's imports bind, with the names it is declared under where it comes from.
+fn imported_names(mappings: &[ImportMapping]) -> HashMap<String, HashSet<String>> {
+    let mut out: HashMap<String, HashSet<String>> = HashMap::new();
+    for m in mappings {
+        if m.is_namespace || m.is_default {
+            continue;
+        }
+        out.entry(m.local_name.clone()).or_default().insert(m.exported_name.clone());
+    }
+    out
+}
+
+/// Whether an edge through `holder`'s `member` landed where the literal's text no longer sends
+/// it (see [`reopen_references_through_object_members`]).
+fn member_edge_is_stale(
+    store: &Store,
+    edge: &ResolutionEdge,
+    holder: &Node,
+    members: &IndexMap<String, Option<String>>,
+    member: &str,
+    declared_as: &HashMap<String, HashSet<String>>,
+) -> DbResult<bool> {
+    let Some(binding) = members.get(member) else { return Ok(edge.edge.target != holder.id) };
+    if edge.edge.target == holder.id {
+        return Ok(true);
+    }
+    let Some(target) = store.get_node_by_id(&edge.edge.target)? else { return Ok(true) };
+    if let Some(binding) = binding {
+        return Ok(target.name != *binding && !declared_as.get(binding).is_some_and(|names| names.contains(&target.name)));
+    }
+    // Written inline: the answer is a node inside the literal.
+    Ok(target.file_path != holder.file_path || !node_within(&target, holder))
+}
+
+/// Whether `inner`'s range lies within `outer`'s.
+fn node_within(inner: &Node, outer: &Node) -> bool {
+    let starts = inner.start_line > outer.start_line || (inner.start_line == outer.start_line && inner.start_column >= outer.start_column);
+    let ends = inner.end_line < outer.end_line || (inner.end_line == outer.end_line && inner.end_column <= outer.end_column);
+    starts && ends
 }
 
 /// The other half: after a sync's retries, re-open the references the files importing any of
