@@ -438,6 +438,16 @@ impl<'t> Written<'t> {
     }
 }
 
+/// A Pascal routine's declaration, as an implementation header is matched to it (#3453).
+struct RoutineCandidate {
+    /// The routine's node row.
+    row: u32,
+    /// One `modifier:type` per parameter, `;`-joined: what tells overloads apart.
+    signature: String,
+    implemented: bool,
+    overloaded: bool,
+}
+
 struct Walker<'t> {
     src: &'t str,
     written: Written<'t>,
@@ -449,7 +459,10 @@ struct Walker<'t> {
     tables: Tables,
     stack: Vec<Scope>,
     nodes: Vec<Rec>,
-    method_index: Option<HashMap<String, u32>>,
+    /// Each routine declaration by the names an implementation header may call it (`tlist<1>.add`,
+    /// `add` for a free one): indices into `routine_candidates`.
+    routine_index: HashMap<String, Vec<usize>>,
+    routine_candidates: Vec<RoutineCandidate>,
     pscopes: Vec<PScope>,
     text_routines: Option<Vec<TextRoutine>>,
     with_depth: u32,
@@ -479,7 +492,8 @@ pub fn extract(file_path: &str, source: &str, as_written: &str) -> Result<EmitOu
         tables: Tables::default(),
         stack: Vec::new(),
         nodes: Vec::new(),
-        method_index: None,
+        routine_index: HashMap::new(),
+        routine_candidates: Vec::new(),
         pscopes: Vec::new(),
         text_routines: None,
         with_depth: 0,
@@ -700,6 +714,9 @@ impl<'t> Walker<'t> {
             name: name.to_string(),
             qualified_name: qualified,
         });
+        if node.kind() == "declProc" && matches!(kind, "method" | "function") {
+            self.index_routine(row, kind, node);
+        }
 
         let parent_row = self.top_row();
         let parent_kind = self.stack.last().map(|s| s.kind).unwrap_or("file");
@@ -1136,6 +1153,133 @@ impl<'t> Walker<'t> {
     // --- implementation routines --------------------------------------------
 
     /// extractPascalDefProc: walk an implementation routine under the node its declaration made.
+    /// Parameter types and modifiers identify overloads; names, grouping and defaults do not.
+    fn routine_signature(&self, header: Node<'t>) -> String {
+        let Some(args) = header.child_by_field_name("args") else {
+            return String::new();
+        };
+        let mut params = Vec::new();
+        for arg in named_children(args) {
+            if arg.kind() != "declArg" {
+                continue;
+            }
+            let parts = named_children(arg);
+            let modifier = parts.iter().find(|c| matches!(c.kind(), "kConst" | "kVar" | "kOut")).map_or("", |c| c.kind());
+            let ty = self.type_tokens(arg.child_by_field_name("type"));
+            for _ in parts.iter().filter(|c| c.kind() == "identifier") {
+                params.push(format!("{modifier}:{ty}"));
+            }
+        }
+        params.join(";")
+    }
+
+    /// A type as its tokens, lowercased and joined without the spacing between them.
+    fn type_tokens(&self, node: Option<Node<'t>>) -> String {
+        let Some(node) = node else {
+            return String::new();
+        };
+        if node.kind() == "comment" {
+            return String::new();
+        }
+        if node.child_count() == 0 {
+            return self.text(node).to_lowercase();
+        }
+        let mut out = String::new();
+        let mut cursor = node.walk();
+        for c in node.children(&mut cursor) {
+            out.push_str(&self.type_tokens(Some(c)));
+        }
+        out
+    }
+
+    /// A routine's name as declaration and implementation both write it, lowercased: generic
+    /// parameters can carry constraints only in the declaration, so a generic is its arity
+    /// (`tlist<1>.add`).
+    fn routine_name(&self, node: Option<Node<'t>>) -> String {
+        let Some(node) = node else {
+            return String::new();
+        };
+        match node.kind() {
+            "genericTpl" => {
+                let arity: usize = node.child_by_field_name("args").map_or(0, |args| {
+                    named_children(args)
+                        .into_iter()
+                        .filter(|a| a.kind() == "genericArg")
+                        .map(|a| named_children(a).into_iter().filter(|c| c.kind() == "identifier").count())
+                        .sum()
+                });
+                format!("{}<{arity}>", self.routine_name(node.child_by_field_name("entity")))
+            }
+            "genericDot" => format!(
+                "{}.{}",
+                self.routine_name(node.child_by_field_name("lhs")),
+                self.routine_name(node.child_by_field_name("rhs"))
+            ),
+            _ => js_trim(self.text(node)).to_lowercase(),
+        }
+    }
+
+    /// indexPascalRoutine: a declared routine under each name an implementation header may give
+    /// it. Bare names belong to free routines, never to a namesake class method.
+    fn index_routine(&mut self, row: u32, kind: &str, header: Node<'t>) {
+        let mut parts = vec![self.routine_name(header.child_by_field_name("name"))];
+        let mut parent = header.parent();
+        while let Some(p) = parent {
+            if p.kind() == "declType" {
+                parts.insert(0, self.routine_name(p.child_by_field_name("name")));
+            }
+            parent = p.parent();
+        }
+        let overloaded = named_children(header)
+            .iter()
+            .any(|c| c.kind() == "procAttribute" && named_children(*c).iter().any(|a| a.kind() == "kOverload"));
+        let candidate = self.routine_candidates.len();
+        self.routine_candidates.push(RoutineCandidate {
+            row,
+            signature: self.routine_signature(header),
+            implemented: header.parent().is_some_and(|p| p.kind() == "defProc"),
+            overloaded,
+        });
+        let keys = if kind == "method" { parts.len().saturating_sub(1) } else { 1 };
+        for i in 0..keys {
+            self.routine_index.entry(parts[i..].join(".")).or_default().push(candidate);
+        }
+    }
+
+    /// locatePascalRoutine: keep the declaration's identity and metadata, but give it its
+    /// implementation's source range.
+    fn locate_routine(&mut self, row: u32, node: Node<'t>) {
+        let mut end = node;
+        if node.has_error() {
+            let mut body: Option<Node<'t>> = None;
+            let column = node.start_position().column;
+            for child in named_children(node) {
+                if child.kind() == "defProc" && (body.is_some() || child.start_position().column <= column) {
+                    if body.is_none() {
+                        return;
+                    }
+                    break;
+                }
+                if body.is_none() && matches!(child.kind(), "block" | "asm") {
+                    body = Some(child);
+                }
+            }
+            let Some(body) = body else {
+                return;
+            };
+            end = match body.next_sibling() {
+                Some(t) if t.kind() == ";" => t,
+                _ => body,
+            };
+        }
+        let (start_line, start_column) = (self.line_of(node), self.col_of(node));
+        let (end_line, end_column) = (end.end_position().row as u32 + 1, self.end_col_of(end));
+        self.tables.set_node_start(row, start_line, start_column);
+        self.tables.set_node_end(row, end_line, end_column);
+    }
+
+    /// extractPascalDefProc: match an implementation to its declaration without merging
+    /// overloads, and walk its body as that routine's.
     fn extract_def_proc(&mut self, node: Node<'t>) {
         stack_guard!();
         let Some(decl_proc) = find_named(node, "declProc") else {
@@ -1145,53 +1289,54 @@ impl<'t> Walker<'t> {
             return;
         };
         let full_name = js_trim(self.text(name_node)).to_string();
-        let short_name = full_name.rsplit('.').next().unwrap_or("").to_string();
-        let full_key = full_name.to_lowercase();
-        let short_key = short_name.to_lowercase();
-
-        if self.method_index.is_none() {
-            let mut index: HashMap<String, u32> = HashMap::new();
-            for (row, n) in self.nodes.iter().enumerate() {
-                if n.kind != "method" && n.kind != "function" {
-                    continue;
-                }
-                index.entry(n.name.to_lowercase()).or_insert(row as u32);
-                if n.kind == "method" {
-                    let parts: Vec<&str> = n.qualified_name.split("::").collect();
-                    if parts.len() >= 2 {
-                        for i in 0..parts.len() - 1 {
-                            index.insert(parts[i..].join(".").to_lowercase(), row as u32);
-                        }
-                    }
-                }
+        let full_key = self.routine_name(Some(name_node));
+        let last = full_key.rsplit('.').next().unwrap_or("");
+        let short_key = match last.rfind('<') {
+            Some(i) if last.ends_with('>') && last[i + 1..last.len() - 1].bytes().all(|b| b.is_ascii_digit()) && i + 2 < last.len() => {
+                last[..i].to_string()
             }
-            self.method_index = Some(index);
+            _ => last.to_string(),
+        };
+        let candidates = self.routine_index.get(&full_key).cloned().unwrap_or_default();
+        let signature = self.routine_signature(decl_proc);
+        let matches: Vec<usize> =
+            candidates.iter().copied().filter(|&c| self.routine_candidates[c].signature == signature).collect();
+        let has_args = decl_proc.child_by_field_name("args").is_some();
+        let mut candidate = (matches.len() == 1).then(|| matches[0]);
+        // An unmatched, non-overloaded declaration is unique even when the body qualifies a type
+        // differently; repeated headers can also omit parameters.
+        if candidate.is_none() && matches.is_empty() && candidates.len() == 1 {
+            let only = &self.routine_candidates[candidates[0]];
+            if !only.implemented && (!has_args || !only.overloaded) {
+                candidate = Some(candidates[0]);
+            }
         }
-        let index = self.method_index.as_ref().unwrap();
-        let mut parent = index
-            .get(&full_key)
-            .or_else(|| index.get(&short_key))
-            .copied();
+        let mut routine = candidate.map(|c| self.routine_candidates[c].row);
+        if let Some(c) = candidate {
+            self.routine_candidates[c].implemented = true;
+        }
 
-        if parent.is_none() && !full_name.contains('.') {
+        // No existing node? This is an implementation-only free procedure/function (no interface
+        // declaration, not a class method). An ambiguous declaration stays unmatched.
+        if routine.is_none()
+            && !full_key.contains('.')
+            && matches.is_empty()
+            && (candidates.is_empty() || has_args || candidates.iter().all(|&c| self.routine_candidates[c].implemented))
+        {
             let extra = Extra {
                 signature: self.signature_of(decl_proc),
                 visibility: self.visibility_of(decl_proc),
                 ..Extra::default()
             };
-            if let Some(row) = self.create_node("function", &full_name, decl_proc, extra) {
-                parent = Some(row);
-                let index = self.method_index.as_mut().unwrap();
-                index.insert(full_key.clone(), row);
-                index.entry(short_key.clone()).or_insert(row);
-            }
+            routine = self.create_node("function", &full_name, decl_proc, extra);
         }
-        let routine_row = match parent {
+
+        if let Some(row) = routine {
+            self.locate_routine(row, node);
+        }
+        let routine_row = match routine.or_else(|| self.stack.last().map(|s| s.row)) {
             Some(r) => r,
-            None => match self.stack.last() {
-                Some(s) => s.row,
-                None => return,
-            },
+            None => return,
         };
 
         let owner = full_name.contains('.').then(|| {
@@ -1199,19 +1344,13 @@ impl<'t> Walker<'t> {
             let parts: Vec<&str> = stripped.split('.').collect();
             parts[..parts.len() - 1].join("::")
         });
-        let routine = self.nodes.get(routine_row as usize);
-        let qualified_name = match routine {
-            Some(r) if r.kind != "file" => r.qualified_name.clone(),
-            _ => strip_angles(&full_name)
-                .split('.')
-                .collect::<Vec<_>>()
-                .join("::"),
+        // What a routine nested in this one is qualified under: the routine's node, or its name as
+        // written when the implementation matched none.
+        let qualified_name = match routine.and_then(|r| self.nodes.get(r as usize)) {
+            Some(r) => r.qualified_name.clone(),
+            None => strip_angles(&full_name).split('.').collect::<Vec<_>>().join("::"),
         };
-        let routine_name = match short_key.find('<') {
-            Some(i) => short_key[..i].to_string(),
-            None => short_key,
-        };
-        self.walk_routine(node, routine_row, owner, routine_name, qualified_name);
+        self.walk_routine(node, routine_row, owner, short_key, qualified_name);
     }
 
     /// walkPascalRoutine: a routine's declarations and body, with the routine as their caller.
