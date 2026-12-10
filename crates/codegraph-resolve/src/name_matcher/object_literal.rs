@@ -419,21 +419,29 @@ pub fn object_literal_member_binding(container: &Node, member: &str, ctx: &Ctx) 
     }
 }
 
-fn object_literal_property(container: &Node, member: &str, ctx: &Ctx) -> ObjProp {
-    let Some(lines) = ctx.get_file_lines(&container.file_path) else { return ObjProp::Unknown };
+/// A holder's declaration as written in `lines` (its file's text), from its own columns, with
+/// comments stripped; and that text with string contents blanked, for finding its structure.
+fn holder_extent_of(container: &Node, lines: &[String]) -> Option<(String, String)> {
     let from = container.start_line as usize - 1;
     let mut extent_lines: Vec<String> = lines.iter().skip(from).take((container.end_line as usize + 1).saturating_sub(container.start_line as usize)).cloned().collect();
     if extent_lines.is_empty() {
-        return ObjProp::Unknown;
+        return None;
     }
     let last = extent_lines.len() - 1;
     extent_lines[last] = utf16_prefix(&extent_lines[last], container.end_column as usize).to_string();
     extent_lines[0] = utf16_from(&extent_lines[0], container.start_column as usize).to_string();
     let extent = strip_comments_for_regex(&extent_lines.join("\n"), "typescript");
     let code = blank_string_contents(&extent, None);
-    let Some(open) = re!(r"^[^=]*=\s*(?:(?:Object\.(?:freeze|seal)\s*)?\(\s*)*\{").find(&code) else { return ObjProp::Unknown };
+    Some((extent, code))
+}
+
+/// The own members of the object literal a holder's `code` (see [`holder_extent_of`]) initializes
+/// it with, as UTF-16 spans of that text, one per top-level comma; `None` when the holder isn't
+/// written `name = { … }` (optionally inside `Object.freeze(…)` / `Object.seal(…)`).
+fn object_literal_member_spans(code: &str) -> Option<Vec<(usize, usize)>> {
+    // Start at THIS declarator, including its columns, never a sibling on the same line.
+    let open = re!(r"^[^=]*=\s*(?:(?:Object\.(?:freeze|seal)\s*)?\(\s*)*\{").find(code)?;
     let code_units: Vec<u16> = code.encode_utf16().collect();
-    let extent_units: Vec<u16> = extent.encode_utf16().collect();
     let mut members: Vec<(usize, usize)> = Vec::new();
     let mut depth: i64 = 0;
     let mut start = utf16_len(open.as_str());
@@ -456,6 +464,54 @@ fn object_literal_property(container: &Node, member: &str, ctx: &Ctx) -> ObjProp
         }
         i += 1;
     }
+    Some(members)
+}
+
+/// A member's key and what its value names: the identifier of a shorthand or `key: ident` member,
+/// else `None`.
+fn object_literal_member_of(text: &str) -> Option<(String, Option<String>)> {
+    let key = re!(r#"^(?:(?:async|get|set)\s+)?\*?\s*(?:([A-Za-z_$][\w$]*)|['"]([^'"\\]*)['"])(?=\s*(?:[:(<,=]|$))"#).captures(text)?;
+    let name = key.text(1).or(key.text(2))?.to_string();
+    let value = js_trim(&text[key.get(0).unwrap().end()..]);
+    let binding = if value.is_empty() {
+        Some(name.clone())
+    } else {
+        re!(r"^:\s*([A-Za-z_$][\w$]*)$").captures(value).and_then(|c| c.text(1).map(|s| s.to_string()))
+    };
+    Some((name, binding))
+}
+
+/// Every own member of the object literal `holder` is initialized with, read from `lines` (its
+/// file's text) the way a call through it resolves one: key → the identifier a shorthand or
+/// `key: ident` member names, or `None` for any other value; the last of a key wins. `None` when
+/// the holder isn't such a literal, or a spread or computed key leaves its members unknowable.
+pub fn object_literal_members(holder: &Node, lines: &[String]) -> Option<IndexMap<String, Option<String>>> {
+    let (extent, code) = holder_extent_of(holder, lines)?;
+    let spans = object_literal_member_spans(&code)?;
+    let extent_units: Vec<u16> = extent.encode_utf16().collect();
+    let mut members: IndexMap<String, Option<String>> = IndexMap::new();
+    for (s, e) in spans {
+        let text_full = String::from_utf16_lossy(&extent_units[s.min(extent_units.len())..e.min(extent_units.len())]);
+        let text = js_trim(&text_full);
+        if text.is_empty() {
+            continue;
+        }
+        if re!(r"^(?:\.\.\.|\[)").is_match(text) {
+            return None;
+        }
+        if let Some((key, binding)) = object_literal_member_of(text) {
+            members.insert(key, binding);
+        }
+    }
+    Some(members)
+}
+
+/// The last own property wins; an unknown spread/computed key invalidates earlier evidence.
+fn object_literal_property(container: &Node, member: &str, ctx: &Ctx) -> ObjProp {
+    let Some(lines) = ctx.get_file_lines(&container.file_path) else { return ObjProp::Unknown };
+    let Some((extent, code)) = holder_extent_of(container, &lines) else { return ObjProp::Unknown };
+    let Some(members) = object_literal_member_spans(&code) else { return ObjProp::Unknown };
+    let extent_units: Vec<u16> = extent.encode_utf16().collect();
     let mut selected: Option<(usize, usize, Option<String>)> = None;
     for (s, e) in members {
         let text_full = String::from_utf16_lossy(&extent_units[s.min(extent_units.len())..e.min(extent_units.len())]);
@@ -464,22 +520,10 @@ fn object_literal_property(container: &Node, member: &str, ctx: &Ctx) -> ObjProp
             selected = None;
             continue;
         }
-        let Some(key) = re!(
-            r#"^(?:(?:async|get|set)\s+)?\*?\s*(?:([A-Za-z_$][\w$]*)|['"]([^'"\\]*)['"])(?=\s*(?:[:(<,=]|$))"#
-        )
-        .captures(text) else {
-            continue;
-        };
-        let name = key.text(1).or(key.text(2));
-        if name != Some(member) {
+        let Some((key, binding)) = object_literal_member_of(text) else { continue };
+        if key != member {
             continue;
         }
-        let value = js_trim(&text[key.get(0).unwrap().end()..]);
-        let binding = if value.is_empty() {
-            Some(member.to_string())
-        } else {
-            re!(r"^:\s*([A-Za-z_$][\w$]*)$").captures(value).and_then(|c| c.text(1).map(|s| s.to_string()))
-        };
         selected = Some((s, e, binding));
     }
     match selected {
