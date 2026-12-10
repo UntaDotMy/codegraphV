@@ -9,6 +9,9 @@ use codegraph_types::EdgeKind;
 use std::fs;
 
 const FILES: &[(&str, &str)] = &[
+    // Not upstream's: `new self` inside an anonymous class is that class, never the named class
+    // whose method writes `new class`.
+    ("anon.php", "<?php\nclass Outer\n{\n    public function fresh() { return 1; }\n    public function make()\n    {\n        (new self)->fresh();\n        return new class {\n            public function go() { return (new self)->fresh(); }\n        };\n    }\n}\n"),
     ("src/A/Client/SettingClient.php", "<?php\nnamespace App\\A\\Client;\n\nclass SettingClient\n{\n    public function getSet($id) { return $id; }\n}\n"),
     ("src/B/Client/SettingClient.php", "<?php\nnamespace App\\B\\Client;\n\nclass SettingClient\n{\n    public function getSet($id) { return $id; }\n}\n"),
     ("src/C/Client/SettingClient.php", "<?php\nnamespace App\\C\\Client;\n\nclass SettingClient\n{\n    public function getSet($id) { return $id; }\n}\n"),
@@ -100,4 +103,20 @@ fn links_nothing_for_a_class_from_outside_the_project() {
     check(&[
         ("App\\A\\Api::Inherited::reflect", &[]),
     ]);
+}
+
+/// Not upstream's: of the two `(new self)->fresh()` calls, only the one in `Outer::make` reaches
+/// `Outer::fresh`; the one inside the anonymous class means that class, which has no `fresh`.
+#[test]
+fn new_self_inside_an_anonymous_class_is_not_the_class_around_it() {
+    let (_dir, cg) = graph();
+    let fresh = cg.get_all_nodes().unwrap().into_iter().find(|n| n.qualified_name == "Outer::fresh").expect("Outer::fresh");
+    let callers: Vec<String> = cg
+        .get_incoming_edges(&fresh.id)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == EdgeKind::Calls)
+        .map(|e| format!("{}@{}", cg.get_node(&e.source).unwrap().unwrap().qualified_name, e.line.unwrap_or(0)))
+        .collect();
+    assert_eq!(callers, ["Outer::make@7"]);
 }
