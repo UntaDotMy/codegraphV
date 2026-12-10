@@ -263,7 +263,7 @@ Statuses:
 - **To evaluate:** changes to `explore`'s design, which in codegraphV differs; each needs a retrieval-bench A/B before porting.
 - **Pending:** not yet checked.
 
-Counts: pending: 106, not applicable: 79, bug present: 34, merge commit: 20, unchecked: 14, to evaluate: 4, handled differently: 2, partly present: 2, not affected: 1, likely present: 1.
+Counts: pending: 106, not applicable: 79, bug present: 33, merge commit: 20, unchecked: 14, to evaluate: 4, handled differently: 2, partly present: 2, fixed: 1, likely present: 1, not affected: 1.
 
 | Commit | Date | Upstream subject | Status | Evidence | How |
 |---|---|---|---|---|---|
@@ -482,7 +482,7 @@ Counts: pending: 106, not applicable: 79, bug present: 34, merge commit: 20, unc
 | `e556a2d9` | 2026-12-03 | feat(kernel): the native Rust kernel reads a COBOL tree with errors itself (#3604) | not applicable (by subject: architecture) | subject names a move of upstream's TypeScript extraction or resolution into its Rust kernel; the diff was not read for a behaviour fix | subject only |
 | `a9b4c695` | 2026-12-03 | feat(kernel): the native Rust kernel reads an Erlang tree with errors itself (#3605) | not applicable (by subject: architecture) | subject names a move of upstream's TypeScript extraction or resolution into its Rust kernel; the diff was not read for a behaviour fix | subject only |
 | `8ef378de` | 2026-12-03 | perf(kernel): Python, Java, Go, C, Objective-C and Pascal files are parsed once, as UTF-16 (#3606) | pending | not yet checked | - |
-| `73cd6e48` | 2026-12-03 | fix(rust): indexing no longer hangs on uses that start with their own name (#3611) | bug present (HANG) | 200x "use a::a;" index did not finish in 60 s | run |
+| `73cd6e48` | 2026-12-03 | fix(rust): indexing no longer hangs on uses that start with their own name (#3611) | fixed (#97) | upstream's 11 shapes small and large plus the rustfmt file as tests (crates/codegraph-core/tests/rust_use_self_import.rs): red run 48510767384 (14 timeouts), green after the fix; graphs IDENTICAL on serde_json, tokio and codegraph (probe 48516215739) | run |
 | `18f9f1e8` | 2026-12-04 | test(mcp): query pool tests wait for the state, not for a fixed time (#3619) | pending | not yet checked | - |
 | `63616dbe` | 2026-12-04 | feat(kernel): the native Rust kernel reads a Rust tree with errors itself (#3621) | not applicable (by subject: architecture) | subject names a move of upstream's TypeScript extraction or resolution into its Rust kernel; the diff was not read for a behaviour fix | subject only |
 | `23a6bd8b` | 2026-12-04 | feat(kernel): the native Rust kernel reads a CFScript and CFQuery tree with errors itself (#3622) | not applicable (by subject: architecture) | subject names a move of upstream's TypeScript extraction or resolution into its Rust kernel; the diff was not read for a behaviour fix | subject only |
