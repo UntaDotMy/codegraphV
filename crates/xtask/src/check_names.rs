@@ -2,7 +2,7 @@
 //! the original's names. Checks (or with `--fix` renames, in place) the string literals of
 //! `crates/*/src/**/*.rs` — never identifiers, comments or crate names — and the text assets the
 //! binary embeds (`crates/*/src/assets/*`). A port of `scripts/check_names.py`: the same rules,
-//! allowances, scan and output.
+//! scan and output, and its allowances plus those for `crates/xtask`.
 
 #[path = "../check_names_rules.rs"]
 mod rules;
