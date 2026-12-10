@@ -1306,12 +1306,10 @@ fn declared_as_local(lower: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool {
     let from = routine_header_at(&r.file_path, r.line, ctx);
     let name = escape_regex(lower);
     let mentions = Re::cached(&format!(r"\b{name}\b"), "i");
-    let declares = Re::cached(
-        &format!(
-            r"(?<![.\w])(?<!\b(?:procedure|function|constructor|destructor|operator)\s+(?:[\w<>]+\s*\.\s*)*){name}(?:\s*,\s*&?[A-Za-z_]\w*)*\s*:(?!=)"
-        ),
-        "i",
-    );
+    // Upstream's pattern puts the routine header in an unbounded lookbehind (`(?<!\b(?:procedure|…)
+    // \s+(?:[\w<>]+\s*\.\s*)*)`), which PCRE2 does not compile: each match is tried as JavaScript
+    // would, and one the header pattern ends right before is passed over (see declares_at).
+    let declares = Re::cached(&format!(r"(?<![.\w]){name}(?:\s*,\s*&?[A-Za-z_]\w*)*\s*:(?!=)"), "i");
     let elsewhere: Vec<(u32, u32)> =
         nested_routine_spans(&r.file_path, ctx).iter().copied().filter(|&(start, end)| r.line < start || r.line > end).collect();
     let mut i = from.max(1);
@@ -1319,11 +1317,27 @@ fn declared_as_local(lower: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool {
         let raw = &lines[i as usize - 1];
         if mentions.is_match(raw) && !elsewhere.iter().any(|&(start, end)| i >= start && i <= end) {
             let text = re!(r"\/\/.*$|\{[^}]*\}|\(\*.*?\*\)|'(?:[^']|'')*'", "g").replace_all_str(raw, " ");
-            if declares.is_match(&text) {
+            if declares_at(&declares, &text) {
                 return true;
             }
         }
         i += 1;
+    }
+    false
+}
+
+/// Whether `declares` matches a line at a start no routine header (`function Max`, `procedure
+/// TFoo.Bar`) ends right before: JavaScript's `(?<!\b(?:procedure|function|constructor|destructor|
+/// operator)\s+(?:[\w<>]+\s*\.\s*)*)` before it, tried at every start as `RegExp.test` does.
+fn declares_at(declares: &Re, text: &str) -> bool {
+    let header = re!(r"\b(?:procedure|function|constructor|destructor|operator)\s+(?:[\w<>]+\s*\.\s*)*$", "i");
+    let mut pos = 0;
+    while let Some(m) = declares.captures_at(text, pos).and_then(|c| c.get(0)) {
+        let start = m.start();
+        if !header.is_match(&text[..start]) {
+            return true;
+        }
+        pos = start + text[start..].chars().next().map_or(1, char::len_utf8);
     }
     false
 }
@@ -3762,6 +3776,22 @@ mod tests {
         );
         n.signature = signature.map(str::to_string);
         Rc::new(n)
+    }
+
+    #[test]
+    fn declares_at_passes_over_a_routine_header_as_the_lookbehind_did() {
+        let declares = Re::cached(r"(?<![.\w])log(?:\s*,\s*&?[A-Za-z_]\w*)*\s*:(?!=)", "i");
+        // A parameter or a local declares the name.
+        assert!(declares_at(&declares, "procedure Show(Log: TProc<string>);"));
+        assert!(declares_at(&declares, "  A, Log: Integer;"));
+        // A routine's header does not, qualified or generic.
+        assert!(!declares_at(&declares, "function Log: Integer;"));
+        assert!(!declares_at(&declares, "function TFoo.Log: Integer;"));
+        assert!(!declares_at(&declares, "class function TList<T>.Log: Integer;"));
+        // A later start on the line is still tried, as `RegExp.test` tries every start.
+        assert!(declares_at(&declares, "function Log: Integer; var Log: Integer;"));
+        // An assignment is no declaration.
+        assert!(!declares_at(&declares, "Log := nil;"));
     }
 
     #[test]
