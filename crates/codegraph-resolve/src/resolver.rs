@@ -956,7 +956,8 @@ impl ReferenceResolver {
             return match_dart_annotation(r, ctx);
         }
         // Each is tried in turn, only if the one before had no opinion.
-        let go_matchers: [fn(&UnresolvedRef, &Ctx) -> Tri<ResolvedRef>; 3] = [match_go_asserted_call, match_go_indexed_call, match_go_chained_call];
+        let go_matchers: [fn(&UnresolvedRef, &Ctx) -> Tri<ResolvedRef>; 4] =
+            [match_go_asserted_call, match_go_builtin_receiver_call, match_go_indexed_call, match_go_chained_call];
         for matcher in go_matchers {
             let decided = matcher(r, ctx);
             if !decided.is_undefined() {
