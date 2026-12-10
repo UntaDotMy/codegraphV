@@ -19,7 +19,7 @@ use crate::name_matcher::members::declared_supertypes;
 use crate::name_matcher::util::{after_col, before_col, lines_of};
 use crate::types::{NodeRef, ResolvedBy, ResolvedRef, UnresolvedRef};
 use codegraph_jsre::{escape_regex, re, Re};
-use codegraph_types::jscompat::{js_trim, utf16_len};
+use codegraph_types::jscompat::{is_js_space, js_trim, js_trim_start, utf16_len};
 use codegraph_types::{EdgeKind, Language, NodeKind, ReferenceKind};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -378,9 +378,284 @@ pub fn gate_pascal_call(result: ResolvedRef, r: &UnresolvedRef, ctx: &Ctx) -> Op
         return gate_pascal_data_call(&target, result, r, ctx);
     }
     if is_nested_routine(&target, ctx) {
-        return gate_pascal_nested_target(result, r, ctx);
+        return gate_pascal_nested_target(result, r, ctx).map(|nested| pascal_overload_for(nested, r, ctx));
     }
-    Some(result)
+    Some(pascal_overload_for(result, r, ctx))
+}
+
+/// Of the overloads of the routine a call reached (the routines of its qualified name and kind in
+/// its file), one the call's argument count fits, when the reached one does not fit it (#3453). The
+/// name strategies choose among overloads by where they are, and a routine is where its body is:
+/// HeidiSQL's `SetRedraw(False)` reached the two-parameter `SetRedraw(AHandle: HWND; const Value:
+/// Boolean)` implemented nearer the call than `SetRedraw(const Value: Boolean)`. Of several that
+/// fit, one taking exactly that many, else the first.
+fn pascal_overload_for(result: ResolvedRef, r: &UnresolvedRef, ctx: &Ctx) -> ResolvedRef {
+    let Some(target) = ctx.node_by_id(&result.target_node_id) else {
+        return result;
+    };
+    if target.language != Language::Pascal || !matches!(target.kind, NodeKind::Method | NodeKind::Function) {
+        return result;
+    }
+    let overloads: Vec<NodeRef> = ctx
+        .get_nodes_by_qualified_name(&target.qualified_name)
+        .iter()
+        .filter(|n| {
+            n.id != target.id && n.kind == target.kind && n.language == Language::Pascal && n.file_path == target.file_path
+        })
+        .cloned()
+        .collect();
+    if overloads.is_empty() {
+        return result;
+    }
+    let Some(count) = pascal_call_argument_count(r, ctx) else {
+        return result;
+    };
+    let range = |n: &NodeRef| pascal_parameter_range(n.signature.as_deref());
+    let fits = |n: &NodeRef| range(n).is_some_and(|(min, max)| count >= min && count <= max);
+    if fits(&target) {
+        return result;
+    }
+    let fitting: Vec<&NodeRef> = overloads.iter().filter(|n| fits(n)).collect();
+    let Some(&first) = fitting.first() else {
+        return result;
+    };
+    let choice = fitting.iter().copied().find(|n| range(n).is_some_and(|(_, max)| max == count)).unwrap_or(first);
+    let mut result = result;
+    result.target_node_id = choice.id.clone();
+    result
+}
+
+/// The text after a called name, read on a line at a time (pascalCallArgumentCount's `more`).
+struct CallText<'a> {
+    lines: &'a [String],
+    text: Vec<char>,
+    next: usize,
+    limit: usize,
+}
+
+impl CallText<'_> {
+    fn more(&mut self) -> bool {
+        if self.next >= self.lines.len() || self.next >= self.limit {
+            return false;
+        }
+        self.text.push('\n');
+        self.text.extend(self.lines[self.next].chars());
+        self.next += 1;
+        true
+    }
+
+    /// Where `token` is from `from` on, reading more lines until it is found or there are none.
+    fn find(&mut self, token: &str, from: usize) -> Option<usize> {
+        let token: Vec<char> = token.chars().collect();
+        loop {
+            let found = self
+                .text
+                .len()
+                .checked_sub(token.len())
+                .and_then(|last| (from..=last).find(|&i| self.text[i..i + token.len()] == token[..]));
+            if found.is_some() || !self.more() {
+                return found;
+            }
+        }
+    }
+
+    fn skip_blanks(&mut self, i: &mut usize) {
+        loop {
+            while *i < self.text.len() && is_js_space(self.text[*i]) {
+                *i += 1;
+            }
+            if *i < self.text.len() || !self.more() {
+                return;
+            }
+        }
+    }
+}
+
+fn is_ascii_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// How many arguments a Pascal call passes: the list in parentheses after the called name, from the
+/// reference's column on and across lines; 0 for a call written without one. None when the name is
+/// not there, or is indexed.
+fn pascal_call_argument_count(r: &UnresolvedRef, ctx: &Ctx) -> Option<usize> {
+    let lines = lines_of(ctx, &r.file_path);
+    let line: &str = lines.get((r.line as usize).checked_sub(1)?)?;
+    let name = r.reference_name.rsplit('.').next().unwrap_or("");
+    let mut name_chars = name.chars();
+    if !name_chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') || !name_chars.all(is_ascii_word) {
+        return None;
+    }
+    // The name's first mention from the reference on that a `.` does not follow: mORMot's
+    // `log.Log(sllWarning, …)` calls `Log` on a local `log`.
+    let bytes = line.as_bytes();
+    let mut from = line.len() - after_col(line, r.column).len();
+    let found_end = loop {
+        let at = (from..=line.len().saturating_sub(name.len())).find(|&i| {
+            bytes[i..i + name.len()].eq_ignore_ascii_case(name.as_bytes())
+                && (i == 0 || !is_ascii_word(bytes[i - 1] as char))
+                && (i + name.len() == bytes.len() || !is_ascii_word(bytes[i + name.len()] as char))
+        })?;
+        let end = at + name.len();
+        let rest = js_trim_start(&line[end..]);
+        let rest = rest.strip_prefix('^').map_or(rest, js_trim_start);
+        if !rest.starts_with('.') {
+            break end;
+        }
+        from = end;
+    };
+    // The text after the name, a line more at a time while the call runs on (40 at most).
+    let mut call = CallText { lines: &lines, text: line[found_end..].chars().collect(), next: r.line as usize, limit: r.line as usize + 40 };
+    let mut i = 0;
+    call.skip_blanks(&mut i);
+    // Explicit generic arguments: `Make<TFoo>(…)`.
+    if call.text.get(i) == Some(&'<') {
+        i = call.find(">", i)? + 1;
+        call.skip_blanks(&mut i);
+    }
+    match call.text.get(i) {
+        Some('[') => return None,
+        Some('(') => {}
+        _ => return Some(0),
+    }
+    // Inside the call's own parentheses.
+    i += 1;
+    let mut depth = 1usize;
+    let mut commas = 0usize;
+    let mut any = false;
+    loop {
+        while i >= call.text.len() {
+            if !call.more() {
+                return None;
+            }
+        }
+        let text = &call.text;
+        let c = text[i];
+        if c == '\'' {
+            // A string, on its line; '' is a quote inside it.
+            i += 1;
+            while i < text.len() && !(text[i] == '\'' && text.get(i + 1) != Some(&'\'')) {
+                i += if text[i] == '\'' { 2 } else { 1 };
+            }
+            any = true;
+            i += 1;
+            continue;
+        }
+        let next_c = text.get(i + 1).copied();
+        if c == '{' || (c == '(' && next_c == Some('*')) || (c == '/' && next_c == Some('/')) {
+            let end = match c {
+                '{' => call.find("}", i),
+                '(' => call.find("*)", i + 2),
+                _ => call.find("\n", i),
+            }?;
+            i = end + if c == '(' { 2 } else { 1 };
+            continue;
+        }
+        if c == '(' || c == '[' {
+            depth += 1;
+        } else if c == ')' || c == ']' {
+            depth -= 1;
+            if depth == 0 {
+                return Some(if any { commas + 1 } else { 0 });
+            }
+        } else if c == ',' && depth == 1 {
+            commas += 1;
+        }
+        if !is_js_space(c) {
+            any = true;
+        }
+        i += 1;
+    }
+}
+
+/// The fewest and most arguments a Pascal routine takes, from its signature (`(const A, B:
+/// Integer; C: string = ''): Boolean`): a parameter with a default may be left out. (0, 0) for a
+/// routine with no parameter list.
+fn pascal_parameter_range(signature: Option<&str>) -> Option<(usize, usize)> {
+    let text: Vec<char> = signature.unwrap_or("").chars().collect();
+    let Some(open) = text.iter().position(|&c| c == '(') else {
+        return Some((0, 0));
+    };
+    let mut groups: Vec<String> = Vec::new();
+    let mut depth = 0i32;
+    let mut start = open + 1;
+    let mut i = open;
+    while i < text.len() {
+        let c = text[i];
+        if c == '\'' {
+            i += 1;
+            while i < text.len() && !(text[i] == '\'' && text.get(i + 1) != Some(&'\'')) {
+                i += if text[i] == '\'' { 2 } else { 1 };
+            }
+        } else if c == '(' || c == '[' {
+            depth += 1;
+        } else if c == ')' || c == ']' {
+            depth -= 1;
+            if depth == 0 {
+                groups.push(text[start..i].iter().collect());
+                let (mut min, mut max) = (0, 0);
+                for group in &groups {
+                    let colon = group.find(':');
+                    let names = parameter_names(colon.map_or(group.as_str(), |at| &group[..at]));
+                    max += names;
+                    if colon.is_none_or(|at| !group[at..].contains('=')) {
+                        min += names;
+                    }
+                }
+                return Some((min, max));
+            }
+        } else if c == ';' && depth == 1 {
+            groups.push(text[start..i].iter().collect());
+            start = i + 1;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// How many names a parameter group's names part declares: attributes (`[ref]`) and modifiers
+/// (`const`, `constref`, `var`, `out`) aside.
+fn parameter_names(names: &str) -> usize {
+    let mut cleaned = String::with_capacity(names.len());
+    let mut in_attribute = false;
+    for c in names.chars() {
+        match c {
+            '[' if !in_attribute => in_attribute = true,
+            ']' if in_attribute => {
+                in_attribute = false;
+                cleaned.push(' ');
+                continue;
+            }
+            _ => {}
+        }
+        if !in_attribute {
+            cleaned.push(c);
+        }
+    }
+    if in_attribute {
+        // An unclosed `[` is text, as the regex leaves it.
+        cleaned = names.to_string();
+    }
+    let mut out = String::with_capacity(cleaned.len());
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        if matches!(word.to_ascii_lowercase().as_str(), "const" | "constref" | "var" | "out") {
+            out.push(' ');
+        } else {
+            out.push_str(word);
+        }
+        word.clear();
+    };
+    for c in cleaned.chars() {
+        if is_ascii_word(c) {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut word, &mut out);
+    out.split(',').filter(|n| !js_trim(n).is_empty()).count()
 }
 
 fn retarget(mut result: ResolvedRef, found: &Found) -> ResolvedRef {

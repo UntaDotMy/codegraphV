@@ -438,14 +438,32 @@ impl<'t> Written<'t> {
     }
 }
 
+/// The routine keywords a header's name follows (`class` may come before them).
+const ROUTINE_HEADER_KEYWORDS: [&str; 5] = ["kProcedure", "kFunction", "kConstructor", "kDestructor", "kOperator"];
+
+/// Type names an implementation header may write for the type its declaration names otherwise.
+fn type_synonym(ty: &str) -> &str {
+    match ty {
+        "longint" => "integer",
+        "longword" | "dword" => "cardinal",
+        _ => ty,
+    }
+}
+
 /// A Pascal routine's declaration, as an implementation header is matched to it (#3453).
 struct RoutineCandidate {
     /// The routine's node row.
     row: u32,
-    /// One `modifier:type` per parameter, `;`-joined: what tells overloads apart.
+    /// One `modifier:type` per parameter: what tells overloads apart, with the result type.
+    params: Vec<String>,
+    /// `params`, `;`-joined.
     signature: String,
+    /// The result type a function or an operator declares; empty for a procedure.
+    result: String,
     implemented: bool,
     overloaded: bool,
+    /// The start byte of the implementation the node was located at.
+    body: Option<usize>,
 }
 
 struct Walker<'t> {
@@ -1051,10 +1069,19 @@ impl<'t> Walker<'t> {
 
     /// extractPascalDeclType: a class, interface, enum or type alias named by the `declType`.
     fn extract_decl_type(&mut self, node: Node<'t>) {
-        let Some(name_node) = node.child_by_field_name("name") else {
+        let declared = node.child_by_field_name("name");
+        let swallowed = self.swallowed_type_name(node);
+        let Some(name_node) = swallowed.or(declared) else {
             return;
         };
         let name = self.text(name_node).to_string();
+        // The type the grammar could not read keeps its name, as an alias, and the class it ran
+        // into starts at its own name.
+        if let (Some(_), Some(declared)) = (swallowed, declared) {
+            let alias = self.text(declared).to_string();
+            self.create_node("type_alias", &alias, declared, Extra::default());
+        }
+        let start_at = swallowed.map(|s| (self.line_of(s), self.col_of(s)));
         let decl_class = find_named(node, "declClass");
         let decl_intf = find_named(node, "declIntf");
         let type_child = find_named(node, "type");
@@ -1062,6 +1089,9 @@ impl<'t> Walker<'t> {
             let Some(row) = self.create_node("class", &name, node, Extra::default()) else {
                 return;
             };
+            if let Some((line, column)) = start_at {
+                self.tables.set_node_start(row, line, column);
+            }
             // extractPascalInheritance: the first typeref extends, the rest implement.
             let typerefs: Vec<Node> = named_children(dc)
                 .into_iter()
@@ -1085,6 +1115,9 @@ impl<'t> Walker<'t> {
             let Some(row) = self.create_node("interface", &name, node, Extra::default()) else {
                 return;
             };
+            if let Some((line, column)) = start_at {
+                self.tables.set_node_start(row, line, column);
+            }
             self.push_row(row);
             for c in named_children(di) {
                 self.visit_node(c);
@@ -1154,9 +1187,9 @@ impl<'t> Walker<'t> {
 
     /// extractPascalDefProc: walk an implementation routine under the node its declaration made.
     /// Parameter types and modifiers identify overloads; names, grouping and defaults do not.
-    fn routine_signature(&self, header: Node<'t>) -> String {
+    fn routine_params(&self, header: Node<'t>) -> Vec<String> {
         let Some(args) = header.child_by_field_name("args") else {
-            return String::new();
+            return Vec::new();
         };
         let mut params = Vec::new();
         for arg in named_children(args) {
@@ -1170,7 +1203,20 @@ impl<'t> Walker<'t> {
                 params.push(format!("{modifier}:{ty}"));
             }
         }
-        params.join(";")
+        params
+    }
+
+    /// The result type a function or an operator declares: `class operator Implicit(const A:
+    /// TDocValue): RawUtf8` and its `: Boolean` overload differ by it alone. Empty for a procedure.
+    fn routine_result(&self, header: Node<'t>) -> String {
+        // A header the parse broke can hold its result as a bare `typeref`.
+        self.type_tokens(named_children(header).into_iter().find(|c| matches!(c.kind(), "type" | "typeref")))
+    }
+
+    fn declares_overload(&self, header: Node<'t>) -> bool {
+        named_children(header)
+            .iter()
+            .any(|c| c.kind() == "procAttribute" && named_children(*c).iter().any(|a| a.kind() == "kOverload"))
     }
 
     /// A type as its tokens, lowercased and joined without the spacing between them.
@@ -1178,7 +1224,7 @@ impl<'t> Walker<'t> {
         let Some(node) = node else {
             return String::new();
         };
-        if node.kind() == "comment" {
+        if matches!(node.kind(), "comment" | "pp") {
             return String::new();
         }
         if node.child_count() == 0 {
@@ -1219,6 +1265,37 @@ impl<'t> Walker<'t> {
         }
     }
 
+    /// The class a `declType` declares when a type before it that the grammar cannot read ran into
+    /// it: `TPercent = 0 .. 100;` (HeidiSQL's VirtualTrees) or `TBits = set of 0..255;` (mORMot)
+    /// parses as one type declaration holding the next class, whose own `TArea =` is left as an
+    /// error right before the class body. None for any other declaration.
+    fn swallowed_type_name(&self, decl_type: Node<'t>) -> Option<Node<'t>> {
+        let parts = named_children(decl_type);
+        let at = parts.iter().position(|c| matches!(c.kind(), "declClass" | "declIntf"))?;
+        let error = *parts.get(at.checked_sub(1)?)?;
+        if error.kind() != "ERROR" {
+            return None;
+        }
+        let eq = last_named(error).filter(|e| e.kind() == "kEq")?;
+        // The last name before the `=`, wherever the broken type put it.
+        fn walk<'t>(n: Node<'t>, eq_start: usize, name: &mut Option<Node<'t>>) {
+            if n.start_byte() >= eq_start {
+                return;
+            }
+            if n.kind() == "identifier" {
+                *name = Some(n);
+            } else {
+                for c in named_children(n) {
+                    walk(c, eq_start, name);
+                }
+            }
+        }
+        let mut name = None;
+        walk(error, eq.start_byte(), &mut name);
+        let found = name?;
+        js_trim(self.src.get(found.end_byte()..eq.start_byte()).unwrap_or("x")).is_empty().then_some(found)
+    }
+
     /// indexPascalRoutine: a declared routine under each name an implementation header may give
     /// it. Bare names belong to free routines, never to a namesake class method.
     fn index_routine(&mut self, row: u32, kind: &str, header: Node<'t>) {
@@ -1226,19 +1303,22 @@ impl<'t> Walker<'t> {
         let mut parent = header.parent();
         while let Some(p) = parent {
             if p.kind() == "declType" {
-                parts.insert(0, self.routine_name(p.child_by_field_name("name")));
+                let name = self.swallowed_type_name(p).or_else(|| p.child_by_field_name("name"));
+                parts.insert(0, self.routine_name(name));
             }
             parent = p.parent();
         }
-        let overloaded = named_children(header)
-            .iter()
-            .any(|c| c.kind() == "procAttribute" && named_children(*c).iter().any(|a| a.kind() == "kOverload"));
+        let params = self.routine_params(header);
+        let implementation = header.parent().filter(|p| p.kind() == "defProc");
         let candidate = self.routine_candidates.len();
         self.routine_candidates.push(RoutineCandidate {
             row,
-            signature: self.routine_signature(header),
-            implemented: header.parent().is_some_and(|p| p.kind() == "defProc"),
-            overloaded,
+            signature: params.join(";"),
+            params,
+            result: self.routine_result(header),
+            implemented: implementation.is_some(),
+            overloaded: self.declares_overload(header),
+            body: implementation.map(|i| i.start_byte()),
         });
         let keys = if kind == "method" { parts.len().saturating_sub(1) } else { 1 };
         for i in 0..keys {
@@ -1246,36 +1326,153 @@ impl<'t> Walker<'t> {
         }
     }
 
+    /// Where an implementation's source runs, header to body end, as the nodes its first and last
+    /// characters are in. None when the parse joined no body to the header. A parse error the
+    /// routine above ran into (DelphiMVCFramework's `const [ref] Src` parameter) starts it at its
+    /// own header, not the routine above's.
+    fn implementation_range(&self, node: Node<'t>, header: Node<'t>) -> Option<(Node<'t>, Node<'t>)> {
+        if !node.has_error() {
+            return Some((node, node));
+        }
+        let mut body: Option<Node<'t>> = None;
+        let column = node.start_position().column;
+        for child in named_children(node) {
+            if child.kind() == "defProc" && (body.is_some() || child.start_position().column <= column) {
+                body?;
+                break;
+            }
+            if body.is_none() && matches!(child.kind(), "block" | "asm") {
+                body = Some(child);
+            }
+        }
+        let body = body?;
+        let end = match body.next_sibling() {
+            Some(t) if t.kind() == ";" => t,
+            _ => body,
+        };
+        // The header's own keyword, before its name: what comes before it there is the routine
+        // above, which the error ran into.
+        let mut cursor = header.walk();
+        let parts: Vec<Node<'t>> = header.children(&mut cursor).collect();
+        let name_at = header
+            .child_by_field_name("name")
+            .and_then(|name| parts.iter().position(|p| p.start_byte() == name.start_byte()));
+        let mut at = match name_at {
+            Some(i) if i >= 1 && ROUTINE_HEADER_KEYWORDS.contains(&parts[i - 1].kind()) => i - 1,
+            _ => 0,
+        };
+        if at > 0 && ROUTINE_HEADER_KEYWORDS.contains(&parts[at].kind()) && parts[at - 1].kind() == "kClass" {
+            at -= 1;
+        }
+        Some((parts.get(at).copied().unwrap_or(header), end))
+    }
+
     /// locatePascalRoutine: keep the declaration's identity and metadata, but give it its
-    /// implementation's source range.
-    fn locate_routine(&mut self, row: u32, node: Node<'t>) {
-        let mut end = node;
-        if node.has_error() {
-            let mut body: Option<Node<'t>> = None;
-            let column = node.start_position().column;
-            for child in named_children(node) {
-                if child.kind() == "defProc" && (body.is_some() || child.start_position().column <= column) {
-                    if body.is_none() {
-                        return;
-                    }
-                    break;
-                }
-                if body.is_none() && matches!(child.kind(), "block" | "asm") {
-                    body = Some(child);
+    /// implementation's source range. A second implementation of the routine, under `{$IFDEF}`,
+    /// joins the first one's range when only directives and comments stand between them (mORMot's
+    /// `{$ifdef CPUX64}` assembler beside its Pascal version); else the first stays its source.
+    fn locate_routine(&mut self, row: u32, candidate: Option<usize>, node: Node<'t>, header: Node<'t>) {
+        let Some((start, end)) = self.implementation_range(node, header) else {
+            return;
+        };
+        let first = candidate.and_then(|c| self.routine_candidates[c].body);
+        match first {
+            Some(first) if first != node.start_byte() => {
+                if !twin_implementations(first, node) {
+                    return;
                 }
             }
-            let Some(body) = body else {
-                return;
-            };
-            end = match body.next_sibling() {
-                Some(t) if t.kind() == ";" => t,
-                _ => body,
-            };
+            _ => {
+                let (line, column) = (self.line_of(start), self.col_of(start));
+                self.tables.set_node_start(row, line, column);
+            }
         }
-        let (start_line, start_column) = (self.line_of(node), self.col_of(node));
-        let (end_line, end_column) = (end.end_position().row as u32 + 1, self.end_col_of(end));
-        self.tables.set_node_start(row, start_line, start_column);
-        self.tables.set_node_end(row, end_line, end_column);
+        let (line, column) = (end.end_position().row as u32 + 1, self.end_col_of(end));
+        self.tables.set_node_end(row, line, column);
+        if let Some(c) = candidate {
+            self.routine_candidates[c].body = Some(node.start_byte());
+        }
+    }
+
+    /// The declaration an implementation header implements, of the routines of its name:
+    ///  - the one with its parameter and result types. When `{$IFDEF}` branches declare it twice
+    ///    alike (SynEdit's `AddKey`), the first not yet implemented; an implemented one for a
+    ///    second body.
+    ///  - for a header that leaves out its parameters, the routine that is not overloaded.
+    ///  - else the one not yet implemented that its parameters fit best, with at least half their
+    ///    types alike: gnugettext implements an overload declared with `Number: Longint` as
+    ///    `Number: Integer`.
+    fn declaration_of(&self, candidates: &[usize], header: Node<'t>) -> Option<usize> {
+        if candidates.is_empty() {
+            return None;
+        }
+        let all = &self.routine_candidates;
+        let params = self.routine_params(header);
+        let signature = params.join(";");
+        let result = self.routine_result(header);
+        let exact: Vec<usize> =
+            candidates.iter().copied().filter(|&c| all[c].signature == signature && all[c].result == result).collect();
+        if !exact.is_empty() {
+            return exact.iter().copied().find(|&c| !all[c].implemented).or(Some(exact[0]));
+        }
+        if header.child_by_field_name("args").is_none() {
+            // `procedure Run; overload;` is an overload of its own, with no parameters.
+            if self.declares_overload(header) {
+                return None;
+            }
+            let plain: Vec<usize> = if candidates.len() == 1 {
+                candidates.to_vec()
+            } else {
+                candidates.iter().copied().filter(|&c| !all[c].overloaded).collect()
+            };
+            return plain
+                .iter()
+                .copied()
+                .find(|&c| !all[c].implemented)
+                .or_else(|| (plain.len() == 1 && !all[plain[0]].overloaded).then(|| plain[0]));
+        }
+        let open: Vec<usize> = candidates.iter().copied().filter(|&c| !all[c].implemented).collect();
+        // An unmatched, non-overloaded declaration is unique even when the body qualifies a type
+        // differently.
+        if candidates.len() == 1 && open.len() == 1 && !all[open[0]].overloaded {
+            return Some(open[0]);
+        }
+        let type_of = |param: &str| -> String {
+            let ty = param.split_once(':').map_or(param, |(_, t)| t);
+            type_synonym(ty).to_string()
+        };
+        let modifier_of = |param: &str| -> String { param.split_once(':').map_or("", |(m, _)| m).to_string() };
+        let mut best = None;
+        let mut best_score: i64 = -1;
+        let mut tied = false;
+        for &c in &open {
+            let theirs = &all[c].params;
+            if theirs.len() != params.len() {
+                continue;
+            }
+            let mut types = 0usize;
+            let mut modifiers = 0usize;
+            for (mine, other) in params.iter().zip(theirs) {
+                if type_of(mine) == type_of(other) {
+                    types += 1;
+                }
+                if modifier_of(mine) == modifier_of(other) {
+                    modifiers += 1;
+                }
+            }
+            if types * 2 < params.len() {
+                continue;
+            }
+            let score = (types * 4 + modifiers * 2 + usize::from(all[c].result == result)) as i64;
+            if score > best_score {
+                best = Some(c);
+                best_score = score;
+                tied = false;
+            } else if score == best_score {
+                tied = true;
+            }
+        }
+        if tied { None } else { best }
     }
 
     /// extractPascalDefProc: match an implementation to its declaration without merging
@@ -1298,41 +1495,36 @@ impl<'t> Walker<'t> {
             _ => last.to_string(),
         };
         let candidates = self.routine_index.get(&full_key).cloned().unwrap_or_default();
-        let signature = self.routine_signature(decl_proc);
-        let matches: Vec<usize> =
-            candidates.iter().copied().filter(|&c| self.routine_candidates[c].signature == signature).collect();
-        let has_args = decl_proc.child_by_field_name("args").is_some();
-        let mut candidate = (matches.len() == 1).then(|| matches[0]);
-        // An unmatched, non-overloaded declaration is unique even when the body qualifies a type
-        // differently; repeated headers can also omit parameters.
-        if candidate.is_none() && matches.is_empty() && candidates.len() == 1 {
-            let only = &self.routine_candidates[candidates[0]];
-            if !only.implemented && (!has_args || !only.overloaded) {
-                candidate = Some(candidates[0]);
-            }
-        }
+        let mut candidate = self.declaration_of(&candidates, decl_proc);
         let mut routine = candidate.map(|c| self.routine_candidates[c].row);
-        if let Some(c) = candidate {
-            self.routine_candidates[c].implemented = true;
-        }
 
         // No existing node? This is an implementation-only free procedure/function (no interface
         // declaration, not a class method). An ambiguous declaration stays unmatched.
         if routine.is_none()
             && !full_key.contains('.')
-            && matches.is_empty()
-            && (candidates.is_empty() || has_args || candidates.iter().all(|&c| self.routine_candidates[c].implemented))
+            && (candidates.is_empty()
+                || decl_proc.child_by_field_name("args").is_some()
+                || candidates.iter().all(|&c| self.routine_candidates[c].implemented))
         {
             let extra = Extra {
                 signature: self.signature_of(decl_proc),
                 visibility: self.visibility_of(decl_proc),
                 ..Extra::default()
             };
-            routine = self.create_node("function", &full_name, decl_proc, extra);
+            if let Some(row) = self.create_node("function", &full_name, decl_proc, extra) {
+                routine = Some(row);
+                candidate = self
+                    .routine_index
+                    .get(&full_key)
+                    .and_then(|cs| cs.iter().copied().find(|&c| self.routine_candidates[c].row == row));
+            }
         }
 
         if let Some(row) = routine {
-            self.locate_routine(row, node);
+            self.locate_routine(row, candidate, node, decl_proc);
+        }
+        if let Some(c) = candidate {
+            self.routine_candidates[c].implemented = true;
         }
         let routine_row = match routine.or_else(|| self.stack.last().map(|s| s.row)) {
             Some(r) => r,
@@ -2855,6 +3047,22 @@ fn read_text_routines(src: &str) -> Vec<TextRoutine> {
 }
 
 /// `source.split(/\r?\n/)`.
+/// Whether only directives and comments stand between two implementations, the first starting at
+/// byte `first`.
+fn twin_implementations(first: usize, second: Node) -> bool {
+    let mut sibling = second.prev_sibling();
+    while let Some(s) = sibling {
+        if s.start_byte() == first {
+            return true;
+        }
+        if !matches!(s.kind(), "pp" | "comment") {
+            return false;
+        }
+        sibling = s.prev_sibling();
+    }
+    false
+}
+
 fn split_lines(src: &str) -> Vec<&str> {
     src.split('\n')
         .map(|l| l.strip_suffix('\r').unwrap_or(l))
