@@ -15,7 +15,7 @@ each one the same way, so cross-symbol *flows* exist in the graph everywhere.
 > **Update (2026-06-01):** the `codegraph_trace` and `codegraph_context` MCP tools were
 > **removed** — `codegraph_explore` is the single surfacing tool now. Its "Flow" section
 > (`buildFlowFromNamedSymbols`) surfaces the synthesized edges this playbook is about, and
-> you validate coverage with `codegraph_explore` / `scripts/agent-eval/probe-explore.mjs`.
+> you validate coverage with `codegraph_explore` or the CLI, `codegraphV explore -p <repo> "<query>"`.
 > Where the text below writes `trace(a, b)` or lists `trace`/`context` among the tools,
 > read it as "the a→b flow, now surfaced and verified via explore." The synthesizers and
 > the coverage matrix are unchanged.
@@ -150,10 +150,11 @@ question and a real repo (add to `.claude/skills/agent-eval/corpus.json`). Examp
 
 ### Step 2 — Measure the hole (deterministic, no agent)
 ```bash
-rm -rf <repo>/.codegraph && ( cd <repo> && codegraph init -i )
-# probe-trace.mjs was removed; on a .codegraphV/ index the check is
-# `codegraphV explore "<from-symbol> <to-symbol>"`: no "Flow among named symbols" section = the flow breaks
-node scripts/agent-eval/probe-node.mjs  <repo> <break-symbol>              # trail: is the next hop missing?
+codegraphV index <repo>                         # a full rebuild, or a first index
+# no "Flow among named symbols" section in this answer = the flow breaks
+codegraphV explore -p <repo> "<from-symbol> <to-symbol>"
+codegraphV callees <break-symbol> -p <repo>     # trail: is the next hop missing?
+codegraphV callers <break-symbol> -p <repo>
 ```
 A missing "Flow among named symbols" section in that explore answer (the removed `probe-trace`
 printed "No direct call path … breaks at dynamic dispatch") + a sparse trail at the break
@@ -188,11 +189,11 @@ were found). Confirm it's dynamic by reading the break symbol's body.
 - Reindex (Step 2 command) and re-run the Step 2 explore — the flow should now connect.
 
 ### Step 5 — Validate (the same way every time)
-1. **Deterministic:** `codegraphV explore "<from> <to>"` prints the path under "Flow among named symbols"; `probe-node` shows the
-   bridged hop. The previously-broken hop is closed.
+1. **Deterministic:** `codegraphV explore "<from> <to>"` prints the path under "Flow among named symbols"; `codegraphV callees <break-symbol> -p <repo>`
+   lists the bridged hop (synthesized edges included). The previously-broken hop is closed.
 2. **Precision:** count + spot-check synthesized/resolved edges — no explosion, correct targets:
    ```bash
-   sqlite3 <repo>/.codegraph/codegraph.db \
+   sqlite3 <repo>/.codegraphV/codegraph.db \
      "select s.name||' → '||t.name||'  '||coalesce(e.metadata,'') from edges e \
       join nodes s on e.source=s.id join nodes t on e.target=t.id where e.provenance='heuristic';"
    ```
@@ -224,13 +225,12 @@ were found). Confirm it's dynamic by reading the break symbol's body.
 | Tool | Purpose |
 |---|---|
 | `codegraphV explore "<from> <to>"` (in the repo) | call path between two named symbols (the hole detector) |
-| `scripts/agent-eval/probe-node.mjs <repo> <sym> [code]` | symbol + trail (callers/callees); `code` adds the body |
-| `scripts/agent-eval/probe-explore.mjs <repo> "<query>"` | explore output |
+| `codegraphV node <sym> -p <repo>`, `codegraphV callers`/`callees <sym> -p <repo>` | the symbol with its body; its callers and callees (the trail) |
+| `codegraphV explore -p <repo> "<query>"` | explore output for any query |
 | `scripts/agent-eval/{audit,run-agent,itrun}.sh` | agent A/B (headless + interactive); also the `/agent-eval` skill |
-| `sqlite3 <repo>/.codegraph/codegraph.db` | direct edge/node inspection (provenance, metadata, counts) |
+| `sqlite3 <repo>/.codegraphV/codegraph.db` | direct edge/node inspection (provenance, metadata, counts) |
 
-Probe scripts use the built `dist/` — run `npm run build` first. Reindex after any
-extraction or resolution change (`rm -rf <repo>/.codegraph && codegraph init -i`) — the
+Reindex after any extraction or resolution change (`codegraphV index <repo>`) — the
 synthesizer/resolvers run at index time. Test fixtures: keep a tiny per-pattern fixture
 (see `/tmp/cb-fixture/bus.js`; **move into `__tests__/`** when shipping).
 

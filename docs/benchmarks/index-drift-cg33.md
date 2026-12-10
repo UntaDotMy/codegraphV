@@ -232,6 +232,9 @@ node dist/bin/codegraph.js index .               # full rebuild
 node scripts/agent-eval/diff-index-drift.mjs /tmp/live.db .codegraph/codegraph.db
 ```
 
+The script was removed on 2026-12-10. `cargo xtask compare-index <base.db> <new.db>` diffs two
+indexes as multisets of nodes, edges and unresolved references, and fails on a missing file.
+
 Exit code is 0 when converged, 1 when drifted. To re-confirm determinism, diff
 two consecutive rebuilds — that must report 0.
 

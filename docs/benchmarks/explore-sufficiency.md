@@ -52,7 +52,7 @@ Interactive runs get the same block from `parse-session.mjs <project-dir>`.
 
 The per-call lines matter as much as the counts: they name the query that fell
 short and the file the agent went and read instead, which is usually enough to
-reproduce the miss with `probe-explore.mjs`.
+reproduce the miss with `codegraphV explore -p <repo> "<query>"`.
 
 ---
 
