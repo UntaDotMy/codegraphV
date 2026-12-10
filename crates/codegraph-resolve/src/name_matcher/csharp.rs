@@ -78,10 +78,18 @@ pub fn is_csharp_member_in_scope(n: &Node, r: &UnresolvedRef, ctx: &Ctx) -> bool
     if csharp_static_usings(&r.file_path, ctx).contains(owner) {
         return true;
     }
-    let around: Vec<NodeRef> = ctx.get_nodes_in_file(&r.file_path).iter().filter(|t| is_csharp_type_kind(t.kind) && t.start_line <= r.line && t.end_line >= r.line).cloned().collect();
     // Top-level statements have no enclosing type to hold the member.
+    csharp_types_around(r, ctx, owner) != Some(false)
+}
+
+/// Whether the C# type named `owner` is one written around `r` (an enclosing type, outer ones
+/// included) or a base of theirs: the types whose members a bare name, or one after `this.` /
+/// `base.`, reaches. `None` when no type declaration around the reference was recovered, so there
+/// is nothing to judge by.
+pub(super) fn csharp_types_around(r: &UnresolvedRef, ctx: &Ctx, owner: &str) -> Option<bool> {
+    let around: Vec<NodeRef> = ctx.get_nodes_in_file(&r.file_path).iter().filter(|t| is_csharp_type_kind(t.kind) && t.start_line <= r.line && t.end_line >= r.line).cloned().collect();
     if around.is_empty() {
-        return true;
+        return None;
     }
     let mut seen: HashSet<String> = HashSet::new();
     let mut queue: VecDeque<String> = around.iter().map(|t| t.name.clone()).collect();
@@ -93,15 +101,15 @@ pub fn is_csharp_member_in_scope(n: &Node, r: &UnresolvedRef, ctx: &Ctx) -> bool
             continue;
         }
         if name == owner {
-            return true;
+            return Some(true);
         }
         queue.extend(csharp_supertypes_of(&name, ctx).iter().cloned());
     }
-    false
+    Some(false)
 }
 
 /// The last `::` / `.` separated segment of an owner path.
-fn last_owner_segment(path: &str) -> &str {
+pub(super) fn last_owner_segment(path: &str) -> &str {
     let by_colons = path.rfind("::").map(|i| i + 2);
     let by_dot = path.rfind('.').map(|i| i + 1);
     &path[by_colons.into_iter().chain(by_dot).max().unwrap_or(0)..]
@@ -154,7 +162,7 @@ fn csproj_entries(ctx: &Ctx, dir: &str) -> Vec<(String, String)> {
 
 /// The types a file can call statically without a qualifier: its own `using static`s plus the
 /// project's `global using static` and `<Using Static="true">` ones above it.
-fn csharp_static_usings(file: &str, ctx: &Ctx) -> Rc<HashSet<String>> {
+pub(super) fn csharp_static_usings(file: &str, ctx: &Ctx) -> Rc<HashSet<String>> {
     memoized::<CsharpStaticUsingsMemo>(ctx, file.to_string(), || {
         let mut owners: HashSet<String> = csharp_project_static_usings(&posix_dirname(file), ctx).iter().cloned().collect();
         let text = ctx.read_file(file).map(|s| s.to_string()).unwrap_or_default();

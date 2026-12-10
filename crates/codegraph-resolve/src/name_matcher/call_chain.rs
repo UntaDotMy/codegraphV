@@ -8,7 +8,9 @@
 
 use super::exact::{match_by_exact_name, match_fuzzy};
 use super::method::resolve_method_on_type;
+use super::csharp::{csharp_static_usings, csharp_types_around, last_owner_segment};
 use super::dart_chain::match_dart_chain_link;
+use std::collections::HashSet;
 use crate::ctx::Ctx;
 use crate::types::{ResolvedBy, ResolvedRef, UnresolvedRef};
 use codegraph_jsre::re;
@@ -82,6 +84,44 @@ fn constructs_via_bare_call(language: Language) -> bool {
 /// A dotted chain whose receiver is a static factory / fluent call, `Foo.getInstance().bar()`,
 /// encoded as `Foo.getInstance().bar`. Shared by the dot-notation languages (Java, Kotlin, C#,
 /// Swift, Go, Dart, Objective-C, Pascal).
+/// A C# call written on what a bare call returns — `GetMailer().Send("c")`,
+/// `this.GetMailer().Send("c")` — encoded `GetMailer().Send` (upstream #2906). C# reads the bare call
+/// as one of a method of the types around it or their bases, or of a `using static` type (not after
+/// `this.` / `base.`). The receiver is the type that method's declaration returns, and the call is to
+/// that type's method or to nothing (`resolve_method_on_type` checks it is there). `None` when no
+/// such method is found, or the ones found don't declare one return type.
+fn match_csharp_call_result_call(inner: &str, method: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
+    let self_len = re!(r"^(?:this|base)\s*\.\s*").find(inner).map(|m| m.end());
+    let mut name = &inner[self_len.unwrap_or(0)..];
+    // A generic method's type arguments are no part of its name (`Get<Mailer>`).
+    if name.ends_with('>') {
+        if let Some(lt) = name.find('<') {
+            name = &name[..lt];
+        }
+    }
+    if !re!(r"^[A-Za-z_]\w*$").is_match(name) {
+        return None;
+    }
+    let statics = if self_len.is_some() { None } else { Some(csharp_static_usings(&r.file_path, ctx)) };
+    let mut return_types: HashSet<String> = HashSet::new();
+    for n in ctx.get_nodes_by_name(name).iter() {
+        let Some(ret) = n.return_type.as_deref().filter(|t| !t.is_empty()) else { continue };
+        if n.language != Language::CSharp || n.kind != NodeKind::Method {
+            continue;
+        }
+        let Some(cut) = n.qualified_name.rfind("::") else { continue };
+        let owner = last_owner_segment(&n.qualified_name[..cut]);
+        if statics.as_ref().is_some_and(|s| s.contains(owner)) || csharp_types_around(r, ctx, owner) == Some(true) {
+            return_types.insert(ret.to_string());
+        }
+    }
+    if return_types.len() != 1 {
+        return None;
+    }
+    let ret = return_types.into_iter().next()?;
+    resolve_method_on_type(&ret, method, r, ctx, 0.85, ResolvedBy::InstanceMethod, imported_fqn_of(&ret, r, ctx).as_deref(), 0)
+}
+
 pub fn match_dotted_call_chain(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     let (inner, method) = split_chain(r)?;
     let last_dot = inner.rfind('.');
@@ -110,6 +150,11 @@ pub fn match_dotted_call_chain(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedR
                 m
             });
         }
+        // C#: a bare call — `GetMailer().Send()` — is to a method of the types around it; the
+        // receiver is what that method returns (upstream #2906).
+        if r.language == Language::CSharp {
+            return match_csharp_call_result_call(&inner, &method, r, ctx);
+        }
         // Constructor receiver `Foo(args).method()` (encoded `Foo().method`): a bare, capitalized
         // inner is a class construction, so the receiver's type is the class itself. Only in
         // languages where an unprefixed capitalized call constructs the class; a lowercase bare
@@ -119,6 +164,11 @@ pub fn match_dotted_call_chain(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedR
         }
         return resolve_method_on_type(&inner, &method, r, ctx, 0.85, ResolvedBy::InstanceMethod, imported_fqn_of(&inner, r, ctx).as_deref(), 0);
     };
+
+    // C#: `this.GetMailer().Send()` / `base.GetMailer().Send()` likewise.
+    if r.language == Language::CSharp && re!(r"^(?:this|base)\s*\.\s*[A-Za-z_]\w*(?:<[\s\S]*>)?$").is_match(&inner) {
+        return match_csharp_call_result_call(&inner, &method, r, ctx);
+    }
 
     // Factory/fluent receiver `Receiver.factory(args).method()`: the receiver's type is what
     // `Receiver.factory` returns (its declared return type).
