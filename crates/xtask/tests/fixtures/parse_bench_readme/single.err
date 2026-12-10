@@ -1,0 +1,3 @@
+[excluded] django/run2 without-arm got codegraph CLI output 1x
+[excluded] 1 contaminated without-arm run(s); CG_INCLUDE_CONTAMINATED=1 keeps them
+

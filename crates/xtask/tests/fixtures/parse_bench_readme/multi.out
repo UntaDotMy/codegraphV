@@ -1,0 +1,54 @@
+repo        n(w/wo)  time WITH→WITHOUT      tools W→WO   tokens W→WO (saved)     cost W→WO (saved)
+vscode      1/1      35s→1m 20s            2→3         42k→76k (45%)           $0.20→$0.20 (0%)
+excalidraw  (incomplete: w=0 wo=0)
+django      (incomplete: w=0 wo=0)
+tokio       (incomplete: w=0 wo=0)
+okhttp      (incomplete: w=0 wo=0)
+gin         (incomplete: w=0 wo=0)
+alamofire   (incomplete: w=0 wo=0)
+
+AVERAGE saved:  cost 0%  ·  tokens 45%  ·  time 56%  ·  tool calls 33%
+
+
+RESIDUAL CONTEXT OCCUPANCY — retrieval tokens still in the window at end of run
+(WITH = codegraph responses · WITHOUT = Read + Grep/Glob + Bash responses)
+multi-turn sessions
+
+repo        turns   final ctx W→WO        residual W→WO         % of ctx W→WO     % of window W→WO
+vscode      4/5     11k→19k              0k→7k (94%)           4.2%→38.8%        0.2%→3.7%
+excalidraw  (incomplete)
+django      (incomplete)
+tokio       (incomplete)
+okhttp      (incomplete)
+gin         (incomplete)
+alamofire   (incomplete)
+
+AVERAGE: retrieval residual 94% lower with codegraph  ·  share-of-context 89% lower
+FIXED overhead: codegraph's tool schema + MCP instructions cost -500 tok
+  of context before any tool is called (median WITH ctxBase - median WITHOUT ctxBase, averaged
+  over repos). It is paid whether or not the agent ever calls codegraph.
+
+per run (retrieval residual · tool mix — cg=explore rd=Read gr=Grep bs=Bash):
+  vscode      W: 0k cg2                                         WO: 7k rd2 gr1
+
+
+EXPLORE SUFFICIENCY + ALLOCATION EFFICIENCY — with-arm only, pooled over runs
+(sufficiency = what the agent did NEXT · allocation = share of returned bytes the answer cited)
+
+repo        calls   again  read-ret  read-miss  grep   MOVED ON     alloc eff   envelope
+vscode      2       1 50%    0 0%     0 0%     0 0%     1 50%        56.8%       1k
+excalidraw  (no with-arm runs)
+django      (no with-arm runs)
+tokio       (no with-arm runs)
+okhttp      (no with-arm runs)
+gin         (no with-arm runs)
+alamofire   (no with-arm runs)
+
+POOLED (2 answered explore calls): explore again 1 (50%) · Read a file we returned 0 (0%) · Read a file we did not return 0 (0%) · Grep/Glob 0 (0%) · moved on / answered 1 (50%)
+POOLED allocation efficiency: 56.8% over 2 calls / 1k chars
+
+HOW TO READ: "read-ret" (Read a file we RETURNED) is an allocation miss — right file,
+wrong bytes; "read-miss" and "grep" are recall misses. "again" is ambiguous by construction.
+Allocation efficiency is RELATIVE — attribution is by citation, so it compares BUILDS on the
+same questions and is not a claim that codegraph wasted the remainder. Full guidance:
+docs/benchmarks/agent-eval-feedback-metrics.md

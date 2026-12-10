@@ -27,7 +27,7 @@ struct Run {
 
 /// A directory's entry names, in the order Node's `readdirSync` gives them: sorted by bytes (the
 /// compare-arms goldens show it, where `t02` must come before `t2`).
-fn entries(dir: &str) -> Result<Vec<String>, String> {
+pub(crate) fn entries(dir: &str) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
     for entry in std::fs::read_dir(dir).map_err(|e| format!("{dir}: {e}"))? {
         let entry = entry.map_err(|e| format!("{dir}: {e}"))?;
@@ -37,7 +37,7 @@ fn entries(dir: &str) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-fn join(dir: &str, name: &str) -> String {
+pub(crate) fn join(dir: &str, name: &str) -> String {
     Path::new(dir).join(name).to_string_lossy().into_owned()
 }
 
@@ -53,7 +53,7 @@ fn index_between(name: &str, prefix: &str, suffix: &str) -> Option<f64> {
 
 /// Segment files of one run, in turn order: `run-X.jsonl`, `run-X.t2.jsonl`, … `None` when the
 /// first is missing.
-fn segments_of(dir: &str, stem: &str) -> Result<Option<Vec<String>>, String> {
+pub(crate) fn segments_of(dir: &str, stem: &str) -> Result<Option<Vec<String>>, String> {
     let first = join(dir, &format!("{stem}.jsonl"));
     if !Path::new(&first).exists() {
         return Ok(None);

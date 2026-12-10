@@ -122,8 +122,8 @@ struct Gap {
 
 pub struct Occupancy {
     pub(crate) ctx_final: f64,
-    ctx_base: f64,
-    window_tokens: f64,
+    pub(crate) ctx_base: f64,
+    pub(crate) window_tokens: f64,
     measured: bool,
     chars_per_token: f64,
     calibrated: bool,
@@ -153,10 +153,10 @@ pub struct Session {
     explore_texts: Vec<String>,
     pub(crate) sufficiency: Sufficiency,
     pub(crate) allocation: Allocation,
-    turns: usize,
+    pub(crate) turns: usize,
     pub(crate) dur: f64,
-    cost: f64,
-    processed: f64,
+    pub(crate) cost: f64,
+    pub(crate) processed: f64,
     pub(crate) occupancy: Occupancy,
 }
 
