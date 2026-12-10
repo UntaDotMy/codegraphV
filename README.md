@@ -332,8 +332,10 @@ two builds — and score the transcript. Entry point:
 | [`run-all.sh`](scripts/agent-eval/run-all.sh) | with codegraphV vs without. |
 | [`ab-sufficiency.sh`](scripts/agent-eval/ab-sufficiency.sh), [`ab-impl.sh`](scripts/agent-eval/ab-impl.sh), [`ab-adoption.sh`](scripts/agent-eval/ab-adoption.sh), [`ab-hook.sh`](scripts/agent-eval/ab-hook.sh) | Purpose-built arms (sufficiency, implementation, adoption, hook). |
 
-`parse-run.mjs` scores a transcript; `compare-arms.mjs` prints the side-by-side table. Both have a
-`--selftest` that must stay green.
+`cargo xtask parse-run` scores a transcript; `cargo xtask compare-arms` prints the side-by-side table;
+`cargo xtask parse-session` scores an interactive session. The runners need cargo: they build xtask
+in release on first use (`scripts/agent-eval/xtask.sh`). `ab-hook.sh` and `ab-new-vs-baseline.sh`
+also need Node, for the TypeScript reference build they compare.
 
 ### Audit reports
 

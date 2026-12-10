@@ -1,9 +1,10 @@
 //! `cargo xtask parse-bench-readme` end to end: every case in
 //! `fixtures/parse_bench_readme/cases.tsv` (name, env or `-`, root) runs the built binary in that
-//! folder and must print what Node printed for `scripts/agent-eval/parse-bench-readme.mjs` with
-//! the same root and env: `<case>.out` (stdout), `<case>.err` (stderr) and `<case>.code` (exit
-//! status), Node's bytes, after the label map below. `CG_INCLUDE_RACED`, `CG_INCLUDE_CONTAMINATED`
-//! and `CG_WINDOW_TOKENS` are unset unless the case sets one.
+//! folder and must print what Node printed for the former
+//! `scripts/agent-eval/parse-bench-readme.mjs` with the same root and env: `<case>.out` (stdout),
+//! `<case>.err` (stderr) and `<case>.code` (exit status), Node's bytes, after the label map below.
+//! `CG_INCLUDE_RACED`, `CG_INCLUDE_CONTAMINATED` and `CG_WINDOW_TOKENS` are unset unless the case
+//! sets one.
 //!
 //! What the roots trap:
 //! - `single`: every row single-turn (the caveat); the with-arm holds more (`HIGHER`, the
