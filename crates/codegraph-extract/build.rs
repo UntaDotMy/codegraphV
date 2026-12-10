@@ -37,9 +37,10 @@ fn compile(root: &PathBuf, name: &str, c11: bool, silence_unused_function: bool)
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let root = manifest.join("grammars");
-    // kotlin: fwcd 0.3.8 (patched scanner); lua: v0.4.1; scala: v0.26.2;
+    // kotlin: fwcd main@d6af96d, unpatched (upstream 69bbb389); its scanner has a
+    // `_Static_assert`, which MSVC accepts only from /std:c11. lua: v0.4.1; scala: v0.26.2;
     // dart: UserNobody14 d4d8f3e; swift: crate 0.7.3 src/ with the `try!` scanner fix.
-    compile(&root, "kotlin", false, false);
+    compile(&root, "kotlin", true, false);
     compile(&root, "lua", false, false);
     compile(&root, "scala", false, false);
     compile(&root, "dart", false, true);
