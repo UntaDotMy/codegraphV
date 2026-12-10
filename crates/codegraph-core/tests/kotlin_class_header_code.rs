@@ -74,7 +74,7 @@ fn the_extractor_walks_a_bodied_class_header_as_the_class() {
     let result = extract_source("src/demo/Header.kt", SOURCE, Language::Kotlin).unwrap();
     // Defaults (a call, a lambda's call, a qualified call), the superclass constructor's arguments
     // (a call, a function reference), the delegate (a call and the call in its arguments). `own`'s
-    // call stays its own.
+    // call stays its own. The delegated interface is a supertype (kotlin_delegated_supertype.rs).
     assert_eq!(
         refs_from(&result, "HeaderCode"),
         [
@@ -84,6 +84,7 @@ fn the_extractor_walks_a_bodied_class_header_as_the_class() {
             "calls helper 6:27",
             "calls makeDrawable 8:50",
             "calls seed 8:63",
+            "extends Drawable 8:38",
             "extends OpenBase 8:4",
             "function_ref topLevel 8:27",
         ]
@@ -92,10 +93,10 @@ fn the_extractor_walks_a_bodied_class_header_as_the_class() {
 
     // An object: its superclass constructor's arguments. A property read as the delegate links
     // nothing, as it doesn't in a bodiless header.
-    assert_eq!(refs_from(&result, "HeaderObject"), ["calls objArg 14:31", "extends OpenBase 14:22"]);
+    assert_eq!(refs_from(&result, "HeaderObject"), ["calls objArg 14:31", "extends Drawable 14:42", "extends OpenBase 14:22"]);
 
     // An object expression as the delegate is an anonymous class like any other.
-    assert_eq!(refs_from(&result, "AnonDelegate"), ["instantiates Runnable 20:42"]);
+    assert_eq!(refs_from(&result, "AnonDelegate"), ["extends Runnable 20:21", "instantiates Runnable 20:42"]);
     let anon = result.nodes.iter().find(|n| n.name == "<Runnable$anon@20>").expect("the anonymous class");
     assert_eq!(anon.kind.as_str(), "class");
     let run = result.nodes.iter().find(|n| n.name == "run").expect("run");
