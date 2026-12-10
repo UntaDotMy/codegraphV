@@ -97,6 +97,21 @@ pub fn match_reference(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             return None;
         }
     }
+    // Of a C# extension method's overloads, the one the call binds to.
+    if r.language == Language::CSharp && r.is_kind(EdgeKind::Calls) {
+        if let Some(mut res) = result.clone() {
+            if let Some(target) = ctx.node_by_id(&res.target_node_id) {
+                match super::csharp::csharp_extension_overload(&target, r, ctx) {
+                    Tri::Null => return None,
+                    Tri::Value(overload) => {
+                        res.target_node_id = overload.id.clone();
+                        return Some(res);
+                    }
+                    Tri::Undefined => {}
+                }
+            }
+        }
+    }
     result.map(|res| retarget_self_overload(res, r, ctx))
 }
 
