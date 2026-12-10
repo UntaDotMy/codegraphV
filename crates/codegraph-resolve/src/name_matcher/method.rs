@@ -12,7 +12,7 @@ use super::java_receiver::{
     java_receiver_declared_type, java_type_ref, match_java_static_field_call, resolve_on_java_type,
     JavaDeclared,
 };
-use super::js_imports::{is_import_binding, is_imported_module_receiver, is_vue_component_method};
+use super::js_imports::{is_import_binding, is_imported_function_receiver, is_imported_module_receiver, is_vue_component_method};
 use super::js_scope::is_locally_bound_js_name;
 use super::kotlin::is_kotlin_number_bitwise;
 use super::lang_shape::is_method_owner_kind;
@@ -1533,7 +1533,7 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     }
     if is_calls(r)
         && is_js_family(r.language)
-        && is_imported_module_receiver(&object_or_class, r, ctx)
+        && (is_imported_module_receiver(&object_or_class, r, ctx) || is_imported_function_receiver(&object_or_class, r, ctx))
     {
         return None;
     }
