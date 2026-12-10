@@ -132,6 +132,54 @@ pub fn is_bare_go_call(r: &UnresolvedRef, ctx: &Ctx) -> bool {
     r.language == Language::Go && is_receiver_less_call(r, ctx)
 }
 
+/// Whether `target` is a lexical binding, which a JS/TS call written on `this` never names
+/// (upstream 3b860721, their #3386). `this.cast(x)` (or `super.cast(x)`, or fields deep,
+/// `this.a.b.cast(x)`) is recorded by the bare name `cast` and reads a property of the object: no
+/// `const`/`let`/`var` (a `require` binding among them) and no `function` declaration, in this file
+/// or another, is that property. A function assigned to a property (`app.set = function set (…)`),
+/// an object literal's member and a class's member are properties, and stay answers, as does a
+/// declared function the calling file hands to a property of its name: fastify's
+/// `fastify.ready = ready`, then `this.ready()` in the instance's methods.
+pub fn is_lexical_binding_of_js_this_call(target: &Node, r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    if !is_js_family(r.language) || !is_calls(r) || !matches!(target.kind, NodeKind::Function | NodeKind::Constant | NodeKind::Variable) {
+        return false;
+    }
+    // Written on `this`/`super`, or fields deep on it: read first, as it is the cheap test.
+    if !bare_call_receiver(r, ctx).is_some_and(|w| w.receiver == "self" || !w.links.is_empty()) {
+        return false;
+    }
+    if target.kind == NodeKind::Function {
+        if !is_js_declared_function(target, ctx) {
+            return false;
+        }
+        let name = escape_regex(&target.name);
+        let handed = Re::cached(&format!(r"\.\s*{name}\s*=\s*{name}(?![\w$])"), "");
+        if ctx.read_file(&r.file_path).is_some_and(|text| handed.is_match(&text)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether a JS/TS function node binds its name lexically, as read where it starts: a `function`
+/// declaration (`export default async function m (…)`, `declare function m (…)`) or a
+/// `const`/`let`/`var` declarator's value (`const m = (…) =>`, `let m: Fn = function (…)`), not a
+/// function assigned to a property or written as an object's or a class's member.
+fn is_js_declared_function(n: &Node, ctx: &Ctx) -> bool {
+    let Some(line) = line_at(ctx, &n.file_path, n.start_line) else { return false };
+    use codegraph_types::jscompat::utf16_slice;
+    let col = n.start_column as usize;
+    // What a minified line holds before the function is read only as far back as a declarator reaches.
+    let head = utf16_slice(&line, col.saturating_sub(200), col);
+    if col <= 200
+        && re!(r"^\s*(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?$").is_match(head)
+        && re!(r"^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?function\b").is_match(utf16_slice(&line, col, col + 64))
+    {
+        return true;
+    }
+    re!(r"(?:^|[^\w$.])(?:const|let|var)\s+[\w$]+\s*(?::[^=]*)?=\s*(?:async\s*)?$").is_match(head)
+}
+
 /// Is the Go reference a bare identifier (no package qualifier, not a field selector)?
 pub fn is_go_bare_name(r: &UnresolvedRef, ctx: &Ctx) -> bool {
     let name = &r.reference_name;
