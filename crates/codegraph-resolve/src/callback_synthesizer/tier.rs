@@ -16,6 +16,7 @@ use crate::ctx::Ctx;
 use crate::frameworks::expo_router::{read_string_at, HOLE};
 use crate::import_resolver::resolve_import_path;
 use crate::meta;
+use crate::name_matcher::same_language_family;
 use crate::synth_utils::{enclosing_fn, enclosing_value};
 use crate::types::{NodeList, NodeRef};
 use codegraph_jsre::{re, Caps, Re};
@@ -419,6 +420,7 @@ const CHAIN_START: &str = r"(?<![A-Za-z_$])(?<![A-Za-z_$][\w$]{1,200})";
 /// A dotted receiver chain: `this.api.client`.
 const RECEIVER_CHAIN: &str = r"((?:this\s*\.\s*)?[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)";
 
+#[derive(Clone)]
 struct HttpRoute {
     node: NodeRef,
     method: String,
@@ -1779,7 +1781,17 @@ pub fn test_request_edges(ctx: &Ctx) -> Vec<Edge> {
     }
     let mut edges = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
+    // A suite's request is served by the program it tests: a Java or Kotlin test's MockMvc call by
+    // the JVM app's routes, a Laravel test's by PHP's. A route in another language that also
+    // matches the path (a TypeScript server's catch-all `GET /*`, say) is a different program, and
+    // an edge to it made `affected` select that suite for a change to the web app's code
+    // (upstream 0ae76391, their #3320). The routes are filtered once per language.
+    let mut routes_for: HashMap<Language, Vec<HttpRoute>> = HashMap::new();
     for site in sites {
+        let language = site.from.language;
+        let own = routes_for
+            .entry(language)
+            .or_insert_with(|| routes.iter().filter(|r| same_language_family(r.node.language, language)).cloned().collect());
         let probe = HttpSite {
             func: site.from.clone(),
             file: site.from.file_path.clone(),
@@ -1791,7 +1803,7 @@ pub fn test_request_edges(ctx: &Ctx) -> Vec<Edge> {
             suffix: false,
             display: site.display.clone(),
         };
-        let Some(route) = match_http(&probe, &routes) else { continue };
+        let Some(route) = match_http(&probe, own) else { continue };
         if !seen.insert(format!("{}>{}", site.from.id, route.node.id)) {
             continue;
         }
