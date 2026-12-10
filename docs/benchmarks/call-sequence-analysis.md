@@ -127,6 +127,8 @@ The data says trace is **used 3/37 times**, so completeness is moot until adopti
 
 ## Reproduce
 
+> The scripts below were removed on 2026-12-10: the `trace` and `context` tools they measure no longer exist. The tables above are the record.
+
 ```bash
 node scripts/agent-eval/seq-matrix.mjs            # regenerates every table above from /tmp/ab-matrix
 ```
@@ -197,6 +199,8 @@ deep-survey, not the flow default) for the non-flow class E proved is load-beari
 
 ## Reproduce (ablation)
 
+> The scripts below were removed on 2026-12-10: the `trace` and `context` tools they measure no longer exist. The tables above are the record.
+
 ```bash
 bash scripts/agent-eval/arms-matrix.sh     # 52 runs into /tmp/arms (RUNS=2 default)
 node scripts/agent-eval/parse-arms.mjs     # the arm-comparison tables above
@@ -255,6 +259,8 @@ spring-halo, the connecting repos, are 2/2 trace in both B and F.)
    every newly-connected flow converts an F≈B repo into an F-win repo.
 
 ## Reproduce (arm F)
+
+> The scripts below were removed on 2026-12-10: the `trace` and `context` tools they measure no longer exist. The tables above are the record.
 
 ```bash
 bash scripts/agent-eval/arms-F.sh          # 12 runs (RUNS=2); needs the body-inlining build
@@ -335,6 +341,8 @@ itself on a confounded assumption (H showed it needs steering we can't deliver).
 
 ## Reproduce (arm G)
 
+> The scripts below were removed on 2026-12-10: the `trace` and `context` tools they measure no longer exist. The tables above are the record.
+
 ```bash
 ARM=G bash scripts/agent-eval/arms-F.sh    # production-instruction steering, no append-prompt
 node scripts/agent-eval/parse-arms.mjs
@@ -381,6 +389,8 @@ ships and needs no steering.
   agent (which already traces when trace will connect).
 
 ## Reproduce (arm I)
+
+> The scripts below were removed on 2026-12-10: the `trace` and `context` tools they measure no longer exist. The tables above are the record.
 
 ```bash
 ARM=I bash scripts/agent-eval/arms-F.sh    # body-trace + destination callees, no steering

@@ -151,10 +151,12 @@ question and a real repo (add to `.claude/skills/agent-eval/corpus.json`). Examp
 ### Step 2 — Measure the hole (deterministic, no agent)
 ```bash
 rm -rf <repo>/.codegraph && ( cd <repo> && codegraph init -i )
-node scripts/agent-eval/probe-trace.mjs <repo> <from-symbol> <to-symbol>   # does the flow break? where?
+# probe-trace.mjs was removed; on a .codegraphV/ index the check is
+# `codegraphV explore "<from-symbol> <to-symbol>"`: no "Flow among named symbols" section = the flow breaks
 node scripts/agent-eval/probe-node.mjs  <repo> <break-symbol>              # trail: is the next hop missing?
 ```
-A "No direct call path … breaks at dynamic dispatch" + a sparse trail at the break
+A missing "Flow among named symbols" section in that explore answer (the removed `probe-trace`
+printed "No direct call path … breaks at dynamic dispatch") + a sparse trail at the break
 point **locates the hole** (this is exactly how `_iterable_class` and `triggerUpdate`
 were found). Confirm it's dynamic by reading the break symbol's body.
 
@@ -183,10 +185,10 @@ were found). Confirm it's dynamic by reading the break symbol's body.
 - **Synthesizer channel:** extend `src/resolution/callback-synthesizer.ts` — add the
   framework's registrar/dispatcher **name patterns** and **body patterns** (e.g. signals
   use `.connect()`/`.emit()`; Rx uses `.subscribe()`/`.next()`).
-- Reindex (Step 2 command) and re-run `probe-trace` — the flow should now connect.
+- Reindex (Step 2 command) and re-run the Step 2 explore — the flow should now connect.
 
 ### Step 5 — Validate (the same way every time)
-1. **Deterministic:** `probe-trace(from,to)` finds the path; `probe-node` shows the
+1. **Deterministic:** `codegraphV explore "<from> <to>"` prints the path under "Flow among named symbols"; `probe-node` shows the
    bridged hop. The previously-broken hop is closed.
 2. **Precision:** count + spot-check synthesized/resolved edges — no explosion, correct targets:
    ```bash
@@ -221,9 +223,8 @@ were found). Confirm it's dynamic by reading the break symbol's body.
 
 | Tool | Purpose |
 |---|---|
-| `scripts/agent-eval/probe-trace.mjs <repo> <from> <to>` | call-path between two symbols (the hole detector) |
+| `codegraphV explore "<from> <to>"` (in the repo) | call path between two named symbols (the hole detector) |
 | `scripts/agent-eval/probe-node.mjs <repo> <sym> [code]` | symbol + trail (callers/callees); `code` adds the body |
-| `scripts/agent-eval/probe-context.mjs <repo> "<task>"` | context output incl. call-paths |
 | `scripts/agent-eval/probe-explore.mjs <repo> "<query>"` | explore output |
 | `scripts/agent-eval/{audit,run-agent,itrun}.sh` | agent A/B (headless + interactive); also the `/agent-eval` skill |
 | `sqlite3 <repo>/.codegraph/codegraph.db` | direct edge/node inspection (provenance, metadata, counts) |
