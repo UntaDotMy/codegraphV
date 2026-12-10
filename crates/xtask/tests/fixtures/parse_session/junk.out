@@ -1,0 +1,14 @@
+session: s
+
+MAIN thread tools:
+      1  Read
+
+SUBAGENT tools (0 subagent transcripts):
+    (none)
+
+VERDICT: codegraph_explore used 0x | Read 1 | Grep/Bash 0
+TOKENS: gen 0.0k | fresh-in 20.6k | cached-in 0.0k | billable≈ 20.6k
+
+Explore sufficiency: no answered codegraph_explore calls
+
+Explore allocation: no codegraph_explore responses with source sections

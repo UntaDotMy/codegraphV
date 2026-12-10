@@ -1,0 +1,8 @@
+{"type": "assistant", "message": {"id": "am1", "content": [{"type": "tool_use", "id": "ar1", "name": "Read", "input": {"file_path": "/t/lib/utils.js"}}], "usage": {"input_tokens": 100, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "output_tokens": 5}}}
+{"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "ar1", "content": [{"type": "text", "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"}]}]}}
+{"type": "assistant", "message": {"id": "am2", "content": [{"type": "tool_use", "id": "ab1", "name": "Bash", "input": {"command": "ls"}}], "usage": {"input_tokens": 100, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "output_tokens": 5}}}
+{"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "ab1", "content": [{"type": "text", "text": "a b"}]}]}}
+{"type": "assistant", "message": {"id": "am3", "content": [{"type": "tool_use", "id": "ae1", "name": "mcp__codegraph__codegraph_explore", "input": {"query": "a explore"}}], "usage": {"input_tokens": 100, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "output_tokens": 5}}}
+{"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "ae1", "content": [{"type": "text", "text": "**`lib/response.js`** — fn(function)\n\n1\tcode here\n\n**`lib/utils.js`** — fn(function)\n\n1\tcode here and more\n"}]}]}}
+{"type": "assistant", "message": {"id": "am4", "content": [{"type": "tool_use", "id": "ag1", "name": "Glob", "input": {"pattern": "*.js"}}], "usage": {"input_tokens": 100, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "output_tokens": 5}}}
+{"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "ag1", "content": [{"type": "text", "text": "lib/a.js"}]}]}}
