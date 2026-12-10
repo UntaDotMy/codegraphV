@@ -38,6 +38,18 @@ fn calls_from(cg: &CodeGraph, file: &str) -> Vec<String> {
     out
 }
 
+/// Every file whose calls differ, reported together.
+fn check(cg: &CodeGraph, cases: &[(&str, &[&str])]) {
+    let misses: Vec<String> = cases
+        .iter()
+        .filter_map(|(file, want)| {
+            let got = calls_from(cg, file);
+            (got != *want).then(|| format!("{file}: got {got:?}, want {want:?}"))
+        })
+        .collect();
+    assert!(misses.is_empty(), "\n{}", misses.join("\n"));
+}
+
 #[test]
 fn leaves_mongoose_s_this_cast_off_the_file_s_require_binding() {
     let (_dir, cg) = index(&[
@@ -45,8 +57,13 @@ fn leaves_mongoose_s_this_cast_off_the_file_s_require_binding() {
         ("lib/query.js", "'use strict'\nconst cast = require('./cast')\nfunction Query () { this.model = null }\nQuery.prototype.cast = function (model) { return cast(model) }\nQuery.prototype._castConditions = function () { return this.cast(this.model) }\nmodule.exports = Query\n"),
         ("lib/widget.js", "const cast = require('./cast')\nclass Widget {\n  run () { return this.cast(1) }\n  build () { return cast(2) }\n}\nmodule.exports = Widget\n"),
     ]);
-    assert_eq!(calls_from(&cg, "lib/query.js"), ["L4 function cast@lib/cast.js:1", "L5 method Query::cast@lib/query.js:4"] as [&str; 2], "lib/query.js");
-    assert_eq!(calls_from(&cg, "lib/widget.js"), ["L4 function cast@lib/cast.js:1"] as [&str; 1], "lib/widget.js");
+    check(
+        &cg,
+        &[
+            ("lib/query.js", &["L4 function cast@lib/cast.js:1", "L5 method Query::cast@lib/query.js:4"]),
+            ("lib/widget.js", &["L4 function cast@lib/cast.js:1"]),
+        ],
+    );
 }
 
 #[test]
@@ -56,8 +73,13 @@ fn takes_no_declared_function_or_local_binding_for_this_m_in_this_file_or_anothe
         ("lib/hooks.js", "const { validate } = require('./validation')\nclass Hooks {\n  add (fn) { this.validate(fn); return validate(fn) }\n}\nmodule.exports = Hooks\n"),
         ("src/finder.ts", "const makeFinder = () => (q: string) => [q]\nconst findAll = makeFinder()\nexport const helper = (x: number) => x\nexport class Repo {\n  list () { return this.findAll('x') }\n  twice () { return this.helper(2) }\n  plain () { return findAll('y') }\n}\n"),
     ]);
-    assert_eq!(calls_from(&cg, "lib/hooks.js"), ["L3 function validate@lib/validation.js:1"] as [&str; 1], "lib/hooks.js");
-    assert_eq!(calls_from(&cg, "src/finder.ts"), ["L2 function makeFinder@src/finder.ts:1", "L7 constant findAll@src/finder.ts:2"] as [&str; 2], "src/finder.ts");
+    check(
+        &cg,
+        &[
+            ("lib/hooks.js", &["L3 function validate@lib/validation.js:1"]),
+            ("src/finder.ts", &["L2 function makeFinder@src/finder.ts:1", "L7 constant findAll@src/finder.ts:2"]),
+        ],
+    );
 }
 
 #[test]
@@ -67,6 +89,11 @@ fn still_reaches_a_function_assigned_to_a_property_and_a_class_member() {
         ("lib/set.js", "module.exports = function set (o, k, v) { o[k] = v }\n"),
         ("lib/instance.js", "function build () {\n  const fastify = {}\n  fastify.ready = ready\n  fastify.inject = inject\n  function ready (cb) { return cb }\n  function inject (cb) { return this.ready(cb) }\n  return fastify\n}\nmodule.exports = build\n"),
     ]);
-    assert_eq!(calls_from(&cg, "lib/app.js"), ["L4 function set@lib/app.js:3", "L7 method Settings::get@lib/app.js:6"] as [&str; 2], "lib/app.js");
-    assert_eq!(calls_from(&cg, "lib/instance.js"), ["L6 function build::ready@lib/instance.js:5"] as [&str; 1], "lib/instance.js");
+    check(
+        &cg,
+        &[
+            ("lib/app.js", &["L4 function set@lib/app.js:3", "L7 method Settings::get@lib/app.js:6"]),
+            ("lib/instance.js", &["L6 function build::ready@lib/instance.js:5"]),
+        ],
+    );
 }
