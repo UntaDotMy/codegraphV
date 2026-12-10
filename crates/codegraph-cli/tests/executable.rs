@@ -211,3 +211,101 @@ fn ui_and_web_are_not_commands() {
         );
     }
 }
+
+// Upstream 636b6a2c: tree-sitter-ruby 0.23.1's scanner saved an open heredoc's word length in one
+// byte, so a word of 256 characters or more came back short and the scanner's assertion aborted
+// the whole process. Upstream's texts, built from strings so a CRLF checkout cannot move lengths.
+fn ruby_append_without_space(word: &str) -> String {
+    format!(
+        "class Buffer\n  def write(out)\n    out <<\"{word}\"\n    flush(out)\n  end\n\n  def flush(out)\n    out.close\n  end\nend\n"
+    )
+}
+fn ruby_code_without_quotes(n: usize) -> String {
+    let mut s = String::new();
+    let mut i = 0;
+    while s.len() < n {
+        s += &format!("  def method_{i}(a, b)\n    a + b * {i}\n  end\n");
+        i += 1;
+    }
+    s
+}
+fn ruby_half_typed_opener(distance: Option<usize>) -> String {
+    let head = "class Report\n  SQL = <<'";
+    match distance {
+        None => format!("{head}SQL\n{}end\n", ruby_code_without_quotes(400)),
+        Some(d) => {
+            let word: String = format!("SQL\n{}", ruby_code_without_quotes(d)).chars().take(d).collect();
+            format!("{head}{word}'\n  NAME = 'report'\n  def run; NAME; end\nend\n")
+        }
+    }
+}
+fn ruby_long_heredoc_texts() -> Vec<(String, String)> {
+    let mut texts = Vec::new();
+    let lengths = [255, 256, 300].into_iter().chain(1010..=1030).chain([5_000, 100_000]);
+    for n in lengths {
+        texts.push((format!("out <<\"…\" with a word of {n} characters"), ruby_append_without_space(&"x".repeat(n))));
+    }
+    for n in [100, 300, 1_200] {
+        texts.push((format!("SQL = <<'SQL with the next quote {n} characters on"), ruby_half_typed_opener(Some(n))));
+    }
+    texts.push(("SQL = <<'SQL with no quote after it".into(), ruby_half_typed_opener(None)));
+    texts.push((
+        "two long openers on one line".into(),
+        format!("def f(out)\n  out <<\"{}\" <<\"{}\"\n  g(out)\nend\n", "a".repeat(300), "b".repeat(400)),
+    ));
+    texts.push((
+        "three long openers on one line".into(),
+        format!("def f(out)\n  out <<\"{}\" <<'{}' <<`{}`\n  g(out)\nend\n", "a".repeat(260), "b".repeat(270), "c".repeat(280)),
+    ));
+    texts.push((
+        "a long opener inside the interpolation of a heredoc body".into(),
+        format!("def report(out)\n  text = <<~EOS\n    head #{{out <<\"{}\"}} tail\n  EOS\n  out.puts(text)\nend\n", "x".repeat(300)),
+    ));
+    texts.push((
+        "a clean quoted heredoc (control)".into(),
+        "class Report\n  SQL = <<-'SQL'\n    select 1 from t where a = 'x'\n  SQL\n  def run; SQL; end\nend\n".into(),
+    ));
+    texts.push((
+        "a clean squiggly heredoc (control)".into(),
+        "class Mail\n  def body(name)\n    <<~TEXT\n      Hello #{name}, #{greeting(name)}\n    TEXT\n  end\nend\n".into(),
+    ));
+    texts.push(("a character outside ASCII in the long word".into(), ruby_append_without_space(&format!("é{}", "x".repeat(299)))));
+    texts
+}
+const RUBY_CLEAN_AFTER: &str = "class After\n  def ping\n    pong\n  end\nend\n";
+
+fn ruby_clean_file_indexed(root: &std::path::Path) -> bool {
+    run(root, &["query", "ping", "--json"]).contains("after.rb")
+}
+
+#[test]
+fn a_ruby_heredoc_word_of_256_characters_or_more_indexes_without_aborting() {
+    let mut failures = Vec::new();
+    for (name, text) in ruby_long_heredoc_texts() {
+        for (ending, text) in [("LF", text.clone()), ("CRLF", text.replace('\n', "\r\n"))] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("a.rb"), &text).unwrap();
+            std::fs::write(dir.path().join("after.rb"), RUBY_CLEAN_AFTER).unwrap();
+            let out = binary().args(["init", "--yes"]).current_dir(dir.path()).output().unwrap();
+            if !out.status.success() {
+                failures.push(format!("{name} ({ending}): index exited {:?}: {}", out.status.code(),
+                    String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("")));
+            } else if !ruby_clean_file_indexed(dir.path()) {
+                failures.push(format!("{name} ({ending}): the clean file indexed with it has no `ping`"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} of the texts failed:\n{}", failures.len(), failures.join("\n"));
+}
+
+#[test]
+fn a_sync_that_reads_a_long_ruby_heredoc_word_does_not_abort() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("after.rb"), RUBY_CLEAN_AFTER).unwrap();
+    run(dir.path(), &["init", "--yes"]);
+    std::fs::write(dir.path().join("a.rb"), ruby_append_without_space(&"x".repeat(300))).unwrap();
+    std::fs::write(dir.path().join("later.rb"), "class Later\n  def pong; end\nend\n").unwrap();
+    run(dir.path(), &["sync", "--quiet"]);
+    assert!(run(dir.path(), &["query", "pong", "--json"]).contains("later.rb"));
+    assert!(ruby_clean_file_indexed(dir.path()));
+}

@@ -52,6 +52,13 @@ fn main() {
     // tree-sitter-wasms 0.1.13 built its objc wasm from; parser.c is sha-identical in the npm and
     // crates.io tarballs. Native, because that wasm's old `dylink` section can't be loaded.
     compile(&root, "objc", false, false);
+    // ruby: the tree-sitter-ruby 0.23.1 crate tarball's src/ (ABI 14, parser.c and headers byte for
+    // byte), with scanner.c from tree-sitter/tree-sitter-ruby ad907a69 ("scanner: fix heredoc
+    // serialization buffer overflows", in no release yet): an open heredoc's word length is saved
+    // in four bytes, not one, so a word of 256 characters or more no longer aborts the process.
+    // The scanner diff from the tarball is docs/grammars/tree-sitter-ruby.patch; hashes and rebuild
+    // steps in docs/grammars/tree-sitter-ruby.md. c11 as the crate's own bindings build it.
+    compile(&root, "ruby", true, false);
     deflate_wasm_grammars(&manifest);
 }
 
