@@ -369,6 +369,26 @@ fn is_static_member_container_kind(k: NodeKind) -> bool {
     super::is_static_member_container(k)
 }
 
+/// The methods a PHP class declares as `member`: spelled exactly so, else in any letter case,
+/// since PHP reads method names without regard to it (upstream 7e57aa16, their #3297).
+fn php_own_methods(owner: &Node, member: &str, ctx: &Ctx) -> Vec<NodeRef> {
+    let exact: Vec<NodeRef> = ctx
+        .get_nodes_by_qualified_name(&format!("{}::{member}", owner.qualified_name))
+        .iter()
+        .filter(|n| n.language == Language::Php && n.kind == NodeKind::Method && n.file_path == owner.file_path)
+        .cloned()
+        .collect();
+    if !exact.is_empty() {
+        return exact;
+    }
+    let want = format!("{}::{member}", owner.qualified_name).to_lowercase();
+    ctx.get_nodes_in_file(&owner.file_path)
+        .iter()
+        .filter(|n| n.language == Language::Php && n.kind == NodeKind::Method && n.qualified_name.to_lowercase() == want)
+        .cloned()
+        .collect()
+}
+
 /// `Imported::member()` — a static call through a `use`d class.
 pub fn resolve_php_imported_static_call(r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRef> {
     if r.language != Language::Php || !r.is_kind(EdgeKind::Calls) {
@@ -393,12 +413,7 @@ pub fn resolve_php_imported_static_call(r: &UnresolvedRef, ctx: &Ctx) -> Tri<Res
         return Tri::Null;
     }
     let owner = &owners[0];
-    let methods: Vec<NodeRef> = ctx
-        .get_nodes_by_qualified_name(&format!("{}::{member}", owner.qualified_name))
-        .iter()
-        .filter(|n| n.language == Language::Php && n.kind == NodeKind::Method && n.file_path == owner.file_path)
-        .cloned()
-        .collect();
+    let methods = php_own_methods(owner, member, ctx);
     if methods.len() != 1 {
         return Tri::Null;
     }
@@ -459,12 +474,8 @@ pub fn resolve_php_qualified_class_ref(r: &UnresolvedRef, ctx: &Ctx) -> Tri<Reso
     }
     let owner = &classes[0];
     let Some(member) = member.filter(|m| !m.is_empty()) else { return Tri::Value(imported(r, &owner.id, 0.95)) };
-    let methods: Vec<NodeRef> = ctx
-        .get_nodes_by_qualified_name(&format!("{}::{member}", owner.qualified_name))
-        .iter()
-        .filter(|n| n.language == Language::Php && n.kind == NodeKind::Method && n.file_path == owner.file_path)
-        .cloned()
-        .collect();
+    let methods = php_own_methods(owner, &member, ctx);
+    // A method the class inherits is left to the strategies that walk supertypes.
     if methods.len() != 1 {
         return Tri::Undefined;
     }
