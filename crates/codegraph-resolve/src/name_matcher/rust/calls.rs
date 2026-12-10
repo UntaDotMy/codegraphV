@@ -1451,7 +1451,11 @@ fn rust_pinned_call_on(
     r: &UnresolvedRef,
     ctx: &Ctx,
 ) -> Option<ResolvedRef> {
-    let inner = pointee.filter(|p| !is_rust_type_param(p, r, ctx));
+    // A type parameter's own methods are its bounds', which no project impl on `Pin` stands for:
+    // `me.inner.as_mut().start_seek(pos)` on a `#[pin] inner: W` under `impl<W: AsyncSeek>` is
+    // `AsyncSeek::start_seek`, as a call on the parameter's own path is (upstream 2b5adb3a).
+    let param = pointee.as_deref().filter(|p| is_rust_type_param(p, r, ctx)).map(str::to_owned);
+    let inner = if param.is_some() { None } else { pointee };
     let own: Vec<NodeRef> = match &inner {
         None => Vec::new(),
         Some(inner) => ctx
@@ -1480,7 +1484,13 @@ fn rust_pinned_call_on(
                 prefer_call_site_file(pool, &r.file_path).into_iter().next()
             }
         };
-    target.map(|t| instance(r, &t.id, 0.9))
+    if let Some(t) = target {
+        return Some(instance(r, &t.id, 0.9));
+    }
+    match match_rust_generic_path(&param?, name, r, ctx) {
+        Tri::Value(hit) => Some(hit),
+        Tri::Null | Tri::Undefined => None,
+    }
 }
 
 const RUST_LENDING_POINTERS: [&str; 5] = ["Box", "NonNull", "Rc", "Arc", "Cow"];

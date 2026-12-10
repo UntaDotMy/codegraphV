@@ -2,12 +2,12 @@
 //! their bases, `using static`), which namespaces a file can name types from (its own, the
 //! `using`s, the project's implicit and global usings), and which nested types are in reach.
 
-use super::cpp_text::split_cpp_top_level;
+use super::cpp_text::{cpp_paren_list_after, cpp_paren_list_in, cpp_without_comments, split_cpp_top_level};
 use super::line_scope::{has_no_receiver_on_line, posix_dirname};
 use super::lang_shape::RefShape;
 use super::util::*;
 use crate::ctx::Ctx;
-use crate::types::{NodeRef, UnresolvedRef};
+use crate::types::{NodeRef, Tri, UnresolvedRef};
 use codegraph_extract::strip_comments::strip_comments_for_regex;
 use codegraph_jsre::{escape_regex, re, Re};
 use codegraph_types::{EdgeKind, Language, Node, NodeKind};
@@ -449,6 +449,128 @@ pub fn is_csharp_extension_method(method: &Node, ctx: &Ctx) -> bool {
         let at = csharp_past_attributes(&source, list.start() + list.as_str().len());
         Re::cached(CSHARP_THIS_PARAMETER, "").is_match(&source[at..])
     })
+}
+
+/// A C# parameter as a call binds to it: its name, how an argument is passed (`out`, `ref`, `in`,
+/// `ref readonly`, empty by value), whether it has a default, whether it is `params`.
+#[derive(Clone)]
+pub struct CsharpParameter {
+    name: String,
+    passing: String,
+    optional: bool,
+    variadic: bool,
+}
+
+memo_map!(CsharpParametersMemo, String, Option<Rc<Vec<CsharpParameter>>>);
+
+/// A C# method's parameters, `this` among them, read past their attributes; `None` when the list
+/// can't be read.
+fn csharp_parameters(method: &Node, ctx: &Ctx) -> Option<Rc<Vec<CsharpParameter>>> {
+    memoized::<CsharpParametersMemo>(ctx, method.id.clone(), || {
+        let source = csharp_declaration_source(method, ctx);
+        let list = cpp_paren_list_in(&source, 0, &method.name)?;
+        if list.trim().is_empty() {
+            return Some(Rc::new(Vec::new()));
+        }
+        let params = split_cpp_top_level(&cpp_without_comments(&list))
+            .iter()
+            .map(|p| {
+                let past = &p[csharp_past_attributes(p, 0)..];
+                let lead = re!(r"^(?:this\s+)?(?:scoped\s+)?").find(past).map_or(0, |m| m.end());
+                let written = &past[lead..];
+                let passing = re!(r"^(ref\s+readonly|out|ref|in)\s")
+                    .captures(written)
+                    .and_then(|c| c.text(1).map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ")))
+                    .unwrap_or_default();
+                let head = written.split('=').next().unwrap_or("").trim();
+                let name = re!(r"([A-Za-z_]\w*)$").captures(head).and_then(|c| c.text(1).map(String::from)).unwrap_or_default();
+                CsharpParameter { name, passing, optional: written.contains('='), variadic: re!(r"^params\s").is_match(written) }
+            })
+            .collect();
+        Some(Rc::new(params))
+    })
+}
+
+/// How a C# argument is passed, as written at the call site: `out var x` → out, `ref x` → ref,
+/// `in x` → in, empty by value.
+fn csharp_argument_passing(arg: &str) -> &str {
+    re!(r"^(out|ref|in)\s").captures(arg).and_then(|c| c.text(1)).unwrap_or("")
+}
+
+/// Whether a C# call's arguments can bind to `params`: as many as it takes (defaults and a `params`
+/// array aside), each passed the way its parameter declares (`out` to `out`, `ref` to `ref`, a plain
+/// value to neither). A named argument (`separator: out var s`) binds by its name.
+fn csharp_arguments_fit(params: &[CsharpParameter], args: &[String]) -> bool {
+    let variadic = params.last().is_some_and(|p| p.variadic);
+    let required = params.iter().filter(|p| !p.optional && !p.variadic).count();
+    if args.len() < required || (!variadic && args.len() > params.len()) {
+        return false;
+    }
+    args.iter().enumerate().all(|(i, arg)| {
+        let named = re!(r"^([A-Za-z_]\w*)\s*:(?!:)\s*").captures(arg);
+        let (param, value) = match &named {
+            Some(c) => {
+                let label = c.text(1).unwrap_or("");
+                let skip = c.get(0).map_or(0, |m| m.end());
+                (params.iter().find(|p| p.name == label), &arg[skip..])
+            }
+            None => (params.get(i.min(params.len().saturating_sub(1))), arg.as_str()),
+        };
+        let Some(param) = param else { return false };
+        let passing = if param.variadic { "" } else { param.passing.as_str() };
+        match csharp_argument_passing(value) {
+            "out" => passing == "out",
+            "ref" => passing == "ref" || passing == "ref readonly",
+            "in" => passing == "in" || passing == "ref readonly",
+            _ => passing != "out" && passing != "ref",
+        }
+    })
+}
+
+/// Of a C# extension method's overloads — its class's methods of its name — the one a call can bind
+/// to. The `this` parameter is the receiver of `path.NormalizePath('/')`, not an argument, so that
+/// call takes the overload with one parameter past it; through the class or bare inside it
+/// (`PathExtensions.NormalizePath(path, '/')`) the receiver is the first argument. Then an `out` or
+/// `ref` at the call site picks the overload that declares it. `Undefined` when `picked` is no such
+/// method or the call can't be read; `Null` when no overload fits, or several do and `picked` is
+/// none of them. Of several that fit, `picked` stays: the arguments say nothing more.
+pub fn csharp_extension_overload(picked: &Node, r: &UnresolvedRef, ctx: &Ctx) -> Tri<NodeRef> {
+    if picked.language != Language::CSharp || picked.kind != NodeKind::Method || !r.is_kind(EdgeKind::Calls) {
+        return Tri::Undefined;
+    }
+    let owner = picked.qualified_name.rfind("::").map_or("", |i| &picked.qualified_name[..i]);
+    let overloads: Vec<NodeRef> = ctx
+        .get_nodes_in_file_named(&picked.file_path, &picked.name)
+        .into_iter()
+        .filter(|n| n.kind == NodeKind::Method && n.qualified_name == picked.qualified_name)
+        .collect();
+    if overloads.len() < 2 || !is_csharp_extension_method(picked, ctx) {
+        return Tri::Undefined;
+    }
+    // The receiver is written before the name, unless it is the class itself.
+    let owner_last = owner.rsplit([':', '.']).next().unwrap_or("");
+    let through_value = match r.reference_name.rfind('.') {
+        Some(cut) if cut > 0 => r.reference_name[..cut].rsplit('.').next().unwrap_or("") != owner_last,
+        _ => false,
+    };
+    let pool: Vec<&NodeRef> = overloads.iter().filter(|n| !through_value || is_csharp_extension_method(n, ctx)).collect();
+    let Some(list) = cpp_paren_list_after(&r.file_path, r.line, r.column, &picked.name, ctx) else { return Tri::Undefined };
+    let args: Vec<String> = if list.trim().is_empty() { Vec::new() } else { split_cpp_top_level(&cpp_without_comments(&list)) };
+    let mut fitting: Vec<&NodeRef> = Vec::new();
+    for n in pool {
+        let Some(params) = csharp_parameters(n, ctx) else { return Tri::Undefined };
+        let own = if through_value { &params[params.len().min(1)..] } else { &params[..] };
+        if csharp_arguments_fit(own, &args) {
+            fitting.push(n);
+        }
+    }
+    if fitting.len() == 1 {
+        return Tri::Value(Rc::clone(fitting[0]));
+    }
+    match fitting.into_iter().find(|n| n.id == picked.id) {
+        Some(n) => Tri::Value(Rc::clone(n)),
+        None => Tri::Null,
+    }
 }
 
 /// Whether a C# extension method calls itself on an element a lambda of its body receives:
