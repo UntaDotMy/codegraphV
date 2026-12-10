@@ -443,7 +443,7 @@ cargo test --workspace --release
 
 The TypeScript engine stays in `src/` as the parity reference. `scripts/bench/lang_parity.py`
 diffs the two graphs on any repo, `scripts/bench/bench.py` reproduces the tables above, and
-`scripts/check_names.py` checks that no user-visible text still uses the original's names.
+`cargo xtask check-names` checks that no user-visible text still uses the original's names.
 
 ## License
 

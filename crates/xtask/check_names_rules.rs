@@ -1,7 +1,12 @@
-// The rename rules and allowances of `cargo xtask check-names`, copied verbatim from
-// `scripts/check_names.py`, plus the allowances for `crates/xtask` (the last entries of ALLOWED),
-// which the script does not have. They live outside `src/`, as the script lived outside the folders it
-// scans: these literals name the original on purpose, and the check never reads this file.
+// The rename rules and allowances of `cargo xtask check-names`, ported from the former
+// `scripts/check_names.py`, plus the allowances for `crates/xtask` (the last entries of ALLOWED).
+// They live outside `src/`, as the script lived outside the folders it scans: these literals name
+// the original on purpose, and the check never reads this file. TypeScript-generated test
+// fixtures are not scanned: they are the original's recorded output, compared through the same
+// name map.
+//
+// ALLOWED lists the places that must name the original on purpose: migrate and the installer
+// recognizing and removing what the original wrote, and the scanner skipping its index folder.
 // Patterns are PCRE with UTF and Unicode properties, which read Python's lookarounds, `\w` and
 // `\b` the same way.
 
@@ -36,9 +41,12 @@ pub fn rules() -> Vec<(String, &'static str)> {
 
 /// (path suffix, exact literal or `None` for the whole file, line pattern): the original's names,
 /// on purpose. A line pattern narrows an exact literal to the declarations and tests that are
-/// MEANT to hold it; see `scripts/check_names.py` for why each of its entries exists, and the
-/// comments below for the `crates/xtask` ones.
+/// MEANT to hold it: without one, renaming our own constant to the original's value would pass,
+/// because the body would match. An exact literal that no named holder or test asserts stays
+/// unpinned: a pin would then fail on a rename instead of on a rename to the original.
 pub const ALLOWED: &[(&str, Option<&str>, Option<&str>)] = &[
+    // The original's index folder: skipped, migrated. Pinned to the declaration that holds it and
+    // to the test asserting the folder is still skipped, not to any other text in the file.
     (
         "crates/codegraph-types/src/paths.rs",
         Some(".codegraph"),
@@ -57,6 +65,9 @@ pub const ALLOWED: &[(&str, Option<&str>, Option<&str>)] = &[
     ("crates/codegraph-types/src/branding.rs", None, None), // the name map itself
     ("crates/codegraph-installer/src/original.rs", None, None), // what the original wrote (migrate)
     ("crates/codegraph-cli/src/migrate.rs", None, None),    // migrate from the original
+    // The original's git-hook markers: read back off disk so an upgrade can replace its block
+    // in place. Pinned to the LEGACY_ declarations that exist to hold them; our own BEGIN/END
+    // and any user-visible text in this file must still be renamed.
     (
         "crates/codegraph-sync/src/git_hooks.rs",
         Some("# >>> codegraph sync hook >>>"),

@@ -1,6 +1,6 @@
 //! The original codegraph's user-visible names in codegraphV's spelling, for comparing
 //! codegraphV's output with output recorded from the original TypeScript engine.
-//! `scripts/check_names.py` applies the same rules to the source's string literals.
+//! `cargo xtask check-names` applies the same rules to the source's string literals.
 
 /// The MCP tools, which are `codegraph_<tool>` in the original and `codegraphV_<tool>` here.
 const TOOLS: [&str; 10] = ["explore", "node", "search", "callers", "callees", "impact", "files", "status", "context", "trace"];
