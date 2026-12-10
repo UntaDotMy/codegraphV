@@ -517,6 +517,15 @@ fn match_reference_inner(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     if r.reference_kind == ReferenceKind::FunctionRef {
         return match_function_ref(r, ctx);
     }
+    // `parent::x()`, `self::x()` or `$this->x()` inside a PHP anonymous class: what that class
+    // reaches, as PHP looks it up.
+    if r.language == Language::Php && super::util::is_calls(r) {
+        match super::php::match_php_anonymous_class_call(r, ctx) {
+            Tri::Value(hit) => return Some(hit),
+            Tri::Null => return None,
+            Tri::Undefined => {}
+        }
+    }
     if r.language == Language::Python && r.is_kind(EdgeKind::Imports) && is_python_name_imported_from_outside(&r.reference_name, r, ctx) {
         return None;
     }

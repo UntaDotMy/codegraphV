@@ -105,7 +105,7 @@ fn files() -> Vec<(&'static str, &'static str)> {
         ),
         (
             "collection/Comments.php",
-            "<?php\nnamespace Illuminate\\Types\\Model;\n\nuse Illuminate\\Database\\Eloquent\\Collection;\n\nfinal class Comments extends Collection\n{\n    public function firstId($comments)\n    {\n        return $comments->pluck('id');\n    }\n}\n",
+            "<?php\nnamespace Illuminate\\Types\\Model;\n\nuse Illuminate\\Database\\Eloquent\\Collection;\n\nfinal class Comments extends Collection\n{\n}\n\nfinal class CommentReport\n{\n    public function firstId($comments)\n    {\n        return $comments->pluck('id');\n    }\n}\n",
         ),
         (
             "facade/Facade.php",
@@ -267,7 +267,7 @@ fn the_class_the_file_names_comes_before_a_namesake() {
         vec!["Illuminate\\Database\\Eloquent::Model::getKey".to_string()]
     );
     assert_eq!(
-        calls_of(&cg, r"Illuminate\Types\Model::Comments::firstId", Some("comments.pluck")),
+        calls_of(&cg, r"Illuminate\Types\Model::CommentReport::firstId", Some("comments.pluck")),
         vec!["Illuminate\\Database\\Eloquent::Collection::pluck".to_string()]
     );
     assert_eq!(
