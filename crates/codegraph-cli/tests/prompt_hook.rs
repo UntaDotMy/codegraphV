@@ -1,5 +1,5 @@
 //! `codegraph prompt-hook` never breaks a prompt (DEV-65): every failure path exits 0 and prints
-//! nothing, and the kill-switches silence it; a structural prompt on an indexed project injects.
+//! nothing, and the kill-switches silence it; a prompt naming an indexed symbol gets one line.
 use std::{
     io::Write,
     path::Path,
@@ -72,15 +72,16 @@ fn injects_for_structural_prompts_and_is_silent_on_every_failure_path() {
         .unwrap();
     assert!(init.status.success());
 
-    // A name written as code, verified in the index, earns the explore.
+    // A name written as code, verified in the index, earns one line naming it and the call that
+    // answers it; no source (owner 2026-12-11: every injected byte is re-read on every later turn).
     let ok = hook(project.path(), &payload("how does parseToken work?", project.path()), &[]);
     assert!(ok.status.success());
     let text = String::from_utf8(ok.stdout).unwrap();
-    assert!(text.starts_with("<codegraphV_context note=\"Structural context from CodeGraphV"), "{text}");
-    assert!(text.contains("parseToken"), "{text}");
-    // A structural word alone is no evidence the prompt is about code ("how far are we?"): no
-    // ~9 KB explore. A plain word only earns the short list of multi-word names it matches, and
-    // `login` names nothing longer here.
+    assert_eq!(text.trim_end().lines().count(), 1, "{text}");
+    assert!(text.contains("parseToken (function, auth.ts:1)") && text.contains("codegraphV_explore"), "{text}");
+    assert!(!text.contains("raw: string"), "no source: {text}");
+    // A structural word alone is no evidence the prompt is about code ("how far are we?"), and a
+    // plain word is not an exact name: nothing.
     let plain = hook(project.path(), &payload("how does login work?", project.path()), &[]);
     assert!(plain.status.success() && plain.stdout.is_empty(), "{}", String::from_utf8_lossy(&plain.stdout));
 
