@@ -502,7 +502,19 @@ pub fn go_block_at(index: &GoScopeIndex, offset: usize) -> Option<(usize, usize)
     Some((open, index.close.get(&open).copied().unwrap_or(index.code.len())))
 }
 
-/// The end of the statement starting at `at`: a newline or `;` at bracket depth 0.
+/// A trailing selector dot does not trigger Go's implicit semicolon (upstream b550b651): whether
+/// the last non-space byte before the newline at `newline`, at or after `start`, is a `.`.
+pub fn go_continues_after_dot(code: &str, start: usize, newline: usize) -> bool {
+    let b = code.as_bytes();
+    let mut i = newline;
+    while i > start && matches!(b[i - 1], b' ' | b'\t' | b'\r' | b'\n') {
+        i -= 1;
+    }
+    i > start && b[i - 1] == b'.'
+}
+
+/// The end of the statement starting at `at`: a `;`, or a newline that no trailing selector dot
+/// continues, at bracket depth 0.
 pub fn go_statement_end(code: &str, at: usize) -> usize {
     let b = code.as_bytes();
     let mut depth = 0i32;
@@ -515,7 +527,8 @@ pub fn go_statement_end(code: &str, at: usize) -> usize {
                     return i;
                 }
             }
-            b'\n' | b';' if depth == 0 => return i,
+            b';' if depth == 0 => return i,
+            b'\n' if depth == 0 && !go_continues_after_dot(code, at, i) => return i,
             _ => {}
         }
     }
