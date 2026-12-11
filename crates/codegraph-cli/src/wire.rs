@@ -169,6 +169,9 @@ pub fn affected(
             .unwrap_or_else(|| codegraph_search::is_test_path(path))
     };
     let mut tests = std::collections::BTreeSet::new();
+    // Source files that depend on the change, apart from the tests (real-usage report 0.0.14,
+    // finding 12: a change with dependents was reported as "0 affected").
+    let mut sources = std::collections::BTreeSet::new();
     let mut all = HashSet::new();
     for file in &changed {
         if is_test(file) {
@@ -192,12 +195,13 @@ pub fn affected(
                 if is_test(&dep) {
                     tests.insert(dep);
                 } else {
+                    sources.insert(dep.clone());
                     queue.push_back((dep, d + 1));
                 }
             }
         }
     }
-    Ok(json!({"changedFiles":changed,"affectedTests":tests,"totalDependentsTraversed":all.len()}))
+    Ok(json!({"changedFiles":changed,"affectedFiles":sources,"affectedTests":tests,"totalDependentsTraversed":all.len()}))
 }
 
 #[cfg(test)]

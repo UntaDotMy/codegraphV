@@ -243,6 +243,9 @@ enum Command {
         /// route, a Tauri command or an event to its handler in another process.
         #[arg(long)]
         cross_tier: bool,
+        /// Print only the affected test files, as before 0.0.16 (`--quiet` always prints only tests).
+        #[arg(long)]
+        tests_only: bool,
     },
     /// Build task context from the graph.
     Context {
@@ -1023,6 +1026,7 @@ fn run() -> Result<()> {
             json: as_json,
             quiet,
             cross_tier,
+            tests_only,
         } => {
             let cg = open_read_only(&project, true)?;
             if stdin {
@@ -1037,23 +1041,21 @@ fn run() -> Result<()> {
                 );
             }
             let affected = wire::affected(&cg, &files, depth, filter.as_deref(), cross_tier)?;
-            let tests = affected["affectedTests"].as_array().unwrap();
+            let names = |key: &str| -> Vec<&str> { affected[key].as_array().into_iter().flatten().filter_map(Value::as_str).collect() };
+            let (sources, tests) = (names("affectedFiles"), names("affectedTests"));
+            let count = |n: usize, what: &str| format!("{n} {what}{}:", if n == 1 { "" } else { "s" });
             if as_json {
                 print_json(&affected)?;
             } else if quiet {
+                // One test path per line, for a test runner: scripts pipe this, so it stays tests.
                 for file in tests {
-                    println!("{}", file.as_str().unwrap());
+                    println!("{file}");
                 }
+            } else if tests_only {
+                println!("{} affected test files:\n{}", tests.len(), tests.join("\n"));
             } else {
-                println!(
-                    "{} affected test files:\n{}",
-                    tests.len(),
-                    tests
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                );
+                println!("{}\n{}", count(sources.len(), "dependent source file"), sources.join("\n"));
+                println!("{}\n{}", count(tests.len(), "affected test file"), tests.join("\n"));
             }
             cg.close();
         }
