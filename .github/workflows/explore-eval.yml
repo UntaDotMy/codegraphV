@@ -114,7 +114,7 @@ jobs:
       - name: Rank the tuning questions
         env:
           QUESTION_PROBE_WORK: ${{ runner.temp }}/eval-head
-          QUESTION_PROBE_SET: scripts/bench/questions.json
+          QUESTION_PROBE_SET: ${{ github.workspace }}/scripts/bench/questions.json
         run: cargo test --locked -p codegraph-mcp --test question_probe -- --ignored --nocapture
 
       - uses: actions/upload-artifact@v7
