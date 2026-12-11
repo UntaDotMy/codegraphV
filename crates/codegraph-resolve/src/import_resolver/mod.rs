@@ -716,7 +716,9 @@ fn resolve_cpp_include_path(import_path: &str, language: Language, ctx: &Ctx) ->
 }
 
 /// Resolve a PHP include/require path to a project-relative file path. PHP resolves includes
-/// relative to the including file's directory; php.ini `include_path` is not modeled.
+/// relative to the including file's directory; php.ini `include_path` is not modeled. Callers pass
+/// an already-extracted static path: a literal, or one appended to `__DIR__` /
+/// `dirname(__FILE__)`, which the extractor writes as `./x.php` or `../x.php` (upstream #3298).
 pub fn resolve_php_include_path(include_path: &str, from_file: &str, ctx: &Ctx) -> Option<String> {
     let project_root = ctx.project_root();
     let from_dir = nodepath::dirname(&nodepath::join(&[project_root, from_file]));
@@ -724,6 +726,12 @@ pub fn resolve_php_include_path(include_path: &str, from_file: &str, ctx: &Ctx) 
     let relative_path = nodepath::relative(project_root, &base_path).replace('\\', "/");
     if ctx.file_exists(&relative_path) {
         return Some(relative_path);
+    }
+    // A path anchored to the file's own directory (`./x`, `../x`, as the extractor writes
+    // `__DIR__ . '/x'`) is loaded exactly as written: PHP adds no extension, so
+    // `__DIR__ . '/settings.local'` is never settings.local.php (upstream #3298).
+    if include_path.starts_with("./") || include_path.starts_with("../") {
+        return None;
     }
     // The literal may omit the .php extension (e.g. include "config").
     for ext in extensions_for(Language::Php) {
