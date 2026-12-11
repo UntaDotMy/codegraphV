@@ -113,6 +113,10 @@ pub struct RustUses {
     /// Modules it declares out of line with no `#[path]` (`mod name;`): the files the regular
     /// rules name.
     pub mods: HashSet<String>,
+    /// Every module it declares, inline or not, by the inline module it is declared in (an index
+    /// into `blocks`, `None` at the file's top level) and then by name → whether it is `pub` (of
+    /// any reach): what a glob of that module passes on.
+    pub mod_decls: HashMap<Option<usize>, HashMap<String, bool>>,
     /// Whether it starts a binary of its own: a top-level `fn main` or `#![no_main]` (a trybuild
     /// case, a fuzz target).
     pub main: bool,
@@ -924,6 +928,7 @@ pub fn rust_uses_of(file_path: &str, ctx: &Ctx) -> Rc<RustUses> {
             blocks: Vec::new(),
             path_mods: HashSet::new(),
             mods: HashSet::new(),
+            mod_decls: HashMap::new(),
             main: false,
             balanced: true,
             line_starts: Vec::new(),
@@ -1033,6 +1038,19 @@ pub fn rust_uses_of(file_path: &str, ctx: &Ctx) -> Rc<RustUses> {
             if !path_mod_at.contains(&whole.start()) {
                 uses.mods.insert(m.text(1).unwrap_or("").to_string());
             }
+        }
+        // Every module declaration, `mod name;` or `mod name {`, by the inline module it is in,
+        // and whether it is `pub` (cfg alternatives declare one name twice: either `pub` counts).
+        for m in re!(r"\bmod\s+(?:r#)?([A-Za-z_]\w*)\s*[;{]", "g").captures_iter(&text) {
+            let at = m.get(0).expect("group 0").start();
+            let pub_ = re!(r"\bpub(?:\s*\([^()]*\))?\s*$").is_match(tail_units(&text, at, 48));
+            let declared = uses
+                .mod_decls
+                .entry(rust_block_at(&uses.blocks, at))
+                .or_default()
+                .entry(m.text(1).unwrap_or("").to_string())
+                .or_insert(false);
+            *declared |= pub_;
         }
         uses.main = re!(
             r"^(?:pub\s+)?(?:async\s+)?fn\s+main\s*\(|^[ \t]*#!\[\s*no_main\s*\]",
@@ -1625,11 +1643,12 @@ pub enum Walked {
 }
 
 pub fn rust_submodule(m: &RustModule, name: &str, ctx: &Ctx, depth: u32) -> Option<RustModule> {
-    rust_submodule_in(m, name, ctx, depth, &mut RustWalk::new())
+    rust_submodule_in(m, name, ctx, depth, false, &mut RustWalk::new())
 }
 
 /// The lookups one walk of a `use` path has made that can lead back to themselves: the `use`s
-/// that pass a name on (`rust_submodule_in`), kept by module, name and depth. Each answers the
+/// that pass a name on (`rust_submodule_in`), kept by module, name, depth and whether only what
+/// the module makes public counts. Each answers the
 /// same whenever it is asked again, so it is made once. A path that starts with the name it
 /// brings in (rustfmt's import tests write `use a::{d, e, b, a, f};`, `use g::a;`, `use h::{a};`)
 /// looks itself up through every such `use` at every depth down to the cut, and without this the
@@ -1638,17 +1657,33 @@ pub fn rust_submodule(m: &RustModule, name: &str, ctx: &Ctx, depth: u32) -> Opti
 type RustWalk = HashMap<RustWalkKey, Option<RustModule>>;
 
 /// A module, not a choice of cfg alternatives (everything a lookup in it reads of it: file, dir,
-/// block, root, alt), the name looked up in it, and the depth.
-type RustWalkKey = (String, String, Option<usize>, bool, Option<String>, String, u32);
+/// block, root, alt), the name looked up in it, the depth, and `public_only`.
+type RustWalkKey = (String, String, Option<usize>, bool, Option<String>, String, u32, bool);
 
-fn rust_submodule_in(m: &RustModule, name: &str, ctx: &Ctx, depth: u32, walk: &mut RustWalk) -> Option<RustModule> {
+/// The module `name` in `m`. `public_only` is a glob's view of `m` from outside it: only a module
+/// `m` declares `pub`, or passes on with a `pub use`.
+fn rust_submodule_in(
+    m: &RustModule,
+    name: &str,
+    ctx: &Ctx,
+    depth: u32,
+    public_only: bool,
+    walk: &mut RustWalk,
+) -> Option<RustModule> {
     if let Some(choices) = &m.choices {
-        let modules: Vec<RustModule> =
-            choices.iter().filter_map(|c| rust_submodule_in(c, name, ctx, depth, walk)).collect();
+        let modules: Vec<RustModule> = choices
+            .iter()
+            .filter_map(|c| rust_submodule_in(c, name, ctx, depth, public_only, walk))
+            .collect();
         return rust_cfg_choice(modules);
     }
     let dir = rust_join(&m.dir, name);
     let layout = rust_uses_of(&m.file, ctx);
+    // A `mod name;` without `pub` keeps the name to `m` and the modules in it.
+    let declared = layout.mod_decls.get(&m.block).and_then(|names| names.get(name)).copied();
+    if public_only && declared == Some(false) {
+        return None;
+    }
     if layout.path_mods.contains(name) {
         // One `#[path]` names the file, whatever else loads it too. Cfg alternatives name a
         // file each — all of them, one per choice. A `cfg_attr`, or a path out of the project,
@@ -1695,16 +1730,19 @@ fn rust_submodule_in(m: &RustModule, name: &str, ctx: &Ctx, depth: u32, walk: &m
             choices: None,
         });
     }
-    for file in [format!("{dir}.rs"), format!("{dir}/mod.rs")] {
-        if ctx.file_exists(&file) {
-            return Some(RustModule {
-                file,
-                dir,
-                block: None,
-                root: false,
-                alt: None,
-                choices: None,
-            });
+    // (From outside, a file is the module only when `m` declares it.)
+    if !public_only || declared == Some(true) {
+        for file in [format!("{dir}.rs"), format!("{dir}/mod.rs")] {
+            if ctx.file_exists(&file) {
+                return Some(RustModule {
+                    file,
+                    dir,
+                    block: None,
+                    root: false,
+                    alt: None,
+                    choices: None,
+                });
+            }
         }
     }
     if depth >= 8 {
@@ -1715,19 +1753,19 @@ fn rust_submodule_in(m: &RustModule, name: &str, ctx: &Ctx, depth: u32, walk: &m
     let mut key: Option<Option<RustWalkKey>> = None;
     let mut found = None;
     for p in layout.paths.get(name).map(Vec::as_slice).unwrap_or(&[]) {
-        if p.scope.is_some() || rust_block_at(&layout.blocks, p.at) != m.block {
+        if p.scope.is_some() || (public_only && !p.pub_) || rust_block_at(&layout.blocks, p.at) != m.block {
             continue;
         }
         if key.is_none() {
             let made = (depth > 0).then(|| {
-                (m.file.clone(), m.dir.clone(), m.block, m.root, m.alt.clone(), name.to_string(), depth)
+                (m.file.clone(), m.dir.clone(), m.block, m.root, m.alt.clone(), name.to_string(), depth, public_only)
             });
             if let Some(hit) = made.as_ref().and_then(|k| walk.get(k)) {
                 return hit.clone();
             }
             key = Some(made);
         }
-        if let Walked::Module(passed) = rust_walk_modules_in(&p.segs, m, ctx, depth + 1, walk) {
+        if let Walked::Module(passed) = rust_walk_modules_in(&p.segs, m, ctx, depth + 1, true, walk) {
             found = Some(passed);
             break;
         }
@@ -1736,6 +1774,57 @@ fn rust_submodule_in(m: &RustModule, name: &str, ctx: &Ctx, depth: u32, walk: &m
         walk.insert(made, found.clone());
     }
     found
+}
+
+/// The module `name` that a glob `m` writes at its own level brings in, as Rust looks a name up
+/// past a module's own items and `use`s (upstream 1ddbe699): a test's `use super::*` sees its
+/// parent's `mod gzip;`, `pub` or not, and a glob of any other module only the modules that one
+/// makes public — through its own globs too, when they are `pub use …::*`. A glob's path is walked
+/// without globs, so modules that glob each other end the walk, as `seen` (the lookups under way)
+/// does for a module reached twice.
+fn rust_globbed_submodule(
+    m: &RustModule,
+    name: &str,
+    ctx: &Ctx,
+    depth: u32,
+    public_only: bool,
+    seen: &mut HashSet<String>,
+    walk: &mut RustWalk,
+) -> Option<RustModule> {
+    if let Some(choices) = &m.choices {
+        let modules: Vec<RustModule> = choices
+            .iter()
+            .filter_map(|c| rust_globbed_submodule(c, name, ctx, depth, public_only, seen, walk))
+            .collect();
+        return rust_cfg_choice(modules);
+    }
+    if depth >= 8 {
+        return None;
+    }
+    let layout = rust_uses_of(&m.file, ctx);
+    if layout.glob_paths.is_empty() {
+        return None;
+    }
+    let key = format!("{}\0{:?}\0{name}\0{}", m.file, m.block, u8::from(public_only));
+    if !seen.insert(key) {
+        return None;
+    }
+    for g in &layout.glob_paths {
+        if g.scope.is_some() || (public_only && !g.pub_) || rust_block_at(&layout.blocks, g.at) != m.block {
+            continue;
+        }
+        let Walked::Module(globbed) = rust_walk_modules_in(&g.segs, m, ctx, depth + 1, false, walk) else {
+            continue;
+        };
+        // What a glob brings in is what its module lets `m` see: all of it from inside.
+        let outside = !rust_module_within(m, &globbed, ctx);
+        let found = rust_submodule_in(&globbed, name, ctx, depth + 1, outside, walk)
+            .or_else(|| rust_globbed_submodule(&globbed, name, ctx, depth + 1, outside, seen, walk));
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
 }
 
 /// One module for the cfg alternatives `mods`; none for none.
@@ -1789,10 +1878,19 @@ fn rust_super_module(m: &RustModule, ctx: &Ctx) -> Option<RustModule> {
 
 /// Follow `segs` (`crate`, `self`, `super`, a child module, a dependency crate…) from `from`.
 pub fn rust_walk_modules(segs: &[String], from: &RustModule, ctx: &Ctx, depth: u32) -> Walked {
-    rust_walk_modules_in(segs, from, ctx, depth, &mut RustWalk::new())
+    rust_walk_modules_in(segs, from, ctx, depth, true, &mut RustWalk::new())
 }
 
-fn rust_walk_modules_in(segs: &[String], from: &RustModule, ctx: &Ctx, depth: u32, walk: &mut RustWalk) -> Walked {
+/// [`rust_walk_modules`]. Without `globs`, a first segment that only a glob of `from` brings in is
+/// none.
+fn rust_walk_modules_in(
+    segs: &[String],
+    from: &RustModule,
+    ctx: &Ctx,
+    depth: u32,
+    globs: bool,
+    walk: &mut RustWalk,
+) -> Walked {
     let Some(first) = segs.first() else {
         return Walked::Module(from.clone());
     };
@@ -1806,7 +1904,11 @@ fn rust_walk_modules_in(segs: &[String], from: &RustModule, ctx: &Ctx, depth: u3
     } else if is_rust_std_root(first) {
         return Walked::Outside;
     } else {
-        at = rust_submodule_in(from, first, ctx, depth, walk);
+        at = rust_submodule_in(from, first, ctx, depth, false, walk);
+        // One a glob of `from` brings in: `gzip::write()` under `use super::*` (upstream 1ddbe699).
+        if at.is_none() && globs {
+            at = rust_globbed_submodule(from, first, ctx, depth, false, &mut HashSet::new(), walk);
+        }
         if at.is_none() {
             let graph = rust_crate_graph(ctx);
             let own = rust_crate_dir_of(&from.file, &graph);
@@ -1834,7 +1936,7 @@ fn rust_walk_modules_in(segs: &[String], from: &RustModule, ctx: &Ctx, depth: u3
         } else if seg == "super" {
             rust_super_module(&cur, ctx)
         } else {
-            rust_submodule_in(&cur, seg, ctx, depth, walk)
+            rust_submodule_in(&cur, seg, ctx, depth, false, walk)
         };
     }
     match at {

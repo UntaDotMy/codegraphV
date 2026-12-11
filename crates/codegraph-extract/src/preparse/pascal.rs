@@ -10,7 +10,7 @@
 
 use codegraph_types::jscompat::JS_SPACE_CLASS;
 use regex::Regex;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 const MODIFIERS: [&str; 4] = ["const", "var", "out", "constref"];
@@ -666,6 +666,43 @@ fn blank_conditionals_after_header(
     }
 }
 
+/// The end of the furthest-reaching `[from, to)` span in `ranges` that holds `i`, if one does.
+fn blanked_end(ranges: &[usize], i: usize) -> Option<usize> {
+    ranges.chunks(2).filter(|r| r[0] <= i && r[1] > i).map(|r| r[1]).max()
+}
+
+/// Once the bodies are settled, from `i`, the index after a routine header's `;` whose conditional
+/// had its directives blanked: blank the directives of each conditional with branches that open the
+/// body for the code after it (one `resolved` by `blank_duplicate_begins`) that the blanking left
+/// right after the header, past what reads as spaces now. One nested at the start of a body comes
+/// there (`{$IFNDEF WIN32_ASM} {$IFNDEF CPUX64} … begin … {$ELSE} begin …`), as does one at the start
+/// of a Pascal body whose assembler branch before it was blanked whole (`{$IFDEF WIN32_ASM} asm …
+/// {$ELSE} {$IFDEF WIN64_ASM} asm … {$ELSE} begin …`). The grammar reads a conditional there as
+/// alternative bodies, which these branches aren't.
+fn blank_conditionals_left_after_header(
+    s: &Src,
+    i: usize,
+    groups: &[ConditionalGroup],
+    group_at: &HashMap<usize, usize>,
+    resolved: &HashSet<usize>,
+    ranges: &mut Vec<usize>,
+) {
+    loop {
+        let mut at = i;
+        loop {
+            at = skip_trivia_to_group(s, at, group_at);
+            match blanked_end(ranges, at) {
+                Some(end) => at = end,
+                None => break,
+            }
+        }
+        match group_at.get(&at) {
+            Some(&g) if resolved.contains(&g) => ranges.extend_from_slice(&groups[g].bounds),
+            _ => return,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Open {
     Begin,
@@ -674,7 +711,8 @@ enum Open {
 }
 
 /// The blocks the code from `from` to `to` leaves open, or None when it closes one it didn't open.
-fn open_blocks(s: &Src, from: usize, to: usize) -> Option<Vec<(usize, Open)>> {
+/// A word starting in one of the `[from, to)` spans in `blanked` doesn't count.
+fn open_blocks(s: &Src, from: usize, to: usize, blanked: &[usize]) -> Option<Vec<(usize, Open)>> {
     let mut open = Vec::new();
     let mut i = from;
     while i < to {
@@ -684,7 +722,7 @@ fn open_blocks(s: &Src, from: usize, to: usize) -> Option<Vec<(usize, Open)>> {
         }
         if is_ident_start(s.at(i)) {
             let e = word_end(s, i + 1);
-            if (3..=6).contains(&(e - i)) {
+            if (3..=6).contains(&(e - i)) && !(!blanked.is_empty() && overlaps_range(blanked, i, i + 1)) {
                 let word = s.lower(i, e);
                 if word == "end" {
                     open.pop()?;
@@ -705,16 +743,40 @@ fn open_blocks(s: &Src, from: usize, to: usize) -> Option<Vec<(usize, Open)>> {
     Some(open)
 }
 
-/// Blank the `begin`s a conditional's later branches open again (see the TS doc comment).
-fn blank_duplicate_begins(s: &Src, groups: &[ConditionalGroup], ranges: &mut Vec<usize>) {
-    for g in groups {
-        let (bounds, nested) = (&g.bounds, &g.nested);
-        if nested.len() < 2 || nested.contains(&true) {
+/// In every conditional whose branches each leave blocks open for the code after it to close. When
+/// they all leave the same number of blocks open, all of them `begin`s but for at most one branch's
+/// (a `case` whose `else` the shared code ends, `{$IFDEF X86} case R of … else {$ELSE} if V = nil
+/// then begin {$ENDIF} … end;`, or a `try`, `{$IFDEF HASFASTTRYFINALLY} try {$ELSE} begin
+/// {$ENDIF}`), the `begin`s are blanked in every branch but that one, or but the first: read
+/// together, the branches would open that many blocks more than the code closes, and a branch's
+/// statements can sit in the kept branch's block, as the graph doesn't read nesting. When each opens
+/// one body, some with `asm` and some with `begin` (an assembler and a Pascal version of a routine
+/// sharing one `end`), each assembler branch is blanked whole, so the Pascal one is the body; the
+/// graph reads nothing in assembler. A conditional inside a branch reads as this left it (one
+/// `begin` of its two, say): `groups` come innermost first. Returns the conditionals (indices into
+/// `groups`) it blanked something in.
+fn blank_duplicate_begins(s: &Src, groups: &[ConditionalGroup], ranges: &mut Vec<usize>) -> HashSet<usize> {
+    let mut resolved = HashSet::new();
+    // The spans blanked here, `[from, to)` each, in the order blanked.
+    let mut blanked: Vec<usize> = Vec::new();
+    fn blank(blanked: &mut Vec<usize>, ranges: &mut Vec<usize>, from: usize, to: usize) {
+        blanked.extend_from_slice(&[from, to]);
+        ranges.extend_from_slice(&[from, to]);
+    }
+    for (g, group) in groups.iter().enumerate() {
+        let (bounds, nested) = (&group.bounds, &group.nested);
+        if nested.len() < 2 {
             continue;
         }
+        let (first, last) = (bounds[0], bounds[bounds.len() - 1]);
+        let inside: Vec<usize> = if nested.contains(&true) {
+            blanked.chunks(2).filter(|r| r[0] >= first && r[1] <= last).flatten().copied().collect()
+        } else {
+            Vec::new()
+        };
         let mut open: Vec<Vec<(usize, Open)>> = Vec::new();
         for b in 0..nested.len() {
-            match open_blocks(s, bounds[2 * b + 1], bounds[2 * b + 2]) {
+            match open_blocks(s, bounds[2 * b + 1], bounds[2 * b + 2], &inside) {
                 Some(blocks) if !blocks.is_empty() => open.push(blocks),
                 _ => break,
             }
@@ -723,33 +785,43 @@ fn blank_duplicate_begins(s: &Src, groups: &[ConditionalGroup], ranges: &mut Vec
             continue;
         }
         let kinds = |kind: Open| open.iter().filter(|o| o.iter().all(|(_, k)| *k == kind)).count();
-        if kinds(Open::Begin) == open.len() && open.iter().all(|o| o.len() == open[0].len()) {
-            for o in &open[1..] {
-                for (at, _) in o {
-                    ranges.push(*at);
-                    ranges.push(at + 5);
+        let begins = kinds(Open::Begin);
+        if begins + 1 >= open.len()
+            && open.iter().all(|o| o.len() == open[0].len() && o.iter().all(|(_, k)| *k != Open::Asm))
+        {
+            let kept = if begins == open.len() {
+                Some(0)
+            } else {
+                open.iter().position(|o| o.iter().any(|(_, k)| *k != Open::Begin))
+            };
+            for (b, o) in open.iter().enumerate() {
+                if Some(b) != kept {
+                    for (at, _) in o {
+                        blank(&mut blanked, ranges, *at, at + 5);
+                    }
                 }
             }
+            resolved.insert(g);
         } else if open.iter().all(|o| o.len() == 1)
             && kinds(Open::Asm) > 0
-            && kinds(Open::Begin) > 0
-            && kinds(Open::Begin) + kinds(Open::Asm) == open.len()
+            && begins > 0
+            && begins + kinds(Open::Asm) == open.len()
         {
             let mut kept = false;
             for (b, o) in open.iter().enumerate() {
                 let (at, kind) = o[0];
                 if kind == Open::Asm {
-                    ranges.push(bounds[2 * b + 1]);
-                    ranges.push(bounds[2 * b + 2]);
+                    blank(&mut blanked, ranges, bounds[2 * b + 1], bounds[2 * b + 2]);
                 } else if kept {
-                    ranges.push(at);
-                    ranges.push(at + 5);
+                    blank(&mut blanked, ranges, at, at + 5);
                 } else {
                     kept = true;
                 }
             }
+            resolved.insert(g);
         }
     }
+    resolved
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -1151,6 +1223,8 @@ pub(crate) fn pre_parse_pascal(source: &str) -> String {
         group_at.insert(group.bounds[0], g);
     }
     let mut label: HashMap<usize, bool> = HashMap::new();
+    // The end of each routine header whose conditional after it had its directives blanked.
+    let mut blanked_after_header: Vec<usize> = Vec::new();
     let mut last_at: Option<usize> = None;
     let mut last_end = 0usize;
     let n = s.len();
@@ -1181,7 +1255,11 @@ pub(crate) fn pre_parse_pascal(source: &str) -> String {
                 let next = if s.at(open) == CH_LPAREN { scan_parameter_list(&s, open, &mut ranges) } else { e };
                 if !group_at.is_empty() {
                     if let Some(header_end) = semicolon_end(&s, next, MAX_HEADER_PART_LENGTH) {
+                        let before = ranges.len();
                         blank_conditionals_after_header(&s, header_end, &groups, &group_at, &mut ranges);
+                        if ranges.len() > before {
+                            blanked_after_header.push(header_end);
+                        }
                     }
                 }
                 i = next;
@@ -1238,7 +1316,12 @@ pub(crate) fn pre_parse_pascal(source: &str) -> String {
         }
     }
     if !groups.is_empty() {
-        blank_duplicate_begins(&s, &groups, &mut ranges);
+        let resolved = blank_duplicate_begins(&s, &groups, &mut ranges);
+        if !resolved.is_empty() {
+            for &header_end in &blanked_after_header {
+                blank_conditionals_left_after_header(&s, header_end, &groups, &group_at, &resolved, &mut ranges);
+            }
+        }
         if !label.is_empty() {
             wrap_alternative_statements(&s, &groups, &label, &ranges, &mut words);
         }

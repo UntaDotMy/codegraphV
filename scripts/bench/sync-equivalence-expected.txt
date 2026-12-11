@@ -1,0 +1,8 @@
+# Graph differences a change means to make, for the sync-equivalence gate
+# (.github/workflows/sync-equivalence.yml, cargo xtask sync-equivalence --expect-base).
+# One row per line: <repo> <table> <-|+> <row as the gate's report prints it>.
+# The rows count only in a change that edits this file; a change that alters
+# the graph replaces them with its own.
+# Pascal wave (#167, upstream 06803b28): a method declared in a class and defined below it is the definition, lines 9-12 of sample.pas.
+codegraph nodes - ('method:fe0d9dc496d3c33fc39568423845be41', 'method', 'Area', 'TShape::Area', 'crates/codegraph-extract/tests/fixtures/grammars/sample.pas', 'pascal', 6, 6, 4, 35, None, ': Double', 'public', 0, 0, 0, 0, None, None, 'Double')
+codegraph nodes + ('method:fe0d9dc496d3c33fc39568423845be41', 'method', 'Area', 'TShape::Area', 'crates/codegraph-extract/tests/fixtures/grammars/sample.pas', 'pascal', 9, 12, 0, 4, None, ': Double', 'public', 0, 0, 0, 0, None, None, 'Double')

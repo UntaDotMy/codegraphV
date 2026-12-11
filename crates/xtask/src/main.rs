@@ -91,7 +91,8 @@ enum Task {
     },
     /// Index each benchmark repository with two binaries, then append a comment to one file and
     /// sync, ROUNDS times; exit 1 unless every sync reran synthesis and both builds leave the same
-    /// nodes, edges, unresolved references and synthesis inputs. Times and memory are reported.
+    /// nodes, edges, unresolved references and synthesis inputs, or differ only in the rows the
+    /// change declares (--expect-base). Times and memory are reported.
     SyncEquivalence {
         base: PathBuf,
         head: PathBuf,
@@ -109,6 +110,10 @@ enum Task {
         /// Repositories [default: scripts/bench/queries.json].
         #[arg(long)]
         queries: Option<PathBuf>,
+        /// The base revision's copy of the expected-differences file: the head's copy declares
+        /// differences only when it is not byte-identical to this one [default: nothing declared].
+        #[arg(long)]
+        expect_base: Option<PathBuf>,
     },
     /// Report the MCP server's resident memory across watcher syncs on two binaries (Linux only):
     /// the server runs in direct mode while a file is edited EDITS times. Exit 1 only when a run
@@ -380,6 +385,7 @@ fn main() {
             work,
             summary,
             queries,
+            expect_base,
         } => sync_equivalence::run(&sync_equivalence::Options {
             base: binary(Some(base)),
             head: binary(Some(head)),
@@ -389,6 +395,7 @@ fn main() {
             work: work.unwrap_or_else(|| std::env::temp_dir().join("sync-equivalence")),
             summary,
             repo_root: repo_root.clone(),
+            expect_base,
         })
         .map_err(|error| (error, 2)),
         Task::ServerMemory {

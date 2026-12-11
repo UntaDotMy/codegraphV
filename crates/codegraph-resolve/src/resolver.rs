@@ -14,7 +14,7 @@ use crate::cpp_constructor::{is_cpp_constructor_ref, match_cpp_constructor};
 use crate::cpp_macro_visibility::is_visible_cpp_macro;
 use crate::cpp_supertypes::{is_cpp_declared_type_ref, is_cpp_supertype_ref, match_cpp_declared_type, match_cpp_supertype};
 use crate::pascal_scope::{
-    gate_pascal_call, is_pascal_parenless_ref, is_pascal_system_call, match_pascal_nested_call, match_pascal_parenless_ref,
+    gate_pascal_call, is_pascal_inherited_call, is_pascal_parenless_ref, is_pascal_system_call, match_pascal_helper_call, match_pascal_inherited_call, match_pascal_nested_call, match_pascal_parenless_ref,
     match_pascal_system_call,
 };
 use crate::ctx::{is_supertype_bearing_kind, Ctx, RESOLUTION_READ_EDGE_KINDS};
@@ -937,6 +937,12 @@ impl ReferenceResolver {
         if is_objc_declared_type_ref(r) {
             return match_by_exact_name(r, ctx);
         }
+        // A Pascal `inherited` call (`inherited Run(N)`, a bare `inherited;`) runs the method of the
+        // nearest ancestor that declares the name, never the calling class's own, nor a guess by
+        // name.
+        if is_pascal_inherited_call(r) {
+            return match_pascal_inherited_call(r, ctx);
+        }
         // A Pascal name written without parentheses (#2514) links only to a routine its scope
         // reaches, or through a receiver to a method of the receiver's declared type.
         if is_pascal_parenless_ref(r) {
@@ -950,6 +956,12 @@ impl ReferenceResolver {
         // A bare Pascal call to a routine nested where it is made is that one.
         if let Some(nested) = match_pascal_nested_call(r, ctx) {
             return Some(nested);
+        }
+        // A Pascal call through a receiver to a name some helper declares is settled by the
+        // receiver's type: the method the helper in scope for it adds (`R.Total(3)` through `class
+        // helper for TRecord`), else its own.
+        if let Some(via_helper) = match_pascal_helper_call(r, ctx) {
+            return Some(via_helper);
         }
         if is_dart_member_read(r) {
             return match_dart_member_read(r, ctx);
