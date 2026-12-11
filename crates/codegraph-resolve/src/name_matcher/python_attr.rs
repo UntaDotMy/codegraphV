@@ -2121,7 +2121,8 @@ fn python_called_def(value: &str, scope: &Node, at: &UnresolvedRef, ctx: &Ctx, r
     let head = segs[0];
     let last = segs[segs.len() - 1];
     let on_class = |owner: Option<NodeRef>, read: &mut BTreeSet<String>| -> Option<NodeRef> {
-        let (method, _) = python_find_method(&owner?, last, ctx, read, &mut HashSet::new())?;
+        let owner = owner?;
+        let (method, _) = python_find_method(&owner, last, ctx, read, &mut HashSet::new())?;
         read.insert(method.file_path.clone());
         Some(method)
     };
