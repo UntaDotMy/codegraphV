@@ -138,8 +138,51 @@ pub fn context_json(context: &TaskContext) -> Value {
         "codeBlocks": blocks, "relatedFiles": context.related_files, "stats": context.stats})
 }
 
+/// `context --format json`: the same context as the markdown, each fact once, on one line
+/// (real-usage report 0.0.14, finding 15: the reference's pretty JSON cost about 4.5x the
+/// markdown's characters, repeating entry points inside `nodes` and source inside `codeBlocks`).
+/// Entry points are node ids; a node keeps what locates and identifies it (its signature, not
+/// its docstring); an edge is `[source, target, kind, line]`; a code block names its node's id.
+/// `context_json` keeps the reference's full shape for parity checks.
 pub fn format_context_as_json(context: &TaskContext) -> String {
-    serde_json::to_string_pretty(&context_json(context)).expect("context serialization")
+    serde_json::to_string(&compact_context_json(context)).expect("context serialization")
+}
+
+/// The compact shape `format_context_as_json` prints.
+pub fn compact_context_json(context: &TaskContext) -> Value {
+    let node = |n: &Node| {
+        let mut v = serde_json::json!({"id": n.id, "kind": n.kind, "name": n.name, "filePath": n.file_path,
+            "startLine": n.start_line, "endLine": n.end_line});
+        if n.qualified_name != n.name {
+            v["qualifiedName"] = Value::String(n.qualified_name.clone());
+        }
+        if let Some(signature) = n.signature.as_deref().filter(|s| !s.is_empty()) {
+            v["signature"] = Value::String(signature.to_owned());
+        }
+        v
+    };
+    let edges: Vec<Value> = context
+        .subgraph
+        .edges
+        .iter()
+        .map(|e| serde_json::json!([e.source, e.target, e.kind, e.line]))
+        .collect();
+    let blocks: Vec<Value> = context
+        .code_blocks
+        .iter()
+        .map(|b| {
+            let mut v = serde_json::json!({"filePath": b.file_path, "startLine": b.start_line, "endLine": b.end_line,
+                "content": b.content});
+            if let Some(n) = &b.node {
+                v["node"] = Value::String(n.id.clone());
+            }
+            v
+        })
+        .collect();
+    serde_json::json!({"query": context.query, "summary": context.summary,
+        "entryPoints": context.entry_points.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
+        "nodes": context.subgraph.nodes.values().map(node).collect::<Vec<_>>(), "edges": edges,
+        "codeBlocks": blocks, "relatedFiles": context.related_files, "stats": context.stats})
 }
 
 pub fn format_subgraph_tree(graph: &Subgraph, entries: &[Node]) -> String {
