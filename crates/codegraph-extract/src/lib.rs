@@ -184,6 +184,19 @@ pub fn extract_source(file_path: &str, source: &str, language: Language) -> Resu
         Language::Cfml | Language::CfScript => return cfml::extract(file_path, source, language),
         _ => {}
     }
+    // An Objective-C++ file's C++ is read with the C++ grammar and the rest with
+    // the Objective-C one (ccpp/objcpp_extract.rs), each pass as any file of its
+    // language is read; none when it has no C++ in it, and it is read as
+    // Objective-C alone, like a `.m` file.
+    if language == Language::ObjC && codegraph_types::nodepath::extname(file_path).eq_ignore_ascii_case(".mm") {
+        let run = |text: &str, language: Language| {
+            let pre = pre_parse(file_path, text, language);
+            extract_file_with(file_path, &walk_source_for(&pre, language), text, language)
+        };
+        if let Some(result) = ccpp::extract_objcpp(file_path, source, run) {
+            return Ok(result);
+        }
+    }
     let pre = pre_parse(file_path, source, language);
     let walk_source = walk_source_for(&pre, language);
     let mut result = extract_file_with(file_path, &walk_source, source, language)?;
