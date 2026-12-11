@@ -186,6 +186,27 @@ impl<'a> GraphQueryManager<'a> {
         Ok(cycles)
     }
 
+    /// The circular file dependencies as `codegraphV cycles` reports them: one sorted group per
+    /// strongly connected set of files, so overlapping cycles are one entry (real-usage report
+    /// 0.0.14, finding 20: 33 overlapping entries summed to "190 files" in a 102-file repo).
+    /// Dependencies between two Rust files are left out: modules of one crate may refer to each
+    /// other (a parent declares `mod child;`, the child `use super::…`), and crates cannot cycle.
+    pub fn find_circular_dependency_groups(&self) -> Result<Vec<Vec<String>>> {
+        let mut forward = HashMap::<String, Vec<String>>::new();
+        for (source, target) in self.store.get_file_dependency_pairs()? {
+            if source != target && !(source.ends_with(".rs") && target.ends_with(".rs")) {
+                forward.entry(source).or_default().push(target);
+            }
+        }
+        let mut groups = strongly_connected(&forward);
+        groups.retain(|g| g.len() > 1);
+        for group in &mut groups {
+            group.sort();
+        }
+        groups.sort();
+        Ok(groups)
+    }
+
     pub fn get_node_metrics(&self, id: &str) -> Result<NodeMetrics> {
         let incoming = self.store.get_incoming_edges(id, &[])?;
         let outgoing = self.store.get_outgoing_edges(id, &[], None)?;
@@ -275,6 +296,66 @@ impl<'a> GraphQueryManager<'a> {
 /// a file already on it. `visited` is the engine-wide set of files whose walk is done, so a file
 /// is entered once overall; `path` is this walk's stack, which grows with the chain and is
 /// re-entered rather than recursed into, so a deep chain cannot exhaust the thread.
+/// Tarjan's strongly connected components, iterative so a long dependency chain can't overflow
+/// the stack. Nodes are visited in sorted order so the result does not depend on hash order.
+fn strongly_connected(forward: &HashMap<String, Vec<String>>) -> Vec<Vec<String>> {
+    let mut nodes: Vec<&str> = forward.keys().map(String::as_str).collect();
+    nodes.sort_unstable();
+    let mut index = HashMap::<&str, usize>::new();
+    let mut low = HashMap::<&str, usize>::new();
+    let mut on_stack = HashSet::<&str>::new();
+    let mut stack = Vec::<&str>::new();
+    let mut groups = Vec::new();
+    for &root in &nodes {
+        if index.contains_key(root) {
+            continue;
+        }
+        // (node, position of the next neighbour to look at)
+        let mut work = vec![(root, 0usize)];
+        while let Some(&(node, next)) = work.last() {
+            if next == 0 && !index.contains_key(node) {
+                let n = index.len();
+                index.insert(node, n);
+                low.insert(node, n);
+                stack.push(node);
+                on_stack.insert(node);
+            }
+            let neighbours = forward.get(node).map(Vec::as_slice).unwrap_or(&[]);
+            if let Some(target) = neighbours.get(next).map(String::as_str) {
+                if let Some(top) = work.last_mut() {
+                    top.1 += 1;
+                }
+                if !index.contains_key(target) {
+                    work.push((target, 0));
+                } else if on_stack.contains(target) {
+                    let t = index[target];
+                    let l = low.get_mut(node).unwrap();
+                    *l = (*l).min(t);
+                }
+                continue;
+            }
+            work.pop();
+            if let Some(&(parent, _)) = work.last() {
+                let l = low[node];
+                let p = low.get_mut(parent).unwrap();
+                *p = (*p).min(l);
+            }
+            if low[node] == index[node] {
+                let mut group = Vec::new();
+                while let Some(member) = stack.pop() {
+                    on_stack.remove(member);
+                    group.push(member.to_owned());
+                    if member == node {
+                        break;
+                    }
+                }
+                groups.push(group);
+            }
+        }
+    }
+    groups
+}
+
 fn file_cycles_from(
     from: &str,
     path: &mut Vec<String>,
