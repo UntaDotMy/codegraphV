@@ -157,6 +157,35 @@ pub fn report_tables(
     Ok((text, same))
 }
 
+/// A row only one database holds: its table, `-` (only in the base) or `+` (only in the new one),
+/// the row as [`report_tables`] prints it, and how many times.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffRow {
+    pub table: String,
+    pub sign: char,
+    pub row: String,
+    pub count: usize,
+}
+
+/// Every row of `tables` that `base` and `new` do not share — all of them, where [`report_tables`]
+/// shows a few.
+pub fn diff_tables(base: &Path, new: &Path, tables: &[(&str, &str)]) -> Result<Vec<DiffRow>, String> {
+    let mut out = Vec::new();
+    for &(table, columns) in tables {
+        let a = rows(base, table, columns)?;
+        let b = rows(new, table, columns)?;
+        for (sign, only) in [('-', minus(&a, &b)), ('+', minus(&b, &a))] {
+            out.extend(only.into_iter().map(|(row, count)| DiffRow {
+                table: table.to_string(),
+                sign,
+                row: repr_row(&row),
+                count,
+            }));
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

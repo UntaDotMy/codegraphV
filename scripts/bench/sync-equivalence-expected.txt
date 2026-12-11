@@ -1,0 +1,5 @@
+# Graph differences a change means to make, for the sync-equivalence gate
+# (.github/workflows/sync-equivalence.yml, cargo xtask sync-equivalence --expect-base).
+# One row per line: <repo> <table> <-|+> <row as the gate's report prints it>.
+# The rows count only in a change that edits this file; a change that alters
+# the graph replaces them with its own.
