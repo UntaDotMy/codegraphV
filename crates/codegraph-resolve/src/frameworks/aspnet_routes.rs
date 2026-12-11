@@ -258,7 +258,7 @@ fn parse_section(inside: &[char], line_of: &dyn Fn(usize) -> u32, offset: usize)
                     named.insert(assigned.text(1).unwrap_or("").to_string(), string_value(value).unwrap_or_else(|| js_trim(value).to_string()));
                 } else {
                     positional.push(string_value(&arg));
-                }
+                };
             }
         }
         out.push(CsAttribute { name, positional, named, line: line_of(at + from), length });
