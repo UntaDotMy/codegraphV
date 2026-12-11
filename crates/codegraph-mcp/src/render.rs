@@ -943,7 +943,9 @@ fn question_words(tokens: &[String]) -> Vec<QuestionWord> {
         .filter(|t| seen.insert(t.to_lowercase()))
         .map(|t| {
             let lower = t.to_lowercase();
-            let code = t.contains(['_', '.', ':']) || t.chars().skip(1).any(char::is_uppercase);
+            // `parseToken`, `HashMap`: an inner capital in a word that also has lower case. An
+            // all-capitals word (`JSON`, `HTTP`) is prose.
+            let code = t.contains(['_', '.', ':']) || (t.chars().skip(1).any(char::is_uppercase) && t.chars().any(char::is_lowercase));
             let stem = if code {
                 lower.clone()
             } else {
