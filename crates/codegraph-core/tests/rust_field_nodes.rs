@@ -70,6 +70,9 @@ fn each_function_that_reads_or_sets_a_field_links_to_it_at_that_line() {
     // `parse` sets it by shorthand, `parse_named` by name, `run` reads it; the
     // method call `batch.fail_fast()` in `unrelated` is not a field read.
     assert_eq!(users, ["parse 12", "parse_named 16", "run 21"]);
+    // A method call of the field's name (`batch.fail_fast()` in `unrelated`) is no call to it.
+    let calls: Vec<_> = cg.get_incoming_edges(&fail_fast.id).unwrap().into_iter().filter(|e| e.kind == EdgeKind::Calls).collect();
+    assert!(calls.is_empty(), "{calls:?}");
 }
 
 #[test]
