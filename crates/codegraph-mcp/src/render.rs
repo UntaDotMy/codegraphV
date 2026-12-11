@@ -919,6 +919,111 @@ fn query_tokens(query: &str) -> Vec<String> {
     tokens.into_iter().filter(|t| keep_all || !framing(t)).map(str::to_string).take(16).collect()
 }
 
+/// A question word as written, and the stem its uses are matched by.
+struct QuestionWord {
+    word: String,
+    stem: String,
+    /// Written as code (`fail_fast`, `parseToken`, `a.b`): one use is enough to list a line.
+    code: bool,
+}
+
+/// Most lines the "Lines that use the question's words" section lists.
+const QUESTION_LINES_SHOWN: usize = 8;
+
+/// The query tokens that can name what code does: no stop words, no words under three letters.
+fn question_words(tokens: &[String]) -> Vec<QuestionWord> {
+    let mut seen = HashSet::new();
+    tokens
+        .iter()
+        .filter(|t| t.chars().count() >= 3)
+        .filter(|t| !codegraph_search::query_utils::STOP_WORDS.contains(t.to_lowercase().as_str()))
+        .filter(|t| seen.insert(t.to_lowercase()))
+        .map(|t| {
+            let lower = t.to_lowercase();
+            let code = t.contains(['_', '.', ':']) || t.chars().skip(1).any(char::is_uppercase);
+            let stem = if code {
+                lower.clone()
+            } else {
+                ["ing", "ed", "es", "s"]
+                    .iter()
+                    .find_map(|suffix| lower.strip_suffix(suffix).filter(|rest| rest.chars().count() >= 4))
+                    .unwrap_or(&lower)
+                    .to_owned()
+            };
+            QuestionWord { word: t.clone(), stem, code }
+        })
+        .collect()
+}
+
+/// Does `line` (lower case) use `stem` as a word or the start of one? Letters and digits around
+/// it end the match; `_` does not, so `batch` is used in `run_batch`.
+fn uses_word(line: &str, stem: &str) -> bool {
+    line.match_indices(stem).any(|(at, _)| {
+        !line[..at].chars().next_back().is_some_and(|c| c.is_alphanumeric())
+    })
+}
+
+/// Kinds whose body is read for the question's words; a class or file body is read through the
+/// definitions it holds.
+fn reads_body(kind: NodeKind) -> bool {
+    !matches!(kind, NodeKind::File | NodeKind::Module | NodeKind::Namespace | NodeKind::Class | NodeKind::Struct
+        | NodeKind::Interface | NodeKind::Trait | NodeKind::Enum | NodeKind::Import | NodeKind::Export)
+}
+
+/// For each file, how many of the question's words its listed definitions use, a definition's
+/// own name line not counted (so a function named like a word does not rank on its name alone);
+/// and the lines that use them, most words first.
+fn rank_by_question_words(
+    cg: &CodeGraph,
+    relevant: &IndexMap<String, (Vec<Node>, Vec<Focus>)>,
+    words: &[QuestionWord],
+) -> (HashMap<String, usize>, Vec<(String, u32, String, Vec<String>)>) {
+    let mut order = HashMap::new();
+    let mut found: Vec<(usize, usize, String, u32, String, Vec<String>)> = Vec::new();
+    for (rank, (file, (listed_nodes, _))) in relevant.iter().enumerate() {
+        let Ok(text) = std::fs::read_to_string(std::path::Path::new(cg.project_root()).join(file)) else {
+            continue;
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        // Every definition of the file, not only the listed ones: the line that implements the
+        // behaviour is often in a function the query does not name (finding 6).
+        let nodes = cg.get_nodes_by_file(file).unwrap_or_else(|_| listed_nodes.clone());
+        // The line that defines a word's namesake is its name, not a use of it.
+        let name_lines: HashSet<u32> = nodes
+            .iter()
+            .filter(|n| words.iter().any(|w| n.name.to_lowercase() == w.word.to_lowercase()))
+            .map(|n| n.start_line)
+            .collect();
+        let mut used = HashSet::new();
+        let mut listed = HashSet::new();
+        for n in nodes.iter().filter(|n| reads_body(n.kind)) {
+            for number in n.start_line.max(1)..=n.end_line.min(lines.len() as u32) {
+                if name_lines.contains(&number) || !listed.insert(number) {
+                    continue;
+                }
+                let line = lines[number as usize - 1];
+                let lower = line.to_lowercase();
+                let matched: Vec<&QuestionWord> = words.iter().filter(|w| uses_word(&lower, &w.stem)).collect();
+                if matched.is_empty() {
+                    continue;
+                }
+                used.extend(matched.iter().map(|w| w.stem.clone()));
+                if matched.len() >= 2 || matched.iter().any(|w| w.code) {
+                    let names = matched.iter().map(|w| w.word.clone()).collect();
+                    found.push((matched.len(), rank, file.clone(), number, line.trim().to_owned(), names));
+                }
+            }
+        }
+        order.insert(file.clone(), used.len());
+    }
+    found.sort_by(|a, b| {
+        let file_order = |f: &str| std::cmp::Reverse(order.get(f).copied().unwrap_or(0));
+        b.0.cmp(&a.0).then(file_order(&a.2).cmp(&file_order(&b.2))).then(a.1.cmp(&b.1)).then(a.3.cmp(&b.3))
+    });
+    let lines = found.into_iter().take(QUESTION_LINES_SHOWN).map(|(_, _, file, line, text, words)| (file, line, text, words)).collect();
+    (order, lines)
+}
+
 /// Lines of each focus range taken before any range's full body.
 const HEAD_LINES: u32 = 12;
 
@@ -1140,6 +1245,31 @@ pub fn explore(
     for n in flow.named.values().chain(graph.nodes.values()) {
         if !demoted_ids.contains(&n.id) {
             add(&mut relevant, n, false);
+        }
+    }
+    // A question of several words: the files whose code uses more of them come first, and the
+    // lines that use them are listed with the words they matched (real-usage report 0.0.14,
+    // findings 1, 4, 5, 6: an unrelated same-name function ranked first and the implementing
+    // line was never shown). Pinned files and line anchors keep their place.
+    // Only a question that names code (`fail_fast`) among words that name nothing: on prose
+    // alone, common words ("lock", "task", "wait") pushed the answer out of the budget, and on
+    // a query of names alone the section only added tokens (explore-eval on #195: behavior
+    // recall 0.375 -> 0.333, named-query median tokens 1530 -> 1703).
+    if extracted.line_anchors.is_empty() && !undefined.is_empty() {
+        let words = question_words(&tokens);
+        if words.len() >= 2 && words.iter().any(|w| w.code) {
+            let (order, lines) = rank_by_question_words(cg, &relevant, &words);
+            let pinned = &extracted.pinned_files;
+            let mut entries: Vec<(usize, (String, (Vec<Node>, Vec<Focus>)))> = relevant.into_iter().enumerate().collect();
+            entries.sort_by_key(|(i, (file, _))| (!pinned.contains(file), std::cmp::Reverse(order.get(file).copied().unwrap_or(0)), *i));
+            relevant = entries.into_iter().map(|(_, entry)| entry).collect();
+            if !lines.is_empty() {
+                out.push_str("**Lines that use the question's words**\n\n");
+                for (file, line, text, matched) in lines {
+                    out.push_str(&format!("- {file}:{line} `{}` ({})\n", metadata_preview(&text, 160), matched.join(", ")));
+                }
+                out.push('\n');
+            }
         }
     }
     if relevant.is_empty() {
