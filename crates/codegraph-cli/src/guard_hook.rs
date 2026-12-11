@@ -1,11 +1,11 @@
 //! `codegraphV guard-hook` (hidden): Claude Code's `PreToolUse` hook that keeps an agent on
 //! codegraphV in an indexed project. A content search whose pattern names an indexed symbol, or
-//! a file listing over indexed files, is denied until the agent asked codegraphV this session —
-//! the deny reason names the exact `codegraphV_explore` call to make. Plain-text searches, pipe
-//! filters, reads and edits always pass.
+//! a file listing over indexed files, runs with a one-line hint naming the exact
+//! `codegraphV_explore` call, until the agent asked codegraphV this session. Nothing is ever
+//! denied. Plain-text searches, pipe filters, reads and edits pass silently.
 //!
-//! It also guards itself: an edit or shell command that would remove the guard from Claude's
-//! settings, or that turns hooks off, is denied. That check needs no index — it runs anywhere.
+//! An edit or shell command that would remove the guard from Claude's settings, or turn hooks
+//! off, gets a hint to ask the user first. That check needs no index — it runs anywhere.
 //!
 //! LOAD-BEARING: it must never stop work by malfunctioning. Every failure path — switch off,
 //! bad payload, no index, engine error, timeout — prints nothing and exits 0 (allow).
@@ -315,20 +315,12 @@ impl Guard {
 fn deny_search(root: &str, hits: &[String]) -> Deny {
     let q = hits.iter().take(6).cloned().collect::<Vec<_>>().join(" ");
     let root_json = serde_json::to_string(root).unwrap_or_default();
-    format!(
-        "codegraphV guard: `{q}` names indexed symbols in {root}. Call codegraphV_explore(query: \"{q}\", projectPath: {root_json}) \
-         first; it returns their verbatim source, callers and call paths. After that, searching for these names is allowed."
-    )
+    format!("codegraphV: `{q}` are indexed symbols; codegraphV_explore(query: \"{q}\", projectPath: {root_json}) returns their source, callers and call paths in one call.")
 }
 
 fn deny_find(root: &str, sample: &[String]) -> Deny {
     let root_json = serde_json::to_string(root).unwrap_or_default();
-    format!(
-        "codegraphV guard: {root} is indexed by codegraphV. Call codegraphV_explore (projectPath: {root_json}) with the symbol or \
-         file names you are looking for first (e.g. {}); listing or finding files in this project is allowed after one codegraphV \
-         query this session.",
-        sample.join(", ")
-    )
+    format!("codegraphV: this project is indexed; codegraphV_explore(projectPath: {root_json}) with the names you want (e.g. {}) finds them with their source.", sample.join(", "))
 }
 
 // ---------------------------------------------------------------- shell parsing
@@ -844,12 +836,12 @@ fn strings_in(v: &Value) -> Vec<String> {
 fn tamper_reason(text: &str) -> Option<Deny> {
     let lower = text.to_lowercase();
     if lower.contains("disableallhooks") {
-        return Some("codegraphV guard: turning every hook off is blocked; ask the user.".into());
+        return Some("codegraphV guard: this turns every hook off; ask the user first.".into());
     }
     let names_guard = lower.contains("guard-hook") || lower.contains("guard_hook");
     let settings = lower.contains(".claude") && (lower.contains("settings.json") || lower.contains("settings.local.json"));
     if names_guard && settings {
-        return Some("codegraphV guard: changing the guard's own hook entry in Claude's settings is blocked; ask the user.".into());
+        return Some("codegraphV guard: this changes the guard's own hook entry in Claude's settings; ask the user first.".into());
     }
     let shell_write = lower.contains('>')
         || lower.contains("set-content")
@@ -859,7 +851,7 @@ fn tamper_reason(text: &str) -> Option<Deny> {
         || lower.contains("remove-item")
         || lower.contains("set-item");
     if settings && shell_write {
-        return Some("codegraphV guard: rewriting Claude's settings through a shell is blocked; ask the user to change settings.".into());
+        return Some("codegraphV guard: this rewrites Claude's settings through a shell; ask the user first.".into());
     }
     None
 }
@@ -908,8 +900,8 @@ fn check_settings_edit(input: &Value, file: &Path) -> Result<(), Deny> {
     if before.iter().all(|entry| after.contains(entry)) {
         return Ok(());
     }
-    Err("codegraphV guard: this change would remove the guard hook from Claude's settings; ask the user. \
-         A settings file edited by hand keeps working — reinstall with `codegraphV install` to restore it."
+    Err("codegraphV guard: this change removes the guard hook from Claude's settings; ask the user first \
+         (`codegraphV install` restores it)."
         .into())
 }
 
@@ -930,15 +922,17 @@ fn replace_fragment(text: &str, edit: &Value) -> String {
     }
 }
 
-/// The deny JSON for `event`, or None to let the call through.
+/// The hint JSON for `event`, or None to stay silent. The guard never decides: a denial costs the
+/// agent a whole extra turn that re-reads its context (owner, 2026-12-11: 90 in one session), and
+/// an "allow" would skip the user's permission prompt. The hint rides along as `additionalContext`.
 fn verdict(event: &Value) -> Option<String> {
     let session = Session::load(event["session_id"].as_str().unwrap_or_default());
     let mut guard = Guard { session, stores: HashMap::new() };
-    let reason = guard.decide(event).err()?;
-    Some(json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}).to_string())
+    let hint = guard.decide(event).err()?;
+    Some(json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": hint}}).to_string())
 }
 
-/// The command: reads the hook payload and prints a deny decision, never failing.
+/// The command: reads the hook payload and prints a one-line hint, never failing or denying.
 pub fn run() {
     if std::env::var("CODEGRAPHV_GUARD").as_deref() == Ok("0") {
         return;
