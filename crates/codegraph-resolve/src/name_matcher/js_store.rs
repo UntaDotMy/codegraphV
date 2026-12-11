@@ -33,6 +33,10 @@ pub fn enclosing_scope_start_line(r: &UnresolvedRef, ctx: &Ctx) -> u32 {
         if !matches!(n.kind, NodeKind::Function | NodeKind::Method) || n.language != r.language {
             continue;
         }
+        // Pascal fields precede separately implemented methods; only nested routines bound this scan.
+        if n.language.as_str() == "pascal" && (n.kind != NodeKind::Function || !n.qualified_name.contains("::")) {
+            continue;
+        }
         if n.start_line <= r.line && n.end_line >= r.line && n.start_line >= start {
             start = n.start_line;
         }

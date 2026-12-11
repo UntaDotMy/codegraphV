@@ -296,6 +296,21 @@ impl Tables {
         idx
     }
 
+    /// Move node `idx`'s start to `line`/`column` (its id stays: it was made from where the node
+    /// was first written).
+    pub fn set_node_start(&mut self, idx: u32, line: u32, column: u32) {
+        let at = idx as usize * NODE_ROW_SIZE;
+        self.nodes[at + 4..at + 8].copy_from_slice(&line.to_le_bytes());
+        self.nodes[at + 12..at + 16].copy_from_slice(&column.to_le_bytes());
+    }
+
+    /// Move node `idx`'s end to `line`/`column`.
+    pub fn set_node_end(&mut self, idx: u32, line: u32, column: u32) {
+        let at = idx as usize * NODE_ROW_SIZE;
+        self.nodes[at + 8..at + 12].copy_from_slice(&line.to_le_bytes());
+        self.nodes[at + 16..at + 20].copy_from_slice(&column.to_le_bytes());
+    }
+
     pub fn push_edge(&mut self, r: &EdgeRow) {
         let buf = &mut self.edges;
         buf.extend_from_slice(&r.source_idx.to_le_bytes());
