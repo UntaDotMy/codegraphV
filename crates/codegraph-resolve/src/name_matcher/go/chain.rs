@@ -253,7 +253,8 @@ fn go_header_value_end(code: &str, at: usize) -> usize {
                     return i;
                 }
             }
-            b';' | b'{' | b'\n' if depth == 0 => return i,
+            b';' | b'{' if depth == 0 => return i,
+            b'\n' if depth == 0 && !super::scope::go_continues_after_dot(code, at, i) => return i,
             _ => {}
         }
     }

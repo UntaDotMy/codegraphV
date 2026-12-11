@@ -16,7 +16,7 @@
 //! and nothing else.
 
 use crate::ctx::Ctx;
-use crate::name_matcher::ruby::{ruby_ancestry, ruby_methods_of_kind_first, RubyMethodKind};
+use crate::name_matcher::ruby::{is_ruby_declaration_visible, ruby_ancestry, ruby_methods_of, ruby_methods_of_kind_first, RubyMethodKind};
 use crate::types::{NodeRef, ResolvedBy, ResolvedRef, Tri, UnresolvedRef};
 use codegraph_jsre::re;
 use codegraph_search::query_utils::is_test_path;
@@ -122,16 +122,17 @@ pub fn match_ruby_constant_path_ref(r: &UnresolvedRef, ctx: &Ctx) -> Tri<Resolve
 }
 
 /// The declarations of the constant `path` names where `r` is written: the first of
-/// `<scope>::<path>`, `<outer scope>::<path>`, … `<path>` the project declares.
+/// `<scope>::<path>`, `<outer scope>::<path>`, … `<path>` the project declares. Only the
+/// declarations the reference's file runs with count: production code sees no test suite's, and a
+/// test no other suite's ([`is_ruby_declaration_visible`]).
 fn constants_named(path: &str, absolute: bool, r: &UnresolvedRef, ctx: &Ctx) -> Vec<NodeRef> {
-    let production = !is_test_path(&r.file_path);
     let mut prefix = if absolute { String::new() } else { lexical_scope(r, ctx) };
     loop {
         let qn = if prefix.is_empty() { path.to_string() } else { format!("{prefix}::{path}") };
         let found: Vec<NodeRef> = ctx
             .get_nodes_by_qualified_name(&qn)
             .iter()
-            .filter(|n| n.language == Language::Ruby && (is_namespace_kind(n.kind) || is_value_kind(n.kind)) && !(production && is_test_path(&n.file_path)))
+            .filter(|n| n.language == Language::Ruby && (is_namespace_kind(n.kind) || is_value_kind(n.kind)) && is_ruby_declaration_visible(n, &r.file_path, ctx))
             .cloned()
             .collect();
         if !found.is_empty() {
@@ -425,16 +426,13 @@ fn last_statement(method: &Node, ctx: &Ctx) -> Option<LastStatement> {
 /// The method `name` of the class or module `owner`: its own, else the first of its ancestry
 /// that declares one. Of a class's `def self.m` and `def m`, which share one qualified name, a
 /// call on the class reaches the class method, and a call on an instance (`kind` instance) the
-/// instance method. Production code never reaches one a test declares.
+/// instance method. Only the declarations the reference's file runs with count: production code
+/// reaches no test suite's method, and a test no other suite's ([`is_ruby_declaration_visible`]).
+/// Each ancestor's methods of the name come from one read of every method of the name
+/// ([`ruby_methods_of`]), not a query per ancestor.
 fn method_of(owner: &str, name: &str, r: &UnresolvedRef, ctx: &Ctx, kind: RubyMethodKind) -> Option<(NodeRef, bool)> {
-    let production = !is_test_path(&r.file_path);
-    for qn in ruby_ancestry(owner, ctx, kind == RubyMethodKind::Instance).iter() {
-        let methods: Vec<NodeRef> = ctx
-            .get_nodes_by_qualified_name(&format!("{qn}::{name}"))
-            .iter()
-            .filter(|n| n.kind == NodeKind::Method && n.language == Language::Ruby && !(production && is_test_path(&n.file_path)))
-            .cloned()
-            .collect();
+    for qn in ruby_ancestry(owner, ctx, kind == RubyMethodKind::Instance, Some(&r.file_path)).iter() {
+        let methods = ruby_methods_of(qn, name, ctx, Some(&r.file_path));
         if !methods.is_empty() {
             return ruby_methods_of_kind_first(ordered(methods, r), Some(kind)).into_iter().next().map(|m| (m, qn == owner));
         }

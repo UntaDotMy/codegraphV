@@ -1383,6 +1383,10 @@ pub fn preload_languages_for_files(files: &[String], overrides: Option<&HashMap<
             }
         }
     }
+    // An Objective-C++ file's C++ is read with the C++ grammar (ccpp/objcpp_extract.rs).
+    if !has(&languages, "cpp") && files.iter().any(|f| f.to_lowercase().ends_with(".mm")) {
+        languages.push(lang("cpp"));
+    }
     if !has(&languages, "pascal") && !overrides.is_some_and(|o| o.contains_key(".inc")) && files.iter().any(|f| f.to_lowercase().ends_with(".inc")) {
         languages.push(lang("pascal"));
     }
@@ -1490,5 +1494,18 @@ mod tests {
         for want in ["c", "javascript", "php", "tsx", "cpp", "objc", "pascal"] {
             assert!(names.contains(&want), "{want} missing from {names:?}");
         }
+    }
+
+    #[test]
+    fn preload_adds_cpp_for_an_objective_cpp_file_whose_cpp_is_read_with_that_grammar() {
+        let names = |files: &[&str]| -> Vec<&'static str> {
+            let files: Vec<String> = files.iter().map(|f| f.to_string()).collect();
+            preload_languages_for_files(&files, None, None).iter().map(|l| l.as_str()).collect()
+        };
+        let mm = names(&["View.mm"]);
+        assert!(mm.contains(&"objc") && mm.contains(&"cpp"), "{mm:?}");
+        // A plain Objective-C file needs only its own.
+        assert!(!names(&["View.m"]).contains(&"cpp"));
+        assert_eq!(names(&["View.mm", "other.cpp"]).iter().filter(|l| **l == "cpp").count(), 1);
     }
 }

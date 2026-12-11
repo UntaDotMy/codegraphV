@@ -108,7 +108,80 @@ pub fn is_swift_extension(node: &Node, ctx: &Ctx) -> bool {
     extension
 }
 
-/// A declaration's inheritance clause: `struct HomeView: View, Sendable {`.
+/// `text` with its Swift comments and string literals blanked, newlines kept: line comments, block
+/// comments (which nest), `"…"`, multi-line `"""…"""` and raw `#"…"#` strings. A keyword, colon or
+/// brace written in a comment or in an attribute's message is no part of a declaration's header.
+fn blank_swift_comments_and_strings(text: &str) -> String {
+    let src: Vec<char> = text.chars().collect();
+    let mut out = src.clone();
+    let n = src.len();
+    let starts = |at: usize, pat: &str| pat.chars().enumerate().all(|(k, c)| src.get(at + k) == Some(&c));
+    let blank = |out: &mut Vec<char>, from: usize, to: usize| {
+        for c in out.iter_mut().take(to.min(n)).skip(from) {
+            if *c != '\n' && *c != '\r' {
+                *c = ' ';
+            }
+        }
+    };
+    let mut i = 0;
+    while i < n {
+        if starts(i, "//") {
+            let stop = (i..n).find(|&k| src[k] == '\n').unwrap_or(n);
+            blank(&mut out, i, stop);
+            i = stop;
+            continue;
+        }
+        if starts(i, "/*") {
+            let mut depth = 0usize;
+            let mut j = i;
+            loop {
+                if starts(j, "/*") {
+                    depth += 1;
+                    j += 2;
+                } else if starts(j, "*/") {
+                    depth -= 1;
+                    j += 2;
+                } else {
+                    j += 1;
+                }
+                if depth == 0 || j >= n {
+                    break;
+                }
+            }
+            blank(&mut out, i, j);
+            i = j;
+            continue;
+        }
+        let mut hashes = 0;
+        while src.get(i + hashes) == Some(&'#') {
+            hashes += 1;
+        }
+        if src.get(i + hashes) != Some(&'"') {
+            i += hashes.max(1);
+            continue;
+        }
+        // A raw string (`#"…"#`) ends only at its own count of `#`s, and its backslashes escape
+        // nothing.
+        let multiline = starts(i + hashes, "\"\"\"");
+        let close = format!("{}{}", if multiline { "\"\"\"" } else { "\"" }, "#".repeat(hashes));
+        let mut j = i + hashes + if multiline { 3 } else { 1 };
+        while j < n && !starts(j, &close) {
+            if !multiline && src[j] == '\n' {
+                break;
+            }
+            j += if hashes == 0 && src[j] == '\\' { 2 } else { 1 };
+        }
+        j = if starts(j, &close) { j + close.chars().count() } else { j.min(n) };
+        blank(&mut out, i, j);
+        i = j;
+    }
+    out.into_iter().collect()
+}
+
+/// A declaration's inheritance clause: `struct HomeView: View, Sendable {`. Matched from the
+/// declaration's own keyword only: the first lines of a type with no clause hold its members, and a
+/// nested type's clause there (`struct User { enum CodingKeys: String, CodingKey {`) is not the
+/// outer type's (upstream #3213).
 fn declared_supertypes(node: &Node, ctx: &Ctx) -> Vec<String> {
     let memo = memo(ctx);
     if let Some(hit) = memo.clauses.borrow().get(&node.id) {
@@ -127,13 +200,16 @@ fn declared_supertypes(node: &Node, ctx: &Ctx) -> Vec<String> {
         {
             parts.push(line.clone());
         }
-        let head = strip_string_literals(&parts.join(" "));
-        if let Some(clause) = re!(
-            r"\b(?:class|struct|enum|actor|protocol|extension)\s+[A-Za-z_][\w.]*\s*(?:<[^{}]*?>)?\s*:\s*([^{]*?)\s*(?:\bwhere\b[^{]*)?\{"
-        )
-        .captures(&head)
-        .and_then(|c| c.text(1))
-        {
+        let blanked = blank_swift_comments_and_strings(&parts.join("\n"));
+        let head = re!(r"\s+", "g").replace_all_str(&blanked, " ");
+        // The declaration's keyword comes after its attributes and modifiers.
+        let keyword = re!(r"\b(extension|class|struct|enum|actor|protocol)\b").find(&head).map(|m| m.start());
+        let clause = keyword.and_then(|at| {
+            re!(r"^(?:class|struct|enum|actor|protocol|extension)\s+[A-Za-z_][\w.]*\s*(?:<[^{}]*?>)?\s*(?::\s*([^{]*?))?\s*(?:\bwhere\b[^{]*)?\{")
+                .captures(&head[at..])
+                .and_then(|c| c.text(1).map(str::to_string))
+        });
+        if let Some(clause) = clause {
             names = clause
                 .split(',')
                 .map(|part| {

@@ -174,6 +174,88 @@ fn java_nested_in_qualifier(r: &UnresolvedRef, qualifier: &str, ctx: &Ctx) -> bo
     })
 }
 
+/// The project's Java class a simple type name means in `file_path`, the way javac looks it up: a
+/// top-level type the file declares, a single-type import, the file's own package, then the
+/// packages its on-demand (`.*`) imports name (upstream #2976, #3291). Null when two on-demand
+/// packages each supply one: javac rejects such a name as ambiguous. Undefined when this decides
+/// nothing — no project class of the name is in reach that way, a nested type has the name
+/// ([`is_java_type_visible`]'s to judge), or one step holds two classes of one fully qualified name
+/// (copies in two modules).
+pub fn java_class_in_scope(name: &str, file_path: &str, ctx: &Ctx) -> crate::types::Tri<NodeRef> {
+    use crate::types::Tri;
+    let all: Vec<NodeRef> = ctx
+        .get_nodes_by_name(name)
+        .iter()
+        .filter(|n| n.language == Language::Java && is_visible_type_kind(n.kind))
+        .cloned()
+        .collect();
+    if all.is_empty() {
+        return Tri::Undefined;
+    }
+    let pkg_of = |n: &Node| java_file_scope(&n.file_path, ctx).pkg.clone();
+    let top_level_qn = |n: &Node| {
+        let pkg = pkg_of(n);
+        if pkg.is_empty() { name.to_string() } else { format!("{pkg}::{name}") }
+    };
+    if all.iter().any(|n| n.qualified_name != top_level_qn(n)) {
+        return Tri::Undefined;
+    }
+    let one = |found: Vec<NodeRef>| if found.len() == 1 { Tri::Value(found.into_iter().next().unwrap()) } else { Tri::Undefined };
+    let own: Vec<NodeRef> = all.iter().filter(|n| n.file_path == file_path).cloned().collect();
+    if !own.is_empty() {
+        return one(own);
+    }
+    let here = java_file_scope(file_path, ctx);
+    let imported: Vec<NodeRef> = all
+        .iter()
+        .filter(|n| {
+            let pkg = pkg_of(n);
+            here.single.contains(&if pkg.is_empty() { name.to_string() } else { format!("{pkg}.{name}") })
+        })
+        .cloned()
+        .collect();
+    if !imported.is_empty() {
+        return one(imported);
+    }
+    let local: Vec<NodeRef> = all.iter().filter(|n| pkg_of(n) == here.pkg).cloned().collect();
+    if !local.is_empty() {
+        return one(local);
+    }
+    let on_demand: Vec<NodeRef> = all.iter().filter(|n| here.demand.contains(&pkg_of(n))).cloned().collect();
+    if on_demand.is_empty() {
+        return Tri::Undefined;
+    }
+    let packages: HashSet<String> = on_demand.iter().map(|n| pkg_of(n)).collect();
+    if packages.len() > 1 { Tri::Null } else { one(on_demand) }
+}
+
+/// A Java type's fully qualified name, `com.x.b.Util` for `com.x.b::Util`.
+pub fn java_type_fqn(n: &Node) -> String {
+    n.qualified_name.replace("::", ".")
+}
+
+/// The project's Java type a receiver written with its package names, `com.x.b.Util` or
+/// `com.x.c.Outer.Inner` (upstream #3290): the package is the lowercase segments before the first
+/// capitalized one. None when the text isn't written that way, or the project declares no such type.
+pub fn java_qualified_receiver_type(written: &str, ctx: &Ctx) -> Option<NodeRef> {
+    let segs: Vec<&str> = written.split('.').collect();
+    let first = segs.iter().position(|s| s.starts_with(|c: char| c.is_ascii_uppercase()))?;
+    if first < 1
+        || !segs[..first].iter().all(|s| re!(r"^[a-z_][\w]*$").is_match(s))
+        || !segs[first..].iter().all(|s| re!(r"^[A-Z][\w$]*$").is_match(s))
+    {
+        return None;
+    }
+    let qn = format!("{}::{}", segs[..first].join("."), segs[first..].join("::"));
+    let types: Vec<NodeRef> = ctx
+        .get_nodes_by_qualified_name(&qn)
+        .iter()
+        .filter(|n| n.language == Language::Java && is_visible_type_kind(n.kind))
+        .cloned()
+        .collect();
+    (types.len() == 1).then(|| types[0].clone())
+}
+
 /// Whether Java lets the reference's file name the candidate type: its own package's, one an
 /// import names, a nested type in reach of the enclosing types, or a static enum member in scope.
 pub fn is_java_type_visible(candidate: &Node, r: &UnresolvedRef, ctx: &Ctx) -> bool {

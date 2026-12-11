@@ -21,6 +21,25 @@ memo_map!(OutsideNames, String, bool);
 memo_map!(CommentFreeLines, String, Rc<Vec<String>>);
 memo_map!(TopLevelBound, String, bool);
 
+/// Whether an import-resolved `result` is the file's import of a Python name read as a value while
+/// the code around the reference binds that name itself (upstream #3430): a parameter or a local of
+/// the function it is written in or of one enclosing it, a loop / `with` / `except` target, a
+/// nested `def`, or a lambda parameter or comprehension variable on its own statement. click's
+/// `Option.__init__(self, prompt=False)` reads its parameter at `prompt_text = prompt`, not the
+/// `termui.prompt` its file imports. Only a function is refused: a local named like a class the
+/// file imports is that class as a rule (pydantic's `BaseModel = import_cached_base_model()`), and
+/// a pytest fixture is what a test's parameter of its name receives.
+pub fn is_import_shadowed_by_python_binding(result: &crate::types::ResolvedRef, r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    if r.language != Language::Python || r.reference_kind != codegraph_types::ReferenceKind::FunctionRef || !re!(r"^[A-Za-z_]\w*$").is_match(&r.reference_name) {
+        return false;
+    }
+    let Some(target) = ctx.node_by_id(&result.target_node_id) else { return false };
+    if target.kind != NodeKind::Function || is_pytest_fixture(&target, ctx) {
+        return false;
+    }
+    super::python::is_python_bound_around_call(r, ctx)
+}
+
 pub fn is_pytest_fixture(n: &Node, ctx: &Ctx) -> bool {
     if re!(r"(?:^|/)conftest\.py$").is_match(&n.file_path)
         || n.decorators.as_ref().is_some_and(|ds| ds.iter().any(|d| re!(r"(?:^|\.)fixture\b").is_match(d)))

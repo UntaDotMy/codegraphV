@@ -18,6 +18,8 @@ pub fn mask_cpp_raw_strings_source(source: &str) -> String {
 
 mod cconditional;
 mod conly;
+mod php;
+mod rn_extern;
 mod cpp;
 mod cshared;
 pub(crate) mod jsre;
@@ -62,6 +64,8 @@ pub fn pre_parse(file_path: &str, source: &str, language: Language) -> String {
         "javascript" | "jsx" => jsx_reserved::rename_reserved_jsx_names(source),
         "c" => with_shadow(source, conly::pre_parse_c),
         "objc" => with_shadow(source, cshared::pre_parse_objc),
+        // A pre-8.0 `$str{0}` string offset read as `$str[0]` (php.ts `phpBraceOffsetsAsBrackets`).
+        "php" => with_shadow(source, php::php_brace_offsets_as_brackets),
         "cpp" => with_shadow(source, |s| cpp::pre_parse_cpp(s, Some(file_path))),
         // Not offset-preserving: a free-format file is shifted right (see cobol.rs).
         "cobol" => cobol::pre_parse_cobol(source),

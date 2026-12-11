@@ -56,13 +56,15 @@ fn python_delete_of_the_other_candidate_links_the_call() {
     let dir = project(&[
         ("a.py", "class A:\n    def go(self):\n        return 1\n"),
         ("b.py", "class B:\n    def go(self):\n        return 2\n"),
-        ("t.py", "from a import A\n\ndef make():\n    return A()\n\ndef use():\n    x = make()\n    x.go()\n"),
+        // `x` is a parameter nothing annotates, so its type is unknown. (Bound by `x = make()`
+        // from a `make` that returns `A()`, it would be an A: upstream 6f0fa222.)
+        ("t.py", "def use(x):\n    x.go()\n"),
     ]);
     let mut cg = CodeGraph::init_and_index(dir.path().to_str().unwrap(), None).unwrap();
-    assert_eq!(call_targets(&cg, "use"), ["t.py:make"], "two candidates stay unresolved");
+    assert_eq!(call_targets(&cg, "use"), Vec::<String>::new(), "two candidates stay unresolved");
     fs::remove_file(dir.path().join("b.py")).unwrap();
     cg.sync(&IndexOptions::default(), None).unwrap();
-    assert_eq!(call_targets(&cg, "use"), ["a.py:go", "t.py:make"]);
+    assert_eq!(call_targets(&cg, "use"), ["a.py:go"]);
     assert_converges(&mut cg);
 }
 
@@ -71,17 +73,19 @@ fn python_rename_of_the_other_candidate_links_the_call() {
     let dir = project(&[
         ("a.py", "class A:\n    def go(self):\n        return 1\n"),
         ("b.py", "class B:\n    def go(self):\n        return 2\n"),
-        ("t.py", "from a import A\n\ndef make():\n    return A()\n\ndef use():\n    x = make()\n    x.go()\n"),
+        // `x` is a parameter nothing annotates, so its type is unknown. (Bound by `x = make()`
+        // from a `make` that returns `A()`, it would be an A: upstream 6f0fa222.)
+        ("t.py", "def use(x):\n    x.go()\n"),
     ]);
     let mut cg = CodeGraph::init_and_index(dir.path().to_str().unwrap(), None).unwrap();
     fs::write(dir.path().join("b.py"), "class B:\n    def stop(self):\n        return 2\n").unwrap();
     cg.sync(&IndexOptions::default(), None).unwrap();
-    assert_eq!(call_targets(&cg, "use"), ["a.py:go", "t.py:make"]);
+    assert_eq!(call_targets(&cg, "use"), ["a.py:go"]);
     assert_converges(&mut cg);
     // A third candidate makes it ambiguous again; sync must not keep a stale edge.
     fs::write(dir.path().join("c.py"), "class C:\n    def go(self):\n        return 3\n").unwrap();
     cg.sync(&IndexOptions::default(), None).unwrap();
-    assert_eq!(call_targets(&cg, "use"), ["t.py:make"]);
+    assert_eq!(call_targets(&cg, "use"), Vec::<String>::new());
     assert_converges(&mut cg);
 }
 
@@ -91,12 +95,14 @@ fn python_deletion_that_leaves_two_candidates_changes_nothing() {
         ("a.py", "class A:\n    def go(self):\n        return 1\n"),
         ("b.py", "class B:\n    def go(self):\n        return 2\n"),
         ("c.py", "class C:\n    def go(self):\n        return 3\n"),
-        ("t.py", "from a import A\n\ndef make():\n    return A()\n\ndef use():\n    x = make()\n    x.go()\n"),
+        // `x` is a parameter nothing annotates, so its type is unknown. (Bound by `x = make()`
+        // from a `make` that returns `A()`, it would be an A: upstream 6f0fa222.)
+        ("t.py", "def use(x):\n    x.go()\n"),
     ]);
     let mut cg = CodeGraph::init_and_index(dir.path().to_str().unwrap(), None).unwrap();
     fs::remove_file(dir.path().join("b.py")).unwrap();
     cg.sync(&IndexOptions::default(), None).unwrap();
-    assert_eq!(call_targets(&cg, "use"), ["t.py:make"]);
+    assert_eq!(call_targets(&cg, "use"), Vec::<String>::new());
     assert_converges(&mut cg);
 }
 

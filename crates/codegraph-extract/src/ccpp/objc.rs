@@ -172,6 +172,77 @@ impl<'t> Walker<'t> {
         self.stack.pop();
     }
 
+    /// Whether `node` is what the parser left of an Objective-C++ file's
+    /// `@implementation` it gave up on. C++ in one method's body can leave the
+    /// block, or the whole file, an ERROR node with the `@implementation` keyword,
+    /// the class's name and its method definitions as children, instead of a
+    /// `class_implementation`. Read as the implementation it is
+    /// ([`Self::visit_broken_implementations`]), its methods are the class's;
+    /// otherwise each was a function with no owner.
+    pub(super) fn holds_broken_implementation(&self, node: Node<'t>) -> bool {
+        codegraph_types::nodepath::extname(self.file_path).eq_ignore_ascii_case(".mm")
+            && (0..node.child_count()).any(|i| node.child(i).is_some_and(|c| c.kind() == "@implementation"))
+    }
+
+    /// Walk an ERROR node that holds one or more `@implementation`s: each method
+    /// definition between an `@implementation Name` and its `@end` is that
+    /// class's, and everything else recovery left there is walked as it was, in
+    /// the scope the ERROR node is in.
+    pub(super) fn visit_broken_implementations(&mut self, node: Node<'t>) {
+        stack_guard!();
+        let children: Vec<Node<'t>> = (0..node.child_count()).filter_map(|i| node.child(i)).collect();
+        let mut class: Option<(u32, String)> = None;
+        let mut k = 0;
+        while k < children.len() {
+            let child = children[k];
+            if child.kind() == "@implementation" {
+                class = None;
+                let Some(name) = children.get(k + 1).copied().filter(|n| n.kind() == "identifier") else {
+                    k += 1;
+                    continue;
+                };
+                k += 1;
+                let class_name = self.text(name).to_string();
+                // The class ends at its `@end`, or where the last definition before the next block does.
+                let mut last = name;
+                for next in &children[k + 1..] {
+                    match next.kind() {
+                        "@implementation" => break,
+                        "implementation_definition" => last = *next,
+                        "@end" => {
+                            last = *next;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                let existing = self.nodes_meta.iter().position(|m| m.kind == "class" && m.name == class_name).map(|i| i as u32);
+                let end = Some((last.end_position().row as u32 + 1, self.end_col_of(last)));
+                let row = existing.or_else(|| self.create_node("class", &class_name, child, Extra { end, ..Extra::default() }));
+                class = row.map(|row| (row, class_name));
+            } else if child.kind() == "@end" {
+                class = None;
+            } else if !child.is_named() {
+            } else if let (Some((row, name)), "implementation_definition") = (&class, child.kind()) {
+                // Only a method is given to the class: recovery can put the rest of the
+                // file, the next class with it, under one definition.
+                let scope = Scope { row: *row, kind: "class", name: name.clone(), qualified: None };
+                for impl_child in named_children(child).collect::<Vec<_>>() {
+                    if impl_child.kind() != "method_definition" {
+                        self.visit_node(impl_child);
+                        continue;
+                    }
+                    self.stack.push(scope.clone());
+                    self.visit_node(impl_child);
+                    self.stack.pop();
+                }
+            } else if class.is_none() || child.kind() != "instance_variables" {
+                self.visit_node(child);
+            }
+            k += 1;
+        }
+    }
+
     /// extractObjcPropertyName: the identifier under the property's
     /// struct_declarator, through pointer declarators.
     fn objc_property_name(&self, node: Node<'t>) -> Option<String> {

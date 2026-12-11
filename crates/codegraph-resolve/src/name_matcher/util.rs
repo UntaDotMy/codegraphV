@@ -324,7 +324,7 @@ pub fn find_best_match(r: &UnresolvedRef, candidates: &[NodeRef], ctx: &Ctx) -> 
 }
 
 /// Leading directory segments two file paths share, uncapped.
-fn shared_dir_depth(file_path1: &str, file_path2: &str) -> usize {
+pub(crate) fn shared_dir_depth(file_path1: &str, file_path2: &str) -> usize {
     let mut a: Vec<&str> = file_path1.split('/').collect();
     let mut b: Vec<&str> = file_path2.split('/').collect();
     a.pop();

@@ -95,7 +95,10 @@ use crate::ts::Node;
 mod brace_scopes;
 mod macro_methods;
 mod objc;
+mod objcpp;
+mod objcpp_extract;
 pub(crate) use macro_methods::append_cpp_macro_methods;
+pub(crate) use objcpp_extract::extract_objcpp;
 use brace_scopes::{BraceScopes, NestedIntervals};
 
 const MAX_VALUE_REF_NODES: usize = 20_000;
@@ -1172,6 +1175,12 @@ impl<'t> Walker<'t> {
             // scans all of it for function-as-value candidates (from the scope
             // around it, so the methods' own are taken a second time).
             self.extract_objc_implementation(node);
+            self.scan_fn_ref_subtree(node, 0);
+            return;
+        }
+        if self.variant == Variant::Objc && kind == "ERROR" && self.holds_broken_implementation(node) {
+            // The same hook for what the parser left of an `@implementation` it gave up on.
+            self.visit_broken_implementations(node);
             self.scan_fn_ref_subtree(node, 0);
             return;
         }

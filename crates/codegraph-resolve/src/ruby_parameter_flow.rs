@@ -879,14 +879,14 @@ impl<'a> RubyFlow<'a> {
     /// ancestry, itself included.
     pub fn family(&self, method: &FlowMethod) -> HashSet<String> {
         let owner = owner_of(&method.qualified_name);
-        let up = ruby_ancestry(owner, self.ctx, true);
+        let up = ruby_ancestry(owner, self.ctx, true, None);
         let mut family = HashSet::from([method.id.clone()]);
         for other in self.ctx.get_nodes_by_name(&method.name).iter() {
             if other.kind != NodeKind::Method || other.language != Language::Ruby || (other.is_static == Some(true)) != method.is_static {
                 continue;
             }
             let theirs = owner_of(&other.qualified_name);
-            if up.contains(theirs) || ruby_ancestry(theirs, self.ctx, true).contains(owner) {
+            if up.contains(theirs) || ruby_ancestry(theirs, self.ctx, true, None).contains(owner) {
                 family.insert(other.id.clone());
             }
         }
@@ -941,11 +941,11 @@ impl<'a> RubyFlow<'a> {
             found.first().and_then(|n| self.methods.get(&n.id))
         };
         if value.is_class {
-            return first(ruby_methods_of(&value.ty, name, self.ctx).into_iter().filter(|n| n.is_static == Some(true)).collect())
-                .or_else(|| ruby_class_method_of(&value.ty, name, self.ctx).and_then(|n| self.methods.get(&n.id)));
+            return first(ruby_methods_of(&value.ty, name, self.ctx, None).into_iter().filter(|n| n.is_static == Some(true)).collect())
+                .or_else(|| ruby_class_method_of(&value.ty, name, self.ctx, None).and_then(|n| self.methods.get(&n.id)));
         }
-        for owner in ruby_ancestry(&value.ty, self.ctx, true).iter() {
-            if let Some(m) = first(ruby_methods_of(owner, name, self.ctx).into_iter().filter(|n| n.is_static != Some(true)).collect()) {
+        for owner in ruby_ancestry(&value.ty, self.ctx, true, None).iter() {
+            if let Some(m) = first(ruby_methods_of(owner, name, self.ctx, None).into_iter().filter(|n| n.is_static != Some(true)).collect()) {
                 return Some(m);
             }
         }
@@ -963,7 +963,7 @@ impl<'a> RubyFlow<'a> {
         }
         // `attr_reader :name`, in a list that may run over lines.
         let reader = Re::cached(&format!(r"\battr_(?:reader|accessor)\s+(?::\w+[?!]?\s*,\s*)*:{}(?![\w?!])", escape_regex(name)), "");
-        for owner in ruby_ancestry(&value.ty, self.ctx, true).iter() {
+        for owner in ruby_ancestry(&value.ty, self.ctx, true, None).iter() {
             for declaration in self.ctx.get_nodes_by_qualified_name(owner).iter() {
                 if declaration.language != Language::Ruby || !matches!(declaration.kind, NodeKind::Class | NodeKind::Module) {
                     continue;

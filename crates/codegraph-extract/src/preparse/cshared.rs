@@ -171,8 +171,12 @@ pub(crate) const OBJC_LONE_MACROS: LoneMacroRules = LoneMacroRules {
 
 /// The objc extractor's preParse: Foundation enum macros rewritten as the enums they declare,
 /// then lone macro lines blanked (offsets kept).
+/// Objective-C's preParse: React Native's shim for a Swift module (`@interface
+/// RCT_EXTERN_MODULE(Name, Super)` and the macros under it) as the implementation of `Name` it
+/// expands to (rn_extern.rs), a `typedef NS_ENUM(NSInteger, Name) {` as `enum Name {`, then the
+/// lone macro lines blanked.
 pub(crate) fn pre_parse_objc(source: &str) -> String {
-    blank_lone_macro_lines(&rewrite_foundation_enum_macros(source), &OBJC_LONE_MACROS)
+    blank_lone_macro_lines(&rewrite_foundation_enum_macros(&super::rn_extern::rewrite_rct_extern_shims(source)), &OBJC_LONE_MACROS)
 }
 
 fn line_content(l: &str) -> &str {

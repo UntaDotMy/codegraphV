@@ -1,6 +1,7 @@
 //! Framework resolvers — port of `src/resolution/frameworks/*`.
 
 pub mod angular_router;
+pub mod aspnet_routes;
 pub mod astro;
 pub mod cargo_workspace;
 pub mod cics;

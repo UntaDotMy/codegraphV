@@ -1,6 +1,8 @@
 //! Function references: a function passed as a value (`register(handler)`, `target=self.run`).
 
+use super::csharp::is_csharp_type_kind;
 use super::infer::{infer_local_receiver_type, GoReceiverDecl};
+use super::members::infer_member_receiver_type;
 use super::js_imports::{import_binds_other, is_out_of_repo_binding};
 use super::js_scope::js_function_local_scope;
 use super::method::{receiver_link, resolve_method_on_type, shares_receiver_word};
@@ -19,6 +21,32 @@ use crate::types::{NodeRef, ResolvedBy, ResolvedRef, Tri, UnresolvedRef};
 use codegraph_jsre::re;
 use codegraph_types::{Language, NodeKind, ReferenceKind};
 use std::collections::HashSet;
+
+/// A C# method group through a receiver, `worker.Run` in `Task.Run(worker.Run)` or `Action later =
+/// worker.Run;` (upstream #2906): the method of the type the receiver's declaration gives it (a
+/// local, a parameter, a field, a property), or of the type the receiver names (`Worker.Run`, a
+/// static method). None when the receiver can't be typed, is typed by a keyword type (its methods
+/// are .NET's), or the type has no method of that name: a property read (`person.Name`) is captured
+/// the same way and links nothing.
+fn match_csharp_method_group(receiver: &str, member: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
+    // Most such values are a property or an enum member (`x.Name`, `StringComparison.Ordinal`): no
+    // project method has the name, so there is no receiver to type.
+    if !ctx.get_nodes_by_name(member).iter().any(|n| n.kind == NodeKind::Method && n.language == Language::CSharp) {
+        return None;
+    }
+    let ident = re!(r"^[A-Za-z_]\w*$").is_match(receiver);
+    let mut ty = if ident { infer_local_receiver_type(receiver, r, ctx, None).or_else(|| infer_member_receiver_type(receiver, r, ctx)) } else { None };
+    if ty.is_none()
+        && re!(r"^[A-Z]\w*$").is_match(receiver)
+        && ctx.get_nodes_by_name(receiver).iter().any(|n| n.language == Language::CSharp && is_csharp_type_kind(n.kind))
+    {
+        ty = Some(receiver.to_string());
+    }
+    let ty = ty.filter(|t| !t.starts_with(|c: char| c.is_ascii_lowercase()))?;
+    let found = resolve_method_on_type(&ty, member, r, ctx, 0.9, ResolvedBy::FunctionRef, None, 0)?;
+    let target = ctx.node_by_id(&found.target_node_id)?;
+    (target.kind == NodeKind::Method && target.id != r.from_node_id).then_some(found)
+}
 
 pub fn match_member_function_ref(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     let dot = r.reference_name.rfind('.')?;
@@ -65,6 +93,12 @@ pub fn match_member_function_ref(r: &UnresolvedRef, ctx: &Ctx) -> Option<Resolve
             let same: Vec<NodeRef> = ctx.get_nodes_by_qualified_name(&node.qualified_name).iter().filter(|n| n.file_path == node.file_path).cloned().collect();
             result(&same, 0.9)
         });
+    }
+    // A C# method group through a receiver (`Task.Run(worker.Run)`, upstream #2906) is a method of
+    // the receiver's declared type, or of the type it names (`Worker.Run`), or nothing: never one
+    // found by its name alone.
+    if r.language == Language::CSharp {
+        return match_csharp_method_group(receiver, member, r, ctx);
     }
     if r.language == Language::Go {
         if receiver.contains('.') {
@@ -153,20 +187,47 @@ pub fn match_member_function_ref(r: &UnresolvedRef, ctx: &Ctx) -> Option<Resolve
             return result(&descendants, 0.8);
         }
     }
+    // A lone function likewise stands only when the receiver is the module that declares it:
+    // `option.prompt`, an attribute a parameter carries, is not the project's one `prompt()`
+    // function, which code reaches as `termui.prompt` or by its bare name.
     let by_name: Vec<NodeRef> = ctx.get_nodes_by_name(member).iter().cloned().collect();
     let unique = result(&by_name, 0.8);
     let target = unique.as_ref().and_then(|u| ctx.node_by_id(&u.target_node_id));
     match target {
         Some(t) if t.kind == NodeKind::Method && !shares_receiver_word(receiver_link(receiver), &t.qualified_name) => None,
+        Some(t) if t.kind == NodeKind::Function && !names_module_of(receiver, &t, ctx) => None,
         _ => unique,
     }
+}
+
+/// Whether a dotted receiver's last link is the module that declares the function `f`, the only
+/// thing a module-level function is a member of: in Python the file (`termui.prompt` for
+/// `termui.py`) or, for a package's `__init__.py`, its folder; in Go the package, by its
+/// `package` clause or else its directory. A function declared inside another is no module's
+/// member.
+fn names_module_of(receiver: &str, f: &NodeRef, ctx: &Ctx) -> bool {
+    if f.qualified_name.contains("::") {
+        return false;
+    }
+    let last = &receiver[receiver.rfind('.').map_or(0, |i| i + 1)..];
+    let parts: Vec<&str> = f.file_path.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
+    let folder = parts.len().checked_sub(2).map(|i| parts[i]);
+    if f.language == Language::Go {
+        return match go_package_clause(&f.file_path, ctx) {
+            Some(package) => last == package,
+            None => folder == Some(last),
+        };
+    }
+    let file = parts.last().copied().unwrap_or("");
+    let stem = file.rfind('.').map_or(file, |i| &file[..i]);
+    if stem == "__init__" { folder == Some(last) } else { last == stem }
 }
 
 pub fn match_function_ref(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     if r.reference_name.starts_with("this.") {
         return None;
     }
-    if matches!(r.language, Language::Python | Language::Go) && r.reference_name.contains('.') {
+    if matches!(r.language, Language::Python | Language::Go | Language::CSharp) && r.reference_name.contains('.') {
         return match_member_function_ref(r, ctx);
     }
     let bare_fn_only = matches!(
@@ -219,6 +280,21 @@ pub fn match_function_ref(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
         && is_python_locally_bound(&r.reference_name, r, ctx)
     {
         return None;
+    }
+    // That scan leaves a name the file imports to the import. Where the code around the reference
+    // binds such a name itself, the import was refused (is_import_shadowed_by_python_binding), and
+    // no module-level namesake is meant either. A def nested where the reference can see it is
+    // that binding (upstream #3430). A class keeps its link: a local named like a class the file
+    // imports is that class as a rule (`BaseModel = import_cached_base_model()`).
+    if r.language == Language::Python
+        && python_from_imports(&r.file_path, ctx).contains_key(&r.reference_name)
+        && !candidates.iter().any(|n| is_fixture_in_reach(n, &r.file_path, ctx))
+        && super::python::is_python_bound_around_call(r, ctx)
+    {
+        candidates.retain(|n| n.kind != NodeKind::Function || n.qualified_name.contains("::"));
+        if candidates.is_empty() {
+            return None;
+        }
     }
     if let Some(js_local) = js_function_local_scope(&r.reference_name, r, ctx) {
         candidates.retain(|n| n.file_path == r.file_path && n.start_line >= js_local.start && n.start_line <= js_local.end);

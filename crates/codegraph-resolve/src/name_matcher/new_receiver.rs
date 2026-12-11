@@ -117,11 +117,17 @@ fn match_java_csharp_new_receiver_call(cls: &str, written: &str, method: &str, r
         let visible: Vec<&NodeRef> = twins.iter().filter(|n| is_csharp_type_visible(n, r, ctx)).collect();
         (visible.len() == 1).then(|| visible[0].clone())
     } else {
+        // The written package's class, the imported one, or the one the file's own package or
+        // on-demand imports supply (imported_fqn_of, upstream #2976).
         let fqn = if written.contains('.') { Some(written.to_string()) } else { imported_fqn_of(cls, r, ctx) };
         match fqn {
             Some(fqn) => {
                 let tail = format!("/{}", fqn.replace('.', "/"));
-                twins.iter().find(|n| n.file_path.strip_suffix(".java").unwrap_or(&n.file_path).ends_with(&tail)).cloned()
+                twins
+                    .iter()
+                    .find(|n| n.language == Language::Java && super::java::java_type_fqn(n) == fqn)
+                    .or_else(|| twins.iter().find(|n| n.file_path.strip_suffix(".java").unwrap_or(&n.file_path).ends_with(&tail)))
+                    .cloned()
             }
             None => {
                 let own: Vec<&NodeRef> = twins.iter().filter(|n| dir_of(&n.file_path) == dir_of(&r.file_path)).collect();

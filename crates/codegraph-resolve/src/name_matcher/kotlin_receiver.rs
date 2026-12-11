@@ -19,6 +19,7 @@ use crate::types::{NodeRef, ResolvedBy, ResolvedRef, Tri, UnresolvedRef};
 use codegraph_jsre::{escape_regex, re, Re};
 use codegraph_types::jscompat::js_trim;
 use codegraph_types::{Language, Node, NodeKind};
+use super::util::{memo_map, memoized};
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -206,21 +207,36 @@ fn kotlin_enclosing_class(r: &UnresolvedRef, ctx: &Ctx) -> Option<NodeRef> {
 /// class's lines before its first member, so a same-named local inside a method body is never read
 /// as the property. `None` when no declaration names a type; `resolve_method_on_type` still
 /// validates the method.
-pub fn infer_kotlin_property_type(name: &str, property: Option<&Node>, owner: &Node, in_file: &[NodeRef], r: &UnresolvedRef, ctx: &Ctx) -> Option<String> {
+///
+/// The declaration is read where it is written, not where the call is: what
+/// `private val _prefs = prefs` names is the class's `prefs` (a constructor parameter), whatever
+/// local a method calling through `_prefs` has under that name. Read from the call, a local
+/// `val prefs = _prefs` there and the property named each other without end (upstream #3527).
+/// `depth` is the count of aliases followed so far, which the initializer goes on from.
+pub fn infer_kotlin_property_type(
+    name: &str,
+    property: Option<&Node>,
+    owner: &Node,
+    in_file: &[NodeRef],
+    r: &UnresolvedRef,
+    ctx: &Ctx,
+    depth: u32,
+) -> Option<String> {
     let lines = kotlin_file_lines(&r.file_path, ctx)?;
     if let Some(p) = property {
         let from = (p.start_line as usize).saturating_sub(1).min(lines.len());
         let to = (p.end_line as usize).min(lines.len());
         let text = if from < to { lines[from..to].join("\n") } else { String::new() };
-        return kotlin_declared_type_in(&text, name, r, ctx, 0);
+        let at = if p.start_line == r.line { r.clone() } else { UnresolvedRef { line: p.start_line, ..r.clone() } };
+        return kotlin_declared_type_in(&text, name, &at, ctx, depth);
     }
-    kotlin_declared_type_in(&kotlin_class_header(owner, in_file, &lines), name, r, ctx, 0)
+    kotlin_declared_type_in(&kotlin_class_header(owner, in_file, &lines), name, r, ctx, depth)
 }
 
 /// The declared type of Kotlin property `name` if class `owner` declares it — as a member node or
 /// a primary-constructor `val`/`var` — read in the owner's own file. `Undefined` when the owner
 /// does not declare it; `Null` when it does without a type the declaration names.
-fn kotlin_own_property_type(name: &str, owner: &Node, r: &UnresolvedRef, ctx: &Ctx) -> Tri<String> {
+fn kotlin_own_property_type(name: &str, owner: &Node, r: &UnresolvedRef, ctx: &Ctx, depth: u32) -> Tri<String> {
     let in_file = ctx.get_nodes_in_file(&owner.file_path);
     let qualified = format!("{}::{name}", owner.qualified_name);
     let property = in_file.iter().find(|n| is_property_kind(n.kind) && n.qualified_name == qualified).cloned();
@@ -235,7 +251,7 @@ fn kotlin_own_property_type(name: &str, owner: &Node, r: &UnresolvedRef, ctx: &C
     let mut at = r.clone();
     at.file_path = owner.file_path.clone();
     at.line = property.as_ref().map_or(owner.start_line, |p| p.start_line);
-    match infer_kotlin_property_type(name, property.as_deref(), owner, &in_file, &at, ctx) {
+    match infer_kotlin_property_type(name, property.as_deref(), owner, &in_file, &at, ctx, depth) {
         Some(t) => Tri::Value(t),
         None => Tri::Null,
     }
@@ -245,7 +261,7 @@ fn kotlin_own_property_type(name: &str, owner: &Node, r: &UnresolvedRef, ctx: &C
 /// supertype (breadth-first, at most four levels) declaring it, with supertypes read from each
 /// class header. A supertype the project does not declare, or whose name is ambiguous, is not
 /// walked — the property may come from it — so the result is then `None` (unknown), never external.
-fn kotlin_inherited_property_type(name: &str, owner: &NodeRef, r: &UnresolvedRef, ctx: &Ctx) -> Option<String> {
+fn kotlin_inherited_property_type(name: &str, owner: &NodeRef, r: &UnresolvedRef, ctx: &Ctx, depth: u32) -> Option<String> {
     let mut seen: HashSet<String> = HashSet::from([owner.id.clone()]);
     let mut level: Vec<NodeRef> = vec![owner.clone()];
     for _ in 0..4 {
@@ -270,7 +286,7 @@ fn kotlin_inherited_property_type(name: &str, owner: &NodeRef, r: &UnresolvedRef
                 }
                 let sup = supers[0].clone();
                 seen.insert(sup.id.clone());
-                match kotlin_own_property_type(name, &sup, r, ctx) {
+                match kotlin_own_property_type(name, &sup, r, ctx, depth) {
                     Tri::Value(t) => return Some(t),
                     Tri::Null => return None,
                     Tri::Undefined => {}
@@ -451,14 +467,17 @@ pub fn kotlin_receiver_declared_type(name: &str, r: &UnresolvedRef, ctx: &Ctx, d
             if line.is_empty() || line.len() > 10_000 || !declares.is_match(line) {
                 continue;
             }
-            if let Some(local) = kotlin_declared_type_in(line, name, r, ctx, depth) {
+            // Read where it is written: what `val a = b` names is the `b` in scope on that
+            // line, not a local `b` declared between it and the call.
+            let at = if i as u32 + 1 == r.line { r.clone() } else { UnresolvedRef { line: i as u32 + 1, ..r.clone() } };
+            if let Some(local) = kotlin_declared_type_in(line, name, &at, ctx, depth) {
                 return Some(local);
             }
             local_declared = true;
             break;
         }
     }
-    if let Some(property) = super::infer::infer_java_field_receiver_type(name, r, ctx) {
+    if let Some(property) = super::infer::infer_java_field_receiver_type_at(name, r, ctx, depth) {
         return Some(property);
     }
     // A typed parameter of the enclosing function or lambda (`webSocket: WebSocket` in an
@@ -474,10 +493,10 @@ pub fn kotlin_receiver_declared_type(name: &str, r: &UnresolvedRef, ctx: &Ctx, d
     // declares the name itself.
     let around = kotlin_enclosing_classes(r, ctx);
     let owner = around.last().cloned()?;
-    if around.iter().any(|c| !kotlin_own_property_type(name, c, r, ctx).is_undefined()) {
+    if around.iter().any(|c| !kotlin_own_property_type(name, c, r, ctx, depth).is_undefined()) {
         return None;
     }
-    kotlin_inherited_property_type(name, &owner, r, ctx)
+    kotlin_inherited_property_type(name, &owner, r, ctx, depth)
 }
 
 /// The Kotlin classes enclosing `r`'s line, tightest first, through the first named class.
@@ -500,11 +519,89 @@ fn kotlin_enclosing_classes(r: &UnresolvedRef, ctx: &Ctx) -> Vec<NodeRef> {
     out
 }
 
+/// A Kotlin file's lines by scope: whether each (0-based) is inside a function, and the innermost
+/// class around each (1-based). Read once per file.
+#[derive(Default)]
+pub struct KotlinLineScopes {
+    in_function: Vec<bool>,
+    class_at: Vec<Option<NodeRef>>,
+}
+
+memo_map!(KotlinLineScopesMemo, String, Rc<KotlinLineScopes>);
+
+fn kotlin_line_scopes(file_path: &str, ctx: &Ctx) -> Rc<KotlinLineScopes> {
+    memoized::<KotlinLineScopesMemo>(ctx, file_path.to_string(), || {
+        let in_file = ctx.get_nodes_in_file(file_path);
+        let nodes: Vec<&NodeRef> = in_file.iter().filter(|n| n.language == Language::Kotlin).collect();
+        let fns: Vec<&&NodeRef> = nodes.iter().filter(|n| matches!(n.kind, NodeKind::Function | NodeKind::Method)).collect();
+        let mut in_function = vec![false; fns.iter().map(|n| n.end_line.max(n.start_line) as usize).max().unwrap_or(0) + 1];
+        for n in fns {
+            let end = n.end_line.max(n.start_line) as usize;
+            for slot in &mut in_function[(n.start_line as usize).saturating_sub(1)..end] {
+                *slot = true;
+            }
+        }
+        let classes: Vec<&NodeRef> = nodes.into_iter().filter(|n| matches!(n.kind, NodeKind::Class | NodeKind::Interface | NodeKind::Enum)).collect();
+        Rc::new(KotlinLineScopes { in_function, class_at: latest_around(&classes) })
+    })
+}
+
+/// For each line, the one of `nodes` that holds it and starts latest, and of those that start
+/// together the last given.
+fn latest_around(nodes: &[&NodeRef]) -> Vec<Option<NodeRef>> {
+    let mut around: Vec<Option<NodeRef>> = vec![None; nodes.iter().map(|n| n.end_line.max(n.start_line) as usize).max().unwrap_or(0) + 2];
+    let mut order: Vec<usize> = (0..nodes.len()).collect();
+    order.sort_by_key(|&i| (nodes[i].start_line, i));
+    for i in order {
+        let n = nodes[i];
+        let end = n.end_line.max(n.start_line) as usize;
+        for slot in &mut around[n.start_line as usize..=end] {
+            *slot = Some(n.clone());
+        }
+    }
+    around
+}
+
+/// For Kotlin code on `r`'s line that is in no function — a property's initializer, a class
+/// header, top-level code — whether a (0-based) line above it declares nothing such code can name:
+/// a line inside a function (its parameters and locals are its own) or inside a class that isn't
+/// one around the code (its constructor parameters and properties are that class's). `None` when
+/// `r` is inside a function, whose scans are bounded by the function.
+///
+/// A property's initializer is read on the property's line (upstream #3527), so these are the
+/// lines `private val held = item` can take `item` from: the class's header and the properties
+/// above, not `fun first(item: Other)` written above the property, nor `class Before(val item:
+/// Other)` above the class.
+pub(crate) fn kotlin_hidden_outside_functions(r: &UnresolvedRef, ctx: &Ctx) -> Option<impl Fn(usize) -> bool> {
+    let scopes = kotlin_line_scopes(&r.file_path, ctx);
+    if r.line < 1 || scopes.in_function.get(r.line as usize - 1).copied().unwrap_or(false) {
+        return None;
+    }
+    let line = r.line;
+    Some(move |i: usize| {
+        if scopes.in_function.get(i).copied().unwrap_or(false) {
+            return true;
+        }
+        match scopes.class_at.get(i + 1).and_then(Option::as_ref) {
+            Some(cls) => !(cls.start_line <= line && cls.end_line.max(cls.start_line) >= line),
+            None => false,
+        }
+    })
+}
+
+/// The start line of the innermost Kotlin class around `line` (0 when none): what Kotlin code
+/// outside any function sees depends on it, so its scans are kept apart by it.
+pub(crate) fn kotlin_class_start_at(file_path: &str, line: u32, ctx: &Ctx) -> u32 {
+    kotlin_line_scopes(file_path, ctx).class_at.get(line as usize).and_then(Option::as_ref).map_or(0, |c| c.start_line)
+}
+
 /// The 0-based lines a Kotlin local visible at `r` may be declared on, nearest first: the enclosing
 /// function above the call, then — when that function is nested in another (a member of an
 /// anonymous object, a local function) — each outer function above the nested one, whose locals it
 /// captures. Lines of a function nested in a scanned one that does not enclose `r` are skipped: its
-/// locals are not visible. Outside any function, every line above the call.
+/// locals are not visible. Outside any function (a property's initializer, top-level code), the
+/// lines above the call that such code sees ([`kotlin_hidden_outside_functions`]): a property of
+/// its class above it, never a local of a method written above it.
 fn kotlin_local_scan_lines(r: &UnresolvedRef, ctx: &Ctx, line_count: usize) -> Vec<usize> {
     let call_idx = (r.line as usize).saturating_sub(1).min(line_count.saturating_sub(1));
     let in_file = ctx.get_nodes_in_file(&r.file_path);
@@ -513,7 +610,8 @@ fn kotlin_local_scan_lines(r: &UnresolvedRef, ctx: &Ctx, line_count: usize) -> V
     enclosing.sort_by(|a, b| b.start_line.cmp(&a.start_line));
     let mut out: Vec<usize> = Vec::new();
     if enclosing.is_empty() {
-        out.extend((0..=call_idx).rev());
+        let hidden = kotlin_hidden_outside_functions(r, ctx);
+        out.extend((0..=call_idx).rev().filter(|&i| !hidden.as_ref().is_some_and(|h| h(i))));
         return out;
     }
     let mut hi = call_idx as i64;
@@ -635,10 +733,10 @@ fn kotlin_chain_declared_type(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) -> O
             ty = kotlin_type_name(&current.qualified_name.replace("::", "."));
             continue;
         }
-        ty = match kotlin_own_property_type(segment, &current, r, ctx) {
+        ty = match kotlin_own_property_type(segment, &current, r, ctx, 0) {
             Tri::Value(t) => Some(t),
             Tri::Null => None,
-            Tri::Undefined => kotlin_inherited_property_type(segment, &current, r, ctx),
+            Tri::Undefined => kotlin_inherited_property_type(segment, &current, r, ctx, 0),
         };
         holder = Some(current);
     }

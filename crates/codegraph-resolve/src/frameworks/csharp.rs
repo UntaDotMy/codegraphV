@@ -1,12 +1,14 @@
 //! C# framework resolver: ASP.NET Core, ASP.NET MVC and common C# patterns. Port of
 //! `src/resolution/frameworks/csharp.ts` (`aspnetResolver`).
 
+use super::aspnet_routes::{aspnet_attribute_routes, aspnet_declared_templates, aspnet_route_path};
 use super::name_heuristic::{pick_by_name_and_kind, NamePickOptions};
 use super::now_ms;
 use crate::ctx::Ctx;
 use crate::types::{FrameworkExtractionResult, FrameworkResolver, ResolvedBy, ResolvedRef, UnresolvedRef};
 use codegraph_jsre::{re, Re};
-use codegraph_types::jscompat::{js_trim, utf16_byte_index, utf16_len, utf16_prefix};
+use codegraph_types::jscompat::{js_trim, utf16_byte_index, utf16_len};
+use std::collections::{HashMap, HashSet};
 use codegraph_types::{EdgeKind, Language, Node, NodeKind};
 
 pub struct AspnetResolver;
@@ -159,35 +161,31 @@ impl FrameworkResolver for AspnetResolver {
         };
         let line_of = |index: usize| safe[..index].matches('\n').count() as u32 + 1;
 
-        // Class-level [Route("api/[controller]")] prefix — joined onto each action.
-        let class_prefix = re!(
-            r#"\[Route\s*\(\s*"([^"]+)"[^)]*\)\]\s*(?:\[[^\]]*\]\s*)*(?:public\s+|sealed\s+|abstract\s+|partial\s+)*class\b"#
-        )
-        .captures(safe)
-        .and_then(|c| c.text(1).map(String::from))
-        .unwrap_or_default();
-
-        // [HttpGet], [HttpGet("path")], [HttpPost("path", Name="x")] — BARE or with a path. (The
-        // old regex required a string, so bare attributes — with the route on the class [Route] —
-        // were missed; eShopOnWeb was 24 bare / 2 string.)
-        let attr_regex = re!(r#"\[(HttpGet|HttpPost|HttpPut|HttpPatch|HttpDelete)(?:\s*\(\s*"([^"]+)"[^)]*\))?\s*\]"#, "g");
-        for m in attr_regex.captures_iter(safe) {
-            let Some(whole) = m.get(0) else { continue };
-            let verb = m.text(1).unwrap_or("");
-            let method = verb.strip_prefix("Http").unwrap_or(verb).to_uppercase();
-            let route_path = join_cs_path(&class_prefix, m.text(2).unwrap_or(""));
-            let line = line_of(whole.start());
-
-            let node = route_node(line, &method, &route_path, format!("{file_path}::route:{route_path}"), utf16_len(whole.as_str()) as u32);
-            let route_id = node.id.clone();
-            nodes.push(node);
-
-            // Next method declaration (skip stacked attributes; C# puts the return type before
-            // the name). Bounded so we don't grab a far one.
-            let tail = utf16_prefix(&safe[whole.end()..], 600);
-            if let Some(method_match) = re!(r"(?:public|private|protected|internal)\s+[\w<>,\s\[\]?.]+?\s+(\w+)\s*\(").captures(tail) {
-                references.push(UnresolvedRef::new(route_id, method_match.text(1).unwrap_or(""), EdgeKind::References, line, 0, file_path, Language::CSharp));
+        // Attribute routing: each controller's own `[Route]` templates (or its base class's), each
+        // action's verb, `[AcceptVerbs]` and `[Route]` attributes, and the route tokens, as
+        // ASP.NET Core reads them (upstream #2905).
+        let mut seen: HashSet<String> = HashSet::new();
+        for r in aspnet_attribute_routes(safe) {
+            // A controller that declares no template takes its base class's, which post_extract
+            // reads once every file is in: the qualified name keeps what the route is made of
+            // until then (inherited_controller_routes).
+            let qualified_name = match &r.inherit {
+                Some(i) => format!(
+                    "{file_path}::aspnet-base:{}:{}:{}:{}:{}",
+                    i.base,
+                    i.controller,
+                    i.action,
+                    r.method,
+                    serde_json::to_string(&i.template).unwrap_or_else(|_| "null".into())
+                ),
+                None => format!("{file_path}::route:{}", r.path),
+            };
+            let node = route_node(r.line, &r.method, &r.path, qualified_name, r.length);
+            if !seen.insert(node.id.clone()) {
+                continue;
             }
+            references.push(UnresolvedRef::new(node.id.clone(), r.handler.as_str(), EdgeKind::References, r.line, 0, file_path, Language::CSharp));
+            nodes.push(node);
         }
 
         // Minimal APIs: app.MapGet("/path", handler)
@@ -311,8 +309,68 @@ impl FrameworkResolver for AspnetResolver {
     fn post_extract(&self, ctx: &Ctx) -> Option<Vec<Node>> {
         let mut updates = fast_endpoint_constant_routes(ctx);
         updates.extend(endpoint_group_routes(ctx));
+        updates.extend(inherited_controller_routes(ctx));
         Some(updates)
     }
+}
+
+/// A controller with no `[Route]` of its own takes the templates of the nearest base class that
+/// declares any — jellyfin's controllers derive from `BaseJellyfinApiController`, whose
+/// `[Route("[controller]")]` names `/Audio/{itemId}/stream` — wherever that base is declared. Only
+/// the first such template names the route. Idempotent: the qualified name keeps what the route
+/// is made of.
+fn inherited_controller_routes(ctx: &Ctx) -> Vec<Node> {
+    let mut updates = Vec::new();
+    let mut templates: HashMap<String, Option<String>> = HashMap::new();
+    for route in ctx.get_nodes_by_kind(NodeKind::Route).iter() {
+        if route.language != Language::CSharp {
+            continue;
+        }
+        let Some(q) = re!(r"::aspnet-base:([A-Za-z_]\w*):([A-Za-z_]\w*):([A-Za-z_]\w*):([A-Z]+):(.*)$").captures(&route.qualified_name) else {
+            continue;
+        };
+        let (base, controller, action, method) = (q.text(1).unwrap_or(""), q.text(2).unwrap_or(""), q.text(3).unwrap_or(""), q.text(4).unwrap_or(""));
+        let Ok(action_template) = serde_json::from_str::<Option<String>>(q.text(5).unwrap_or("")) else { continue };
+        let Some(template) = inherited_template(base, ctx, &mut templates, 0) else { continue };
+        let name = format!("{method} {}", aspnet_route_path(Some(&template), action_template.as_deref(), controller, action, None));
+        if name != route.name {
+            let mut updated = (**route).clone();
+            updated.name = name;
+            updates.push(updated);
+        }
+    }
+    updates
+}
+
+/// The first `[Route]` template the C# class `name` passes to its subclasses: its own, or a
+/// base's (a few levels up).
+fn inherited_template(name: &str, ctx: &Ctx, memo: &mut HashMap<String, Option<String>>, depth: u32) -> Option<String> {
+    if let Some(hit) = memo.get(name) {
+        return hit.clone();
+    }
+    // A cycle, or a lookup already under way, finds nothing.
+    memo.insert(name.to_string(), None);
+    let mut found = None;
+    for decl in ctx.get_nodes_by_name(name).iter() {
+        if decl.language != Language::CSharp || decl.kind != NodeKind::Class {
+            continue;
+        }
+        let Some(content) = ctx.read_file(&decl.file_path) else { continue };
+        if content.is_empty() {
+            continue;
+        }
+        let Some((declared, next)) = aspnet_declared_templates(&codegraph_text::strip_comments_for_regex(&content, "csharp"), name) else { continue };
+        if let Some(first) = declared.into_iter().next() {
+            found = Some(first);
+        } else if let Some(next) = next.filter(|_| depth < 4) {
+            found = inherited_template(&next, ctx, memo, depth + 1);
+        }
+        if found.is_some() {
+            break;
+        }
+    }
+    memo.insert(name.to_string(), found.clone());
+    found
 }
 
 /// A FastEndpoints route named by a constant (`Post(CreateContributorRequest.Route)`) gets the
@@ -445,7 +503,7 @@ mod tests {
         let src = "[Route(\"api/[controller]\")]\npublic class ItemsController : ControllerBase\n{\n    [HttpGet(\"{id}\")]\n    public IActionResult Get(int id) => Ok();\n\n    [HttpPost]\n    public IActionResult Create() => Ok();\n}\n\napp.MapGet(\"/ping\", Ping.Handler);\n";
         let result = AspnetResolver.extract("Controllers/ItemsController.cs", src).unwrap();
         let names: Vec<&str> = result.nodes.iter().map(|n| n.name.as_str()).collect();
-        assert_eq!(names, vec!["GET /api/[controller]/{id}", "POST /api/[controller]", "GET /ping"]);
+        assert_eq!(names, vec!["GET /api/Items/{id}", "POST /api/Items", "GET /ping"]);
         let refs: Vec<&str> = result.references.iter().map(|r| r.reference_name.as_str()).collect();
         assert_eq!(refs, vec!["Get", "Create", "Handler"]);
     }

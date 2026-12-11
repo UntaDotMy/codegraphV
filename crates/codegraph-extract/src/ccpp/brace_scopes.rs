@@ -111,27 +111,39 @@ impl BraceScopes {
     }
 }
 
-fn is_blank(c: u8) -> bool {
+pub(super) fn is_blank(c: u8) -> bool {
     matches!(c, b' ' | b'\t' | b'\r' | 0x0c | 0x0b)
 }
-fn is_word_start(c: u8) -> bool {
+pub(super) fn is_word_start(c: u8) -> bool {
     c.is_ascii_alphabetic() || c == b'_' || c == b'$' || c >= 0x80
 }
-fn is_word_char(c: u8) -> bool {
+pub(super) fn is_word_char(c: u8) -> bool {
     is_word_start(c) || c.is_ascii_digit()
 }
-fn at(s: &[u8], i: usize) -> u8 {
+pub(super) fn at(s: &[u8], i: usize) -> u8 {
     s.get(i).copied().unwrap_or(0)
 }
 fn find(src: &str, from: usize, pat: &str) -> Option<usize> {
     src.get(from..).and_then(|rest| rest.find(pat)).map(|k| from + k)
 }
+/// [`find`] over bytes, for a text that is no `str` (objcpp.rs's one byte per UTF-16 unit).
+pub(super) fn find_bytes(s: &[u8], from: usize, pat: &[u8]) -> Option<usize> {
+    let rest = s.get(from..)?;
+    match pat {
+        [one] => rest.iter().position(|b| b == one),
+        _ => rest.windows(pat.len()).position(|w| w == pat),
+    }
+    .map(|k| from + k)
+}
 
 /// The end of a `//` comment starting at `i`: its newline (a `\` before it continues the comment).
-fn line_comment_end(src: &str, mut i: usize) -> usize {
-    let s = src.as_bytes();
+fn line_comment_end(src: &str, i: usize) -> usize {
+    line_comment_end_bytes(src.as_bytes(), i)
+}
+/// [`line_comment_end`] over bytes.
+pub(super) fn line_comment_end_bytes(s: &[u8], mut i: usize) -> usize {
     loop {
-        let Some(nl) = find(src, i, "\n") else { return s.len() };
+        let Some(nl) = find_bytes(s, i, b"\n") else { return s.len() };
         let mut k = nl as isize - 1;
         if k >= 0 && s[k as usize] == b'\r' {
             k -= 1;
@@ -144,16 +156,19 @@ fn line_comment_end(src: &str, mut i: usize) -> usize {
 }
 
 /// Past whitespace and comments from `i`.
-fn skip_blank(src: &str, mut i: usize) -> usize {
-    let s = src.as_bytes();
+fn skip_blank(src: &str, i: usize) -> usize {
+    skip_blank_bytes(src.as_bytes(), i)
+}
+/// [`skip_blank`] over bytes.
+pub(super) fn skip_blank_bytes(s: &[u8], mut i: usize) -> usize {
     while i < s.len() {
         let c = s[i];
         if is_blank(c) || c == b'\n' {
             i += 1;
         } else if c == b'/' && at(s, i + 1) == b'/' {
-            i = line_comment_end(src, i + 2);
+            i = line_comment_end_bytes(s, i + 2);
         } else if c == b'/' && at(s, i + 1) == b'*' {
-            i = find(src, i + 2, "*/").map_or(s.len(), |e| e + 2);
+            i = find_bytes(s, i + 2, b"*/").map_or(s.len(), |e| e + 2);
         } else {
             break;
         }
@@ -162,7 +177,7 @@ fn skip_blank(src: &str, mut i: usize) -> usize {
 }
 
 /// The end of the identifier at `i`, if one starts there.
-fn word_end(s: &[u8], i: usize) -> Option<usize> {
+pub(super) fn word_end(s: &[u8], i: usize) -> Option<usize> {
     if i >= s.len() || !is_word_start(s[i]) {
         return None;
     }
@@ -174,7 +189,7 @@ fn word_end(s: &[u8], i: usize) -> Option<usize> {
 }
 
 /// Past the string or character literal whose quote is at `i` (it stops at a newline).
-fn quoted_end(s: &[u8], i: usize) -> usize {
+pub(super) fn quoted_end(s: &[u8], i: usize) -> usize {
     let quote = s[i];
     let mut j = i + 1;
     while j < s.len() {
@@ -257,7 +272,7 @@ fn is_raw_delimiter(d: &[u8]) -> bool {
     d.len() <= 16 && d.iter().all(|&b| (0x21..=0x7e).contains(&b) && !matches!(b, b'"' | b'(' | b')' | b'\\'))
 }
 
-fn is_raw_prefix(w: &[u8]) -> bool {
+pub(super) fn is_raw_prefix(w: &[u8]) -> bool {
     matches!(w, b"R" | b"uR" | b"UR" | b"LR" | b"u8R")
 }
 

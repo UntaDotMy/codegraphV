@@ -7,7 +7,7 @@ use super::line_scope::{has_no_receiver_on_line, posix_dirname};
 use super::lang_shape::RefShape;
 use super::util::*;
 use crate::ctx::Ctx;
-use crate::types::{NodeRef, Tri, UnresolvedRef};
+use crate::types::{NodeRef, ResolvedBy, ResolvedRef, Tri, UnresolvedRef};
 use codegraph_extract::strip_comments::strip_comments_for_regex;
 use codegraph_jsre::{escape_regex, re, Re};
 use codegraph_types::{EdgeKind, Language, Node, NodeKind};
@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::rc::Rc;
 
-fn is_csharp_type_kind(kind: NodeKind) -> bool {
+pub(crate) fn is_csharp_type_kind(kind: NodeKind) -> bool {
     matches!(kind, NodeKind::Class | NodeKind::Interface | NodeKind::Enum | NodeKind::Struct)
 }
 
@@ -617,6 +617,236 @@ pub fn is_csharp_nested_type_in_scope(n: &Node, r: &UnresolvedRef, ctx: &Ctx) ->
         return true;
     }
     enclosing.iter().any(|p| csharp_ancestor_names(&p.qualified_name, ctx).borrow().contains(&owner_type.name))
+}
+
+/// C#'s keyword types and the .NET type each one names.
+const CSHARP_KEYWORD_TYPES: [(&str, &str); 17] = [
+    ("string", "String"),
+    ("object", "Object"),
+    ("bool", "Boolean"),
+    ("char", "Char"),
+    ("byte", "Byte"),
+    ("sbyte", "SByte"),
+    ("short", "Int16"),
+    ("ushort", "UInt16"),
+    ("int", "Int32"),
+    ("uint", "UInt32"),
+    ("long", "Int64"),
+    ("ulong", "UInt64"),
+    ("nint", "IntPtr"),
+    ("nuint", "UIntPtr"),
+    ("float", "Single"),
+    ("double", "Double"),
+    ("decimal", "Decimal"),
+];
+
+fn csharp_keyword_type(keyword: &str) -> Option<&'static str> {
+    CSHARP_KEYWORD_TYPES.iter().find(|(k, _)| *k == keyword).map(|(_, v)| *v)
+}
+
+/// The keyword type of a C# literal: `"hi"` string, `'c'` char, `21` int, `21L` long, `2.5`
+/// double, `2.5f` float, `2.5m` decimal, `true` bool.
+fn csharp_literal_type(literal: &str) -> Option<&'static str> {
+    if literal.starts_with('"') || literal.starts_with('@') {
+        return Some("string");
+    }
+    if literal.starts_with('\'') {
+        return Some("char");
+    }
+    if literal == "true" || literal == "false" {
+        return Some("bool");
+    }
+    let number = literal.to_lowercase().replace('_', "");
+    if re!(r"^0x[\da-f]+(?:ul|lu|u|l)?$").is_match(&number) || re!(r"^0b[01]+(?:ul|lu|u|l)?$").is_match(&number) || re!(r"^\d+(?:ul|lu|u|l)?$").is_match(&number) {
+        return Some(if number.ends_with("ul") || number.ends_with("lu") {
+            "ulong"
+        } else if number.ends_with('l') {
+            "long"
+        } else if number.ends_with('u') {
+            "uint"
+        } else {
+            "int"
+        });
+    }
+    if re!(r"^(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?[fdm]?$").is_match(&number) {
+        return Some(if number.ends_with('f') {
+            "float"
+        } else if number.ends_with('m') {
+            "decimal"
+        } else {
+            "double"
+        });
+    }
+    None
+}
+
+/// The type a C# extension method's `this` parameter declares, as its last name without generic
+/// arguments, nullability or namespace (`IEnumerable`, `Mailer`, `string`), and whether it is one of
+/// the method's own type parameters (`Each<T>(this T item)`). None for an array or a type that
+/// can't be read.
+/// Public only because its memo type (`memo_map!`) is; the fields stay private.
+#[derive(Clone)]
+pub struct CsharpExtensionThis {
+    ty: String,
+    generic: bool,
+}
+
+memo_map!(CsharpExtensionThisMemo, String, Option<CsharpExtensionThis>);
+memo_map!(CsharpFileBasenamesMemo, (), Rc<HashSet<String>>);
+
+fn csharp_extension_this_type(method: &Node, ctx: &Ctx) -> Option<CsharpExtensionThis> {
+    memoized::<CsharpExtensionThisMemo>(ctx, method.id.clone(), || {
+        let source = csharp_declaration_source(method, ctx);
+        let pattern = format!(r"\b{}\s*(?:<([^()]*)>\s*)?\(", escape_regex(&method.name));
+        let head = Re::cached(&pattern, "").captures(&source)?;
+        let whole = head.get(0)?;
+        let at = csharp_past_attributes(&source, whole.start() + whole.as_str().len());
+        let param = re!(r"^(?:(?:ref|in|scoped|readonly)\s+)*this\s+(?:(?:ref|in|scoped|readonly)\s+)*((?:global::)?[A-Za-z_][\w.]*)\s*(<[^()]*?>)?\s*(\[[\s,]*\])?\s*\??\s+@?[A-Za-z_]\w*")
+            .captures(&source[at..])?;
+        if param.text(3).is_some() {
+            return None;
+        }
+        let ty = param.text(1)?.rsplit(['.', ':']).next()?.to_string();
+        let generic = param.text(2).is_none() && head.text(1).unwrap_or("").split(',').any(|t| t.trim() == ty);
+        Some(CsharpExtensionThis { ty, generic })
+    })
+}
+
+/// Whether the C# extension method `n` is one a call in `file` can see: its static class's
+/// namespace is the global one, one the file is in (or a namespace around that), or one a `using`
+/// brings in.
+fn is_csharp_extension_visible(n: &Node, file: &str, ctx: &Ctx) -> bool {
+    let segments: Vec<&str> = n.qualified_name.split("::").collect();
+    if segments.len() < 3 {
+        return true;
+    }
+    let namespace = segments[..segments.len() - 2].join(".");
+    let scope = csharp_namespace_scope(file, ctx);
+    if scope.usings.contains(&namespace) {
+        return true;
+    }
+    scope.namespaces.iter().any(|ns| *ns == namespace || ns.starts_with(&format!("{namespace}.")))
+}
+
+/// The names of the project's `.cs` files, `ILogger.cs`.
+fn csharp_file_basenames(ctx: &Ctx) -> Rc<HashSet<String>> {
+    memoized::<CsharpFileBasenamesMemo>(ctx, (), || {
+        Rc::new(ctx.get_all_files().iter().filter(|f| f.ends_with(".cs")).map(|f| f.rsplit('/').next().unwrap_or_default().to_string()).collect())
+    })
+}
+
+/// A C# call of a method its receiver's type doesn't declare, on a receiver of known type — a
+/// literal (`"hi".Shout()`), or a value its declaration types (`_mailer.Shout()`, `string s;
+/// s.Shout()`) — is a call of the extension method whose `this` parameter takes that type
+/// (upstream #2906): the type itself first, then a base type or interface the project declares it
+/// to derive from, then `object` or a type parameter of the method's own. Of several in the first
+/// such group, the one the call's arguments fit. `Null` when the receiver's type is a C# keyword
+/// type and no project extension takes it: its methods are .NET's. `Undefined` otherwise, which
+/// leaves the call to the strategies after it.
+pub fn match_csharp_extension_call(receiver_type: &str, method_name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRef> {
+    let without_args = re!(r"<[\s\S]*>$").replace_first(receiver_type, |_| String::new());
+    let bare = without_args.strip_suffix('?').unwrap_or(&without_args).rsplit(['.', ':']).next().unwrap_or("").to_string();
+    let keyword = csharp_keyword_type(&bare);
+    let mut names: HashSet<String> = HashSet::from([bare.clone(), keyword.map_or_else(|| bare.clone(), str::to_string)]);
+    for (k, v) in CSHARP_KEYWORD_TYPES {
+        if v == bare {
+            names.insert(k.to_string());
+        }
+    }
+    // (An extension calling itself through its own receiver is far rarer than one handing the call
+    // to an overload outside the project: jellyfin's `WaitForExitAsync(this Process, TimeSpan)`
+    // awaits Process's own.)
+    let candidates: Vec<NodeRef> = ctx
+        .get_nodes_by_name(method_name)
+        .iter()
+        .filter(|n| {
+            n.language == Language::CSharp
+                && n.kind == NodeKind::Method
+                && n.id != r.from_node_id
+                && is_csharp_extension_method(n, ctx)
+                && is_csharp_extension_visible(n, &r.file_path, ctx)
+        })
+        .cloned()
+        .collect();
+    let outside = keyword.is_some() || csharp_keyword_type(&bare.to_lowercase()).is_some();
+    let none = if outside { Tri::Null } else { Tri::Undefined };
+    if candidates.is_empty() {
+        return none;
+    }
+    // A project type the index couldn't read (serilog's `#if`-split ILogger.cs) may declare the
+    // method itself, and C# calls a type's own method first.
+    let types: Vec<NodeRef> = ctx.get_nodes_by_name(&bare).iter().filter(|t| t.language == Language::CSharp && is_csharp_type_kind(t.kind)).cloned().collect();
+    if !outside && types.is_empty() && csharp_file_basenames(ctx).contains(&format!("{bare}.cs")) {
+        return Tri::Undefined;
+    }
+    // The types the receiver's own type derives from, as the project declares them.
+    let mut ancestors: HashSet<String> = HashSet::new();
+    for t in &types {
+        ancestors.extend(csharp_ancestor_names(&t.qualified_name, ctx).borrow().iter().cloned());
+    }
+    let mut tiers: [Vec<NodeRef>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    for n in candidates {
+        let Some(this) = csharp_extension_this_type(&n, ctx) else { continue };
+        if !this.generic && names.contains(&this.ty) {
+            tiers[0].push(n);
+        } else if !this.generic && ancestors.contains(&this.ty) {
+            tiers[1].push(n);
+        } else if this.generic || this.ty == "object" || this.ty == "Object" {
+            tiers[2].push(n);
+        }
+    }
+    // The ones the call's arguments fit, past the `this` receiver.
+    let args: Option<Vec<String>> = cpp_paren_list_after(&r.file_path, r.line, r.column, method_name, ctx)
+        .map(|list| if list.trim().is_empty() { Vec::new() } else { split_cpp_top_level(&cpp_without_comments(&list)) });
+    let fits = |n: &NodeRef| match &args {
+        None => true,
+        Some(args) => csharp_parameters(n, ctx).is_some_and(|params| csharp_arguments_fit(params.get(1..).unwrap_or(&[]), args)),
+    };
+    let Some(mut tier) = tiers.into_iter().map(|t| t.into_iter().filter(|n| fits(n)).collect::<Vec<_>>()).find(|t| !t.is_empty()) else {
+        return none;
+    };
+    // C# prefers an overload the arguments fill without defaults.
+    if let Some(args) = &args {
+        if tier.len() > 1 {
+            let exact = |n: &NodeRef| {
+                csharp_parameters(n, ctx).map_or(0, |p| p.get(1..).unwrap_or(&[]).iter().filter(|p| !p.optional && !p.variadic).count()) == args.len()
+            };
+            tier.sort_by_key(|n| !exact(n));
+        }
+    }
+    // Overloads of one class are told apart after this (csharp_extension_overload). Copies of one
+    // class in several projects share its qualified name (ardalis's three ServiceDefaults
+    // `Extensions`): take the caller's own project's, the copy whose directory the calling file
+    // shares most of.
+    if !tier.iter().all(|n| n.qualified_name == tier[0].qualified_name) {
+        return Tri::Undefined;
+    }
+    let mut pick = &tier[0];
+    let mut nearest: i64 = -1;
+    for n in &tier {
+        let shared = if n.file_path == r.file_path { i64::MAX } else { shared_dir_depth(&r.file_path, &n.file_path) as i64 };
+        if shared > nearest {
+            nearest = shared;
+            pick = n;
+        }
+    }
+    Tri::Value(ResolvedRef::new(r, pick.id.clone(), 0.85, ResolvedBy::InstanceMethod))
+}
+
+/// A C# call on a literal — `"hi".Shout()`, `21.Twice()` — is to an extension method that takes the
+/// literal's type, or to none of the project's (upstream #2906). `Undefined` for any other ref.
+pub fn match_csharp_literal_call(r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRef> {
+    if r.language != Language::CSharp || !r.is_kind(EdgeKind::Calls) {
+        return Tri::Undefined;
+    }
+    let Some(m) = re!(r#"^(@?"(?:[^"\\]|\\.|"")*"|'(?:[^'\\]|\\.)+'|\d[\w.]*?|true|false)\.([A-Za-z_]\w*)$"#).captures(&r.reference_name) else {
+        return Tri::Undefined;
+    };
+    let Some(ty) = csharp_literal_type(m.text(1).unwrap_or("")) else { return Tri::Undefined };
+    match match_csharp_extension_call(ty, m.text(2).unwrap_or(""), r, ctx) {
+        Tri::Value(v) => Tri::Value(v),
+        _ => Tri::Null,
+    }
 }
 
 /// The simple names of everything the type `qn` derives from, transitively (to a depth).

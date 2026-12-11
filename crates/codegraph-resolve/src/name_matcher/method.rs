@@ -351,11 +351,19 @@ pub(crate) fn is_undeclared_type_name(type_name: &str, r: &UnresolvedRef, ctx: &
             .any(|n| is_method_owner_kind(n) && same_language_family(n.language, r.language))
 }
 
+/// When several classes share a simple type name, the caller file's import of that type is the
+/// only signal that names WHICH one (#314). A Java class the file names without importing it by
+/// name is its own package's, or the one its on-demand imports supply (upstream #3291), which the
+/// import mappings don't list.
 pub(crate) fn imported_fqn_of(type_name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<String> {
-    ctx.get_import_mappings(&r.file_path, r.language)
-        .iter()
-        .find(|i| i.local_name == type_name)
-        .map(|i| i.source.clone())
+    let imported = ctx.get_import_mappings(&r.file_path, r.language).iter().find(|i| i.local_name == type_name).map(|i| i.source.clone());
+    if imported.is_some() || r.language != Language::Java || !re!(r"^[A-Z][\w$]*$").is_match(type_name) {
+        return imported;
+    }
+    match super::java::java_class_in_scope(type_name, &r.file_path, ctx) {
+        Tri::Value(scoped) => Some(super::java::java_type_fqn(&scoped)),
+        _ => None,
+    }
 }
 
 // -- Method on a type --------------------------------------------------------------------------
@@ -644,6 +652,11 @@ pub fn resolve_method_on_type(
 }
 
 /// `kind` for a Ruby reference, none for any other.
+/// The file a Ruby class's ancestors are read from: the reference's, in Ruby.
+fn ruby_from(r: &UnresolvedRef) -> Option<&str> {
+    (r.language == Language::Ruby).then_some(r.file_path.as_str())
+}
+
 fn ruby_kind(r: &UnresolvedRef, kind: RubyMethodKind) -> Option<RubyMethodKind> {
     (r.language == Language::Ruby).then_some(kind)
 }
@@ -736,6 +749,14 @@ fn js_file_assigns_member(file: &str, name: &str, ctx: &Ctx) -> bool {
 pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     if r.language == Language::Python && r.is_kind(EdgeKind::Calls) && re!(r"\]\.\w+$").is_match(&r.reference_name) {
         return match_python_element_call(r, ctx);
+    }
+    // A C# call on a literal (`"hi".Shout()`): an extension method of its type, or nothing.
+    if r.language == Language::CSharp {
+        match super::csharp::match_csharp_literal_call(r, ctx) {
+            Tri::Value(v) => return Some(v),
+            Tri::Null => return None,
+            Tri::Undefined => {}
+        }
     }
     let name = r.reference_name.as_str();
     let dot_match = (if is_js_family(r.language) {
@@ -909,6 +930,9 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     let mut local_inferred = false;
     // A PHP declaration read for the receiver, so its name names no class (strategy 2).
     let mut php_declared_receiver = false;
+    // A Python receiver that names a `def` where the call reads it: the name is the function's,
+    // and says nothing of a class (Strategy 2, Strategy 3's scoring).
+    let mut python_def_receiver = false;
     // A C# keyword type: an extension method is the only project method it has (upstream 092e6cf8).
     let mut csharp_builtin_receiver = false;
     // Java: what `java_receiver_declared_type` read for the receiver, once it ran.
@@ -995,6 +1019,35 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             && is_python_outside_module_receiver(&object_or_class, r, ctx)
         {
             return None;
+        }
+        // A local or parameter the calling def binds, which no pattern above typed: the class every
+        // binding of it gives (python_local_class), read from a factory's or another local's
+        // method's `-> T` too (`made = make(q)`, `s = store.stage()`). A builtin or a class from
+        // outside the project has no project method; unknown or contested, the strategies below
+        // guess as before (upstream #3038, #3240).
+        if inferred_type.is_none()
+            && r.language == Language::Python
+            && dot
+            && re!(r"^[A-Za-z_]\w*$").is_match(&object_or_class)
+            && object_or_class != "self"
+            && object_or_class != "cls"
+        {
+            match super::python_attr::match_python_local_class_call(&object_or_class, &method_name, r, ctx) {
+                Tri::Value(typed) => return Some(typed),
+                Tri::Null => return None,
+                Tri::Undefined => {}
+            }
+            // A receiver that names a `def` is what the def's decorator made of the function: the
+            // class a project decorator's `-> T` names, when it has one such decorator (upstream
+            // #3445). Any other def is a function, or whatever its decorators return, and a class
+            // that only shares a word with the function's name is no likelier for it: click's
+            // `cli.invoke(ctx)` on a decorated `def cli` reached `CliRunner.invoke`.
+            match super::python_attr::match_python_def_receiver_call(&object_or_class, &method_name, r, ctx) {
+                Some(Tri::Value(hit)) => return Some(hit),
+                Some(Tri::Null) => return None,
+                Some(Tri::Undefined) => python_def_receiver = true,
+                None => {}
+            }
         }
         if inferred_type.is_none()
             && r.language == Language::Python
@@ -1306,6 +1359,15 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             if awaited.is_some() {
                 return None;
             }
+            // A C# method the receiver's type lacks is an extension method that takes that type, or
+            // none of the project's for a keyword type (upstream #2906).
+            if r.language == Language::CSharp {
+                match super::csharp::match_csharp_extension_call(&t, &method_name, r, ctx) {
+                    Tri::Value(v) => return Some(v),
+                    Tri::Null => return None,
+                    Tri::Undefined => {}
+                }
+            }
             if is_esm_family(r.language)
                 && (JS_BUILT_INS.contains(t.as_str()) || TS_PRIMITIVE_TYPES.contains(t.as_str()))
             {
@@ -1501,8 +1563,40 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             return bounded.value();
         }
     }
-    // Strategy 1: a class named exactly like the receiver.
-    {
+    // A Java class named at the call is the one the calling file can see (upstream #2976), or,
+    // written with its package, the one that names (#3290). A name two on-demand imports both
+    // supply is ambiguous, which javac rejects: no class's method is meant.
+    let java_class: Option<NodeRef> = if r.language == Language::Java && kind == MatchKind::Dot {
+        if object_or_class.contains('.') {
+            super::java::java_qualified_receiver_type(&object_or_class, ctx)
+        } else if re!(r"^[A-Z][\w$]*$").is_match(&object_or_class) {
+            match super::java::java_class_in_scope(&object_or_class, &r.file_path, ctx) {
+                Tri::Null => return None,
+                Tri::Value(found) => Some(found),
+                Tri::Undefined => None,
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    // Strategy 1: a class named exactly like the receiver. A miss ends this strategy only: the
+    // ones below still read the call.
+    'strategy1: {
+        // A Ruby constant is the class Ruby's lookup finds where the call is written, as the calling
+        // file's run declares it, never a namesake: rails' activemodel tests call their own `Topic`,
+        // whose ancestry has no `validates_length_of` of activerecord's `Topic < ActiveRecord::Base`.
+        // A module (`ActiveRecord.after_all_transactions_commit`) has no class here, and the
+        // strategies below read it.
+        if r.language == Language::Ruby && re!(r"^[A-Z]\w*$").is_match(&object_or_class) {
+            if let Some(decls) = super::ruby::ruby_bare_constant_declarations(&object_or_class, r, ctx, None) {
+                if let Some(method) = super::ruby::ruby_class_call_target(&decls, &method_name, r, ctx) {
+                    return Some(ResolvedRef::new(r, method.id.clone(), 0.85, ResolvedBy::QualifiedName));
+                }
+                break 'strategy1;
+            }
+        }
         let named: Vec<NodeRef> = ctx
             .get_nodes_by_name(&object_or_class)
             .iter()
@@ -1530,6 +1624,10 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             let rest: Vec<NodeRef> = class_candidates.iter().filter(|c| !named.iter().any(|n| n.id == c.id)).cloned().collect();
             class_candidates = named.into_iter().chain(rest).collect();
         }
+        // The Java class the file sees under that name, or the one its package names.
+        if let Some(java_class) = &java_class {
+            class_candidates = vec![java_class.clone()];
+        }
         let production_caller = !is_test_path(&r.file_path);
         for class_node in &class_candidates {
             if class_node.language != r.language {
@@ -1539,6 +1637,10 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
                 continue;
             }
             if production_caller && is_test_path(&class_node.file_path) {
+                continue;
+            }
+            // Nor, in Ruby, another test suite's class (is_ruby_declaration_visible).
+            if r.language == Language::Ruby && !super::ruby::is_ruby_declaration_visible(class_node, &r.file_path, ctx) {
                 continue;
             }
             if class_node.language == Language::Cpp {
@@ -1559,7 +1661,7 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             let method = if class_node.language == Language::Php {
                 php_class_method(class_node, &method_name, ctx)
             } else {
-                class_strategy_method(class_node, &method_name, ctx, ruby_kind(r, RubyMethodKind::Class))
+                class_strategy_method(class_node, &method_name, ctx, ruby_kind(r, RubyMethodKind::Class), ruby_from(r))
             };
             if let Some(method) = method {
                 return Some(ResolvedRef::new(
@@ -1683,7 +1785,7 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             None => String::new(),
         }
     };
-    if capitalized != object_or_class && !php_declared_receiver {
+    if capitalized != object_or_class && !php_declared_receiver && !python_def_receiver {
         let named: Vec<NodeRef> = ctx
             .get_nodes_by_name(&capitalized)
             .iter()
@@ -1739,6 +1841,10 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             if production_caller && is_test_path(&class_node.file_path) {
                 continue;
             }
+            // Nor, in Ruby, another test suite's class (is_ruby_declaration_visible).
+            if r.language == Language::Ruby && !super::ruby::is_ruby_declaration_visible(class_node, &r.file_path, ctx) {
+                continue;
+            }
             // A Ruby receiver named after a class may hold the class as well as an instance of it,
             // so neither of a class's two methods of the name is preferred: the first declared is taken.
             let method = if class_node.language == Language::Php && !php_named.iter().any(|n| n.id == class_node.id) {
@@ -1748,7 +1854,7 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             } else if r.language == Language::CSharp && is_std_method_name("csharp", &method_name) {
                 super::members::find_own_method(&ctx.get_nodes_in_file(&class_node.file_path), class_node, &method_name, None)
             } else {
-                class_strategy_method(class_node, &method_name, ctx, None)
+                class_strategy_method(class_node, &method_name, ctx, None, ruby_from(r))
             };
             // Inside the class a PHP variable is named after, it is another instance of that class
             // by its name alone, for what the class declares or takes from its traits: `$model->fill()`
@@ -1819,7 +1925,7 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             &object_or_class,
             &method_name,
             kind == MatchKind::Colon,
-            &through_cpp_namespace, csharp_builtin_receiver);
+            &through_cpp_namespace, csharp_builtin_receiver, python_def_receiver);
     }
     None
 }
@@ -1864,6 +1970,7 @@ fn match_by_method_name(
     colon: bool,
     through_cpp_namespace: &dyn Fn() -> bool,
     csharp_builtin_receiver: bool,
+    python_def_receiver: bool,
 ) -> Option<ResolvedRef> {
     let method_candidates = ctx.get_nodes_by_name(method_name);
     if method_candidates.len() > ambiguous_name_ceiling() {
@@ -1925,6 +2032,21 @@ fn match_by_method_name(
     if !is_test_path(&r.file_path) {
         target.retain(|m| !is_test_path(&m.file_path));
     }
+    // Nor a Ruby test another suite's: its classes exist only in that suite's runs
+    // (is_ruby_declaration_visible). The ones left are scored as they were with it among them,
+    // never taken as the one method of the name: `ActiveRecord.after_all_transactions_commit` in
+    // activerecord's tests is still `ActiveRecord`'s once activejob's test double is out of the
+    // running, but `self.class.send` no lone project `send`.
+    let mut ruby_suite_narrowed = false;
+    if r.language == Language::Ruby {
+        let kept: Vec<NodeRef> = target
+            .iter()
+            .filter(|m| m.language != Language::Ruby || super::ruby::is_ruby_declaration_visible(m, &r.file_path, ctx))
+            .cloned()
+            .collect();
+        ruby_suite_narrowed = kept.len() != target.len();
+        target = kept;
+    }
     let reachable: Vec<NodeRef> = target
         .iter()
         .filter(|m| is_lexically_reachable(m, r, ctx))
@@ -1974,6 +2096,7 @@ fn match_by_method_name(
     let python_chain = r.language == Language::Python && object_or_class.contains('.');
     if target.len() == 1
         && !narrowed
+        && !ruby_suite_narrowed
         && !scoped_out
         && !python_chain
         && target[0].language == r.language
@@ -2025,7 +2148,8 @@ fn match_by_method_name(
         && (method_name.ends_with('!') || method_name.ends_with('?'))
         && receiver_link(object_or_class).starts_with(|c: char| matches!(c, 'a'..='z' | '_'));
     if !ruby_bang_or_predicate
-        && (target.len() > 1 || (target.len() == 1 && (scoped_out || python_chain) && !narrowed))
+        && !python_def_receiver
+        && (target.len() > 1 || (target.len() == 1 && (scoped_out || python_chain || ruby_suite_narrowed) && !narrowed))
     {
         let link = if python_chain {
             object_or_class.rsplit('.').next().unwrap_or("")

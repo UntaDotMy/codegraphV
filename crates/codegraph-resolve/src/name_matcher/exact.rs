@@ -29,7 +29,7 @@ use crate::ctx::Ctx;
 use crate::js_super_calls::is_js_super_call_site;
 use crate::types::{is_cpp_define_signature, is_importable_kind, is_inheritance_ref, is_supertype_target, NodeRef, ResolvedBy, ResolvedRef, Tri, UnresolvedRef};
 use codegraph_jsre::re;
-use codegraph_types::{EdgeKind, Language, NodeKind, ReferenceKind};
+use codegraph_types::{EdgeKind, Language, Node, NodeKind, ReferenceKind};
 use std::cell::Cell;
 
 pub fn match_by_file_path(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
@@ -195,6 +195,13 @@ pub fn match_by_exact_name(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> 
         && is_c_family(r.language)
         && same_name.iter().any(|n| n.kind == NodeKind::Constant && is_cpp_define_signature(n.signature.as_deref().unwrap_or("")));
     let shape = LangShape::compute(r, ctx);
+    // A Ruby test suite's declarations exist only in that suite's runs, so one the reference's run
+    // can't see is never what it links to. It is ruled out as the one candidate picked, not from the
+    // candidates: rails' production `send(…)` and `Concurrent::Map.new` would otherwise be left one
+    // project `send` or `Map` once the tests' were gone, and take it.
+    let ruby_hidden = |n: &Node| {
+        r.language == Language::Ruby && n.language == Language::Ruby && !super::ruby::is_ruby_declaration_visible(n, &r.file_path, ctx)
+    };
     let ambient_declarations = ambient_module_declarations(ctx);
     let scala_symbolic_reference = r.language == Language::Scala && is_kind(r, EdgeKind::References) && re!(r"^(?:[A-Z]|[^\w\s]+$)").is_match(&r.reference_name);
     let filtered: Vec<NodeRef> = same_name
@@ -236,6 +243,7 @@ pub fn match_by_exact_name(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> 
     } else {
         match shape.rank_exact(&filtered, r, ctx) {
             Some(pool) => pool,
+            None if r.language == Language::Ruby => super::ruby::ruby_constant_pool(filtered, r, ctx),
             None => cpp_specialization_pool(filtered, r, ctx),
         }
     };
@@ -244,7 +252,7 @@ pub fn match_by_exact_name(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> 
         return None;
     }
     if candidates.len() == 1 {
-        if !is_cross_file_reachable(&candidates[0], r, ctx) {
+        if !is_cross_file_reachable(&candidates[0], r, ctx) || ruby_hidden(&candidates[0]) {
             return None;
         }
         // A `.tsx` component calling the one `.ts` helper is the same family, not a cross-language guess.
@@ -255,7 +263,12 @@ pub fn match_by_exact_name(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> 
     // means there, however far away it is declared. Not for a call written on `super`: the one in a
     // class expression's method gets here (js-super-calls declines to place it), and its `super` is
     // that expression's parent, never the enclosing class's (#2497).
-    let member = if is_js_super_call_site(r, ctx) { None } else { match_enclosing_scope_member(r, &candidates, ctx) };
+    let member = if is_js_super_call_site(r, ctx) {
+        None
+    } else {
+        let ruby_bare = super::ruby::RubyShape::of(r).is_some();
+        ruby_bare.then(|| super::ruby::ruby_first_in_ancestry(&candidates, r, ctx)).flatten().or_else(|| match_enclosing_scope_member(r, &candidates, ctx))
+    };
     // The scope names the member, not the overload: when the class declares the name more than
     // once, the one the arguments fit, else the nearest, is chosen below — among those overloads
     // only, so a sibling class's namesake stays out of it.
@@ -263,6 +276,9 @@ pub fn match_by_exact_name(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> 
     let others: Vec<NodeRef>;
     let mut pool: &[NodeRef] = &candidates;
     if let Some(member) = &member {
+        if ruby_hidden(member) {
+            return None;
+        }
         overloads = candidates.iter().filter(|c| c.qualified_name == member.qualified_name && c.file_path == member.file_path).cloned().collect();
         if overloads.len() <= 1 {
             return Some(ResolvedRef::new(r, member.id.clone(), 0.9, ResolvedBy::ExactMatch));
@@ -285,6 +301,9 @@ pub fn match_by_exact_name(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> 
     }
     let nearest = find_best_match(r, pool, ctx)?;
     let best = cpp_function_overload(&nearest, pool, r, ctx);
+    if ruby_hidden(&best) {
+        return None;
+    }
     if is_cross_file_reachable(&best, r, ctx) {
         let proximity = compute_path_proximity(&r.file_path, &best.file_path);
         // A view's `<script>` calls a global, and the page's script tags decide which file
@@ -591,6 +610,8 @@ pub fn match_fuzzy(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             && is_lexically_reachable(only, r, ctx)
             // Nor a Kotlin type the supertype written here can't see.
             && !(is_inheritance_ref(r) && !super::kotlin::is_kotlin_supertype_visible(only, r, ctx))
+            // Nor another Ruby test suite's: its declarations exist only in its runs.
+            && !(r.language == Language::Ruby && only.language == Language::Ruby && !super::ruby::is_ruby_declaration_visible(only, &r.file_path, ctx))
         {
             let cross_language = !super::same_language_family(only.language, r.language);
             return Some(ResolvedRef::new(r, only.id.clone(), if cross_language { 0.3 } else { 0.5 }, ResolvedBy::Fuzzy));

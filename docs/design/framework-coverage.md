@@ -492,6 +492,28 @@ Each of these cost real debugging time; they are not hypothetical.
    Express route file (upstream e879216b's gate): its `app.get(…)` inside a
    `.group()` is a route under the group's prefix. Upstream's Elysia reader is
    not ported, so such a file has no routes rather than wrong ones.
+24. **A handler class is the one the routes file names, not one of its name.**
+   Laravel's `[UserController::class, 'show']` and `Route::resource('users',
+   UserController::class)` mean the class PHP resolves there: the file's `use`
+   imports (an alias, a group use, a namespace import with `Admin\X::class`),
+   else its own namespace. The handler is written fully qualified with a
+   leading `\` (`\App\Http\Controllers\Admin\UserController@show`), and that
+   class's own method is the route's target, or nothing: the top-level
+   `UserController` beside `Admin\UserController` is never a fallback. Only a
+   name the file neither imports nor qualifies falls back to the
+   `app/Http/Controllers/` path convention.
+25. **A route template can come from another class, or from several.**
+   ASP.NET Core joins each of a controller's own `[Route]` templates to each
+   action template. A controller with none takes the templates of its nearest
+   base class that declares any, and that base is often in another file
+   (jellyfin's `BaseJellyfinApiController` names every controller's
+   `[controller]`). The extractor can't see another file, so such a route
+   keeps what it is made of in its qualified name (`::aspnet-base:…`), and
+   `post_extract` names it once every file is indexed. `[controller]`,
+   `[action]` and `[area]` are replaced. An action template that starts with
+   `/` or `~/` stands alone. A `[Route]` on an action takes the verbs of the
+   verb attributes that name no template. A template that is not a string
+   literal gives no route; guessing one would be wrong.
 
 ---
 

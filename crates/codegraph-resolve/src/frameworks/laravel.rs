@@ -8,6 +8,7 @@ use codegraph_jsre::re;
 use codegraph_types::jscompat::{js_trim, utf16_len, utf16_prefix};
 use codegraph_types::{nodepath, EdgeKind, Language, Node, NodeKind};
 use indexmap::{IndexMap, IndexSet};
+use std::collections::HashMap;
 
 pub struct LaravelResolver;
 
@@ -44,14 +45,17 @@ const DEFAULT_API_FILE: &str = "routes/api.php";
 const MOUNT_NEEDLES: [&str; 2] = ["routes/", "withRouting("];
 
 /// A route's `Controller@action`: a class name, or a namespace path under the controllers root
-/// (`Common\Uploads`), or a fully qualified one (`Modules\OfflinePayments\Http\Controllers\Settings`).
+/// (`Common\Uploads`), or a fully qualified one (`Modules\OfflinePayments\Http\Controllers\Settings`),
+/// or one the routes file's imports named, written from the root
+/// (`\App\Http\Controllers\Admin\UserController`).
 fn controller_action_re() -> &'static codegraph_jsre::Re {
-    re!(r"^([A-Za-z_][\w\\]*)@(\w+)$")
+    re!(r"^(\\?[A-Za-z_][\w\\]*)@(\w+)$")
 }
 
-/// A class written with its namespace path (`Common\Companies`).
+/// A class written with its namespace path (`Common\Companies`), or from the root
+/// (`\App\Http\Controllers\Admin\X`).
 fn namespaced_class_re() -> &'static codegraph_jsre::Re {
-    re!(r"^[A-Za-z_]\w*(?:\\\w+)+$")
+    re!(r"^(?:\\[A-Za-z_]\w*(?:\\\w+)*|[A-Za-z_]\w*(?:\\\w+)+)$")
 }
 
 impl FrameworkResolver for LaravelResolver {
@@ -133,6 +137,9 @@ impl FrameworkResolver for LaravelResolver {
         // in-file path.
         let groups = route_groups(safe);
         let line_of = |index: usize| safe[..index].matches('\n').count() as u32 + 1;
+        // What the file's `use` imports name, read once, when a handler names a class.
+        let scope = std::cell::OnceCell::new();
+        let scope_of = || scope.get_or_init(|| php_route_scope(safe));
 
         // Route::METHOD('/path', handler-expr)
         // handler-expr can be: [Class::class, 'method'] | 'Controller@method' | Closure | Class::class
@@ -160,7 +167,7 @@ impl FrameworkResolver for LaravelResolver {
             let route_id = node.id.clone();
             nodes.push(node);
 
-            if let Some(handler_name) = extract_laravel_handler(handler_expr) {
+            if let Some(handler_name) = extract_laravel_handler(handler_expr, scope_of) {
                 references.push(UnresolvedRef::new(route_id, handler_name, EdgeKind::References, line, 0, file_path, Language::Php));
             }
         }
@@ -192,7 +199,7 @@ impl FrameworkResolver for LaravelResolver {
                 // The controller is the first argument; an options array may follow.
                 let split = split_args(handler_expr);
                 let first = split.first().map(String::as_str).unwrap_or(handler_expr);
-                if let Some(controller_name) = extract_laravel_handler(first) {
+                if let Some(controller_name) = extract_laravel_handler(first, scope_of) {
                     references.push(UnresolvedRef::new(route_id, controller_name, EdgeKind::Imports, line, 0, file_path, Language::Php));
                 }
             }
@@ -564,20 +571,92 @@ fn split_args(args: &str) -> Vec<String> {
     out
 }
 
+/// A PHP file's `namespace` and class `use` imports: local name (lowercased, as PHP compares it)
+/// to fully qualified name.
+#[derive(Default)]
+struct PhpRouteScope {
+    namespace: String,
+    uses: HashMap<String, String>,
+}
+
+/// The `namespace` and class imports of a file that declares routes: `use A\B;`, `use A\B as C;`, a
+/// comma list `use A\B, C\D;` and a group `use App\Http\Controllers\{Admin\UserController, X as Y};`.
+/// `use function` and `use const` import no class. Only the header counts: a `use` inside a class
+/// body brings in a trait.
+fn php_route_scope(safe: &str) -> PhpRouteScope {
+    let namespace = re!(r"^\s*namespace\s+([\w\\]+)\s*[;{]", "m")
+        .captures(safe)
+        .and_then(|m| m.text(1).map(str::to_string))
+        .unwrap_or_default();
+    let header_end = match re!(r"^\s*(?:(?:abstract|final|readonly)\s+)*(?:class|trait|interface|enum)\s", "m").find(safe) {
+        Some(m) if m.start() > 0 => m.start(),
+        _ => safe.len(),
+    };
+    let mut uses = HashMap::new();
+    for m in re!(r"^\s*use\s+(?!function\b|const\b)([^;]+);", "gm").captures_iter(&safe[..header_end]) {
+        let body = js_trim(m.text(1).unwrap_or(""));
+        let group = re!(r"^\\?([\w\\]+?)\\?\s*\{([^}]*)\}$").captures(body);
+        let items = match &group {
+            Some(g) => g.text(2).unwrap_or(""),
+            None => body,
+        };
+        for raw in items.split(',') {
+            let item = js_trim(raw);
+            if re!(r"^(?:function|const)\s", "i").is_match(item) {
+                continue;
+            }
+            let Some(named) = re!(r"^\\?([A-Za-z_][\w\\]*)(?:\s+as\s+(\w+))?$", "i").captures(item) else { continue };
+            let written = named.text(1).unwrap_or("");
+            let fqn = match &group {
+                Some(g) => format!("{}\\{written}", g.text(1).unwrap_or("")),
+                None => written.to_string(),
+            };
+            let local = named.text(2).map(str::to_string).unwrap_or_else(|| fqn.rsplit('\\').next().unwrap_or("").to_string());
+            uses.insert(local.to_lowercase(), fqn);
+        }
+    }
+    PhpRouteScope { namespace, uses }
+}
+
+/// The class a routes file means by `X::class`, as PHP resolves the name there, written fully
+/// qualified with a leading `\`: a leading `\` already, a first segment the file imports (so an
+/// alias, a group use and a namespace import `use App\Http\Controllers\Admin;` with
+/// `Admin\X::class` all count), or the file's own namespace. None for a name the file neither
+/// imports nor qualifies, outside a namespace: Laravel's route namespace (or nothing) decides that
+/// one, so the controllers-root convention reads it.
+fn route_class_name(written: &str, scope: &PhpRouteScope) -> Option<String> {
+    if written.starts_with('\\') {
+        return Some(written.to_string());
+    }
+    let mut segments = written.split('\\');
+    let head = segments.next().unwrap_or("");
+    if let Some(imported) = scope.uses.get(&head.to_lowercase()) {
+        let rest: Vec<&str> = segments.collect();
+        return Some(if rest.is_empty() { format!("\\{imported}") } else { format!("\\{imported}\\{}", rest.join("\\")) });
+    }
+    (!scope.namespace.is_empty()).then(|| format!("\\{}\\{written}", scope.namespace))
+}
+
 /// Parse a Laravel route handler expression and return the symbol to link.
 ///  - `[Class::class, 'method']`  -> `Class@method`
 ///  - `'Controller@method'`       -> `Controller@method`
 ///  - `Class::class`              -> `Class`
 ///  - anything else (closure etc) -> `None`
-fn extract_laravel_handler(expr: &str) -> Option<String> {
+///
+/// A class written `X::class` is the one the routes file's imports name ([`route_class_name`]), as
+/// `\Fully\Qualified\X`, when they name one (upstream #2975, #3292).
+fn extract_laravel_handler<'a>(expr: &str, scope: impl Fn() -> &'a PhpRouteScope) -> Option<String> {
     let trimmed = js_trim(expr);
     let short = |s: &str| s.rsplit('\\').next().unwrap_or("").to_string(); // strip namespace
 
     // [Class::class, 'method'] → `Class@method` (PRECISE — keep the controller, so common action
     // names like `index`/`show` resolve to the RIGHT controller, not whichever one name-matching
-    // happens to pick first).
+    // happens to pick first). A class the file doesn't import keeps its namespace path below the
+    // controllers root, as a string handler does: `[Admin\UserController::class, 'show']`.
     if let Some(tuple) = re!(r#"^\[\s*([A-Za-z_\\][\w\\]*)::class\s*,\s*['"]([^'"]+)['"]\s*\]"#).captures(trimmed) {
-        return Some(format!("{}@{}", short(tuple.text(1)?), tuple.text(2)?));
+        let written = tuple.text(1)?;
+        let class = route_class_name(written, scope()).unwrap_or_else(|| controller_path(written));
+        return Some(format!("{class}@{}", tuple.text(2)?));
     }
 
     // 'Controller@method' → `Controller@method`, keeping the namespace below the controllers
@@ -589,7 +668,8 @@ fn extract_laravel_handler(expr: &str) -> Option<String> {
 
     // Class::class (Route::resource controller) → `Class`
     if let Some(class_match) = re!(r"^([A-Za-z_\\][\w\\]*)::class").captures(trimmed) {
-        return Some(short(class_match.text(1)?));
+        let written = class_match.text(1)?;
+        return Some(route_class_name(written, scope()).unwrap_or_else(|| short(written)));
     }
 
     // A controller named by string — no `use` brings it in, so its namespace path below the
@@ -627,9 +707,28 @@ fn resolve_model_call(class_name: &str, method_name: &str, ctx: &Ctx) -> Option<
     None
 }
 
+/// The project's PHP classes a `\`-led fully qualified name declares
+/// (`\App\Http\Controllers\Admin\UserController` is `App\Http\Controllers\Admin::UserController`).
+fn php_classes_named(fqn: &str, ctx: &Ctx) -> Vec<crate::types::NodeRef> {
+    let name = fqn.trim_start_matches('\\');
+    let qn = match name.rfind('\\') {
+        Some(cut) => format!("{}::{}", &name[..cut], &name[cut + 1..]),
+        None => name.to_string(),
+    };
+    ctx.get_nodes_by_qualified_name(&qn).iter().filter(|n| n.kind == NodeKind::Class && n.language == Language::Php).cloned().collect()
+}
+
 /// The controller class a resource route names: by its path under the controllers root, else by
 /// name.
 fn resolve_controller_class(controller: &str, ctx: &Ctx) -> Option<String> {
+    // A class the routes file named through its imports: that class, wherever it sits.
+    let mut controller = controller.to_string();
+    if controller.starts_with('\\') {
+        if let Some(named) = php_classes_named(&controller, ctx).first() {
+            return Some(named.id.clone());
+        }
+        controller = controller_path(&controller);
+    }
     let rel = controller.replace('\\', "/");
     let class_name = rel.rsplit('/').next().unwrap_or("");
     let by_name = ctx.get_nodes_by_name(class_name);
@@ -649,6 +748,24 @@ fn resolve_controller_class(controller: &str, ctx: &Ctx) -> Option<String> {
 /// else a class of that name in a controllers directory — the one whose path ends with the written
 /// namespace path when several share the name.
 fn resolve_controller_method(controller: &str, method: &str, ctx: &Ctx) -> Option<String> {
+    // A class the routes file named through its imports (upstream #2975, #3292): that class's own
+    // method, or nothing. A same-named controller elsewhere, like the top-level `UserController`
+    // beside `Admin\UserController`, is not the one named. A name no project class has is read as a
+    // path below.
+    let mut controller = controller.to_string();
+    if controller.starts_with('\\') {
+        let named = php_classes_named(&controller, ctx);
+        if !named.is_empty() {
+            for cls in &named {
+                let own = ctx.get_nodes_by_qualified_name(&format!("{}::{method}", cls.qualified_name));
+                if let Some(own) = own.iter().find(|n| n.kind == NodeKind::Method && n.file_path == cls.file_path) {
+                    return Some(own.id.clone());
+                }
+            }
+            return None;
+        }
+        controller = controller_path(&controller);
+    }
     let rel = controller.replace('\\', "/");
     let method_in = |file_path: &str| -> Option<String> {
         ctx.get_nodes_in_file(file_path).iter().find(|n| n.kind == NodeKind::Method && n.name == method).map(|n| n.id.clone())
@@ -690,11 +807,14 @@ mod tests {
 
     #[test]
     fn handlers_keep_the_controller() {
-        assert_eq!(extract_laravel_handler("[PageController::class, 'list']").as_deref(), Some("PageController@list"));
-        assert_eq!(extract_laravel_handler("'Common\\Uploads@inline'").as_deref(), Some("Common\\Uploads@inline"));
-        assert_eq!(extract_laravel_handler("'App\\Http\\Controllers\\Common\\Uploads@inline'").as_deref(), Some("Common\\Uploads@inline"));
-        assert_eq!(extract_laravel_handler("UserController::class").as_deref(), Some("UserController"));
-        assert_eq!(extract_laravel_handler("function () {}"), None);
+        // A file with no namespace and no imports: the names as written.
+        let none = PhpRouteScope::default();
+        let handler = |expr: &str| extract_laravel_handler(expr, || &none);
+        assert_eq!(handler("[PageController::class, 'list']").as_deref(), Some("PageController@list"));
+        assert_eq!(handler("'Common\\Uploads@inline'").as_deref(), Some("Common\\Uploads@inline"));
+        assert_eq!(handler("'App\\Http\\Controllers\\Common\\Uploads@inline'").as_deref(), Some("Common\\Uploads@inline"));
+        assert_eq!(handler("UserController::class").as_deref(), Some("UserController"));
+        assert_eq!(handler("function () {}"), None);
     }
 
     #[test]
