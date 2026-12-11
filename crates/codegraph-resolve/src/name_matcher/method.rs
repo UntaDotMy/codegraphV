@@ -954,6 +954,24 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
         {
             return None;
         }
+        // A local or parameter the calling def binds, which no pattern above typed: the class every
+        // binding of it gives (python_local_class), read from a factory's or another local's
+        // method's `-> T` too (`made = make(q)`, `s = store.stage()`). A builtin or a class from
+        // outside the project has no project method; unknown or contested, the strategies below
+        // guess as before (upstream #3038, #3240).
+        if inferred_type.is_none()
+            && r.language == Language::Python
+            && dot
+            && re!(r"^[A-Za-z_]\w*$").is_match(&object_or_class)
+            && object_or_class != "self"
+            && object_or_class != "cls"
+        {
+            match super::python_attr::match_python_local_class_call(&object_or_class, &method_name, r, ctx) {
+                Tri::Value(typed) => return Some(typed),
+                Tri::Null => return None,
+                Tri::Undefined => {}
+            }
+        }
         if inferred_type.is_none()
             && r.language == Language::Python
             && dot

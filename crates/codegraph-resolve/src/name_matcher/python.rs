@@ -2,6 +2,7 @@
 //! `src/resolution/name-matcher.ts` (`pythonRefClass` … `pythonFieldType`).
 
 use super::same_language_family;
+use super::util::{memo_map, memoized};
 use crate::ctx::Ctx;
 use crate::import_resolver::{resolve_import, resolve_import_path};
 use crate::types::{ImportMapping, NodeRef, Tri, UnresolvedRef};
@@ -507,8 +508,16 @@ pub fn python_statement_starts(file_path: &str, ctx: &Ctx) -> Rc<Vec<bool>> {
     starts
 }
 
-/// Zero-based line indexes in `scope` (or the module) not inside a nested function or class.
-pub fn python_own_lines(scope: Option<&Node>, file_path: &str, ctx: &Ctx) -> Vec<usize> {
+memo_map!(PythonOwnLinesMemo, String, Rc<Vec<usize>>);
+
+/// Zero-based line indexes in `scope` (or the module) not inside a nested function or class. Read
+/// once per scope: every name a def's calls are typed by asks it again (python_scope_bindings).
+pub fn python_own_lines(scope: Option<&Node>, file_path: &str, ctx: &Ctx) -> Rc<Vec<usize>> {
+    let key = format!("{file_path}\0{}", scope.map_or("", |s| s.id.as_str()));
+    memoized::<PythonOwnLinesMemo>(ctx, key, || Rc::new(python_own_lines_uncached(scope, file_path, ctx)))
+}
+
+fn python_own_lines_uncached(scope: Option<&Node>, file_path: &str, ctx: &Ctx) -> Vec<usize> {
     let count = python_member_lines(file_path, ctx).len() as i64;
     let from = scope.map_or(1, |s| s.start_line as i64);
     let to = scope.map_or(count, |s| (s.end_line as i64).min(count));
@@ -1179,7 +1188,7 @@ fn scan_python_global_bindings(name: &str, file_path: &str, ctx: &Ctx) -> Vec<Py
         .filter(|n| matches!(n.kind, NodeKind::Class | NodeKind::Function | NodeKind::Method))
         .cloned()
         .collect();
-    let mut regions: Vec<Vec<usize>> = vec![python_own_lines(None, file_path, ctx)];
+    let mut regions: Vec<Vec<usize>> = vec![python_own_lines(None, file_path, ctx).to_vec()];
     for i in 0..lines.len() {
         if !re!(r"^\s*global\b").is_match(&lines[i]) || python_line_bindings(&lines, i, &statements, name).is_empty() {
             continue;
@@ -1188,7 +1197,7 @@ fn scan_python_global_bindings(name: &str, file_path: &str, ctx: &Ctx) -> Vec<Py
         here.sort_by(|a, b| b.start_line.cmp(&a.start_line));
         if let Some(scope) = here.first() {
             if scope.kind != NodeKind::Class {
-                regions.push(python_own_lines(Some(scope), file_path, ctx));
+                regions.push(python_own_lines(Some(scope), file_path, ctx).to_vec());
             }
         }
     }
@@ -1317,7 +1326,7 @@ fn python_dynamic_global_write(name: &str, file_path: &str, ctx: &Ctx) -> bool {
     let lines = python_member_lines(file_path, ctx);
     let statements = python_statement_starts(file_path, ctx);
     let script = python_main_block_lines(file_path, ctx);
-    let module_lines: HashSet<usize> = python_own_lines(None, file_path, ctx).into_iter().collect();
+    let module_lines: HashSet<usize> = python_own_lines(None, file_path, ctx).iter().copied().collect();
     for i in 0..lines.len() {
         if !statements[i] || script.contains(&i) {
             continue;

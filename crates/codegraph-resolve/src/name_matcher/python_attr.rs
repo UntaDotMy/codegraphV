@@ -257,6 +257,10 @@ fn python_conditional_arms(raw: &str) -> Option<(String, String)> {
 /// call, a parameter name its annotation.
 fn python_value_evidence(raw: &str, signature: Option<&str>) -> PyAttrEvidence {
     let mut v = js_trim(raw).to_string();
+    // `(a if c else b)`, a value wrapped over lines: the shape reads it as a tuple.
+    while let Some(inner) = python_parenthesized(&v) {
+        v = inner;
+    }
     if let Some((a, b)) = python_conditional_arms(&v) {
         let (a, b) = (python_value_evidence(&a, signature), python_value_evidence(&b, signature));
         return match (a, b) {
@@ -291,6 +295,24 @@ fn python_value_evidence(raw: &str, signature: Option<&str>) -> PyAttrEvidence {
     None
 }
 
+/// The expression a pair of parentheses wraps whole — `(a if c else b)`, or a value wrapped over
+/// lines — or None for anything else: `()`, a tuple, a generator expression, a call on what the
+/// parentheses hold.
+fn python_parenthesized(v: &str) -> Option<String> {
+    if !v.starts_with('(') || !v.ends_with(')') || python_expr_shape(v).as_deref() != Some("()") {
+        return None;
+    }
+    let inner = js_trim(&v[1..v.len() - 1]);
+    if inner.is_empty() || python_top_level_parts(inner).len() > 1 {
+        return None;
+    }
+    let shape = python_expr_shape(inner)?;
+    if re!(r"(?:^|\s)for\s").is_match(&shape) {
+        return None;
+    }
+    Some(inner.to_string())
+}
+
 /// A value that runs over several lines (an open bracket, a trailing backslash), joined; the line
 /// it ends on.
 fn python_joined_value(lines: &[String], ln: usize, first: &str, last_line: usize) -> (String, usize) {
@@ -313,13 +335,16 @@ fn python_joined_value(lines: &[String], ln: usize, first: &str, last_line: usiz
 
 /// The callee of a value that is a call (or of each arm of a conditional).
 fn python_value_callees(value: &str) -> Vec<String> {
-    let value = js_trim(value);
-    if let Some((a, b)) = python_conditional_arms(value) {
+    let mut v = js_trim(value).to_string();
+    while let Some(inner) = python_parenthesized(&v) {
+        v = inner;
+    }
+    if let Some((a, b)) = python_conditional_arms(&v) {
         let mut out = python_value_callees(&a);
         out.extend(python_value_callees(&b));
         return out;
     }
-    let stripped = re!(r"^await\s+").replace_first(value, |_| String::new());
+    let stripped = re!(r"^await\s+").replace_first(&v, |_| String::new());
     python_expr_shape(&stripped)
         .and_then(|shape| re!(r"^([A-Za-z_][\w.]*) ?\(\)$").captures(&shape).and_then(|c| c.text(1).map(String::from)))
         .into_iter()
@@ -430,7 +455,7 @@ fn python_attribute_values(cls: &NodeRef, member: &str, r: &UnresolvedRef, ctx: 
         for c in std::iter::once(cls).chain(lineage.iter()) {
             let lines = python_member_lines(&c.file_path, ctx);
             let starts = python_statement_starts(&c.file_path, ctx);
-            let own: HashSet<usize> = python_own_lines(Some(c.as_ref()), &c.file_path, ctx).into_iter().collect();
+            let own: HashSet<usize> = python_own_lines(Some(c.as_ref()), &c.file_path, ctx).iter().copied().collect();
             for i in (c.start_line as usize)..(c.end_line as usize).min(lines.len()) {
                 if !starts.get(i).copied().unwrap_or(false) || !lines[i].contains(member) {
                     continue;
@@ -1098,7 +1123,11 @@ fn python_factory_type_uncached(callee: &str, awaited: bool, from_file: &str, ct
                 if re!(r"^(?:typing(?:_extensions)?\.)?Self$").is_match(&ty) {
                     receiver.map(PyAnswer::Class)
                 } else {
-                    python_class_named(&ty, &func.file_path, ctx, PyKind::Class).map(PyAnswer::Class)
+                    // `-> Path` after `from pathlib import Path`: a class from outside the project,
+                    // which no project method belongs to (upstream #3038).
+                    python_class_named(&ty, &func.file_path, ctx, PyKind::Class).map(PyAnswer::Class).or_else(|| {
+                        is_python_outside_module_name(ty.split('.').next().unwrap_or(""), &func.file_path, ctx).then_some(PyAnswer::Runtime)
+                    })
                 }
             }
             _ => None,
@@ -1484,6 +1513,26 @@ pub fn match_python_typed_local_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<Res
     Some(with_type_from(hit, &read))
 }
 
+/// A method call on a Python local or parameter, typed by what the def that binds it gives it
+/// everywhere (python_local_class): that class's method, its own or a base's, else the one
+/// subclass that defines it. `Tri::Null` when the local holds a builtin or a class from outside the
+/// project, or a project class with no such method; `Tri::Undefined` when its class is unknown or
+/// contested, and the name strategies decide as before.
+pub fn match_python_local_class_call(receiver: &str, method_name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRef> {
+    let Some(scope) = python_binding_scope(receiver, r, ctx) else { return Tri::Undefined };
+    let mut read = BTreeSet::new();
+    let cls = match python_local_class(&scope, receiver, r, ctx, &mut read) {
+        None => return Tri::Undefined,
+        Some(PyAnswer::Runtime) => return Tri::Null,
+        Some(PyAnswer::Class(cls)) => cls,
+    };
+    let Some(hit) = python_method_on_class(&cls, method_name, r, ctx, &mut read).or_else(|| python_subclass_method(&cls, method_name, r, ctx)) else {
+        return Tri::Null;
+    };
+    read.remove(&r.file_path);
+    Tri::Value(with_type_from(hit, &read))
+}
+
 /// A python file's functions and methods, the latest-starting first.
 fn python_file_defs(file_path: &str, ctx: &Ctx) -> Rc<Vec<NodeRef>> {
     memoized::<PyFileDefsMemo>(ctx, file_path.to_string(), || {
@@ -1522,7 +1571,7 @@ fn python_scope_bindings(scope: &Node, name: &str, ctx: &Ctx) -> Rc<ScopeBinding
             false
         };
         let mut bindings = Vec::new();
-        for i in python_own_lines(Some(scope), &scope.file_path, ctx) {
+        for i in python_own_lines(Some(scope), &scope.file_path, ctx).iter().copied() {
             if i < lines.len() && names(i) {
                 bindings.extend(python_line_bindings(&lines, i, &statements, name));
             }
@@ -1618,17 +1667,19 @@ fn python_param_annotation(signature: &str, name: &str) -> Option<Option<String>
 fn python_local_class(scope: &Node, name: &str, r: &UnresolvedRef, ctx: &Ctx, read: &mut BTreeSet<String>) -> PyTypeAnswer {
     let hit = memoized::<PyLocalClassMemo>(ctx, format!("{}\0{name}", scope.id), || {
         let mut own = BTreeSet::new();
-        let answer = python_local_class_uncached(scope, name, r, ctx, &mut own);
+        let answer = python_local_class_uncached(scope, name, r, ctx, &mut own, true);
         Rc::new((answer, own.into_iter().collect()))
     });
     read.extend(hit.1.iter().cloned());
     hit.0.clone()
 }
 
-fn python_local_class_uncached(scope: &Node, name: &str, r: &UnresolvedRef, ctx: &Ctx, read: &mut BTreeSet<String>) -> PyTypeAnswer {
+fn python_local_class_uncached(scope: &Node, name: &str, r: &UnresolvedRef, ctx: &Ctx, read: &mut BTreeSet<String>, via_local_calls: bool) -> PyTypeAnswer {
     let file_path = &scope.file_path;
     let sb = python_scope_bindings(scope, name, ctx);
     let mut evidence: Vec<PyEvidence> = Vec::new();
+    // Answers read through another local's method (`s = store.stage()`), already classes.
+    let mut made: Vec<PyTypeAnswer> = Vec::new();
     if let Some(param) = &sb.param {
         evidence.push(param.as_deref().and_then(python_annotation_evidence)?);
     }
@@ -1653,6 +1704,18 @@ fn python_local_class_uncached(scope: &Node, name: &str, r: &UnresolvedRef, ctx:
         } else {
             let mut at = r.clone();
             at.line = *line as u32 + 1;
+            // `s = store.stage()` on a local `store`: what `stage` returns on the class the local
+            // holds (upstream #3240).
+            if let Some(call) = via_local_calls.then(|| python_local_method_call(value)).flatten() {
+                if call.head != name && python_binds_locally(&call.head, &at, ctx, false) {
+                    let result = python_local_method_result(&call, &at, ctx, read);
+                    if result.is_none() {
+                        return None;
+                    }
+                    made.push(result);
+                    continue;
+                }
+            }
             if python_value_callees(value).iter().any(|c| python_binds_locally(c.split('.').next().unwrap_or(""), &at, ctx, false)) {
                 return None;
             }
@@ -1661,8 +1724,9 @@ fn python_local_class_uncached(scope: &Node, name: &str, r: &UnresolvedRef, ctx:
         evidence.push(ev?);
     }
     // Nothing here can be a project class: a builtin, or no evidence.
-    if !evidence.iter().any(|ev| !matches!(ev, PyEvidence::Runtime)) {
-        return if evidence.is_empty() { None } else { Some(PyAnswer::Runtime) };
+    let is_runtime = |m: &PyTypeAnswer| matches!(m, Some(PyAnswer::Runtime));
+    if !evidence.iter().any(|ev| !matches!(ev, PyEvidence::Runtime)) && made.iter().all(is_runtime) {
+        return if evidence.is_empty() && made.is_empty() { None } else { Some(PyAnswer::Runtime) };
     }
     // A def or class of the name nested in the scope binds it there, a def nested in it can rebind
     // the scope's own through `nonlocal`, and `with … as (a, name)` binds it in a way the line
@@ -1681,6 +1745,38 @@ fn python_local_class_uncached(scope: &Node, name: &str, r: &UnresolvedRef, ctx:
             return None;
         }
     }
-    let answers: Vec<PyTypeAnswer> = evidence.iter().map(|ev| python_evidence_class(ev, file_path, ctx, read, 0, &None)).collect();
+    let mut answers: Vec<PyTypeAnswer> = evidence.iter().map(|ev| python_evidence_class(ev, file_path, ctx, read, 0, &None)).collect();
+    answers.extend(made);
     python_agree(&answers)
+}
+
+/// A whole value `head.method(…)` (awaited or not) on a plain name other than `self` / `cls`.
+struct PythonLocalMethodCall {
+    head: String,
+    method: String,
+    awaited: bool,
+}
+
+fn python_local_method_call(value: &str) -> Option<PythonLocalMethodCall> {
+    let mut v = js_trim(value).to_string();
+    let awaited = re!(r"^await\s").is_match(&v);
+    if awaited {
+        v = re!(r"^await\s+").replace_first(&v, |_| String::new());
+    }
+    let shape = python_expr_shape(&v)?;
+    let m = re!(r"^([A-Za-z_]\w*)\.([A-Za-z_]\w*) ?\(\)$").captures(&shape)?;
+    let head = m.text(1)?;
+    if head == "self" || head == "cls" {
+        return None;
+    }
+    Some(PythonLocalMethodCall { head: head.to_string(), method: m.text(2)?.to_string(), awaited })
+}
+
+/// What `head.method(…)` returns, `head` a local of a project class: the method's (own or a
+/// base's) `-> T`, or the class its returns agree on (python_factory_type). The local's own class is
+/// read without going through another local's method, so a chain of them stops after one link.
+fn python_local_method_result(call: &PythonLocalMethodCall, at: &UnresolvedRef, ctx: &Ctx, read: &mut BTreeSet<String>) -> PyTypeAnswer {
+    let scope = python_binding_scope(&call.head, at, ctx)?;
+    let Some(PyAnswer::Class(owner)) = python_local_class_uncached(&scope, &call.head, at, ctx, read, false) else { return None };
+    python_factory_type(&format!("{}.{}", owner.name, call.method), call.awaited, &owner.file_path, ctx, read, 0)
 }
