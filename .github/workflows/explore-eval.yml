@@ -135,6 +135,12 @@ jobs:
           python3 scripts/bench/semantic_probe.py "$RUNNER_TEMP/eval-head" scripts/bench/questions.json "$RUNNER_TEMP/bm25-questions.jsonl"
           echo "== held-out (totals only)"
           python3 scripts/bench/semantic_probe.py "$RUNNER_TEMP/eval-head" scripts/bench/questions_heldout.json "$RUNNER_TEMP/bm25-heldout.jsonl" --totals-only
+          python3 -m pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu
+          python3 -m pip install --quiet sentence-transformers==5.3.0 einops
+          export SEM_MODEL=CodeRankEmbed
+          python3 scripts/bench/semantic_probe.py "$RUNNER_TEMP/eval-head" scripts/bench/questions.json "$RUNNER_TEMP/bm25-questions.jsonl"
+          echo "== held-out (totals only)"
+          python3 scripts/bench/semantic_probe.py "$RUNNER_TEMP/eval-head" scripts/bench/questions_heldout.json "$RUNNER_TEMP/bm25-heldout.jsonl" --totals-only
 
       - uses: actions/upload-artifact@v7
         with:

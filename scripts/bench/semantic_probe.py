@@ -16,7 +16,24 @@ import sqlite3
 import sys
 
 import numpy as np
-from model2vec import StaticModel
+
+# SEM_MODEL picks the embedder: Model2Vec's static potion-code-16M (default), or the transformer
+# it was distilled from, nomic-ai/CodeRankEmbed (pinned revision), as the ceiling.
+SEM_MODEL = os.environ.get("SEM_MODEL", "potion-code-16M")
+CODERANK_REVISION = "3c4b60807d71f79b43f3c4363786d9493691f8b1"
+QUERY_PREFIX = "Represent this query for searching relevant code: "
+
+
+def load_model():
+    if SEM_MODEL == "CodeRankEmbed":
+        from sentence_transformers import SentenceTransformer
+        model = SentenceTransformer("nomic-ai/CodeRankEmbed", trust_remote_code=True, revision=CODERANK_REVISION)
+        model.max_seq_length = 256
+        return lambda texts, query=False: model.encode([QUERY_PREFIX + t if query else t for t in texts], batch_size=64)
+    from model2vec import StaticModel
+    encode = load_model()
+    print(f"embedder: {SEM_MODEL}")
+    return lambda texts, query=False: model.encode(texts)
 
 SKIP_KINDS = {"file", "import", "export", "parameter", "variable", "module", "namespace", "field", "property", "enum_member"}
 TOP = 8
@@ -70,7 +87,8 @@ def ranks(scores, defs):
 def main():
     work, set_path, bm25_path = sys.argv[1:4]
     totals_only = "--totals-only" in sys.argv
-    model = StaticModel.from_pretrained("minishlab/potion-code-16M")
+    encode = load_model()
+    print(f"embedder: {SEM_MODEL}")
     spec = json.load(open(set_path))
     bm25 = {}
     for line in open(bm25_path):
@@ -80,11 +98,11 @@ def main():
     targets_total = 0
     for repo in spec["repos"]:
         defs = definitions(os.path.join(work, repo["name"], "rust"))
-        emb = {k: model.encode([d[k] for d in defs]) for k in ("short", "body")}
+        emb = {k: encode([d[k] for d in defs]) for k in ("short", "body")}
         for k in emb:
             emb[k] = emb[k] / np.maximum(np.linalg.norm(emb[k], axis=1, keepdims=True), 1e-9)
         for q in repo["queries"]:
-            qv = model.encode([q["q"]])[0]
+            qv = encode([q["q"]], query=True)[0]
             qv = qv / max(np.linalg.norm(qv), 1e-9)
             sem = {k: ranks(emb[k] @ qv, defs) for k in emb}
             b = bm25.get(q["id"], {})
