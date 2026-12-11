@@ -14,7 +14,7 @@ fn rank_the_question_set() {
     let work = std::env::var("QUESTION_PROBE_WORK").expect("QUESTION_PROBE_WORK");
     let set = std::env::var("QUESTION_PROBE_SET").expect("QUESTION_PROBE_SET");
     let spec: Value = serde_json::from_str(&std::fs::read_to_string(set).unwrap()).unwrap();
-    // The whole ranking, one JSON line per question, for scripts/bench/semantic_probe.py; and no
+    // The whole ranking, one JSON line per question, for diagnosis; and no
     // per-question print for a set that must not be tuned on.
     let mut out = std::env::var("QUESTION_PROBE_OUT").ok().map(|p| std::fs::File::create(p).unwrap());
     let quiet = std::env::var("QUESTION_PROBE_QUIET").is_ok();
