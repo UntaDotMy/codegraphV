@@ -1462,40 +1462,6 @@ impl CodeGraph {
         Ok(())
     }
 
-    /// One-shot upgrade heal for callers that open the graph WITHOUT syncing — concretely the
-    /// prompt hook, whose MEDIUM tier reads the segment vocabulary (#1142). Returns true when the
-    /// vocab is usable (already populated, or healed here); false when it isn't (empty graph, or
-    /// another process holds the index lock — that process's own sync heals it).
-    pub fn heal_segment_vocab_if_empty(&self) -> bool {
-        if !self.store.is_name_segment_vocab_empty().unwrap_or(false) {
-            return true;
-        }
-        if self.store.get_node_and_edge_count().map(|(n, _)| n == 0).unwrap_or(true) {
-            return false;
-        }
-        if self.indexing.get() || self.file_lock.borrow_mut().acquire().is_err() {
-            return false; // an index/sync is running — it backfills the vocab itself
-        }
-        let healed = if self.store.is_read_only() {
-            // A read-only instance leaves every write to a writer. This one is opened only now
-            // that this process holds the index lock, which every index and sync holds while it
-            // writes, so its repairs on open cannot land inside a running bulk load.
-            match CodeGraph::open(&self.project_root, OpenOptions::default()) {
-                Ok(writer) => {
-                    let healed = !writer.store.is_name_segment_vocab_empty().unwrap_or(false) || writer.rebuild_name_segment_vocab().is_ok();
-                    writer.close();
-                    healed
-                }
-                Err(_) => false,
-            }
-        } else if self.store.is_name_segment_vocab_empty().unwrap_or(false) {
-            self.rebuild_name_segment_vocab().is_ok()
-        } else {
-            true
-        };
-        self.file_lock.borrow_mut().release();
-        healed
-    }
 
     /// Whether another live process is rebuilding this index: a full index marks the index state
     /// `indexing` and holds the index lock until it ends. A read command that finds this should say
