@@ -19,6 +19,8 @@ use std::collections::{HashMap, HashSet};
 /// Field weights: a word in the name says more than one in the docs, which says more than one
 /// somewhere in the body.
 const NAME_WEIGHT: f64 = 3.0;
+/// The file's path (`src/sync/oneshot.rs`): "a oneshot sender" names the module.
+const PATH_WEIGHT: f64 = 2.0;
 const DOC_WEIGHT: f64 = 2.0;
 const BODY_WEIGHT: f64 = 1.0;
 /// BM25 saturation and length normalisation (the usual defaults).
@@ -52,14 +54,23 @@ pub fn split_identifier(text: &str) -> Vec<String> {
     parts
 }
 
-/// A light stem: `escaped`, `escapes`, `escaping` and `escape` meet at `escap`.
+/// A light stem: `escaped`, `escapes`, `escaping` and `escape` meet at `escap`; `characters`
+/// and `character` at `charact`; `sender` and `send` at `send`. A plural ending goes first,
+/// then one of -ing, -ed, -er, -e.
 pub fn stem(word: &str) -> String {
-    let w = word.to_lowercase();
-    for suffix in ["ing", "ed", "es", "e", "s"] {
-        if let Some(rest) = w.strip_suffix(suffix) {
-            if rest.chars().count() >= 3 {
-                return rest.to_owned();
+    let mut w = word.to_lowercase();
+    let long_enough = |rest: &str| rest.chars().count() >= 3;
+    if !w.ends_with("ss") {
+        for suffix in ["es", "s"] {
+            if let Some(rest) = w.strip_suffix(suffix).filter(|r| long_enough(r)) {
+                w = rest.to_owned();
+                break;
             }
+        }
+    }
+    for suffix in ["ing", "ed", "er", "e"] {
+        if let Some(rest) = w.strip_suffix(suffix).filter(|r| long_enough(r)) {
+            return rest.to_owned();
         }
     }
     w
@@ -73,7 +84,16 @@ fn stems(text: &str) -> Vec<String> {
 fn answers_questions(kind: NodeKind) -> bool {
     !matches!(
         kind,
-        NodeKind::File | NodeKind::Import | NodeKind::Export | NodeKind::Parameter | NodeKind::Variable | NodeKind::Module | NodeKind::Namespace
+        NodeKind::File
+            | NodeKind::Import
+            | NodeKind::Export
+            | NodeKind::Parameter
+            | NodeKind::Variable
+            | NodeKind::Module
+            | NodeKind::Namespace
+            | NodeKind::Field
+            | NodeKind::Property
+            | NodeKind::EnumMember
     )
 }
 
@@ -81,6 +101,7 @@ fn answers_questions(kind: NodeKind) -> bool {
 struct Document {
     node: Node,
     name: HashMap<String, usize>,
+    path: HashMap<String, usize>,
     doc: HashMap<String, usize>,
     body: HashMap<String, usize>,
     length: f64,
@@ -95,8 +116,9 @@ fn counts(stems: Vec<String>) -> HashMap<String, usize> {
 }
 
 /// The definitions that best answer `words` (the question's words without stop words), best
-/// first, each with its score; at most `limit`. Empty when fewer than two words remain.
-pub fn answer(cg: &CodeGraph, words: &[String], limit: usize) -> Vec<(Node, f64)> {
+/// first, each with its score; at most `limit`. `named` (definitions the words name) compete
+/// with the full-text hits on the same scores. Empty when fewer than two words remain.
+pub fn answer(cg: &CodeGraph, words: &[String], named: &[Node], limit: usize) -> Vec<(Node, f64)> {
     let query: Vec<String> = {
         let mut seen = HashSet::new();
         words.iter().flat_map(|w| stems(w)).filter(|s| s.chars().count() >= 3 && seen.insert(s.clone())).collect()
@@ -106,6 +128,9 @@ pub fn answer(cg: &CodeGraph, words: &[String], limit: usize) -> Vec<(Node, f64)
     }
     // Candidates: the full-text hits of each word.
     let mut pool: HashMap<String, Node> = HashMap::new();
+    for n in named.iter().filter(|n| answers_questions(n.kind)) {
+        pool.entry(n.id.clone()).or_insert_with(|| n.clone());
+    }
     for word in &query {
         let options = SearchOptions { limit: Some(HITS_PER_WORD), ..Default::default() };
         for hit in cg.search_nodes(word, &options).unwrap_or_default() {
@@ -130,18 +155,20 @@ pub fn answer(cg: &CodeGraph, words: &[String], limit: usize) -> Vec<(Node, f64)
         let end = (node.end_line.min(node.start_line.saturating_add(BODY_LINES)) as usize).min(lines.len());
         let body_text = if start <= end { lines[start - 1..end].join("\n") } else { String::new() };
         let name = counts(stems(&node.name));
+        let path = counts(stems(node.file_path.rsplit_once('.').map_or(node.file_path.as_str(), |(p, _)| p)));
         let doc = counts(node.docstring.as_deref().map(stems).unwrap_or_default());
         let body = counts(stems(&body_text));
         let length = name.values().sum::<usize>() as f64 * NAME_WEIGHT
+            + path.values().sum::<usize>() as f64 * PATH_WEIGHT
             + doc.values().sum::<usize>() as f64 * DOC_WEIGHT
             + body.values().sum::<usize>() as f64 * BODY_WEIGHT;
-        documents.push(Document { node, name, doc, body, length });
+        documents.push(Document { node, name, path, doc, body, length });
     }
     let n = documents.len() as f64;
     let average = documents.iter().map(|d| d.length).sum::<f64>() / n.max(1.0);
     let df: HashMap<&String, f64> = query
         .iter()
-        .map(|t| (t, documents.iter().filter(|d| d.name.contains_key(t) || d.doc.contains_key(t) || d.body.contains_key(t)).count() as f64))
+        .map(|t| (t, documents.iter().filter(|d| d.name.contains_key(t) || d.path.contains_key(t) || d.doc.contains_key(t) || d.body.contains_key(t)).count() as f64))
         .collect();
     let mut scored: Vec<(Node, f64)> = documents
         .into_iter()
@@ -151,6 +178,7 @@ pub fn answer(cg: &CodeGraph, words: &[String], limit: usize) -> Vec<(Node, f64)
                 .iter()
                 .map(|t| {
                     let tf = NAME_WEIGHT * *d.name.get(t).unwrap_or(&0) as f64
+                        + PATH_WEIGHT * *d.path.get(t).unwrap_or(&0) as f64
                         + DOC_WEIGHT * *d.doc.get(t).unwrap_or(&0) as f64
                         + BODY_WEIGHT * *d.body.get(t).unwrap_or(&0) as f64;
                     if tf == 0.0 {
@@ -186,5 +214,9 @@ mod tests {
         assert_eq!(stem("escaped"), stem("escape"));
         assert_eq!(stem("escaping"), stem("escapes"));
         assert_eq!(stem("serializing"), stem("serialize"));
+        assert_eq!(stem("characters"), stem("character"));
+        assert_eq!(stem("sender"), stem("send"));
+        assert_eq!(stem("indexes"), stem("index"));
+        assert_eq!(stem("class"), "class");
     }
 }
