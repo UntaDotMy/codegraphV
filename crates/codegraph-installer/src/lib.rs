@@ -920,8 +920,8 @@ const PROMPT_HOOK: HookSpec = HookSpec { event: "UserPromptSubmit", arg: "prompt
 /// tools (which record what the session asked), and the file edits that could remove the guard
 /// from Claude's settings. A tool outside this matcher is never seen by the guard.
 pub const GUARD_MATCHER: &str = "^(Grep|Glob|Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|mcp__codegraphV__.*)$";
-/// The search-first guard (`guard-hook`): denies searching for indexed symbols until codegraphV
-/// was asked. It allows on any failure; 10 s bounds a hung run.
+/// The search-first guard (`guard-hook`): adds a one-line hint to a search for indexed symbols
+/// until codegraphV was asked. It never denies; 10 s bounds a hung run.
 const GUARD_HOOK: HookSpec = HookSpec { event: "PreToolUse", arg: "guard-hook", matcher: Some(GUARD_MATCHER), timeout: Some(10) };
 
 fn is_hook(brand: &Brand, hook: &Value, spec: &HookSpec) -> bool {
