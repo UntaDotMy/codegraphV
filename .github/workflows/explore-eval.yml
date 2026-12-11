@@ -1,0 +1,100 @@
+# Explore evaluation: the PR's base build and its head build answer the same fixed questions on
+# pinned corpora, and the step summary shows recall (the implementing functions shown) and answer
+# tokens per question, base -> head. Two sets:
+#   - scripts/bench/questions.json: behavior questions in prose ("how does X handle Y"), where the
+#     answer depends on ranking (real-usage report 0.0.14, findings 1, 5, 6);
+#   - scripts/bench/queries.json: the named-symbol flow queries, as the control that must not drop.
+# Information, not a gate: the numbers are the evidence a ranking or budget change is judged by
+# (AGENTS.md, retrieval contract). Recall and tokens are deterministic; times are not reported.
+name: Explore evaluation
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'crates/codegraph-mcp/src/render.rs'
+      - 'crates/codegraph-mcp/src/explore/**'
+      - 'crates/codegraph-context/src/**'
+      - 'crates/codegraph-search/src/**'
+      - 'scripts/bench/questions.json'
+      - 'scripts/bench/compare_explore.py'
+      - '.github/workflows/explore-eval.yml'
+  workflow_dispatch:
+    inputs:
+      base:
+        description: 'Base revision to compare the dispatched ref against'
+        default: 'origin/main'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: explore-eval-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      # Full history: the codegraph corpus is pinned to an older revision.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Fetch the pinned crate corpora
+        run: |
+          dir="$HOME/.cargo/registry/src/explore-eval"
+          mkdir -p "$dir"
+          for crate in serde_json-1.0.145 tokio-1.53.1; do
+            curl -fsSL "https://static.crates.io/crates/${crate%-*}/$crate.crate" | tar -xz -C "$dir"
+            test -d "$dir/$crate"
+          done
+
+      - name: Build head
+        run: |
+          cargo build --release --locked -p codegraph-cli
+          mkdir -p "$RUNNER_TEMP/bin"
+          cp target/release/codegraphV "$RUNNER_TEMP/bin/head"
+
+      - name: Build base
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || inputs.base }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base-src" "$BASE"
+          git -C "$RUNNER_TEMP/base-src" log -1 --format='base %h %s'
+          cargo build --release --locked -p codegraph-cli \
+            --manifest-path "$RUNNER_TEMP/base-src/Cargo.toml" --target-dir "$PWD/target"
+          cp target/release/codegraphV "$RUNNER_TEMP/bin/base"
+
+      - name: Check the question targets against the source
+        run: >-
+          cargo xtask bench --check-queries --bin "$RUNNER_TEMP/bin/head"
+          --queries scripts/bench/questions.json --work "$RUNNER_TEMP/eval"
+
+      - name: Answer both sets on both builds
+        run: |
+          for build in base head; do
+            for set in questions queries; do
+              cargo xtask bench --arms rust --quick --bin "$RUNNER_TEMP/bin/$build" \
+                --queries "scripts/bench/$set.json" --work "$RUNNER_TEMP/eval-$build" \
+                --out "$RUNNER_TEMP/$set-$build.json"
+            done
+          done
+
+      - name: Compare base and head
+        run: |
+          python3 scripts/bench/compare_explore.py "$RUNNER_TEMP/questions-base.json" "$RUNNER_TEMP/questions-head.json" "Behavior questions" >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/bench/compare_explore.py "$RUNNER_TEMP/queries-base.json" "$RUNNER_TEMP/queries-head.json" "Named-symbol flow queries (control)" >> "$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: explore-eval
+          path: ${{ runner.temp }}/*-*.json
