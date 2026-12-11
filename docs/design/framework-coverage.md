@@ -459,6 +459,18 @@ Each of these cost real debugging time; they are not hypothetical.
    `UserController` beside `Admin\UserController` is never a fallback. Only a
    name the file neither imports nor qualifies falls back to the
    `app/Http/Controllers/` path convention.
+23. **A route template can come from another class, or from several.**
+   ASP.NET Core joins each of a controller's own `[Route]` templates to each
+   action template. A controller with none takes the templates of its nearest
+   base class that declares any, and that base is often in another file
+   (jellyfin's `BaseJellyfinApiController` names every controller's
+   `[controller]`). The extractor can't see another file, so such a route
+   keeps what it is made of in its qualified name (`::aspnet-base:…`), and
+   `post_extract` names it once every file is indexed. `[controller]`,
+   `[action]` and `[area]` are replaced. An action template that starts with
+   `/` or `~/` stands alone. A `[Route]` on an action takes the verbs of the
+   verb attributes that name no template. A template that is not a string
+   literal gives no route; guessing one would be wrong.
 
 ---
 
