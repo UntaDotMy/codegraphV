@@ -8,7 +8,7 @@
 use codegraph_core::{
     directory::plan_frontload,
     prompt_hook::{
-        cap_prompt_hook_injection_default, extract_code_tokens, has_structural_keyword, is_agent_message, is_turn_taking_reply,
+        cap_prompt_hook_injection_default, extract_code_tokens, is_agent_message, is_turn_taking_reply,
         is_cross_session_message, is_task_notification, strip_system_reminders,
     },
     CodeGraph, OpenOptions,
@@ -39,12 +39,18 @@ pub fn frontload(cwd: &str, prompt: &str) -> Option<String> {
     {
         return None;
     }
-    // HIGH: a structural keyword, or a code-shaped token verified in the index → explore.
+    // A pasted wall of text is longer than any explore query; nothing here can scope it.
+    if prompt.chars().count() > codegraph_mcp::tools::MAX_ARGUMENT_CHARS {
+        return None;
+    }
+    // HIGH: a code-shaped token verified in the index → explore.
     // MEDIUM: prose words matching indexed symbol-name segments → name them, the agent queries.
-    let keyworded = has_structural_keyword(&prompt);
-    let code_tokens = if keyworded { Vec::new() } else { extract_code_tokens(&prompt) };
-    let prose_words = if keyworded { Vec::new() } else { extract_prose_candidates(&prompt) };
-    if !keyworded && code_tokens.is_empty() && prose_words.is_empty() {
+    // A structural word alone ("how far are we?") is no evidence the prompt is about code, and
+    // the explore it bought (~9 KB) stayed in the agent's context for the rest of the session:
+    // it gets the short list too.
+    let code_tokens = extract_code_tokens(&prompt);
+    let prose_words = extract_prose_candidates(&prompt);
+    if code_tokens.is_empty() && prose_words.is_empty() {
         return None;
     }
     let plan = plan_frontload(cwd, &prompt);
@@ -70,7 +76,7 @@ pub fn frontload(cwd: &str, prompt: &str) -> Option<String> {
         cg.close();
         return None;
     }
-    let out = frontload_project(&cg, &root, &prompt, keyworded, &code_tokens, &prose_words, &plan.nudge_projects, plan.via_sub_scan);
+    let out = frontload_project(&cg, &root, &prompt, &code_tokens, &prose_words, &plan.nudge_projects, plan.via_sub_scan);
     cg.close();
     out
 }
@@ -80,7 +86,6 @@ fn frontload_project(
     cg: &CodeGraph,
     root: &str,
     prompt: &str,
-    keyworded: bool,
     code_tokens: &[String],
     prose_words: &[String],
     nudge_projects: &[String],
@@ -92,9 +97,8 @@ fn frontload_project(
         format!("\n{}", nudge(nudge_projects, "Other indexed projects in this workspace — pass projectPath to query them:"))
     };
     // A token is only a candidate: it must name a real symbol in THIS index.
-    let token_verified =
-        !keyworded && code_tokens.iter().any(|t| cg.get_nodes_by_name(t).is_ok_and(|nodes| !nodes.is_empty()));
-    if keyworded || token_verified {
+    let token_verified = code_tokens.iter().any(|t| cg.get_nodes_by_name(t).is_ok_and(|nodes| !nodes.is_empty()));
+    if token_verified {
         let result = codegraph_mcp::render::explore(cg, &json!({ "query": prompt }), &mut HashMap::new()).ok()?;
         let text = result.content.first().and_then(|c| c.get("text")).and_then(Value::as_str).unwrap_or_default();
         if result.is_error || text.trim().is_empty() {

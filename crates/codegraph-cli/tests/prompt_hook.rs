@@ -72,11 +72,17 @@ fn injects_for_structural_prompts_and_is_silent_on_every_failure_path() {
         .unwrap();
     assert!(init.status.success());
 
-    let ok = hook(project.path(), &payload("how does login work?", project.path()), &[]);
+    // A name written as code, verified in the index, earns the explore.
+    let ok = hook(project.path(), &payload("how does parseToken work?", project.path()), &[]);
     assert!(ok.status.success());
     let text = String::from_utf8(ok.stdout).unwrap();
     assert!(text.starts_with("<codegraphV_context note=\"Structural context from CodeGraphV"), "{text}");
-    assert!(text.contains("login"), "{text}");
+    assert!(text.contains("parseToken"), "{text}");
+    // A structural word alone is no evidence the prompt is about code ("how far are we?"): no
+    // ~9 KB explore. A plain word only earns the short list of multi-word names it matches, and
+    // `login` names nothing longer here.
+    let plain = hook(project.path(), &payload("how does login work?", project.path()), &[]);
+    assert!(plain.status.success() && plain.stdout.is_empty(), "{}", String::from_utf8_lossy(&plain.stdout));
 
     let silent = |out: Output, case: &str| {
         assert!(out.status.success(), "{case}: exit {:?}", out.status.code());
@@ -88,6 +94,8 @@ fn injects_for_structural_prompts_and_is_silent_on_every_failure_path() {
     silent(hook(project.path(), "not json {", &[]), "malformed payload");
     silent(hook(project.path(), "", &[]), "empty payload");
     silent(hook(project.path(), &payload("fix this typo", project.path()), &[]), "non-structural");
+    // A pasted wall of text is longer than any explore query; the hook said so in the context.
+    silent(hook(project.path(), &payload(&format!("how does parseToken work? {}", "word ".repeat(2_500)), project.path()), &[]), "over-long");
     // A missing cwd outside any index (one inside an indexed project walks up to it, as in TS).
     let unindexed = tempfile::tempdir().unwrap();
     let missing = unindexed.path().join("does-not-exist");

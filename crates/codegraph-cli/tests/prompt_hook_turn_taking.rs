@@ -61,6 +61,9 @@ fn a_turn_taking_prompt_injects_nothing_and_a_request_still_does() {
         "keep going",
         "thanks, that looks good",
         "the plan is ready, go ahead",
+        // A numbered answer to the agent's numbered question is still a reply.
+        "1.yes   please continue   ",
+        "1. yes 2. ok go ahead",
     ] {
         let out = hook(project.path(), prompt);
         assert!(out.is_empty(), "{prompt:?} injected: {out}");

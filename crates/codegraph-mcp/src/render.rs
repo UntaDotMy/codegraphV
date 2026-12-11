@@ -811,8 +811,25 @@ fn named_definitions(cg: &CodeGraph, tokens: &[String], paths: &[String], pinned
     Ok((out, undefined))
 }
 
+/// Whether `line` is a comment in `language`: a declaration keyword in prose (`/// the blank
+/// class in a locale`) declares nothing.
+fn is_comment_line(line: &str, language: &str) -> bool {
+    let t = line.trim_start();
+    if t.starts_with("//") || t.starts_with("/*") || t.starts_with('*') {
+        return true;
+    }
+    // Language ids as `codegraph_types::Language` spells them.
+    let hash = matches!(language, "python" | "ruby" | "r" | "nix" | "yaml" | "terraform" | "properties");
+    let dashes = matches!(language, "lua" | "luau");
+    (hash && t.starts_with('#'))
+        || (dashes && t.starts_with("--"))
+        || (language == "erlang" && t.starts_with('%'))
+        || (language == "vbnet" && t.starts_with('\''))
+}
+
 /// Declaration lines for names the parser did not see (a type inside `pin_project! { … }`).
-fn declaration_lines(lines: &[&str], names: &[String]) -> Vec<u32> {
+/// Comment lines are prose, never the declaration.
+fn declaration_lines(lines: &[&str], names: &[String], language: &str) -> Vec<u32> {
     let mut found = Vec::new();
     for name in names {
         let re = codegraph_jsre::Re::cached(
@@ -822,11 +839,53 @@ fn declaration_lines(lines: &[&str], names: &[String]) -> Vec<u32> {
             ),
             "",
         );
-        if let Some(i) = lines.iter().position(|l| re.is_match(l)) {
+        if let Some(i) = lines.iter().position(|l| !is_comment_line(l, language) && re.is_match(l)) {
             found.push(i as u32 + 1);
         }
     }
     found
+}
+
+/// A plain lowercase word (`plan`, `run`, `mcp`): as often prose as a name.
+fn is_plain_word(token: &str) -> bool {
+    !token.is_empty() && token.bytes().all(|b| b.is_ascii_lowercase())
+}
+
+/// Code that is not the product: tests, examples, fixtures, benchmarks (Rust's `benches/` too).
+fn is_non_production(path: &str) -> bool {
+    codegraph_search::query_utils::is_test_file(path) || path.starts_with("benches/") || path.contains("/benches/")
+}
+
+/// Query words that ask for non-production code by name.
+const NON_PRODUCTION_WORDS: &[&str] =
+    &["test", "tests", "bench", "benches", "benchmark", "benchmarks", "spec", "specs", "example", "examples", "fixture", "fixtures"];
+
+/// The named definitions the query reaches only through a plain word, listed in one line instead
+/// of printed: every printed line stays in the agent's context for the rest of its session. One
+/// outside the files the query names; or, when it names none, one whose file is a test or bench
+/// file holding no other named symbol, beside production code the query also names. A definition
+/// on the flow among the named symbols, or one a qualified or identifier-shaped token names,
+/// keeps its source.
+fn low_confidence_definitions(named: &IndexMap<String, Node>, tokens: &[String], pinned: &[String], on_flow: &HashSet<String>) -> HashSet<String> {
+    let plain: HashSet<&str> = tokens.iter().map(String::as_str).filter(|t| is_plain_word(t)).collect();
+    let candidate = |n: &Node| plain.contains(n.name.as_str()) && !on_flow.contains(&n.id);
+    if !pinned.is_empty() {
+        return named.values().filter(|n| candidate(n) && !pinned.contains(&n.file_path)).map(|n| n.id.clone()).collect();
+    }
+    if tokens.iter().any(|t| NON_PRODUCTION_WORDS.contains(&t.to_lowercase().as_str())) {
+        return HashSet::new();
+    }
+    let mut names_in_file: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for n in named.values() {
+        names_in_file.entry(n.file_path.as_str()).or_default().insert(n.name.as_str());
+    }
+    let out: HashSet<String> = named
+        .values()
+        .filter(|n| candidate(n) && is_non_production(&n.file_path) && names_in_file[n.file_path.as_str()].len() == 1)
+        .map(|n| n.id.clone())
+        .collect();
+    let production_kept = named.values().any(|n| !out.contains(&n.id) && !is_non_production(&n.file_path));
+    if production_kept { out } else { HashSet::new() }
 }
 
 /// The query's symbol tokens: words and `a.b` / `a::b` paths, deduplicated in order.
@@ -953,7 +1012,8 @@ pub fn explore(
         },
         Some(&go),
     )?;
-    let (named, undefined) = named_definitions(cg, &query_tokens(&extracted.stripped_query), &paths, &extracted.pinned_files)?;
+    let tokens = query_tokens(&extracted.stripped_query);
+    let (named, undefined) = named_definitions(cg, &tokens, &paths, &extracted.pinned_files)?;
     // Relevance search widens a query whose words are not all symbol names; when every token
     // names a definition it would only add listed neighbours, for most of the call's time.
     let graph = if !extracted.stripped_query.trim().is_empty() && (named.is_empty() || !undefined.is_empty()) {
@@ -968,6 +1028,12 @@ pub fn explore(
     } else {
         Default::default()
     };
+    // Definitions reached only through a plain word, away from the code asked about: one line
+    // each at the end, kept out of the file list, the blast radius and the source.
+    let on_flow: HashSet<String> = flow.chains.iter().flat_map(|c| c.steps.iter().map(|s| s.node.id.clone())).collect();
+    let demoted_ids = low_confidence_definitions(&named, &tokens, &extracted.pinned_files, &on_flow);
+    let demoted: Vec<Node> = named.values().filter(|n| demoted_ids.contains(&n.id)).cloned().collect();
+    let named: IndexMap<String, Node> = named.into_iter().filter(|(id, _)| !demoted_ids.contains(id)).collect();
     // Files in order of importance; each with the symbols to list and the ranges to show.
     let mut relevant = IndexMap::<String, (Vec<Node>, Vec<Focus>)>::new();
     let add = |relevant: &mut IndexMap<String, (Vec<Node>, Vec<Focus>)>, n: &Node, focus: bool| {
@@ -1023,6 +1089,7 @@ pub fn explore(
     // which tests cover them, so the agent knows what to update before editing. Locations only.
     if !named.is_empty() {
         let mut scope = graph.clone();
+        scope.nodes.retain(|id, _| !demoted_ids.contains(id));
         for n in named.values() {
             scope.nodes.entry(n.id.clone()).or_insert_with(|| n.clone());
         }
@@ -1037,7 +1104,9 @@ pub fn explore(
         relevant.entry(anchor.file.clone()).or_default();
     }
     for n in flow.named.values().chain(graph.nodes.values()) {
-        add(&mut relevant, n, false);
+        if !demoted_ids.contains(&n.id) {
+            add(&mut relevant, n, false);
+        }
     }
     if relevant.is_empty() {
         if !extracted.unresolved_path_spans.is_empty() {
@@ -1150,7 +1219,7 @@ pub fn explore(
         let lines: Vec<_> = source.split('\n').collect();
         let last = lines.len() as u32;
         let mut focus = focus;
-        for line in declaration_lines(&lines, &undefined) {
+        for line in declaration_lines(&lines, &undefined, record.language.as_str()) {
             focus.push(Focus { start: line, end: line + HEAD_LINES });
         }
         if focus.is_empty() && !pinned {
@@ -1272,6 +1341,16 @@ pub fn explore(
             let repeat = if explicit_range { "" } else { ", or repeat the same query in this session" };
             out.push_str(&format!("More source in `{file}` at line {offset}: continue with codegraphV_explore(query: {continuation:?}){repeat}.\n\n"));
         }
+    }
+    if !demoted.is_empty() {
+        out.push_str("**Also named, source not shown** (a plain query word defined away from the code asked about; its source: codegraphV_explore with the range as the query):\n");
+        for n in demoted.iter().take(8) {
+            out.push_str(&format!("- {} ({}) — {}:{}-{}\n", n.name, n.kind, n.file_path, n.start_line, n.end_line));
+        }
+        if demoted.len() > 8 {
+            out.push_str(&format!("- … +{} more\n", demoted.len() - 8));
+        }
+        out.push('\n');
     }
     if !omitted.is_empty() {
         let mut paths = String::new();

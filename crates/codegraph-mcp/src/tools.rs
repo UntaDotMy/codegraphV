@@ -390,14 +390,17 @@ pub fn number(args: &Value, name: &str, default: usize, min: usize, max: usize) 
         .unwrap_or(default)
         .clamp(min, max)
 }
+/// The longest string argument a tool takes, a query included.
+pub const MAX_ARGUMENT_CHARS: usize = 10_000;
+
 pub fn required<'a>(args: &'a Value, name: &str) -> Result<&'a str, ToolResult> {
     args.get(name)
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty() && s.chars().count() <= 10_000)
+        .filter(|s| !s.is_empty() && s.chars().count() <= MAX_ARGUMENT_CHARS)
         .ok_or_else(|| {
             ToolResult::text(format!(
-                "{name} must be a non-empty string (at most 10000 characters)."
+                "{name} must be a non-empty string (at most {MAX_ARGUMENT_CHARS} characters)."
             ))
         })
 }

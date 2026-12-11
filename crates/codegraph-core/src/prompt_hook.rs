@@ -329,7 +329,8 @@ pub fn is_turn_taking_reply(prompt: &str) -> bool {
     let words: Vec<String> = prompt
         // `_` stays inside a word, so an identifier such as `is_ready` is one word, not `is` + `ready`.
         .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .filter(|w| !w.is_empty())
+        // List numbering ("1.yes 2.ok") answers the agent's numbered question; it is no subject.
+        .filter(|w| !w.is_empty() && !w.bytes().all(|b| b.is_ascii_digit()))
         .map(str::to_lowercase)
         .collect();
     !words.is_empty() && words.len() <= 6 && words.iter().all(|w| TURN_TAKING_WORDS.contains(&w.as_str()))

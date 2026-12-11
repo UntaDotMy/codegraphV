@@ -56,8 +56,8 @@ Everything runs on your machine. The rewrite keeps:
   DeepSeek Harness, Grok Build, Kimi Code, Qoder CLI and Pi.
 - **Automatic sync:** the index follows your edits while an agent session runs, and catches
   up on edits made while no session was running.
-- **The Claude Code prompt hook,** which adds codegraphV context to "how / where / trace"
-  prompts.
+- **The Claude Code prompt hook,** which adds codegraphV context to prompts that name indexed
+  code.
 - **The Claude Code search guard** (new in codegraphV): in an indexed project, a Grep, Glob
   or shell search for an indexed symbol is denied until the agent has asked codegraphV
   about it this session, and the denial names the exact `codegraphV_explore` call to make.
