@@ -21,6 +21,262 @@ pub struct ExpressResolver;
 
 const LANGUAGES: [Language; 2] = [Language::JavaScript, Language::TypeScript];
 
+// ── The receivers a file registers routes on (upstream e7dd9d01, their #3473) ─────────────────
+
+/// The receivers every file registers routes on by name alone, as Express's own guide writes them.
+const NAMED_RECEIVERS: [&str; 2] = ["app", "router"];
+
+/// The types that are an Express app or router, with or without the namespace they are read through.
+const ROUTER_TYPES: [&str; 4] = ["Router", "IRouter", "Express", "Application"];
+
+/// How far around a word its binding or its arguments are looked for, in UTF-16 units.
+const NEAR: usize = 240;
+
+/// The arguments of a call that makes an app or a router, `()`, `({ mergeParams: true })` or
+/// `(options)`, where the call is the whole value: what follows is no member of it and no call of
+/// it (`express.Router().stack` and `request(express()).get('/x')` bind something else).
+const FACTORY_ARGS: &str = r"\(\s*(?:\{[^{}]*\}|[\w$.]+)?\s*\)(?!\s*[.\[(])";
+
+fn is_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '$'
+}
+
+fn char_before(text: &str, at: usize) -> Option<char> {
+    text[..at].chars().next_back()
+}
+
+/// The byte offset `units` UTF-16 units before `at` (or 0), on a char boundary.
+fn back_units(text: &str, at: usize, units: usize) -> usize {
+    let mut left = units;
+    let mut i = at;
+    for c in text[..at].chars().rev() {
+        let w = c.len_utf16();
+        if w > left {
+            break;
+        }
+        left -= w;
+        i -= c.len_utf8();
+    }
+    i
+}
+
+/// The byte offset `units` UTF-16 units after `at` (or the end), on a char boundary.
+fn ahead_units(text: &str, at: usize, units: usize) -> usize {
+    at + utf16_prefix(&text[at..], units).len()
+}
+
+/// The offset after the last character before `at` that is not white space.
+fn code_end_before(text: &str, mut at: usize) -> usize {
+    while let Some(c) = char_before(text, at).filter(|c| is_js_space(*c)) {
+        at -= c.len_utf8();
+    }
+    at
+}
+
+/// The name that ends at `end`, and where it starts: `routes` of `routes.get(`, nothing of
+/// `request(app).get(`.
+fn name_ending_at(text: &str, end: usize) -> Option<(&str, usize)> {
+    let mut start = end;
+    while let Some(c) = char_before(text, start).filter(|c| is_name_char(*c)) {
+        start -= c.len_utf8();
+    }
+    (start < end && !text.as_bytes()[start].is_ascii_digit()).then(|| (&text[start..end], start))
+}
+
+/// Where the dotted names a word is read through begin: the `express` of `express.Router`, the
+/// `_express` of `_express.default.Router`; `at` itself for a bare word, and `None` when it is a
+/// member of something that is no name (`require('express').Router`, `make().Router`).
+fn chain_start(text: &str, mut at: usize) -> Option<usize> {
+    loop {
+        let dot_end = code_end_before(text, at);
+        if char_before(text, dot_end) != Some('.') {
+            return Some(at);
+        }
+        let (_, start) = name_ending_at(text, code_end_before(text, dot_end - 1))?;
+        at = start;
+    }
+}
+
+/// What an expression starting at `at` is assigned to, read from the text that ends there:
+/// `const a = `, `this.b = `, `c: Router = `, a default parameter, and each name of `var d =
+/// module.exports = `. A comparison (`===`, `<=`) binds nothing.
+fn bound_names(text: &str, mut at: usize) -> Vec<String> {
+    let assigned = re!(r"(?<![=!<>+\-*/%&|^~?])=\s*(?:(?:await|new)\s+)*$");
+    let bound_name = re!(r"([A-Za-z_$][\w$]*)\s*(?:[?!]?\s*:[^=;,(){}\n]{1,80})?\s*(?<![=!<>+\-*/%&|^~?])=\s*(?:(?:await|new)\s+)*$");
+    let mut out = Vec::new();
+    for _ in 0..3 {
+        if !assigned.is_match(&text[back_units(text, at, 64)..at]) {
+            break;
+        }
+        let from = back_units(text, at, NEAR);
+        let Some(bound) = bound_name.captures(&text[from..at]) else { break };
+        let (Some(name), Some(whole)) = (bound.text(1), bound.get(0)) else { break };
+        out.push(name.to_string());
+        // On to the name before it, past the object this one is a member of.
+        let Some(next) = chain_start(text, from + whole.start()) else { break };
+        at = next;
+    }
+    out
+}
+
+/// Every place a file writes `express`, `Router` or one of the types, under the names it imports
+/// them as.
+fn router_words(express_names: &IndexSet<String>, router_names: &IndexSet<String>) -> std::sync::Arc<Re> {
+    let mut words: IndexSet<&str> = ROUTER_TYPES.iter().copied().collect();
+    words.extend(express_names.iter().map(String::as_str));
+    words.extend(router_names.iter().map(String::as_str));
+    let alternatives: Vec<String> = words.iter().map(|w| codegraph_jsre::escape_regex(w)).collect();
+    Re::cached(&format!(r"(?<![\w$])(?:{})(?![\w$])", alternatives.join("|")), "g")
+}
+
+/// The names a file registers routes on: `app` and `router` as ever, and every name the file
+/// shows to be an Express app or router (`const routes = Router()`, `this.http = express()`,
+/// `function register(api: Router)`, a JSDoc `@param {import('express').Router} api`), under
+/// whatever `express` and `Router` are imported as, and as TypeScript and Babel compile them
+/// (`(0, express_1.Router)()`, `express_1.default()`). A receiver the file says nothing about
+/// stays no route: `client.get('/users', config)` is a request and `cache.delete('/k', x)` a
+/// cache. Read once per file, and only at the places those names are written.
+fn route_receivers(safe: &str, content: &str) -> HashSet<String> {
+    let mut receivers: HashSet<String> = NAMED_RECEIVERS.iter().map(|s| s.to_string()).collect();
+    if !content.contains("Router") && !content.contains("xpress") && !content.contains("Application") {
+        return receivers;
+    }
+    let mut express_names: IndexSet<String> = ["express".to_string()].into_iter().collect();
+    let mut router_names: IndexSet<String> = ["Router".to_string()].into_iter().collect();
+
+    // The names the module is imported under, and what is made straight from a `require` of it.
+    for m in re!(r#"(['"])(express|express-promise-router)\1"#, "g").captures_iter(safe) {
+        let Some(whole) = m.get(0) else { continue };
+        // An import's `from '…'` or a `require('…')`, by the characters before the quote.
+        let quote = code_end_before(safe, whole.start());
+        let is_import = quote >= 4 && safe.get(quote - 4..quote) == Some("from");
+        if !is_import && char_before(safe, quote) != Some('(') {
+            continue;
+        }
+        let is_express = m.text(2) == Some("express");
+        let from = back_units(safe, whole.start(), 2 * NEAR);
+        let lead = &safe[from..whole.start()];
+        if is_import {
+            let Some(imported) = re!(r#"\bimport\s+(?:type\s+)?([^;'"()]*?)\s*\bfrom\s*$"#).captures(lead) else { continue };
+            let clause = imported.text(1).unwrap_or("");
+            let whole_name = re!(r"^([A-Za-z_$][\w$]*)\s*(?:,|$)")
+                .captures(clause)
+                .or_else(|| re!(r"\*\s*as\s+([A-Za-z_$][\w$]*)").captures(clause))
+                .and_then(|c| c.text(1).map(str::to_string));
+            if let Some(name) = whole_name {
+                if is_express { express_names.insert(name) } else { router_names.insert(name) };
+            }
+            if is_express {
+                if let Some(named) = re!(r"\{([^{}]*)\}").captures(clause).and_then(|c| c.text(1).map(str::to_string)) {
+                    for alias in re!(r"(?:^|,)\s*(?:type\s+)?(Router|default)\s+as\s+([A-Za-z_$][\w$]*)", "g").captures_iter(&named) {
+                        let name = alias.text(2).unwrap_or("").to_string();
+                        if alias.text(1) == Some("Router") { router_names.insert(name) } else { express_names.insert(name) };
+                    }
+                }
+            }
+            continue;
+        }
+        let Some(required) = re!(r"\brequire\s*\(\s*$").find(lead) else { continue };
+        let mut rest = &safe[whole.end()..ahead_units(safe, whole.end(), NEAR)];
+        let Some(closed) = re!(r"^\s*\)").find(rest) else { continue };
+        let mut at = from + required.start();
+        rest = &rest[closed.end()..];
+        // What a compiler wraps it in: `__importDefault(require("express"))`.
+        if let Some(wrapper) = re!(r"(?<![\w$.])[A-Za-z_$][\w$.]*\s*\(\s*$").find(&lead[..required.start()]) {
+            if let Some(wrapper_closed) = re!(r"^\s*\)").find(rest) {
+                at = from + wrapper.start();
+                rest = &rest[wrapper_closed.end()..];
+            }
+        }
+        if let Some(call) = Re::cached(&format!(r"^\s*(\.\s*Router\s*)?{FACTORY_ARGS}"), "").captures(rest) {
+            // `require('express')()`, `require('express').Router()`, `require('express-promise-router')()`.
+            if is_express || call.text(1).is_none() {
+                receivers.extend(bound_names(safe, at));
+            }
+        } else if re!(r"^\s*\.\s*Router(?![\w$]|\s*[.(])").is_match(rest) {
+            if is_express {
+                router_names.extend(bound_names(safe, at));
+            }
+        } else if !re!(r"^\s*[.(\[]").is_match(rest) {
+            for name in bound_names(safe, at) {
+                if is_express { express_names.insert(name) } else { router_names.insert(name) };
+            }
+            if is_express {
+                if let Some(destructured) = re!(r"\{([^{}]*)\}\s*=\s*$").captures(&safe[from..at]).and_then(|c| c.text(1).map(str::to_string)) {
+                    for alias in re!(r"(?:^|,)\s*Router\s*:\s*([A-Za-z_$][\w$]*)", "g").captures_iter(&destructured) {
+                        router_names.insert(alias.text(1).unwrap_or("").to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    let router_called = Re::cached(&format!(r"^\s*(\))?\s*{FACTORY_ARGS}"), "");
+    let express_called = Re::cached(&format!(r"^(?:\s*\.\s*default)?\s*(\))?\s*{FACTORY_ARGS}"), "");
+    for m in router_words(&express_names, &router_names).captures_iter(safe) {
+        let Some(found) = m.get(0) else { continue };
+        let (word, start, end) = (found.as_str(), found.start(), found.end());
+        let next = safe[end..].find(|c: char| !is_js_space(c)).map_or(safe.len(), |i| end + i);
+        let after = safe[next..].chars().next();
+        // Written as a type, `api: Router` or `web?: express.Application`: the name before the
+        // colon is of that type.
+        let typed_at = if after != Some('.') && ROUTER_TYPES.contains(&word) { chain_start(safe, start) } else { None };
+        if let Some(type_start) = typed_at {
+            let colon_end = code_end_before(safe, type_start);
+            if char_before(safe, colon_end) == Some(':') {
+                let mut name_end = code_end_before(safe, colon_end - 1);
+                if matches!(char_before(safe, name_end), Some('?' | '!')) {
+                    name_end = code_end_before(safe, name_end - 1);
+                }
+                if let Some((typed, _)) = name_ending_at(safe, name_end) {
+                    receivers.insert(typed.to_string());
+                }
+            }
+        }
+        // Called: what the call is bound to is an app or a router. `Router` is called through
+        // any names (`express.Router`, `_express.default.Router`); a name it or `express` is
+        // imported under is called bare.
+        let makes_router = router_names.contains(word);
+        if !makes_router && !express_names.contains(word) {
+            continue;
+        }
+        if after != Some('(') && after != Some(')') && (makes_router || after != Some('.')) {
+            continue;
+        }
+        let at = if word == "Router" {
+            chain_start(safe, start)
+        } else if char_before(safe, code_end_before(safe, start)) == Some('.') {
+            None
+        } else {
+            Some(start)
+        };
+        let Some(mut at) = at else { continue };
+        let called = if makes_router { &router_called } else { &express_called };
+        let Some(call) = called.captures(&safe[end..ahead_units(safe, end, NEAR)]) else { continue };
+        if call.text(1).is_some() {
+            // The `)` closes a compiled `(0, express_1.Router)`.
+            let Some(compiled) = re!(r"\(\s*0\s*,\s*$").find(&safe[back_units(safe, at, 12)..at]) else { continue };
+            at -= compiled.as_str().len();
+        }
+        receivers.extend(bound_names(safe, at));
+    }
+
+    if content.contains("@param") || content.contains("@type") {
+        let router_type_word = re!(r"(?<![\w$])(?:Router|IRouter|Express|Application)(?![\w$])");
+        for doc in [
+            re!(r"@param\s*\{([^{}\n]*)\}\s*\[?\s*([A-Za-z_$][\w$]*)", "g"),
+            re!(r"@type\s*\{([^{}\n]*)\}[^@]{0,200}?\*\/\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)", "g"),
+        ] {
+            for m in doc.captures_iter(content) {
+                if router_type_word.is_match(m.text(1).unwrap_or("")) {
+                    receivers.insert(m.text(2).unwrap_or("").to_string());
+                }
+            }
+        }
+    }
+    receivers
+}
+
 fn extract_tail_ident(expr: &str) -> Option<String> {
     let squeezed = re!(r"\s+", "g").replace_all_str(expr, "");
     let cleaned = re!(r"\(\)$").replace_first(&squeezed, |_| String::new());
@@ -260,6 +516,13 @@ impl FrameworkResolver for ExpressResolver {
         let lang = detect_language(file_path);
         let safe = codegraph_text::strip_comments_for_regex(content, lang_name(lang));
         let safe: &str = &safe;
+        // A file that builds an Elysia app (it imports Elysia or makes an instance) is no Express
+        // route file: `app.get(…)` inside a `.group()` callback is a route under the group's
+        // prefix, which this reader can't see (upstream e879216b's gate; its Elysia reader is not
+        // ported, so such a file has no routes rather than wrong ones).
+        if re!(r#"\bfrom\s*['"]elysia['"]|\brequire\s*\(\s*['"]elysia['"]\s*\)|\bnew\s+Elysia\b"#).is_match(safe) {
+            return Some(FrameworkExtractionResult::default());
+        }
 
         let route_node = |line: u32, method: &str, route_path: &str, end_column: u32| {
             let upper = method.to_uppercase();
@@ -279,19 +542,29 @@ impl FrameworkResolver for ExpressResolver {
         };
         let line_of = |index: usize| safe[..index].matches('\n').count() as u32 + 1;
 
-        // Match the route head up to the first arg: (app|router).METHOD('/path', (NOT the whole
+        // Match the route head up to the first arg: receiver.METHOD('/path', (NOT the whole
         // call — handlers are often inline arrows whose `)`/`{}` the old single-regex couldn't
-        // span, so inline-handler routes connected to nothing.)
-        let head = re!(r#"\b(app|router)\s*\.\s*(get|post|put|patch|delete|all|use)\s*\(\s*['"]([^'"]+)['"]\s*,"#, "g");
+        // span, so inline-handler routes connected to nothing.) The scan stops at each such member
+        // call and reads its receiver back from the dot: a name the file registers routes on
+        // (route_receivers, upstream e7dd9d01). `app` and `router` also count behind a `$`.
+        let receivers = route_receivers(safe, content);
+        let registers = |name: &str| {
+            receivers.contains(name) || NAMED_RECEIVERS.contains(&name.rsplit('$').next().unwrap_or(name))
+        };
+        let head = re!(r#"\.\s*(get|post|put|patch|delete|all|use)\s*\(\s*['"]([^'"]+)['"]\s*,"#, "g");
         for m in head.captures_iter(safe) {
             let Some(whole) = m.get(0) else { continue };
-            let method = m.text(2).unwrap_or("");
-            let route_path = m.text(3).unwrap_or("");
+            let Some((receiver, receiver_start)) = name_ending_at(safe, code_end_before(safe, whole.start())) else { continue };
+            if !registers(receiver) {
+                continue;
+            }
+            let method = m.text(1).unwrap_or("");
+            let route_path = m.text(2).unwrap_or("");
             if method == "use" && !route_path.starts_with('/') {
                 continue;
             }
-            let line = line_of(whole.start());
-            let node = route_node(line, method, route_path, utf16_len(whole.as_str()) as u32);
+            let line = line_of(receiver_start);
+            let node = route_node(line, method, route_path, utf16_len(&safe[receiver_start..whole.end()]) as u32);
             let route_id = node.id.clone();
             nodes.push(node);
 
@@ -305,9 +578,13 @@ impl FrameworkResolver for ExpressResolver {
         // The chained form: `router.route('/:id').get(getProduct).put(protect, updateProduct)` —
         // one path, several methods, each with its own handler. One route node per method, at the
         // line of its `.method(`, bound like the plain form.
-        let chain_head = re!(r#"\b(?:app|router)\s*\.\s*route\s*\(\s*['"]([^'"]+)['"]\s*\)"#, "g");
+        let chain_head = re!(r#"\.\s*route\s*\(\s*['"]([^'"]+)['"]\s*\)"#, "g");
         for m in chain_head.captures_iter(safe) {
             let Some(whole) = m.get(0) else { continue };
+            let Some((receiver, _)) = name_ending_at(safe, code_end_before(safe, whole.start())) else { continue };
+            if !registers(receiver) {
+                continue;
+            }
             let route_path = m.text(1).unwrap_or("");
             let mut at = whole.end();
             loop {

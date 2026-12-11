@@ -466,6 +466,32 @@ Each of these cost real debugging time; they are not hypothetical.
    written (`options_brace` in `frameworks/tanstack_router.rs`, upstream
    2ac6a591); a route other than the root still needs its options written out,
    since they are where its path is.
+23. **A router is one by what the file makes it, not by what it is called.**
+   Express's reader took a route only from a receiver named `app` or `router`,
+   so `const routes = Router()` and `export const usersRouter = express.Router()`
+   gave no route: one real backend of 118 route files had routes from 1
+   (upstream #3473). And a registration on a router named like a client
+   (`api.get('/users', listUsers)` inside a function) was read by the
+   cross-tier pass as a request to `GET /users`. A receiver is now also any
+   name the file shows to be an app or a router (`route_receivers` in
+   `frameworks/express.rs`, upstream e7dd9d01): bound to `express()`,
+   `Router()` or any `x.Router()`, under the names the file imports them as and
+   as TypeScript and Babel compile them, or written with the type `Router`,
+   `IRouter`, `Express` or `Application` (a variable, a field, a parameter, a
+   JSDoc `@param`). The evidence must be in the file, because the same call on
+   anything else is a request or a lookup: firebase-tools has
+   `apiClient.post('/v1/…', …)`, `client.get('/o/oauth2/revoke', …)` and
+   `config.get('extensions', {})` beside its routers, and none may become a
+   route. Upstream validated it on Express's own repository (51 more routes),
+   firebase-tools (17), the MCP SDK (2) and a private backend (24): every added
+   route read, none wrong, none lost. Not read yet: a router made in another
+   file and imported under another name, the value of a wrapper
+   (`addAsync(express())`) or of a chain (`Router().use(auth)`), and the other
+   frameworks this reader sees by the two names only (`new Hono()`,
+   `fastify()`, h3's `createRouter()`). A file that builds an Elysia app is no
+   Express route file (upstream e879216b's gate): its `app.get(…)` inside a
+   `.group()` is a route under the group's prefix. Upstream's Elysia reader is
+   not ported, so such a file has no routes rather than wrong ones.
 
 ---
 
