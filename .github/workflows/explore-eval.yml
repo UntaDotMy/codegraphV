@@ -17,7 +17,9 @@ on:
       - 'crates/codegraph-context/src/**'
       - 'crates/codegraph-search/src/**'
       - 'scripts/bench/questions.json'
+      - 'scripts/bench/questions_heldout.json'
       - 'scripts/bench/compare_explore.py'
+      - 'scripts/bench/dump_explore.py'
       - '.github/workflows/explore-eval.yml'
   workflow_dispatch:
     inputs:
@@ -74,14 +76,16 @@ jobs:
           cp target/release/codegraphV "$RUNNER_TEMP/bin/base"
 
       - name: Check the question targets against the source
-        run: >-
-          cargo xtask bench --check-queries --bin "$RUNNER_TEMP/bin/head"
-          --queries scripts/bench/questions.json --work "$RUNNER_TEMP/eval"
+        run: |
+          for set in questions questions_heldout; do
+            cargo xtask bench --check-queries --bin "$RUNNER_TEMP/bin/head" \
+              --queries "scripts/bench/$set.json" --work "$RUNNER_TEMP/eval"
+          done
 
       - name: Answer both sets on both builds
         run: |
           for build in base head; do
-            for set in questions queries; do
+            for set in questions questions_heldout queries; do
               cargo xtask bench --arms rust --quick --bin "$RUNNER_TEMP/bin/$build" \
                 --queries "scripts/bench/$set.json" --work "$RUNNER_TEMP/eval-$build" \
                 --out "$RUNNER_TEMP/$set-$build.json"
@@ -91,10 +95,22 @@ jobs:
       - name: Compare base and head
         run: |
           python3 scripts/bench/compare_explore.py "$RUNNER_TEMP/questions-base.json" "$RUNNER_TEMP/questions-head.json" "Behavior questions" >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/bench/compare_explore.py "$RUNNER_TEMP/questions_heldout-base.json" "$RUNNER_TEMP/questions_heldout-head.json" "Held-out behavior questions (never tuned on)" >> "$GITHUB_STEP_SUMMARY"
           python3 scripts/bench/compare_explore.py "$RUNNER_TEMP/queries-base.json" "$RUNNER_TEMP/queries-head.json" "Named-symbol flow queries (control)" >> "$GITHUB_STEP_SUMMARY"
           cat "$GITHUB_STEP_SUMMARY"
+
+      # Each question's whole answer on both builds, to read why a target was or was not shown.
+      - name: Save the questions' answers
+        run: |
+          for build in base head; do
+            echo "== $build"
+            python3 scripts/bench/dump_explore.py "$RUNNER_TEMP/bin/$build" "$RUNNER_TEMP/eval-$build" \
+              scripts/bench/questions.json "$RUNNER_TEMP/answers/$build"
+          done
 
       - uses: actions/upload-artifact@v7
         with:
           name: explore-eval
-          path: ${{ runner.temp }}/*-*.json
+          path: |
+            ${{ runner.temp }}/*-*.json
+            ${{ runner.temp }}/answers/
