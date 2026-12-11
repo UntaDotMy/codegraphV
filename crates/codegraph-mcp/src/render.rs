@@ -927,6 +927,9 @@ struct QuestionWord {
     code: bool,
 }
 
+/// Definitions a question in words brings forward (explore/question.rs).
+const QUESTION_ANSWERS: usize = 4;
+
 /// Most lines the "Lines that use the question's words" section lists.
 const QUESTION_LINES_SHOWN: usize = 8;
 
@@ -1269,6 +1272,24 @@ pub fn explore(
                     out.push_str(&format!("- {file}:{line} `{}` ({})\n", metadata_preview(&text, 160), matched.join(", ")));
                 }
                 out.push('\n');
+            }
+        } else if words.len() >= 2 && extracted.pinned_files.is_empty() {
+            // A question in words alone: the definitions whose name, docs and body answer it
+            // (BM25F, explore/question.rs) come right after the named ones, with their source.
+            let plain: Vec<String> = words.iter().map(|w| w.word.clone()).collect();
+            let answers = crate::explore::question::answer(cg, &plain, QUESTION_ANSWERS);
+            if !answers.is_empty() {
+                let named_files: HashSet<String> = named.values().map(|n| n.file_path.clone()).collect();
+                let mut answer_rank: HashMap<String, usize> = HashMap::new();
+                for (i, (n, _)) in answers.iter().enumerate() {
+                    answer_rank.entry(n.file_path.clone()).or_insert(i);
+                    if !demoted_ids.contains(&n.id) {
+                        add(&mut relevant, n, true);
+                    }
+                }
+                let mut entries: Vec<(usize, (String, (Vec<Node>, Vec<Focus>)))> = relevant.into_iter().enumerate().collect();
+                entries.sort_by_key(|(i, (file, _))| (!named_files.contains(file), answer_rank.get(file).copied().unwrap_or(usize::MAX), *i));
+                relevant = entries.into_iter().map(|(_, entry)| entry).collect();
             }
         }
     }
