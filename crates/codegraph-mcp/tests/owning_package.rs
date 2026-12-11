@@ -210,7 +210,7 @@ fn codegraphv_files_finds_the_manifest_above_a_path_filter_and_follows_a_rename(
 
 #[test]
 fn the_tool_schema_offers_the_format() {
-    // The default tool list exposes only explore; the bundled definitions hold every schema.
+    // The bundled definitions hold every schema the server lists.
     let tools: Vec<serde_json::Value> = serde_json::from_str(include_str!("../src/assets/tools.json")).unwrap();
     let files = tools.iter().find(|t| t["name"] == "codegraphV_files").unwrap();
     let formats = files["inputSchema"]["properties"]["format"]["enum"].as_array().unwrap();

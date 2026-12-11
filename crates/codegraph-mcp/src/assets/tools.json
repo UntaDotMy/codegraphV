@@ -306,5 +306,40 @@
       "idempotentHint": true,
       "openWorldHint": false
     }
+  },
+  {
+    "name": "codegraphV_context",
+    "description": "Context for a task described in words: entry points, related symbols and their source. For named symbols use codegraphV_explore.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "task": {
+          "type": "string",
+          "description": "The task, e.g. \"change how refunds are rounded\"."
+        },
+        "includeCode": {
+          "type": "boolean",
+          "description": "Include source (default true); false returns the symbol list only.",
+          "default": true
+        },
+        "maxNodes": {
+          "type": "number",
+          "description": "Most symbols to return (default 20)."
+        },
+        "projectPath": {
+          "type": "string",
+          "description": "Absolute project, directory or file path; resolves the nearest enclosing .codegraphV/ index. Omit for the default project; required when none is indexed."
+        }
+      },
+      "required": [
+        "task"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
   }
 ]
