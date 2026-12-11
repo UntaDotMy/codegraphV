@@ -930,6 +930,9 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     let mut local_inferred = false;
     // A PHP declaration read for the receiver, so its name names no class (strategy 2).
     let mut php_declared_receiver = false;
+    // A Python receiver that names a `def` where the call reads it: the name is the function's,
+    // and says nothing of a class (Strategy 2, Strategy 3's scoring).
+    let mut python_def_receiver = false;
     // A C# keyword type: an extension method is the only project method it has (upstream 092e6cf8).
     let mut csharp_builtin_receiver = false;
     // Java: what `java_receiver_declared_type` read for the receiver, once it ran.
@@ -1033,6 +1036,17 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
                 Tri::Value(typed) => return Some(typed),
                 Tri::Null => return None,
                 Tri::Undefined => {}
+            }
+            // A receiver that names a `def` is what the def's decorator made of the function: the
+            // class a project decorator's `-> T` names, when it has one such decorator (upstream
+            // #3445). Any other def is a function, or whatever its decorators return, and a class
+            // that only shares a word with the function's name is no likelier for it: click's
+            // `cli.invoke(ctx)` on a decorated `def cli` reached `CliRunner.invoke`.
+            match super::python_attr::match_python_def_receiver_call(&object_or_class, &method_name, r, ctx) {
+                Some(Tri::Value(hit)) => return Some(hit),
+                Some(Tri::Null) => return None,
+                Some(Tri::Undefined) => python_def_receiver = true,
+                None => {}
             }
         }
         if inferred_type.is_none()
@@ -1771,7 +1785,7 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             None => String::new(),
         }
     };
-    if capitalized != object_or_class && !php_declared_receiver {
+    if capitalized != object_or_class && !php_declared_receiver && !python_def_receiver {
         let named: Vec<NodeRef> = ctx
             .get_nodes_by_name(&capitalized)
             .iter()
@@ -1911,7 +1925,7 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             &object_or_class,
             &method_name,
             kind == MatchKind::Colon,
-            &through_cpp_namespace, csharp_builtin_receiver);
+            &through_cpp_namespace, csharp_builtin_receiver, python_def_receiver);
     }
     None
 }
@@ -1956,6 +1970,7 @@ fn match_by_method_name(
     colon: bool,
     through_cpp_namespace: &dyn Fn() -> bool,
     csharp_builtin_receiver: bool,
+    python_def_receiver: bool,
 ) -> Option<ResolvedRef> {
     let method_candidates = ctx.get_nodes_by_name(method_name);
     if method_candidates.len() > ambiguous_name_ceiling() {
@@ -2133,6 +2148,7 @@ fn match_by_method_name(
         && (method_name.ends_with('!') || method_name.ends_with('?'))
         && receiver_link(object_or_class).starts_with(|c: char| matches!(c, 'a'..='z' | '_'));
     if !ruby_bang_or_predicate
+        && !python_def_receiver
         && (target.len() > 1 || (target.len() == 1 && (scoped_out || python_chain || ruby_suite_narrowed) && !narrowed))
     {
         let link = if python_chain {

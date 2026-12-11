@@ -1154,8 +1154,10 @@ impl ReferenceResolver {
             }
             let via_import = self.gate_language(resolve_via_import(r, ctx), r);
             // A local of the name in scope is the value handed on, which match_function_ref finds
-            // (#2949).
-            if let Some(via_import) = via_import.filter(|v| !is_import_shadowed_by_js_binding(v, r, ctx)) {
+            // (#2949, #3430).
+            if let Some(via_import) =
+                via_import.filter(|v| !is_import_shadowed_by_js_binding(v, r, ctx) && !is_import_shadowed_by_python_binding(v, r, ctx))
+            {
                 if let Some(target) = self.node_by_id(&via_import.target_node_id) {
                     if matches!(target.kind, NodeKind::Function | NodeKind::Method)
                         || (r.language == Language::Python && target.kind == NodeKind::Class)

@@ -9,7 +9,10 @@
 use super::infer::infer_local_receiver_type;
 use super::python::python_derives_from;
 use super::python_scope::{is_python_outside_module_name, is_python_outside_module_receiver};
-use super::python::{python_binds_locally, python_constructor_call, python_line_bindings, python_member_lines, python_own_lines, python_statement_starts, PythonBinding};
+use super::python::{
+    python_binds_locally, python_closing_paren, python_constructor_call, python_global_bindings, python_line_bindings_with, python_member_lines, python_own_lines,
+    python_statement_starts, PythonBinding, PythonTargetSource,
+};
 use super::util::*;
 use crate::ctx::Ctx;
 use crate::types::{NodeRef, ResolvedBy, ResolvedRef, Tri, UnresolvedRef};
@@ -17,7 +20,7 @@ use codegraph_extract::strip_comments::strip_comments_for_regex;
 use codegraph_jsre::{escape_regex, re, Re};
 use codegraph_types::jscompat::{is_js_space, js_trim, utf16_from, utf16_len, utf16_prefix};
 use codegraph_types::{Language, Node, NodeKind, ReferenceKind};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::LazyLock;
 
@@ -484,7 +487,7 @@ fn python_attribute_values(cls: &NodeRef, member: &str, r: &UnresolvedRef, ctx: 
 }
 
 /// `text` split at its top-level commas (none inside brackets).
-fn python_top_level_parts(text: &str) -> Vec<&str> {
+pub(crate) fn python_top_level_parts(text: &str) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut depth = 0usize;
     let mut from = 0;
@@ -664,7 +667,7 @@ fn python_def_statements(lines: &[String], def_line: usize, upto: usize) -> (Str
 
 /// Whether `target` (the left side of an assignment) binds `name` itself, not an attribute or
 /// element of it.
-fn python_target_binds(target: &str, name: &str) -> bool {
+pub(crate) fn python_target_binds(target: &str, name: &str) -> bool {
     let n = escape_regex(name);
     for m in Re::cached(&format!(r"(?<![.\w]){n}\b"), "g").captures_iter(target) {
         let Some(whole) = m.get(0) else { continue };
@@ -1481,6 +1484,13 @@ mod tests {
 memo_map!(PyFileDefsMemo, String, Rc<Vec<NodeRef>>);
 memo_map!(PyScopeBindingsMemo, String, Rc<ScopeBindings>);
 memo_map!(PyLocalClassMemo, String, Rc<(PyTypeAnswer, Vec<String>)>);
+memo_map!(PyHasNonlocalMemo, String, bool);
+memo_map!(PyTargetClassMemo, String, Rc<(PyTypeAnswer, Vec<String>)>);
+memo_map!(PyYieldsMemo, String, Rc<(PyTypeAnswer, Vec<String>)>);
+memo_map!(PyDecoratorsMemo, String, Rc<Vec<String>>);
+memo_map!(PyContainerChangedMemo, String, bool);
+memo_map!(PyStatementSpansMemo, String, Rc<(Vec<usize>, Vec<usize>)>);
+memo_map!(PyStatementBindersMemo, (String, usize), Option<Rc<StatementBinders>>);
 
 /// What a def's parameter of a name is annotated with — `None` when the def has no parameter of
 /// that name, `Some(None)` for one without an annotation (or `*name` / `**name`) — and every
@@ -1573,7 +1583,7 @@ fn python_scope_bindings(scope: &Node, name: &str, ctx: &Ctx) -> Rc<ScopeBinding
         let mut bindings = Vec::new();
         for i in python_own_lines(Some(scope), &scope.file_path, ctx).iter().copied() {
             if i < lines.len() && names(i) {
-                bindings.extend(python_line_bindings(&lines, i, &statements, name));
+                bindings.extend(python_line_bindings_with(&lines, i, &statements, name, true));
             }
         }
         Rc::new(ScopeBindings { param: python_param_annotation(scope.signature.as_deref().unwrap_or(""), name), bindings })
@@ -1684,6 +1694,26 @@ fn python_local_class_uncached(scope: &Node, name: &str, r: &UnresolvedRef, ctx:
         evidence.push(param.as_deref().and_then(python_annotation_evidence)?);
     }
     for b in &sb.bindings {
+        if let PythonBinding::Other { from, line, repeated } = b {
+            if *repeated {
+                continue;
+            }
+            // A loop or `with` target holds one value of what it is bound from, where that says
+            // what it makes (python_target_class, upstream #3446).
+            let held = match from {
+                Some(from) if via_local_calls => {
+                    let mut at = r.clone();
+                    at.line = (line.unwrap_or((scope.start_line as usize).saturating_sub(1)) + 1) as u32;
+                    python_target_class(from, scope, &at, ctx, read)
+                }
+                _ => None,
+            };
+            if held.is_none() {
+                return None;
+            }
+            made.push(held);
+            continue;
+        }
         let PythonBinding::Assign { ty, value, line } = b else { return None };
         let ev: PyAttrEvidence = if let Some(ty) = ty {
             // `reg: Base = make()` trusts the annotation; `reg: A = B()` contradicts it.
@@ -1728,21 +1758,28 @@ fn python_local_class_uncached(scope: &Node, name: &str, r: &UnresolvedRef, ctx:
     if !evidence.iter().any(|ev| !matches!(ev, PyEvidence::Runtime)) && made.iter().all(is_runtime) {
         return if evidence.is_empty() && made.is_empty() { None } else { Some(PyAnswer::Runtime) };
     }
-    // A def or class of the name nested in the scope binds it there, a def nested in it can rebind
-    // the scope's own through `nonlocal`, and `with … as (a, name)` binds it in a way the line
-    // reader doesn't read.
-    let nested = |n: &NodeRef| n.name == name && n.start_line > scope.start_line && n.end_line <= scope.end_line;
-    if python_file_defs(file_path, ctx).iter().any(|n| n.id != scope.id && nested(n)) || python_file_classes(file_path, ctx).iter().any(nested) {
+    // A def or class of the name nested in the scope binds it there, and a def nested in it can
+    // rebind the scope's own through `nonlocal`. (`with … as (a, name)` is a binding the line reader
+    // reads.)
+    let nested = ctx.get_nodes_in_file(file_path).iter().any(|n| {
+        n.name == name
+            && n.id != scope.id
+            && matches!(n.kind, NodeKind::Function | NodeKind::Method | NodeKind::Class)
+            && n.start_line > scope.start_line
+            && n.end_line <= scope.end_line
+    });
+    if nested {
         return None;
     }
     let lines = python_member_lines(file_path, ctx);
-    let n = escape_regex(name);
-    let nonlocal = Re::cached(&format!(r"^\s*nonlocal\b.*(?<![\w.]){n}\b"), "");
-    let as_tuple = Re::cached(&format!(r"\bas\s*\([^)]*(?<![\w.]){n}\b"), "");
-    let from = (scope.start_line as usize).saturating_sub(1);
-    for line in lines.iter().take((scope.end_line as usize).min(lines.len())).skip(from) {
-        if line.contains(name) && (nonlocal.is_match(line) || as_tuple.is_match(line)) {
-            return None;
+    if memoized::<PyHasNonlocalMemo>(ctx, file_path.to_string(), || lines.iter().any(|l| l.contains("nonlocal"))) {
+        let n = escape_regex(name);
+        let nonlocal = Re::cached(&format!(r"^\s*nonlocal\b.*(?<![\w.]){n}\b"), "");
+        let from = (scope.start_line as usize).saturating_sub(1);
+        for line in lines.iter().take((scope.end_line as usize).min(lines.len())).skip(from) {
+            if line.contains(name) && nonlocal.is_match(line) {
+                return None;
+            }
         }
     }
     let mut answers: Vec<PyTypeAnswer> = evidence.iter().map(|ev| python_evidence_class(ev, file_path, ctx, read, 0, &None)).collect();
@@ -1779,4 +1816,685 @@ fn python_local_method_result(call: &PythonLocalMethodCall, at: &UnresolvedRef, 
     let scope = python_binding_scope(&call.head, at, ctx)?;
     let Some(PyAnswer::Class(owner)) = python_local_class_uncached(&scope, &call.head, at, ctx, read, false) else { return None };
     python_factory_type(&format!("{}.{}", owner.name, call.method), call.awaited, &owner.file_path, ctx, read, 0)
+}
+
+// -- Loop and `with` targets, def receivers (upstream e645e429) -----------------------------------
+
+/// The class a loop or `with` target of `scope` holds, read from what it is bound from (#3446):
+/// one element of an iterable whose elements are written out, or what a context manager hands to
+/// `as`. None when that cannot be read exactly, and the target stays as unknown as it was.
+///
+/// Kept per def and source: a long body that binds many targets from one iterable or manager reads
+/// it once. Every binding line of the def reads the same scopes around it, so where it sits
+/// changes nothing.
+fn python_target_class(from: &PythonTargetSource, scope: &Node, at: &UnresolvedRef, ctx: &Ctx, read: &mut BTreeSet<String>) -> PyTypeAnswer {
+    let source = match from {
+        PythonTargetSource::Loop { iterable } => format!("loop\0{iterable}"),
+        PythonTargetSource::With { manager, index } => format!("with\0{}\0{manager}", index.map_or(String::new(), |i| i.to_string())),
+    };
+    let hit = memoized::<PyTargetClassMemo>(ctx, format!("{}\0{source}", scope.id), || {
+        let mut own = BTreeSet::new();
+        let answer = match from {
+            PythonTargetSource::Loop { iterable } => python_element_class(iterable, scope, at, ctx, &mut own),
+            PythonTargetSource::With { manager, index } => python_managed_class(manager, *index, scope, at, ctx, &mut own),
+        };
+        Rc::new((answer, own.into_iter().collect()))
+    });
+    read.extend(hit.1.iter().cloned());
+    hit.0.clone()
+}
+
+/// The class of each element of `iterable`, an expression of `scope` read at `at`: a list, tuple
+/// or set written out or built by a comprehension, in place (`for t in [Thread(), Thread()]`) or as
+/// the one value of a local the def never rebinds or adds to (`threads = [Thread(target=f) for f
+/// in fs]`), whose element expressions all make one class; or what an annotation says iterating it
+/// gives (#3445): a parameter's `items: list[T]`, or the `-> list[T]` of the def a call runs,
+/// written in place or assigned once to a local.
+fn python_element_class(iterable: &str, scope: &Node, at: &UnresolvedRef, ctx: &Ctx, read: &mut BTreeSet<String>) -> PyTypeAnswer {
+    let mut v = js_trim(iterable).to_string();
+    while let Some(inner) = python_parenthesized(&v) {
+        v = inner;
+    }
+    if let Some(shown) = python_display_elements(&v) {
+        return python_values_class(&shown, at, ctx, read);
+    }
+    if !re!(r"^[A-Za-z_]\w*$").is_match(&v) {
+        return python_returned_element_class(&v, scope, at, ctx, read);
+    }
+    let sb = python_scope_bindings(scope, &v, ctx);
+    if let Some(param) = &sb.param {
+        // A parameter the def never rebinds: one element of what its annotation says it holds.
+        let element = match param {
+            Some(p) if sb.bindings.is_empty() => python_element_annotation(p, &scope.file_path, ctx),
+            _ => None,
+        };
+        return element.and_then(|e| python_annotation_class(&e, &scope.file_path, ctx));
+    }
+    let [PythonBinding::Assign { ty: None, value, line }] = sb.bindings.as_slice() else { return None };
+    let mut there = at.clone();
+    there.line = (*line + 1) as u32;
+    if let Some(elements) = python_display_elements(value) {
+        return if python_container_changed(scope, &v, ctx) { None } else { python_values_class(&elements, &there, ctx, read) };
+    }
+    python_returned_element_class(value, scope, &there, ctx, read)
+}
+
+/// The class of each element of what a whole call returns (#3445): the `-> list[T]` of the def it
+/// runs (python_called_def, python_element_annotation), read from that def's file. None for a
+/// callee without such an annotation, an `async def` (it returns a coroutine), and one under a
+/// decorator that may return something else.
+fn python_returned_element_class(value: &str, scope: &Node, at: &UnresolvedRef, ctx: &Ctx, read: &mut BTreeSet<String>) -> PyTypeAnswer {
+    let f = python_called_def(value, scope, at, ctx, read)?;
+    let lines = python_lines(ctx, &f.file_path)?;
+    if re!(r"^\s*async\s+def\b").is_match(line_text(&lines, (f.start_line as usize).saturating_sub(1))) {
+        return None;
+    }
+    // Decorators under which a call still returns what the def's annotation says.
+    let same_result = re!(r"^(?:staticmethod|classmethod|(?:abc\.)?abstractmethod|(?:typing\.|typing_extensions\.|t\.)?(?:override|final)|(?:functools\.)?(?:cache|lru_cache)(?:\(.*\))?)$");
+    if !python_decorators_of(&f, ctx).iter().all(|d| same_result.is_match(d)) {
+        return None;
+    }
+    let returns = re!(r"->\s*(.+)$").captures(f.signature.as_deref().unwrap_or(""))?;
+    let element = python_element_annotation(returns.text(1).unwrap_or(""), &f.file_path, ctx)?;
+    python_annotation_class(&element, &f.file_path, ctx)
+}
+
+/// The decorators written above a def, nearest first, each without its `@` and joined over the
+/// lines it spans. A blank or comment line between them is skipped, as Python skips it.
+fn python_decorators_of(f: &Node, ctx: &Ctx) -> Rc<Vec<String>> {
+    memoized::<PyDecoratorsMemo>(ctx, f.id.clone(), || {
+        let lines = python_member_lines(&f.file_path, ctx);
+        let starts = python_statement_starts(&f.file_path, ctx);
+        let mut out = Vec::new();
+        let mut end = f.start_line as isize - 2;
+        while end >= 0 && out.len() < 16 {
+            let e = end as usize;
+            if js_trim(line_text(&lines, e)).is_empty() {
+                end -= 1;
+                continue;
+            }
+            let mut first = e;
+            while first > 0 && starts.get(first) == Some(&false) {
+                first -= 1;
+            }
+            let text = (first..=e).map(|i| js_trim(line_text(&lines, i))).collect::<Vec<_>>().join(" ");
+            let Some(decorator) = text.strip_prefix('@') else { break };
+            out.push(js_trim(decorator).to_string());
+            end = first as isize - 1;
+        }
+        Rc::new(out)
+    })
+}
+
+/// The `def` a plain receiver names where a call reads it: the one function of that name written
+/// directly in the innermost def around the call that binds the name, or else the module's own or
+/// the one it imports from a project module. None when the name is bound any other way there: a
+/// parameter, an assignment or another target, a class, two defs, a module-level rebinding.
+fn python_def_named(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<NodeRef> {
+    let nodes = ctx.get_nodes_in_file(&r.file_path);
+    let named: Vec<&NodeRef> = nodes.iter().filter(|n| n.name == receiver && matches!(n.kind, NodeKind::Function | NodeKind::Class)).collect();
+    // Most receivers name no def of the file and no import: nothing more is read for those.
+    if named.is_empty() && !ctx.get_import_mappings(&r.file_path, Language::Python).iter().any(|i| i.local_name == receiver) {
+        return None;
+    }
+    // A lambda parameter or comprehension variable of the call's own statement is the receiver instead.
+    if python_statement_binds_at(receiver, r, ctx) {
+        return None;
+    }
+    for scope in python_file_defs(&r.file_path, ctx).iter().filter(|s| s.start_line <= r.line && s.end_line >= r.line) {
+        let sb = python_scope_bindings(scope, receiver, ctx);
+        if sb.bindings.iter().any(|b| matches!(b, PythonBinding::Global)) {
+            break;
+        }
+        if sb.param.is_some() || !sb.bindings.is_empty() {
+            return None;
+        }
+        let qualified = format!("{}::{receiver}", scope.qualified_name);
+        let nested: Vec<&NodeRef> = named.iter().copied().filter(|n| n.qualified_name == qualified).collect();
+        if !nested.is_empty() {
+            return (nested.len() == 1 && nested[0].kind == NodeKind::Function).then(|| Rc::clone(nested[0]));
+        }
+    }
+    if python_global_bindings(receiver, &r.file_path, ctx).iter().any(|b| !matches!(b, PythonBinding::Import { .. })) {
+        return None;
+    }
+    if named.iter().any(|n| n.kind == NodeKind::Class && n.qualified_name == receiver) {
+        return None;
+    }
+    python_class_named(receiver, &r.file_path, ctx, PyKind::Function)
+}
+
+/// What a receiver that names a `def` holds (python_def_named): the class the `-> T` of its one
+/// decorator names, when that decorator is written bare and is a project function (`@command` over
+/// `def command(f) -> Command`), with the files read for it. `Some(None)` for any other def:
+/// undecorated, under a decorator factory (`@click.command()` returns a callable), several
+/// decorators, or one whose return says nothing usable. None when the receiver names no def.
+fn python_def_receiver_class(receiver: &str, r: &UnresolvedRef, ctx: &Ctx, read: &mut BTreeSet<String>) -> Option<PyTypeAnswer> {
+    let f = python_def_named(receiver, r, ctx)?;
+    let decorators = python_decorators_of(&f, ctx);
+    if decorators.len() != 1 || !re!(r"^[A-Za-z_][\w.]*$").is_match(&decorators[0]) {
+        return Some(None);
+    }
+    let Some(decorator) = python_class_named(&decorators[0], &f.file_path, ctx, PyKind::Function) else { return Some(None) };
+    let signature = decorator.signature.clone().unwrap_or_default();
+    let Some(returns) = re!(r"->\s*(.+)$").captures(&signature) else { return Some(None) };
+    let is_async = python_lines(ctx, &decorator.file_path)
+        .is_some_and(|lines| re!(r"^\s*async\s+def\b").is_match(line_text(&lines, (decorator.start_line as usize).saturating_sub(1))));
+    if is_async {
+        return Some(None);
+    }
+    read.insert(f.file_path.clone());
+    read.insert(decorator.file_path.clone());
+    Some(python_annotation_class(returns.text(1).unwrap_or(""), &decorator.file_path, ctx))
+}
+
+/// A call on a receiver that names a `def` (python_def_receiver_class, upstream #3445): None when
+/// the receiver names no def; `Tri::Undefined` for a def whose decorators say nothing usable, whose
+/// name then says nothing of a class either; else the method of the class its decorator makes, or
+/// `Tri::Null` for a builtin or a class without that method.
+pub fn match_python_def_receiver_call(receiver: &str, method_name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<Tri<ResolvedRef>> {
+    let mut read = BTreeSet::new();
+    Some(match python_def_receiver_class(receiver, r, ctx, &mut read)? {
+        None => Tri::Undefined,
+        Some(PyAnswer::Runtime) => Tri::Null,
+        Some(PyAnswer::Class(cls)) => {
+            match python_method_on_class(&cls, method_name, r, ctx, &mut read).or_else(|| python_subclass_method(&cls, method_name, r, ctx)) {
+                None => Tri::Null,
+                Some(hit) => {
+                    read.remove(&r.file_path);
+                    Tri::Value(with_type_from(hit, &read))
+                }
+            }
+        }
+    })
+}
+
+/// `line` with its string contents blanked as python_blank_strings blanks them, one space per
+/// byte, so an offset into the result is one into `line`.
+fn python_blank_bytes(line: &str) -> String {
+    let indexed: Vec<(usize, char)> = line.char_indices().collect();
+    let chars: Vec<char> = indexed.iter().map(|&(_, c)| c).collect();
+    let byte_at = |k: usize| indexed.get(k).map_or(line.len(), |&(b, _)| b);
+    let mut out = line.as_bytes().to_vec();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c != '"' && c != '\'' {
+            i += 1;
+            continue;
+        }
+        let q = if run_at(&chars, i, c, 3) { 3 } else { 1 };
+        let mut j = i + q;
+        while j < chars.len() && !run_at(&chars, j, c, q) {
+            j += if chars[j] == '\\' { 2 } else { 1 };
+        }
+        for byte in out.iter_mut().take(byte_at(j.min(chars.len()))).skip(byte_at(i + q)) {
+            *byte = b' ';
+        }
+        i = (j + q).min(chars.len());
+    }
+    String::from_utf8(out).unwrap_or_else(|_| line.to_string())
+}
+
+/// The element expressions of a list, tuple or set that is the whole of `value`: each one written
+/// out (`[A(), B()]`), or the one a comprehension builds (`[A(x) for x in xs]` → `A(x)`). None for
+/// anything else: a dict, a starred element, a parenthesized expression, an empty display, a long
+/// one.
+fn python_display_elements(value: &str) -> Option<Vec<String>> {
+    let v = js_trim(value);
+    let code = python_blank_bytes(v);
+    let b = code.as_bytes();
+    let open = *b.first()?;
+    if !matches!(open, b'[' | b'(' | b'{') || python_closing_paren(b, 0) + 1 != b.len() {
+        return None;
+    }
+    let mut cuts = vec![0usize];
+    let mut depth = 0i32;
+    for i in 1..b.len() - 1 {
+        let c = b[i];
+        if matches!(c, b'(' | b'[' | b'{') {
+            depth += 1;
+        } else if matches!(c, b')' | b']' | b'}') {
+            depth -= 1;
+        } else if depth != 0 {
+            continue;
+        } else if c == b',' {
+            cuts.push(i);
+        } else if c == b':' {
+            // A dict, a lambda, a walrus.
+            return None;
+        } else if (c == b'f' || c == b'a') && b[i - 1].is_ascii_whitespace() && re!(r"^(?:async\s+for|for)\s").is_match(&code[i..]) {
+            let element = js_trim(&v[1..i]);
+            return (cuts.len() == 1 && !element.is_empty()).then(|| vec![element.to_string()]);
+        }
+    }
+    cuts.push(b.len() - 1);
+    let mut parts: Vec<String> = cuts.windows(2).map(|w| js_trim(&v[w[0] + 1..w[1]]).to_string()).collect();
+    if parts.len() > 1 && parts.last().is_some_and(|p| p.is_empty()) {
+        parts.pop();
+    } else if open == b'(' && parts.len() == 1 {
+        // `(a)` is `a`.
+        return None;
+    }
+    if parts.is_empty() || parts.len() > 32 || parts.iter().any(|p| p.is_empty() || p.starts_with('*')) {
+        return None;
+    }
+    Some(parts)
+}
+
+/// The one class every one of these expressions makes, each read at `at`; None when any is
+/// unknown or they differ.
+fn python_values_class(values: &[String], at: &UnresolvedRef, ctx: &Ctx, read: &mut BTreeSet<String>) -> PyTypeAnswer {
+    let mut answers = Vec::new();
+    for value in values {
+        let ev = python_value_evidence(value, None)?;
+        if python_value_callees(value).iter().any(|c| python_binds_locally(c.split('.').next().unwrap_or(""), at, ctx, false)) {
+            return None;
+        }
+        answers.push(python_evidence_class(&ev, &at.file_path, ctx, read, 0, &None));
+    }
+    python_agree(&answers)
+}
+
+/// Whether `scope`'s own lines add to or store into the container `name` (`name.append(x)`,
+/// `name[0] = x`): its elements are then not only the ones its one assignment wrote.
+fn python_container_changed(scope: &Node, name: &str, ctx: &Ctx) -> bool {
+    memoized::<PyContainerChangedMemo>(ctx, format!("{}\0{name}", scope.id), || {
+        let lines = python_member_lines(&scope.file_path, ctx);
+        let changed = Re::cached(
+            &format!(r"(?<![\w.]){}\s*(?:\.\s*(?:append|extend|insert|add|update|appendleft|extendleft)\b|\[[^\]]*\]\s*=(?!=))", escape_regex(name)),
+            "",
+        );
+        python_own_lines(Some(scope), &scope.file_path, ctx).iter().any(|&i| lines.get(i).is_some_and(|l| l.contains(name) && changed.is_match(l)))
+    })
+}
+
+/// The def a whole call expression of `scope` runs, read at `at`: a module-level function or
+/// `Class.method` as the file's imports name them (as python_factory_type reads a factory), a
+/// method of the class around the calling method (`self.method(…)`), or a method of the class a
+/// local of the def holds (`runner.isolation()`), each the class's own or a declared base's. None
+/// for any other callee and for one the code around the call rebinds.
+fn python_called_def(value: &str, scope: &Node, at: &UnresolvedRef, ctx: &Ctx, read: &mut BTreeSet<String>) -> Option<NodeRef> {
+    let shape = python_expr_shape(js_trim(value))?;
+    let callee = re!(r"^([A-Za-z_][\w.]*) ?\(\)$").captures(&shape)?.text(1)?.to_string();
+    let segs: Vec<&str> = callee.split('.').collect();
+    let head = segs[0];
+    let last = segs[segs.len() - 1];
+    let on_class = |owner: Option<NodeRef>, read: &mut BTreeSet<String>| -> Option<NodeRef> {
+        let (method, _) = python_find_method(&owner?, last, ctx, read, &mut HashSet::new())?;
+        read.insert(method.file_path.clone());
+        Some(method)
+    };
+    if head == "self" || head == "cls" {
+        // The first parameter of a method is the instance, or the class for a classmethod.
+        if segs.len() != 2
+            || scope.kind != NodeKind::Method
+            || !Re::cached(&format!(r"^\(\s*{head}\s*[,):]"), "").is_match(scope.signature.as_deref().unwrap_or(""))
+        {
+            return None;
+        }
+        let owner = python_file_classes(&scope.file_path, ctx).iter().find(|c| scope.qualified_name == format!("{}::{}", c.qualified_name, scope.name)).cloned();
+        return on_class(owner, read);
+    }
+    if python_binds_locally(head, at, ctx, false) {
+        if segs.len() != 2 {
+            return None;
+        }
+        let binder = python_binding_scope(head, at, ctx)?;
+        return match python_local_class_uncached(&binder, head, at, ctx, read, false) {
+            Some(PyAnswer::Class(owner)) => on_class(Some(owner), read),
+            _ => None,
+        };
+    }
+    if segs.len() > 1 && is_upper_first(segs[segs.len() - 2]) {
+        return on_class(python_class_named(&segs[..segs.len() - 1].join("."), &scope.file_path, ctx, PyKind::Class), read);
+    }
+    let f = python_class_named(&callee, &scope.file_path, ctx, PyKind::Function)?;
+    read.insert(f.file_path.clone());
+    Some(f)
+}
+
+/// The typing names whose one type argument is what iterating them gives.
+const PYTHON_ELEMENT_CONTAINERS: &[&str] = &[
+    "list", "List", "set", "Set", "frozenset", "FrozenSet", "AbstractSet", "MutableSet", "Sequence", "MutableSequence", "Collection", "Iterable",
+    "Iterator", "Reversible", "deque", "Deque", "AsyncIterable", "AsyncIterator",
+];
+
+/// What iterating a value of the annotation `raw` gives, as written: `list[T]`, `Sequence[T]`,
+/// `t.Iterator[T]`, `tuple[T, ...]`, a generator's `Generator[T, S, R]`. The container must be the
+/// typing or builtin one: a project class of that name read from `from_file` is its own business.
+/// None for anything else, a dict and a fixed-length tuple included.
+fn python_element_annotation(raw: &str, from_file: &str, ctx: &Ctx) -> Option<String> {
+    let t = unquote(raw);
+    let m = re!(r"^((?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*)\s*\[([\s\S]*)\]$").captures(&t)?;
+    let container = m.text(1)?;
+    // (`list[A] | list[B]` ends in a bracket that is not the first one's.)
+    let open = container.len() + t[container.len()..].find('[')?;
+    if python_closing_paren(t.as_bytes(), open) + 1 != t.len() {
+        return None;
+    }
+    let head = last_segment(container);
+    let mut args: Vec<&str> = python_top_level_parts(m.text(2).unwrap_or("")).into_iter().map(js_trim).collect();
+    if args.last() == Some(&"") {
+        args.pop();
+    }
+    let element = if PYTHON_ELEMENT_CONTAINERS.contains(&head) && args.len() == 1 {
+        args[0]
+    } else if (head == "tuple" || head == "Tuple") && args.len() == 2 && args[1] == "..." {
+        args[0]
+    } else if (head == "Generator" || head == "AsyncGenerator") && (1..=3).contains(&args.len()) {
+        args[0]
+    } else {
+        return None;
+    };
+    if element.is_empty() || python_class_named(container, from_file, ctx, PyKind::Class).is_some() {
+        return None;
+    }
+    Some(element.to_string())
+}
+
+/// The class an annotation written in `from_file` names: a project class, the runtime for a
+/// builtin or one from outside, else None.
+fn python_annotation_class(raw: &str, from_file: &str, ctx: &Ctx) -> PyTypeAnswer {
+    match python_annotation_evidence(raw)? {
+        PyEvidence::Runtime => Some(PyAnswer::Runtime),
+        PyEvidence::Type { ty, .. } => python_class_named(&ty, from_file, ctx, PyKind::Class)
+            .map(PyAnswer::Class)
+            .or_else(|| is_python_outside_module_name(ty.split('.').next().unwrap_or(""), from_file, ctx).then_some(PyAnswer::Runtime)),
+        _ => None,
+    }
+}
+
+/// The class `with <manager> as …` binds, the whole value (`index` None) or the element at `index`
+/// of the tuple it is: what a generator the standard library's `contextmanager` wraps yields. Its
+/// `-> Iterator[T]` annotation decides when it has one (`Iterator[tuple[A, B]]` for a tuple
+/// target); else every `yield` of its body, which must agree, each a value that says what it makes
+/// or a local of the generator that does. Any other manager is unknown: a class's `__enter__`
+/// returns what it likes, and a function from outside the project may hand back a value of the
+/// project's (`closing(thing)`).
+fn python_managed_class(manager: &str, index: Option<usize>, scope: &Node, at: &UnresolvedRef, ctx: &Ctx, read: &mut BTreeSet<String>) -> PyTypeAnswer {
+    let f = python_called_def(manager, scope, at, ctx, read)?;
+    let lines = python_lines(ctx, &f.file_path)?;
+    // Its one decorator is `contextmanager`, the name its file imports from outside the project
+    // (contextlib's), not a project function called that.
+    let decorators = python_decorators_of(&f, ctx);
+    if decorators.len() != 1 {
+        return None;
+    }
+    let decorator = re!(r"^((?:[A-Za-z_]\w*\.)*)((?:async)?contextmanager)$").captures(&decorators[0])?;
+    let qualifier = decorator.text(1).unwrap_or("");
+    let named = if qualifier.is_empty() { decorator.text(2).unwrap_or("") } else { qualifier.split('.').next().unwrap_or("") };
+    if !is_python_outside_module_name(named, &f.file_path, ctx) {
+        return None;
+    }
+    // Kept per generator and place: every `with` over it, in every def of a file of thousands, asks
+    // the same thing of the same body.
+    let key = format!("{}\0{}", f.id, index.map_or(String::new(), |i| i.to_string()));
+    let hit = memoized::<PyYieldsMemo>(ctx, key, || {
+        let mut own = BTreeSet::new();
+        let answer = python_yielded_class(&f, &lines, index, at, ctx, &mut own);
+        Rc::new((answer, own.into_iter().collect()))
+    });
+    read.extend(hit.1.iter().cloned());
+    hit.0.clone()
+}
+
+/// python_managed_class, once the generator `f` is known: what it yields, whole or at `index`.
+fn python_yielded_class(f: &Node, lines: &[String], index: Option<usize>, at: &UnresolvedRef, ctx: &Ctx, read: &mut BTreeSet<String>) -> PyTypeAnswer {
+    if let Some(returns) = re!(r"->\s*(.+)$").captures(f.signature.as_deref().unwrap_or("")) {
+        let yielded = python_element_annotation(returns.text(1).unwrap_or(""), &f.file_path, ctx)?;
+        let Some(index) = index else { return python_annotation_class(&yielded, &f.file_path, ctx) };
+        let parts: Vec<String> = re!(r"^(?:[A-Za-z_]\w*\.)*[Tt]uple\s*\[([\s\S]*)\]$")
+            .captures(&unquote(&yielded))
+            .map(|c| python_top_level_parts(c.text(1).unwrap_or("")).into_iter().map(|p| js_trim(p).to_string()).collect())
+            .unwrap_or_default();
+        if index >= parts.len() || parts.iter().any(|p| p == "...") {
+            return None;
+        }
+        return python_annotation_class(&parts[index], &f.file_path, ctx);
+    }
+
+    let nested: Vec<(u32, u32)> = ctx
+        .get_nodes_in_file(&f.file_path)
+        .iter()
+        .filter(|n| {
+            n.id != f.id
+                && n.start_line > f.start_line
+                && n.end_line <= f.end_line
+                && matches!(n.kind, NodeKind::Function | NodeKind::Method | NodeKind::Class)
+        })
+        .map(|n| (n.start_line, n.end_line))
+        .collect();
+    let mut answers: Vec<PyTypeAnswer> = Vec::new();
+    let end_line = f.end_line as usize;
+    let mut ln = f.start_line as usize + 1;
+    while ln <= end_line {
+        let this = ln;
+        ln += 1;
+        if nested.iter().any(|&(s, e)| this >= s as usize && this <= e as usize) {
+            continue;
+        }
+        let text = js_trim(line_text(lines, this - 1)).to_string();
+        let code = python_blank_strings(&text);
+        if !re!(r"\byield\b").is_match(&code) {
+            continue;
+        }
+        // Only a `yield` statement hands a value to `as`; one used as an expression, and `yield
+        // from`, are not read. (The match is `yield` and spaces, the same bytes in `text`.)
+        let stmt = re!(r"^yield\b(?!\s+from\b)\s*").find(&code)?;
+        let (joined, last) = python_joined_value(lines, this, &text[stmt.end()..], end_line);
+        ln = last + 1;
+        let mut expr = js_trim(&joined).to_string();
+        if let Some(index) = index {
+            // The tuple yielded, written with or without its parentheses.
+            let wrapped = expr.starts_with('(') && python_closing_paren(python_blank_bytes(&expr).as_bytes(), 0) + 1 == expr.len();
+            let elements = python_display_elements(&if wrapped { expr.clone() } else { format!("({expr})") })?;
+            expr = elements.get(index)?.clone();
+        }
+        if expr.is_empty() || expr == "None" {
+            answers.push(Some(PyAnswer::Runtime));
+            continue;
+        }
+        let mut here = at.clone();
+        here.file_path = f.file_path.clone();
+        here.line = this as u32;
+        if re!(r"^[A-Za-z_]\w*$").is_match(&expr) {
+            // A local of the generator: what its own bindings there make.
+            answers.push(python_local_class_uncached(f, &expr, &here, ctx, read, false));
+            continue;
+        }
+        let ev = python_value_evidence(&expr, None)?;
+        if python_value_callees(&expr).iter().any(|c| c != "cls" && python_bound_in_def(lines, f.start_line as usize, this, c.split('.').next().unwrap_or(""), true)) {
+            return None;
+        }
+        answers.push(python_evidence_class(&ev, &f.file_path, ctx, read, 1, &None));
+    }
+    python_agree(&answers)
+}
+
+// -- What a statement's lambdas and comprehensions bind --------------------------------------------
+
+/// Where a lambda's parameters or a comprehension's targets hold in a statement's text: `from`…`to`,
+/// both ends out; `reach` is the furthest `to` of it and those before it.
+#[derive(Clone, Copy)]
+struct BinderSpan {
+    from: usize,
+    to: usize,
+    reach: usize,
+}
+
+/// What one Python statement's lambdas and comprehensions bind, read once for the statement: a
+/// lambda's parameters hold from its `:` to where its body ends, a comprehension's `for` targets
+/// inside the brackets around it. Offsets are bytes of the statement's text (strings blanked).
+pub struct StatementBinders {
+    /// Where each of the statement's lines starts in its text.
+    line_starts: Vec<usize>,
+    lambdas: Vec<(BinderSpan, Vec<String>)>,
+    loops: Vec<(BinderSpan, String)>,
+}
+
+/// For each line of a Python file, the first and the last line of the statement it belongs to.
+/// Read once per file.
+fn python_statement_spans(file_path: &str, ctx: &Ctx) -> Rc<(Vec<usize>, Vec<usize>)> {
+    memoized::<PyStatementSpansMemo>(ctx, file_path.to_string(), || {
+        let starts = python_statement_starts(file_path, ctx);
+        let n = starts.len();
+        let mut first = vec![0usize; n];
+        let mut last = vec![0usize; n];
+        for i in 1..n {
+            first[i] = if starts[i] { i } else { first[i - 1] };
+        }
+        for i in (0..n).rev() {
+            last[i] = if i + 1 >= n || starts[i + 1] { i } else { last[i + 1] };
+        }
+        Rc::new((first, last))
+    })
+}
+
+/// Whether the reference sits inside a lambda whose parameters, or a comprehension whose `for`
+/// targets, bind `name` on its own statement: `lambda other: other.update(1)`, `[other.get() for
+/// other in items]`. Those bind only there, so the rest of the function still reads the module.
+fn python_statement_binds_at(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    let Some(at) = (r.line as usize).checked_sub(1) else { return false };
+    let spans = python_statement_spans(&r.file_path, ctx);
+    let lines = python_member_lines(&r.file_path, ctx);
+    if at >= spans.0.len() || at >= lines.len() {
+        return false;
+    }
+    let first = spans.0[at];
+    let last = spans.1[at].min(lines.len() - 1);
+    let binders = memoized::<PyStatementBindersMemo>(ctx, (r.file_path.clone(), first), || python_statement_binders(&lines, first, last).map(Rc::new));
+    let Some(binders) = binders else { return false };
+    let offset = binders.line_starts[at - first] + col_byte(&lines[at], r.column);
+    binder_holds(&binders.lambdas, offset, |params| params.iter().any(|p| p == name)) || binder_holds(&binders.loops, offset, |targets| python_target_binds(targets, name))
+}
+
+/// Of the binders opening before `offset`, nearest first, for as long as one of them or of those
+/// before it still reaches past it: whether one holds at `offset` and `binds` the name.
+fn binder_holds<T>(all: &[(BinderSpan, T)], offset: usize, binds: impl Fn(&T) -> bool) -> bool {
+    let low = all.partition_point(|(s, _)| s.from < offset);
+    for (span, what) in all[..low].iter().rev() {
+        if span.reach <= offset {
+            break;
+        }
+        if span.to > offset && binds(what) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A statement's binders (StatementBinders), from its lines `first..=last`; None when it has
+/// neither a lambda nor a `for`.
+fn python_statement_binders(lines: &[String], first: usize, last: usize) -> Option<StatementBinders> {
+    let mut line_starts = Vec::with_capacity(last + 1 - first);
+    let mut text = String::new();
+    for line in &lines[first..=last] {
+        line_starts.push(text.len());
+        text.push_str(&python_blank_bytes(line));
+        text.push('\n');
+    }
+    if !re!(r"\b(?:lambda|for)\b").is_match(&text) {
+        return None;
+    }
+    let b = text.as_bytes();
+    // A lambda's body runs from its `:` to the first comma or closing bracket of its own level.
+    let mut lambdas: Vec<(BinderSpan, Vec<String>)> = Vec::new();
+    for m in re!(r"\blambda\b", "g").captures_iter(&text) {
+        let Some(whole) = m.get(0) else { continue };
+        let from = whole.start() + 6;
+        let mut depth = 0i32;
+        let mut colon = None;
+        for (i, &c) in b.iter().enumerate().skip(from) {
+            match c {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                }
+                b':' if depth == 0 => {
+                    colon = Some(i);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let Some(colon) = colon else { continue };
+        let mut stop = b.len();
+        depth = 0;
+        for (i, &c) in b.iter().enumerate().skip(colon + 1) {
+            match c {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    if depth == 0 {
+                        stop = i;
+                        break;
+                    }
+                    depth -= 1;
+                }
+                b',' if depth == 0 => {
+                    stop = i;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        lambdas.push((BinderSpan { from: colon, to: stop, reach: stop }, python_param_names(&text[from..colon])));
+    }
+    // A comprehension's `for` sits inside the brackets it binds in: the nearest still open where it
+    // stands.
+    let fors: Vec<usize> = re!(r"\bfor\b", "g").captures_iter(&text).filter_map(|m| m.get(0).map(|w| w.start())).collect();
+    let mut around: Vec<Option<usize>> = Vec::with_capacity(fors.len());
+    let mut closes: HashMap<usize, usize> = HashMap::new();
+    let mut opens: Vec<usize> = Vec::new();
+    let mut next = 0;
+    let mut i = 0;
+    while i < b.len() && (next < fors.len() || !opens.is_empty()) {
+        if next < fors.len() && i == fors[next] {
+            around.push(opens.last().copied());
+            next += 1;
+        } else {
+            match b[i] {
+                b'(' | b'[' | b'{' => opens.push(i),
+                b')' | b']' | b'}' => {
+                    if let Some(open) = opens.pop() {
+                        closes.insert(open, i);
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    let mut loops: Vec<(BinderSpan, String)> = Vec::new();
+    for (k, &at) in fors.iter().enumerate() {
+        let Some(open) = around.get(k).copied().flatten() else { continue };
+        let close = closes.get(&open).copied().unwrap_or(b.len());
+        if at + 3 > close {
+            continue;
+        }
+        if let Some(targets) = re!(r"^\s*([\s\S]+?)\s+in\b").captures(&text[at + 3..close]) {
+            loops.push((BinderSpan { from: open, to: close, reach: close }, targets.text(1).unwrap_or("").to_string()));
+        }
+    }
+    fn by_reach<T>(all: &mut [(BinderSpan, T)]) {
+        all.sort_by_key(|(s, _)| s.from);
+        for i in 1..all.len() {
+            all[i].0.reach = all[i].0.reach.max(all[i - 1].0.reach);
+        }
+    }
+    by_reach(&mut lambdas);
+    by_reach(&mut loops);
+    Some(StatementBinders { line_starts, lambdas, loops })
+}
+
+/// The names a parameter list binds: `a`, `*b`, `c: int = 1`, `**d`; never the bare `*` or `/`
+/// markers.
+fn python_param_names(list: &str) -> Vec<String> {
+    python_top_level_parts(list)
+        .into_iter()
+        .filter_map(|p| re!(r"^\s*\*{0,2}\s*([A-Za-z_]\w*)").captures(p).and_then(|c| c.text(1).map(str::to_string)))
+        .collect()
 }

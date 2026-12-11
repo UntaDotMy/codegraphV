@@ -9,7 +9,8 @@ use crate::types::{ImportMapping, NodeRef, Tri, UnresolvedRef};
 use codegraph_extract::strip_comments::strip_comments_for_regex;
 use codegraph_jsre::{escape_regex, re, Re};
 use codegraph_search::query_utils::is_test_path;
-use codegraph_types::jscompat::js_trim;
+use super::python_attr::{python_target_binds, python_top_level_parts};
+use codegraph_types::jscompat::{js_trim, utf16_len};
 use codegraph_types::{Language, Node, NodeKind, ReferenceKind};
 use indexmap::{IndexMap, IndexSet};
 use std::cell::RefCell;
@@ -49,12 +50,30 @@ struct WriteIndex {
     dict: Vec<(usize, String)>,
 }
 
+/// What a `for` or `with` target takes its value from, where the statement gives one plain name
+/// one value (upstream `PythonTargetSource`): the iterable of `for name in <iterable>` (a loop
+/// statement or a comprehension clause), or the context manager of `with <manager> as name` /
+/// `as (a, name)` and the name's place in that tuple.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PythonTargetSource {
+    Loop { iterable: String },
+    With { manager: String, index: Option<usize> },
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum PythonBinding {
     Global,
     Assign { ty: Option<String>, value: String, line: usize },
     Import { key: String },
-    Other,
+    /// Any other binding. A loop or `with` target says what it is bound from when that can be
+    /// read (`from`, on the statement's first line, `line`); `repeated` marks one read again on a
+    /// continuation line of its statement, whose first line has already reported it.
+    Other { from: Option<PythonTargetSource>, line: Option<usize>, repeated: bool },
+}
+
+impl PythonBinding {
+    /// A binding that says nothing of what it is bound from.
+    pub const OTHER: PythonBinding = PythonBinding::Other { from: None, line: None, repeated: false };
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -669,6 +688,13 @@ fn mask_python_strings(text: &str) -> String {
 
 /// How a statement binds `name`: `import`, assignment, `global`, or some other way.
 pub fn python_line_bindings(lines: &[String], index: usize, statements: &[bool], name: &str) -> Vec<PythonBinding> {
+    python_line_bindings_with(lines, index, statements, name, false)
+}
+
+/// [`python_line_bindings`]. With `sources`, a loop or `with` target also says what it is bound
+/// from: only the reader that types a local asks (python_scope_bindings, kept per def and name),
+/// since whether a name is bound at all is asked for every reference.
+pub fn python_line_bindings_with(lines: &[String], index: usize, statements: &[bool], name: &str, sources: bool) -> Vec<PythonBinding> {
     let mut line = lines[index].clone();
     if statements[index] {
         let mut j = index + 1;
@@ -678,7 +704,9 @@ pub fn python_line_bindings(lines: &[String], index: usize, statements: &[bool],
             j += 1;
         }
     }
-    let line = mask_python_strings(&line);
+    // Strings blanked byte for byte: an offset into `line` is one into `raw`.
+    let raw = line;
+    let line = mask_python_strings(&raw);
     let mut out: Vec<PythonBinding> = Vec::new();
 
     let imported = if statements[index] { re!(r"^\s*(?:from\s+([\w.]+)\s+)?import\s+([\s\S]*)$").captures(&line) } else { None };
@@ -686,7 +714,7 @@ pub fn python_line_bindings(lines: &[String], index: usize, statements: &[bool],
         let from = imported.text(1);
         let names = imported.text(2).unwrap_or("");
         if from.is_some() && js_trim(names) == "*" {
-            return vec![PythonBinding::Other];
+            return vec![PythonBinding::OTHER];
         }
         if !names.contains(name) {
             return out;
@@ -728,7 +756,7 @@ pub fn python_line_bindings(lines: &[String], index: usize, statements: &[bool],
     if let Some(declared) = re!(r"^\s*(global|nonlocal)\s+([\w\s,]+)$").captures(&line) {
         let names = declared.text(2).unwrap_or("");
         return if names.split(',').any(|s| js_trim(s) == name) {
-            vec![if declared.text(1) == Some("global") { PythonBinding::Global } else { PythonBinding::Other }]
+            vec![if declared.text(1) == Some("global") { PythonBinding::Global } else { PythonBinding::OTHER }]
         } else {
             Vec::new()
         };
@@ -740,7 +768,7 @@ pub fn python_line_bindings(lines: &[String], index: usize, statements: &[bool],
             let pattern = line.trim_start().trim_start_matches("case").trim_start().split(':').next().unwrap_or("");
             let capture = Re::cached(&format!(r"(?<![\w.]){esc}\b(?!\s*[.=])"), "").is_match(pattern)
                 || re!(r"\bas\s+[\w]+\b").is_match(pattern) && word.is_match(pattern);
-            return if capture { vec![PythonBinding::Other] } else { Vec::new() };
+            return if capture { vec![PythonBinding::OTHER] } else { Vec::new() };
         }
         if let Some(assignment) = python_assignment(&line) {
             let target = if assignment.targets.len() == 1 && !assignment.augmented { js_trim(&assignment.targets[0]).to_string() } else { String::new() };
@@ -748,7 +776,7 @@ pub fn python_line_bindings(lines: &[String], index: usize, statements: &[bool],
             if target == name || annotated.is_some() {
                 out.push(PythonBinding::Assign { ty: annotated, value: js_trim(&assignment.value).to_string(), line: index });
             } else if assignment.targets.iter().any(|t| word.is_match(t)) {
-                out.push(PythonBinding::Other);
+                out.push(PythonBinding::OTHER);
             }
         } else {
             let annotated = Re::cached(&format!(r#"^\s*{esc}\s*:\s*["']?([\w.]+)["']?\s*$"#), "")
@@ -757,24 +785,241 @@ pub fn python_line_bindings(lines: &[String], index: usize, statements: &[bool],
             if let Some(a) = annotated {
                 out.push(PythonBinding::Assign { ty: Some(a), value: String::new(), line: index });
             } else if re!(r"^\s*del\b").is_match(&line) {
-                out.push(PythonBinding::Other);
+                out.push(PythonBinding::OTHER);
             }
         }
     }
-    if Re::cached(&format!(r"\b{esc}[ \t]*:=|\bas[ \t]+{esc}\b"), "").is_match(&line) {
-        out.push(PythonBinding::Other);
-    }
-    for loop_ in re!(r"\bfor\s+([^:]+?)\s+in\b", "g").captures_iter(&line) {
-        if word.is_match(loop_.text(1).unwrap_or("")) {
-            out.push(PythonBinding::Other);
+    // A target read from its statement's first line says what it is bound from; on a continuation
+    // line it is that same binding, read a second time.
+    let first = statements[index];
+    let target = |from: Option<PythonTargetSource>| {
+        if first {
+            PythonBinding::Other { line: from.as_ref().map(|_| index), from, repeated: false }
+        } else {
+            PythonBinding::Other { from: None, line: None, repeated: true }
         }
+    };
+    if Re::cached(&format!(r"\b{esc}[ \t]*:="), "").is_match(&line) {
+        out.push(PythonBinding::OTHER);
+    }
+    // `as name`, and `as (a, name)` / `as [a, name]`, which a `with` gives one value each.
+    if Re::cached(&format!(r"\bas[ \t]+{esc}\b|\bas\s*[(\[][^)\]]*(?<![\w.]){esc}\b"), "").is_match(&line) {
+        out.push(target(if sources && first { python_with_source(&raw, &line, name) } else { None }));
+    }
+    // (Only a statement's first few loops over the name are read for what they bind it from.)
+    let mut read = 0;
+    for loop_ in re!(r"\bfor\s+([^:]+?)\s+in\b", "g").captures_iter(&line) {
+        let targets = loop_.text(1).unwrap_or("");
+        if !word.is_match(targets) {
+            continue;
+        }
+        let plain = sources && first && js_trim(targets) == name && {
+            read += 1;
+            read <= 4
+        };
+        let source = match loop_.get(0) {
+            Some(whole) if plain => python_loop_source(&raw, &line, whole.start(), whole.end()),
+            _ => None,
+        };
+        out.push(target(source));
     }
     for lambda in re!(r"\blambda\b([^:]*):", "g").captures_iter(&line) {
         if word.is_match(lambda.text(1).unwrap_or("")) {
-            out.push(PythonBinding::Other);
+            out.push(PythonBinding::OTHER);
         }
     }
     out
+}
+
+/// Where the bracket opened at `open` closes in `code` (strings blanked), or its length when it
+/// never does (upstream `pythonClosingParen`).
+pub(crate) fn python_closing_paren(code: &[u8], open: usize) -> usize {
+    let mut depth = 0i32;
+    for (i, &c) in code.iter().enumerate().skip(open) {
+        match c {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i;
+                }
+            }
+            _ => {}
+        }
+    }
+    code.len()
+}
+
+/// Whether the word `w` starts at byte `i` of `code` and ends at a word boundary.
+fn word_at(code: &[u8], i: usize, w: &str) -> bool {
+    code[i..].starts_with(w.as_bytes()) && !code.get(i + w.len()).is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+}
+
+/// The iterable of the `for <name> in` clause at `for_at` of a statement, the text after its `in`
+/// (at `after_in`): a loop statement's runs to the `:` that ends its header, a comprehension's to
+/// its next `if` / `for` clause or to the bracket that closes it. None when it cannot be cut out
+/// whole. `code` is the statement with its strings blanked byte for byte, `raw` the statement.
+///
+/// Read a line at a time from the clause on: a statement can be a table of ten thousand rows, and
+/// each of them a clause.
+fn python_loop_source(raw: &str, code: &str, for_at: usize, after_in: usize) -> Option<PythonTargetSource> {
+    let b = code.as_bytes();
+    let mut base = code[..for_at].rfind('\n').map_or(0, |i| i + 1);
+    let mut stop = code[for_at..].find('\n').map_or(code.len(), |i| for_at + i);
+    if after_in > stop || !code[for_at..].starts_with("for") {
+        return None;
+    }
+    let is_statement = base == 0 && re!(r"^\s*(?:async\s+)?$").is_match(&code[..for_at]);
+    let mut depth = 0i32;
+    let mut rows = 0;
+    let mut i = after_in;
+    let end = loop {
+        if i >= stop {
+            // The clause goes on, on the next line of the statement.
+            rows += 1;
+            if stop >= code.len() || rows > 64 {
+                return None;
+            }
+            base = stop + 1;
+            stop = code[base..].find('\n').map_or(code.len(), |k| base + k);
+            i = base;
+            continue;
+        }
+        let c = b[i];
+        match c {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                if depth == 0 {
+                    if is_statement {
+                        return None;
+                    }
+                    break i;
+                }
+                depth -= 1;
+            }
+            _ if depth == 0 => {
+                if is_statement {
+                    if c == b':' {
+                        break i;
+                    }
+                } else if (i == base || b[i - 1].is_ascii_whitespace()) && (word_at(b, i, "if") || word_at(b, i, "for") || word_at(b, i, "async")) {
+                    break i;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    };
+    let iterable = js_trim(&raw[after_in..end]);
+    (!iterable.is_empty()).then(|| PythonTargetSource::Loop { iterable: iterable.to_string() })
+}
+
+/// What a `with` statement binds `name` from: the context manager of the item whose target is the
+/// name itself (`with open(p) as name`), or a flat tuple or list of plain names holding it once
+/// (`as (out, name)`), with its place there. None for any other statement, and for a target of
+/// another shape (a nested or starred one) or a name the statement binds twice. `code` is the
+/// statement with its strings blanked byte for byte, `raw` the statement.
+fn python_with_source(raw: &str, code: &str, name: &str) -> Option<PythonTargetSource> {
+    let head = re!(r"^\s*(?:async\s+)?with\b").find(code)?;
+    if utf16_len(raw) > 4000 {
+        return None;
+    }
+    let b = code.as_bytes();
+    // The header runs to the `:` at bracket depth 0.
+    let mut depth = 0i32;
+    let mut end = None;
+    for (i, &c) in b.iter().enumerate().skip(head.end()) {
+        match c {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b':' if depth == 0 => {
+                end = Some(i);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let mut from = head.end();
+    let mut to = end?;
+    while from < to && b[from].is_ascii_whitespace() {
+        from += 1;
+    }
+    while to > from && b[to - 1].is_ascii_whitespace() {
+        to -= 1;
+    }
+    // `with (a() as x, b() as y):` wraps its items in one pair of parentheses.
+    if b.get(from) == Some(&b'(')
+        && python_closing_paren(b, from) + 1 == to
+        && re!(r"\sas\s").is_match(&code[from + 1..to - 1])
+        && python_top_level_as(b, from, to).is_none()
+    {
+        from += 1;
+        to -= 1;
+    }
+    let mut found: Option<(String, Option<usize>)> = None;
+    let mut start = from;
+    depth = 0;
+    for i in from..=to {
+        let c = if i < to { b[i] } else { b',' };
+        match c {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            _ => {}
+        }
+        if c != b',' || depth != 0 {
+            continue;
+        }
+        if let Some(as_at) = python_top_level_as(b, start, i) {
+            let written = js_trim(&code[as_at + 2..i]);
+            let mut place: Option<Option<usize>> = None;
+            if written == name {
+                place = Some(None);
+            } else if re!(r"^[(\[][\s\S]*[)\]]$").is_match(written) {
+                let mut parts: Vec<&str> = python_top_level_parts(&written[1..written.len() - 1]).into_iter().map(js_trim).collect();
+                if parts.last() == Some(&"") {
+                    parts.pop();
+                }
+                if parts.iter().all(|p| re!(r"^[A-Za-z_]\w*$").is_match(p)) && parts.iter().filter(|p| **p == name).count() == 1 {
+                    place = Some(parts.iter().position(|p| *p == name));
+                }
+            }
+            if let Some(place) = place {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some((js_trim(&raw[start..as_at]).to_string(), place));
+            } else if python_target_binds(written, name) {
+                return None;
+            }
+        }
+        start = i + 1;
+    }
+    match found {
+        Some((manager, index)) if !manager.is_empty() => Some(PythonTargetSource::With { manager, index }),
+        _ => None,
+    }
+}
+
+/// Where the last ` as ` at bracket depth 0 of `code[from..to]` starts.
+fn python_top_level_as(code: &[u8], from: usize, to: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut at = None;
+    for (i, &c) in code.iter().enumerate().take(to).skip(from) {
+        match c {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b'a' if depth == 0
+                && code.get(i + 1) == Some(&b's')
+                && i > 0
+                && code[i - 1].is_ascii_whitespace()
+                && code.get(i + 2).is_some_and(|c| c.is_ascii_whitespace() || *c == b'(' || *c == b'[') =>
+            {
+                at = Some(i)
+            }
+            _ => {}
+        }
+    }
+    at
 }
 
 /// Is `name` bound by the function(s) enclosing the reference (parameter or local)?
@@ -1061,7 +1306,7 @@ fn python_scope_import(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> PythonScopeI
             i -= 1;
         }
         // A lambda parameter, a comprehension variable or a walrus in the reference's statement.
-        if python_line_bindings(&lines, i, &statements, name).iter().any(|b| matches!(b, PythonBinding::Other)) {
+        if python_line_bindings(&lines, i, &statements, name).iter().any(|b| matches!(b, PythonBinding::Other { .. })) {
             return PythonScopeImport::Local;
         }
     }
@@ -1841,6 +2086,6 @@ mod tests {
         let statements = vec![true; 3];
         assert_eq!(python_line_bindings(&lines, 0, &statements, "p"), vec![PythonBinding::Import { key: "os.path:*".into() }]);
         assert!(matches!(python_line_bindings(&lines, 1, &statements, "x")[0], PythonBinding::Assign { .. }));
-        assert_eq!(python_line_bindings(&lines, 2, &statements, "x"), vec![PythonBinding::Other]);
+        assert_eq!(python_line_bindings(&lines, 2, &statements, "x"), vec![PythonBinding::OTHER]);
     }
 }

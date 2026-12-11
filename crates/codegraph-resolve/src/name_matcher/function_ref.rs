@@ -281,6 +281,21 @@ pub fn match_function_ref(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     {
         return None;
     }
+    // That scan leaves a name the file imports to the import. Where the code around the reference
+    // binds such a name itself, the import was refused (is_import_shadowed_by_python_binding), and
+    // no module-level namesake is meant either. A def nested where the reference can see it is
+    // that binding (upstream #3430). A class keeps its link: a local named like a class the file
+    // imports is that class as a rule (`BaseModel = import_cached_base_model()`).
+    if r.language == Language::Python
+        && python_from_imports(&r.file_path, ctx).contains_key(&r.reference_name)
+        && !candidates.iter().any(|n| is_fixture_in_reach(n, &r.file_path, ctx))
+        && super::python::is_python_bound_around_call(r, ctx)
+    {
+        candidates.retain(|n| n.kind != NodeKind::Function || n.qualified_name.contains("::"));
+        if candidates.is_empty() {
+            return None;
+        }
+    }
     if let Some(js_local) = js_function_local_scope(&r.reference_name, r, ctx) {
         candidates.retain(|n| n.file_path == r.file_path && n.start_line >= js_local.start && n.start_line <= js_local.end);
         if candidates.is_empty() {
