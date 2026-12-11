@@ -28,7 +28,15 @@ pub fn run(store: &Store, root: &str, q: &Value) -> Value {
                 .unwrap();
             context_json(&c)
         }
-        "markdown" | "json" => {
+        // The reference's full JSON shape, for parity; the product prints the compact one
+        // (`format_context_as_json`, tested in `compact_json.rs`).
+        "json" => {
+            let input: TaskInput =
+                serde_json::from_value(q.get("input").cloned().unwrap_or(json!(query))).unwrap();
+            let c = b.build_task_context(&input, &serde_json::from_value(opts).unwrap()).unwrap();
+            json!(serde_json::to_string_pretty(&context_json(&c)).unwrap())
+        }
+        "markdown" => {
             let input: TaskInput =
                 serde_json::from_value(q.get("input").cloned().unwrap_or(json!(query))).unwrap();
             match b

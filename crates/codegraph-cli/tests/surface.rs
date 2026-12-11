@@ -104,7 +104,7 @@ fn one_mcp_session_answers_every_tool() {
     ];
     let mut session = McpSession::start(
         binary(dir.path())
-            // Only explore is listed by default; the variable turns the other seven on.
+            // Every tool is listed by default; the variable narrows the list to these eight.
             .env(
                 "CODEGRAPHV_MCP_TOOLS",
                 "explore,search,callers,callees,impact,node,files,status",

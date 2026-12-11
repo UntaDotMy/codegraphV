@@ -135,6 +135,10 @@ impl CodeGraph {
     pub fn find_circular_dependencies(&self) -> Result<Vec<Vec<String>>> {
         Ok(self.graph_manager().find_circular_dependencies()?)
     }
+    /// One group per strongly connected set of files, Rust module trees left out.
+    pub fn find_circular_dependency_groups(&self) -> Result<Vec<Vec<String>>> {
+        Ok(self.graph_manager().find_circular_dependency_groups()?)
+    }
     pub fn find_dead_code(&self, kinds: Option<&[NodeKind]>) -> Result<Vec<Node>> {
         Ok(self.graph_manager().find_dead_code(kinds)?)
     }

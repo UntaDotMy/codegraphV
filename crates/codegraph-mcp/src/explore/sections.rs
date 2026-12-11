@@ -78,12 +78,12 @@ pub fn find_all_symbols(cg: &CodeGraph, symbol: &str) -> Vec<Node> {
     named_symbol_flow::find_all_symbols(&CgHost(cg), symbol, Some(&go)).map(|a| a.nodes).unwrap_or_default()
 }
 
-/// The surface `tools/list` shows: `CODEGRAPH_MCP_TOOLS` when set, else `explore` alone.
+/// The surface `tools/list` shows: `CODEGRAPHV_MCP_TOOLS` when set, else every tool.
 pub fn is_tool_served(name: &str) -> bool {
     let short = name.strip_prefix("codegraphV_").unwrap_or(name);
     match tool_allowlist() {
         Some(allow) => allow.contains(short),
-        None => short == "explore",
+        None => true,
     }
 }
 

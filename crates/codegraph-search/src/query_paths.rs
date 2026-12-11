@@ -80,7 +80,7 @@ fn strip_wrapping(mut s: &str) -> (&str, Option<(u32, u32)>) {
         s = &s[first.len_utf8()..];
     }
     while let Some(last) = s.chars().next_back() {
-        let strip = "'\"`>.,;!?".contains(last)
+        let strip = "'\"`>.,;:!?".contains(last)
             || (last == ')' && !s.contains('('))
             || (last == ']' && !s.contains('['))
             || (last == '}' && !s.contains('{'));

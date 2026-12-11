@@ -1255,7 +1255,14 @@ pub fn explore(
         if !extracted.unresolved_path_spans.is_empty() {
             return Ok(ToolResult::text(out));
         }
-        return Ok(ToolResult::text(format!("No indexed symbols or files match \"{}\". Try exact symbol names or indexed paths.", metadata_preview(query, 240))));
+        // An edit since the last sync is the likeliest reason a real name is missing.
+        let changes = cg.get_changed_files().map(|c| c.added.len() + c.modified.len() + c.removed.len()).unwrap_or(0);
+        let unsynced = match changes {
+            0 => String::new(),
+            1 => " 1 file changed since the last sync; `codegraphV sync` indexes it.".to_owned(),
+            n => format!(" {n} files changed since the last sync; `codegraphV sync` indexes them."),
+        };
+        return Ok(ToolResult::text(format!("No indexed symbols or files match \"{}\". Try exact symbol names or indexed paths.{unsynced}", metadata_preview(query, 240))));
     }
     let max_files = number(args, "maxFiles", budget.files, 1, 20);
     let mut omitted = vec![];
@@ -1616,6 +1623,12 @@ pub fn status(cg: &CodeGraph) -> Result<Value> {
     // fit: the interrupted-run state, the re-index and the framework note all describe the live run.
     let rebuilding = cg.is_rebuild_in_progress();
     let framework_changes = if rebuilding { None } else { cg.get_framework_changes_since_index() };
+    // The CLI answers from the index as it is (BUG-99), so status says what changed since the
+    // last sync (real-usage report 0.0.14, finding 21: "complete" while an edit was missing).
+    let changed = if rebuilding { None } else { cg.get_changed_files().ok() }.map(|c| {
+        let files: Vec<&String> = c.added.iter().chain(&c.modified).chain(&c.removed).take(20).collect();
+        json!({"added": c.added.len(), "modified": c.modified.len(), "removed": c.removed.len(), "files": files})
+    });
     if rebuilding {
         data["rebuildInProgress"] = json!(true);
     }
@@ -1624,6 +1637,27 @@ pub fn status(cg: &CodeGraph) -> Result<Value> {
     let coverage = cg.get_language_coverage()?;
     data["parsedFilesByLanguage"] = json!(coverage.parsed_files_by_language);
     data["unparsedLanguages"] = json!(coverage.unparsed_languages);
-    data["index"] = json!({"builtWithVersion":build.version,"builtWithExtractionVersion":build.extraction_version,"currentExtractionVersion":codegraph_core::codegraph::EXTRACTION_VERSION,"reindexRecommended":!rebuilding && (cg.is_index_stale() || framework_changes.is_some()),"frameworksChangedSinceIndex":framework_changes.map(|c| json!({"added":c.added,"removed":c.removed})),"state":cg.get_index_state().map(|s|s.as_str()),"pendingRefs":cg.get_pending_reference_count()?,"filesNeedingReindex":health.needs_reindex,"filesWithParseErrors":health.parse_errors});
+    data["index"] = json!({"builtWithVersion":build.version,"builtWithExtractionVersion":build.extraction_version,"currentExtractionVersion":codegraph_core::codegraph::EXTRACTION_VERSION,"reindexRecommended":!rebuilding && (cg.is_index_stale() || framework_changes.is_some()),"frameworksChangedSinceIndex":framework_changes.map(|c| json!({"added":c.added,"removed":c.removed})),"state":cg.get_index_state().map(|s|s.as_str()),"pendingRefs":cg.get_pending_reference_count()?,"filesNeedingReindex":health.needs_reindex,"filesWithParseErrors":health.parse_errors,"changedSinceSync":changed});
     Ok(data)
+}
+
+/// `codegraphV_context`: the CLI's `context` over MCP — the entry points, related symbols and
+/// (unless `includeCode` is false) their source for a task described in words (real-usage report
+/// 0.0.14, finding 11: `context --no-code` answered in under 800 chars, but only on the CLI).
+pub fn context(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
+    let task = match required(args, "task") {
+        Ok(task) => task,
+        Err(guidance) => return Ok(guidance),
+    };
+    let options = BuildContextOptions {
+        format: Some(ContextFormat::Markdown),
+        max_nodes: args.get("maxNodes").map(|_| crate::tools::number(args, "maxNodes", 20, 1, 200)),
+        include_code: Some(args.get("includeCode").and_then(Value::as_bool).unwrap_or(true)),
+        ..Default::default()
+    };
+    let text = match cg.build_context(&TaskInput::Text(task.to_owned()), &options)? {
+        codegraph_context::BuildOutput::Text(text) => text,
+        codegraph_context::BuildOutput::Context(context) => serde_json::to_string(&context)?,
+    };
+    Ok(ToolResult::text(text))
 }

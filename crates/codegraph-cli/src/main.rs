@@ -243,6 +243,9 @@ enum Command {
         /// route, a Tauri command or an event to its handler in another process.
         #[arg(long)]
         cross_tier: bool,
+        /// Print only the affected test files, as before 0.0.16 (`--quiet` always prints only tests).
+        #[arg(long)]
+        tests_only: bool,
     },
     /// Build task context from the graph.
     Context {
@@ -258,6 +261,9 @@ enum Command {
         no_code: bool,
     },
     /// Run the MCP server for coding agents (`serve --mcp`, on stdin/stdout).
+    ///
+    /// Every tool is listed by default. CODEGRAPHV_MCP_TOOLS, a comma list such as
+    /// `explore,callers,context`, lists only those.
     Serve {
         #[command(flatten)]
         project: Project,
@@ -410,7 +416,8 @@ fn render_cycles(cycles: &[Vec<String>], as_json: bool) -> Result<String> {
         return Ok("No circular imports found
 ".into());
     }
-    let files: usize = cycles.iter().map(Vec::len).sum();
+    // Distinct files: a file in two groups is one file (finding 20 counted it twice).
+    let files = cycles.iter().flatten().collect::<std::collections::HashSet<_>>().len();
     let mut out = format!("
 Circular imports: {} group{}, {files} files
 
@@ -778,6 +785,17 @@ fn run() -> Result<()> {
                     print_json(&status)?;
                 } else {
                     println!("Project: {}\nFiles: {}\nSymbols: {}\nEdges: {}\nBackend: {}\nIndex state: {}",cg.project_root(),status["fileCount"],status["nodeCount"],status["edgeCount"],status["backend"],status["index"]["state"]);
+                    let changed = &status["index"]["changedSinceSync"];
+                    if let Some(files) = changed["files"].as_array().filter(|f| !f.is_empty()) {
+                        let total: u64 = ["added", "modified", "removed"].iter().filter_map(|k| changed[*k].as_u64()).sum();
+                        let names: Vec<&str> = files.iter().filter_map(Value::as_str).take(5).collect();
+                        let more = if total as usize > names.len() { format!(", +{} more", total as usize - names.len()) } else { String::new() };
+                        println!(
+                            "Changed since the last sync: {total} file{} ({}{more}). Answers miss these edits until `codegraphV sync`.",
+                            if total == 1 { "" } else { "s" },
+                            names.join(", ")
+                        );
+                    }
                     print_language_coverage(&cg, &coverage)?;
                     if status["rebuildInProgress"] == true {
                         println!("\n{REBUILD_NOTE}");
@@ -936,7 +954,7 @@ fn run() -> Result<()> {
         Command::Callees(s) => symbol_command(s, false)?,
         Command::Cycles { path, json: as_json } => {
             let cg = open_read_only(&Project { path: Some(path) }, true)?;
-            let cycles = cg.find_circular_dependencies()?;
+            let cycles = cg.find_circular_dependency_groups()?;
             cg.close();
             print!("{}", render_cycles(&cycles, as_json)?);
             // Any cycle fails, so `codegraphV cycles || exit 1` is a CI check.
@@ -1023,6 +1041,7 @@ fn run() -> Result<()> {
             json: as_json,
             quiet,
             cross_tier,
+            tests_only,
         } => {
             let cg = open_read_only(&project, true)?;
             if stdin {
@@ -1037,23 +1056,21 @@ fn run() -> Result<()> {
                 );
             }
             let affected = wire::affected(&cg, &files, depth, filter.as_deref(), cross_tier)?;
-            let tests = affected["affectedTests"].as_array().unwrap();
+            let names = |key: &str| -> Vec<&str> { affected[key].as_array().into_iter().flatten().filter_map(Value::as_str).collect() };
+            let (sources, tests) = (names("affectedFiles"), names("affectedTests"));
+            let count = |n: usize, what: &str| format!("{n} {what}{}:", if n == 1 { "" } else { "s" });
             if as_json {
                 print_json(&affected)?;
             } else if quiet {
+                // One test path per line, for a test runner: scripts pipe this, so it stays tests.
                 for file in tests {
-                    println!("{}", file.as_str().unwrap());
+                    println!("{file}");
                 }
+            } else if tests_only {
+                println!("{} affected test files:\n{}", tests.len(), tests.join("\n"));
             } else {
-                println!(
-                    "{} affected test files:\n{}",
-                    tests.len(),
-                    tests
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                );
+                println!("{}\n{}", count(sources.len(), "dependent source file"), sources.join("\n"));
+                println!("{}\n{}", count(tests.len(), "affected test file"), tests.join("\n"));
             }
             cg.close();
         }

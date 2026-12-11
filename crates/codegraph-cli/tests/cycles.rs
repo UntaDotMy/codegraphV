@@ -103,3 +103,35 @@ fn fails_plainly_on_a_project_with_no_index() {
     assert_eq!(code, 1);
     assert!((err + &out).contains("not indexed"));
 }
+
+/// Real-usage report 0.0.14, finding 20: overlapping cycles were listed one per closing edge and
+/// the header summed their sizes ("33 groups, 190 files" in a 102-file repo). One strongly
+/// connected group is one entry, and the count is distinct files.
+#[test]
+fn overlapping_cycles_are_one_group_counted_by_distinct_files() {
+    let dir = index(&files(&[
+        A,
+        ("src/b.ts", "import { a } from './a';\nimport { c } from './c';\nexport function b() { return a() + c(); }\n"),
+        ("src/c.ts", "import { b } from './b';\nexport function c() { return b(); }\n"),
+    ]));
+    let (code, out, _) = run(dir.path(), &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("Circular imports: 1 group, 3 files"), "{out}");
+    let (_, out, _) = run(dir.path(), &["--json"]);
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap(), json!({"count": 1, "cycles": [["src/a.ts", "src/b.ts", "src/c.ts"]]}));
+}
+
+/// Finding 20 again: a Rust parent module declares its children and the children `use super::`
+/// the parent. Modules of one crate may refer to each other freely, so that is no cycle to fix.
+#[test]
+fn a_rust_module_tree_is_not_a_circular_import() {
+    let dir = index(&files(&[
+        ("Cargo.toml", "[package]\nname = \"t\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "mod awk;\npub use awk::run_awk;\n"),
+        ("src/awk/mod.rs", "mod run;\npub use run::run_awk;\npub struct Builtin;\npub fn builtin() -> Builtin { Builtin }\n"),
+        ("src/awk/run.rs", "use super::Builtin;\npub fn run_awk() -> Builtin { super::builtin() }\n"),
+    ]));
+    let (code, out, _) = run(dir.path(), &[]);
+    assert!(out.contains("No circular imports found"), "{out}");
+    assert_eq!(code, 0);
+}
