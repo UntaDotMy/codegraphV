@@ -878,6 +878,15 @@ impl ReferenceResolver {
         if crate::name_matcher::method::is_refused_deep_this_target(&resolved, r, ctx) {
             return None;
         }
+        // A Rust call never targets a struct field: `items.iter().count()` names a method, and a
+        // field holding a function is called as `(x.f)()`, which records no call by name. Fields
+        // became nodes in 0.0.16 and would otherwise catch every method call of their name.
+        if r.language == Language::Rust
+            && crate::name_matcher::util::is_calls(r)
+            && self.node_by_id(&resolved.target_node_id).is_some_and(|n| n.kind == NodeKind::Field)
+        {
+            return None;
+        }
         // A symbol an ambient module declares is reachable only from files that reach the module.
         if resolved.resolved_by != ResolvedBy::Import {
             let declarations = ambient_module_declarations(ctx);
