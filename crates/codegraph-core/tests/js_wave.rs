@@ -495,14 +495,9 @@ mod workspace_outside_project {
     fn callees_of_run(project: &str) -> Vec<String> {
         let cg = CodeGraph::init_and_index(project, None).unwrap();
         let run = cg.get_nodes_by_name("run").unwrap().into_iter().find(|n| n.name == "run").unwrap();
-        let mut out: Vec<String> = cg
-            .get_outgoing_edges(&run.id)
-            .unwrap()
-            .into_iter()
-            .filter(|e| e.kind == EdgeKind::Calls)
-            .map(|e| cg.get_node(&e.target).unwrap().unwrap())
-            .map(|n| format!("{} @ {}", n.name, n.file_path))
-            .collect();
+        // `cg.getCallees(run.node.id)`, as upstream reads it.
+        let mut out: Vec<String> =
+            cg.get_callees(&run.id, 1).unwrap().into_iter().map(|r| format!("{} @ {}", r.node.name, r.node.file_path)).collect();
         out.sort();
         cg.close();
         out
