@@ -4,7 +4,14 @@
 
 use codegraph_extract::extract_file;
 use codegraph_types::Language;
+use std::sync::Mutex;
 use std::time::Instant;
+
+/// One measurement at a time. The tests of this file run on parallel threads, and a language
+/// timed while another is extracted gets the CPU in turns: on a 4-core CI runner that made
+/// Rust and Python read 3.00x and 3.01x on main 79337fc4, while timed alone at 1k-8k every
+/// language grew 2.01-2.12x per doubling on both runners (probe PR #197).
+static TIMING: Mutex<()> = Mutex::new(());
 
 /// Extracts `count` declarations and `2 * count`, and returns the time ratio.
 /// Linear work doubles; per-declaration walks of the file quadruple or worse.
@@ -18,6 +25,7 @@ fn growth(file: &str, language: Language, (head, tail): (&str, &str), declaratio
         assert!(result.nodes.len() > n, "{file}: {} nodes for {n} declarations", result.nodes.len());
         took
     };
+    let _alone = TIMING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     // A warm-up run keeps grammar loading out of the first measurement.
     time(count / 10);
     let small = time(count);

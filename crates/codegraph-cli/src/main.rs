@@ -407,6 +407,43 @@ fn open_read_only(project: &Project, announce: bool) -> Result<CodeGraph> {
 const CYCLE_FILES_SHOWN: usize = 12;
 
 /// The `cycles` report: one numbered group per set of files that import each other.
+/// Most use sites `query` prints under a field.
+const FIELD_USES_SHOWN: usize = 10;
+
+/// Under a field result, the lines that read or set it, with the function and the line's text
+/// (real-usage report 0.0.14, finding 3: the line that implements a flag is what the query is for).
+fn print_field_uses(cg: &CodeGraph, field: &Node) -> Result<()> {
+    let mut uses: Vec<(Node, u32)> = Vec::new();
+    for edge in cg.get_incoming_edges(&field.id)? {
+        if edge.kind != EdgeKind::References {
+            continue;
+        }
+        if let (Some(source), Some(line)) = (cg.get_node(&edge.source)?, edge.line) {
+            uses.push((source, line));
+        }
+    }
+    if uses.is_empty() {
+        return Ok(());
+    }
+    uses.sort_by(|a, b| (&a.0.file_path, a.1).cmp(&(&b.0.file_path, b.1)));
+    uses.dedup_by(|a, b| a.0.file_path == b.0.file_path && a.1 == b.1);
+    println!("  Used at:");
+    let mut files: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for (source, line) in uses.iter().take(FIELD_USES_SHOWN) {
+        let lines = files.entry(source.file_path.clone()).or_insert_with(|| {
+            std::fs::read_to_string(std::path::Path::new(cg.project_root()).join(&source.file_path))
+                .map(|text| text.lines().map(str::to_owned).collect())
+                .unwrap_or_default()
+        });
+        let text = lines.get((*line as usize).saturating_sub(1)).map_or("", |l| l.trim());
+        println!("    {}:{line}  {}  {text}", source.file_path, source.name);
+    }
+    if uses.len() > FIELD_USES_SHOWN {
+        println!("    ... and {} more", uses.len() - FIELD_USES_SHOWN);
+    }
+    Ok(())
+}
+
 fn render_cycles(cycles: &[Vec<String>], as_json: bool) -> Result<String> {
     if as_json {
         return Ok(format!("{}
@@ -871,8 +908,11 @@ fn run() -> Result<()> {
                         r.node.file_path,
                         r.node.start_line
                     );
-                    if let Some(sig) = r.node.signature {
+                    if let Some(sig) = &r.node.signature {
                         println!("  {sig}");
+                    }
+                    if r.node.kind == NodeKind::Field {
+                        print_field_uses(&cg, &r.node)?;
                     }
                     println!();
                 }
