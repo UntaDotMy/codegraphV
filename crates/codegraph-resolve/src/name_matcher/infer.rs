@@ -549,6 +549,13 @@ pub fn infer_local_receiver_type(
     } else {
         Vec::new()
     };
+    // Kotlin code in no function is scanned from the top of the file, and sees only its own
+    // class's lines there (`kotlin_hidden_outside_functions`).
+    let kotlin_hidden = if r.language == Language::Kotlin {
+        super::kotlin_receiver::kotlin_hidden_outside_functions(r, ctx)
+    } else {
+        None
+    };
     let own_from: i64 = if r.language == Language::Pascal {
         start_idx.max(pascal_routine_header_index(
             &r.file_path,
@@ -572,6 +579,7 @@ pub fn infer_local_receiver_type(
             || nested_spans
                 .iter()
                 .any(|&(start, end)| i >= start && i <= end)
+            || kotlin_hidden.as_ref().is_some_and(|hidden| hidden(i))
         {
             return None;
         }
@@ -624,12 +632,20 @@ pub fn infer_local_receiver_type(
         None
     };
     if !component_scoped {
+        // What Kotlin code outside any function sees depends on the class it is in, so its scans
+        // are kept by that class, apart from a function's that starts on the file's first line.
+        let outside = if kotlin_hidden.is_some() {
+            format!("|outside:{}", super::kotlin_receiver::kotlin_class_start_at(&r.file_path, r.line, ctx))
+        } else {
+            String::new()
+        };
         let key = format!(
-            "{}|{}|{}|{}",
+            "{}|{}|{}|{}{}",
             r.file_path,
             start_idx,
             r.language.as_str(),
-            scan_receiver
+            scan_receiver,
+            outside
         );
         // query(hi) over [lo..hi] under one memo key.
         let mut scan = |state_key: String, lo: usize, hi: usize| -> Option<String> {
@@ -837,6 +853,17 @@ pub fn infer_java_field_receiver_type(
     r: &UnresolvedRef,
     ctx: &Ctx,
 ) -> Option<String> {
+    infer_java_field_receiver_type_at(receiver_name, r, ctx, 0)
+}
+
+/// [`infer_java_field_receiver_type`], `depth` Kotlin aliases (`val a = b`) in: handed on so a
+/// property's initializer goes on counting where the caller stopped.
+pub fn infer_java_field_receiver_type_at(
+    receiver_name: &str,
+    r: &UnresolvedRef,
+    ctx: &Ctx,
+    depth: u32,
+) -> Option<String> {
     let in_file = ctx.get_nodes_in_file(&r.file_path);
     if in_file.is_empty() {
         return None;
@@ -876,6 +903,7 @@ pub fn infer_java_field_receiver_type(
                 &in_file,
                 r,
                 ctx,
+                depth,
             );
         }
         let mut outer: Option<NodeRef> = None;
@@ -921,6 +949,7 @@ pub fn infer_java_field_receiver_type(
             &in_file,
             r,
             ctx,
+            depth,
         );
     }
     field_signature_type(field?)
