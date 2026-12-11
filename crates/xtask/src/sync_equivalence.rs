@@ -9,9 +9,11 @@
 //! and synthesis inputs. Reported, not judged: each sync's wall time and the part no
 //! `[phase-timing]` line accounts for, the peak RSS and, on Linux, the kernel's peak (`VmHWM`)
 //! and the sampled peaks of anonymous and file-backed memory, plus each build's phase lines from
-//! its last sync. Exit 0 when every repository is IDENTICAL.
+//! its last sync. Exit 0 when every repository is IDENTICAL, or EXPECTED: a change that means to
+//! alter the graph declares each row it adds or drops in [`EXPECTED_FILE`] ([`judge`]); the file
+//! counts only when the change edits it (`--expect-base`, [`expectations`]).
 
-use crate::compare_index;
+use crate::compare_index::{self, DiffRow};
 use crate::corpus::{self, Source};
 use crate::measure::{measure, measure_main_with, TIMEOUT};
 use crate::verify_identical::{parse_target, source_for};
@@ -35,6 +37,17 @@ const SYNTHESIZED_BY: &str = "SELECT CASE WHEN json_valid(metadata) THEN json_ex
 /// Distinct rows listed each way per table when the graphs differ.
 const SHOW: usize = 5;
 
+/// Lines of declared or undeclared rows a repository writes to the step summary; the log has all.
+const SUMMARY_NOTES: usize = 200;
+
+/// Where a change declares the graph differences it intends, relative to the repository root: one
+/// row per line, `<repo> <table> <-|+> <row as the report prints it>`. Blank lines and `#` lines
+/// are skipped.
+pub const EXPECTED_FILE: &str = "scripts/bench/sync-equivalence-expected.txt";
+
+/// One declared difference: repository, table, sign and row.
+pub type Declared = (String, String, char, String);
+
 pub struct Options {
     pub base: PathBuf,
     pub head: PathBuf,
@@ -44,6 +57,97 @@ pub struct Options {
     pub work: PathBuf,
     pub summary: Option<PathBuf>,
     pub repo_root: PathBuf,
+    /// The base revision's copy of [`EXPECTED_FILE`] (it may not exist). Without it nothing is
+    /// declared.
+    pub expect_base: Option<PathBuf>,
+}
+
+/// The rows of an [`EXPECTED_FILE`] text. A line that is not a row of a known repository and
+/// table is an error.
+pub fn parse_expected(text: &str) -> Result<Vec<Declared>, String> {
+    let tables: Vec<&str> =
+        compare_index::TABLES.iter().map(|(t, _)| *t).chain(["synthesis_inputs"]).collect();
+    let mut out = Vec::new();
+    for (i, line) in text.split('\n').enumerate() {
+        let line = line.strip_suffix('\r').unwrap_or(line).trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let bad = |why: &str| format!("{EXPECTED_FILE}:{}: {why}: {line}", i + 1);
+        let mut parts = line.splitn(4, ' ');
+        let (Some(repo), Some(table), Some(sign), Some(row)) = (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err(bad("not `<repo> <table> <-|+> <row>`"));
+        };
+        if !EDIT_FILES.iter().any(|(r, _)| *r == repo) {
+            return Err(bad("unknown repository"));
+        }
+        if !tables.contains(&table) {
+            return Err(bad("unknown table"));
+        }
+        let sign = match sign {
+            "-" => '-',
+            "+" => '+',
+            _ => return Err(bad("the sign is - or +")),
+        };
+        let row = row.trim();
+        if !(row.starts_with('(') && row.ends_with(')')) {
+            return Err(bad("a row is written as the report prints it, in parentheses"));
+        }
+        out.push((repo.to_string(), table.to_string(), sign, row.to_string()));
+    }
+    Ok(out)
+}
+
+/// The differences the change declares: the head's `expected` when it differs from the base's
+/// copy. A file the change leaves as it found it declares nothing, so rows a merged change left
+/// behind never excuse a later one; without `base`, nothing is declared either.
+pub fn expectations(expected: &Path, base: Option<&Path>) -> Result<Vec<Declared>, String> {
+    let read = |p: &Path| -> Result<Option<Vec<u8>>, String> {
+        match std::fs::read(p) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {e}", p.display())),
+        }
+    };
+    let Some(base) = base else { return Ok(Vec::new()) };
+    let Some(head) = read(expected)? else { return Ok(Vec::new()) };
+    if read(base)?.as_deref() == Some(head.as_slice()) {
+        return Ok(Vec::new());
+    }
+    let text = String::from_utf8(head).map_err(|_| format!("{}: not UTF-8", expected.display()))?;
+    parse_expected(&text)
+}
+
+/// `repo`'s `diff` against the rows `declared` for it, counted: the rows it holds beyond what is
+/// declared, as declaration lines ready to paste, and the declared rows it lacks. Both empty: the
+/// difference is exactly the declared one.
+pub fn judge(repo: &str, diff: &[DiffRow], declared: &[Declared]) -> (Vec<String>, Vec<String>) {
+    type Key = (String, char, String);
+    let mut want: BTreeMap<Key, usize> = BTreeMap::new();
+    for (r, table, sign, row) in declared {
+        if r == repo {
+            *want.entry((table.clone(), *sign, row.clone())).or_default() += 1;
+        }
+    }
+    let mut have: BTreeMap<Key, usize> = BTreeMap::new();
+    for d in diff {
+        *have.entry((d.table.clone(), d.sign, d.row.clone())).or_default() += d.count;
+    }
+    let line = |(table, sign, row): &Key| format!("{repo} {table} {sign} {row}");
+    let beyond = |a: &BTreeMap<Key, usize>, b: &BTreeMap<Key, usize>| -> Vec<String> {
+        a.iter()
+            .flat_map(|(key, n)| std::iter::repeat_n(line(key), n.saturating_sub(b.get(key).copied().unwrap_or(0))))
+            .collect()
+    };
+    (beyond(&have, &want), beyond(&want, &have))
+}
+
+/// Every row the two databases do not share, in the compared tables and the synthesis inputs.
+fn differences(base: &Path, head: &Path) -> Result<Vec<DiffRow>, String> {
+    let mut tables = compare_index::TABLES.to_vec();
+    tables.push(("synthesis_inputs", "file_path"));
+    compare_index::diff_tables(base, head, &tables)
 }
 
 /// One measured sync.
@@ -276,6 +380,7 @@ pub fn run(options: &Options) -> Result<i32, String> {
             Ok((name.to_string(), source_for(&spec.source, rev), edit))
         })
         .collect::<Result<Vec<_>, String>>()?;
+    let declared = expectations(&options.repo_root.join(EXPECTED_FILE), options.expect_base.as_deref())?;
     let mut report = vec![
         "## Sync equivalence".to_string(),
         String::new(),
@@ -319,14 +424,62 @@ pub fn run(options: &Options) -> Result<i32, String> {
             verdicts.push(String::new());
         } else {
             let (same, text) = compare(&arms[0].2, &arms[1].2, SHOW)?;
-            let verdict = if same { "IDENTICAL" } else { "DIFFERENT" };
+            let declared_here: Vec<String> = declared
+                .iter()
+                .filter(|d| d.0 == name)
+                .map(|(r, table, sign, row)| format!("{r} {table} {sign} {row}"))
+                .collect();
+            let (pass, verdict, mut notes) = if same && declared_here.is_empty() {
+                (true, "IDENTICAL", Vec::new())
+            } else {
+                let diff = if same { Vec::new() } else { differences(&arms[0].2, &arms[1].2)? };
+                let (undeclared, absent) = judge(&name, &diff, &declared);
+                let mut notes = Vec::new();
+                if !undeclared.is_empty() {
+                    notes.push(format!(
+                        "Undeclared differences ({} rows; to accept them, add these lines to {EXPECTED_FILE}):",
+                        undeclared.len()
+                    ));
+                    notes.extend(undeclared.iter().cloned());
+                }
+                if !absent.is_empty() {
+                    notes.push(format!("Declared in {EXPECTED_FILE} but not in the diff ({} rows):", absent.len()));
+                    notes.extend(absent.iter().cloned());
+                }
+                let pass = notes.is_empty();
+                if pass {
+                    notes.push(format!("Every difference is declared in {EXPECTED_FILE} ({} rows):", declared_here.len()));
+                    notes.extend(declared_here.iter().cloned());
+                }
+                (pass, if pass { "EXPECTED" } else { "DIFFERENT" }, notes)
+            };
+            if !notes.is_empty() {
+                notes.insert(0, String::new());
+            }
+            // The table counts, then the notes, then this verdict: the comparison's own last line
+            // (IDENTICAL or DIFFERENT) gives way to it.
+            let counts = text
+                .strip_suffix("IDENTICAL\n")
+                .or_else(|| text.strip_suffix("DIFFERENT\n"))
+                .unwrap_or(&text);
             println!("{name}: {verdict}");
-            print!("{text}");
-            failed += usize::from(!same);
+            print!("{counts}");
+            for note in &notes {
+                println!("{note}");
+            }
+            println!("{verdict}");
+            failed += usize::from(!pass);
             verdicts.push(format!("### {name}: {verdict}"));
             verdicts.push(String::new());
             verdicts.push("```".to_string());
-            verdicts.extend(text.lines().map(String::from));
+            verdicts.extend(counts.lines().map(String::from));
+            // Every row is in the job's log; the step summary has a size limit.
+            let shown = notes.len().min(SUMMARY_NOTES);
+            verdicts.extend(notes[..shown].iter().cloned());
+            if notes.len() > shown {
+                verdicts.push(format!("… and {} more lines: see the job's log", notes.len() - shown));
+            }
+            verdicts.push(verdict.to_string());
             verdicts.push("```".to_string());
             verdicts.push(String::new());
         }
@@ -412,6 +565,110 @@ mod tests {
         let (same, text) = compare(&base, &head, SHOW).unwrap();
         assert!(!same);
         assert!(text.contains("synthesis_inputs: base 1, new 2, missing 0, extra 1"), "{text}");
+    }
+
+    fn diff_row(table: &str, sign: char, row: &str, count: usize) -> DiffRow {
+        DiffRow { table: table.into(), sign, row: row.into(), count }
+    }
+
+    fn declared(lines: &str) -> Vec<Declared> {
+        parse_expected(lines).unwrap()
+    }
+
+    #[test]
+    fn the_diff_holds_every_row_each_way_unshown_ones_too() {
+        let many: Vec<(String, String)> = (0..7).map(|i| ("a".to_string(), format!("t{i}"))).collect();
+        let edges: Vec<(&str, &str, &str, Option<&str>)> =
+            many.iter().map(|(s, t)| (s.as_str(), t.as_str(), "calls", None)).collect();
+        let (_dir, base, head) = pair(&edges, &["src/a.go", "src/b.go"]);
+        let diff = differences(&base, &head).unwrap();
+        let added: Vec<&DiffRow> = diff.iter().filter(|d| d.table == "edges" && d.sign == '+').collect();
+        assert_eq!(added.len(), 7, "{diff:?}");
+        assert!(diff.iter().any(|d| d.table == "edges" && d.sign == '-' && d.row.starts_with(r#"('a', 'c', 'calls', '{"synthesizedBy":"go-implements"}', None, None, "#)), "{diff:?}");
+        assert!(diff.contains(&diff_row("synthesis_inputs", '+', "('src/b.go')", 1)), "{diff:?}");
+    }
+
+    #[test]
+    fn a_difference_declared_row_for_row_passes() {
+        let (_dir, base, head) = pair(&EDGES[..1], &["src/a.go", "src/b.go"]);
+        let diff = differences(&base, &head).unwrap();
+        let lines: Vec<String> = diff.iter().map(|d| format!("tokio {} {} {}", d.table, d.sign, d.row)).collect();
+        let (undeclared, absent) = judge("tokio", &diff, &declared(&lines.join("\n")));
+        assert_eq!((undeclared, absent), (Vec::<String>::new(), Vec::<String>::new()));
+    }
+
+    #[test]
+    fn an_undeclared_row_fails_and_is_printed_ready_to_paste() {
+        let diff = [diff_row("edges", '-', "('a', 'c')", 1), diff_row("synthesis_inputs", '+', "('src/b.go')", 1)];
+        let (undeclared, absent) = judge("tokio", &diff, &declared("tokio edges - ('a', 'c')"));
+        assert_eq!(undeclared, ["tokio synthesis_inputs + ('src/b.go')"]);
+        assert!(absent.is_empty());
+        assert_eq!(declared(&undeclared[0]).len(), 1);
+    }
+
+    #[test]
+    fn a_declared_row_the_diff_lacks_fails() {
+        let diff = [diff_row("edges", '-', "('a', 'c')", 1)];
+        let lines = "tokio edges - ('a', 'c')\ntokio edges + ('a', 'd')";
+        let (undeclared, absent) = judge("tokio", &diff, &declared(lines));
+        assert!(undeclared.is_empty());
+        assert_eq!(absent, ["tokio edges + ('a', 'd')"]);
+        // Declared for a repository whose graphs came out identical: every row is missing.
+        assert_eq!(judge("tokio", &[], &declared(lines)).1.len(), 2);
+    }
+
+    #[test]
+    fn rows_are_counted_and_kept_to_their_repository() {
+        let diff = [diff_row("edges", '+', "('a', 'c')", 2)];
+        // Declared once for tokio and once for another repository: one of tokio's two is undeclared.
+        let (undeclared, _) = judge("tokio", &diff, &declared("tokio edges + ('a', 'c')\nserde_json edges + ('a', 'c')"));
+        assert_eq!(undeclared, ["tokio edges + ('a', 'c')"]);
+        let (undeclared, absent) = judge("tokio", &diff, &declared("tokio edges + ('a', 'c')\ntokio edges + ('a', 'c')"));
+        assert!(undeclared.is_empty() && absent.is_empty());
+    }
+
+    #[test]
+    fn the_expected_file_reads_crlf_comments_and_blank_lines() {
+        let rows = parse_expected("# why\r\n\r\ntokio edges - ('a', 'b c')\r\nserde_json synthesis_inputs + ('src/x.rs')\n").unwrap();
+        assert_eq!(
+            rows,
+            [
+                ("tokio".to_string(), "edges".to_string(), '-', "('a', 'b c')".to_string()),
+                ("serde_json".to_string(), "synthesis_inputs".to_string(), '+', "('src/x.rs')".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_malformed_expected_line_is_an_error() {
+        for line in [
+            "nowhere edges + ('a')",
+            "tokio files + ('a')",
+            "tokio edges * ('a')",
+            "tokio edges + a",
+            "tokio edges +",
+        ] {
+            let error = parse_expected(line).unwrap_err();
+            assert!(error.starts_with(&format!("{EXPECTED_FILE}:1: ")), "{line}: {error}");
+        }
+    }
+
+    #[test]
+    fn only_a_file_the_change_edits_declares_anything() {
+        let dir = tempfile::tempdir().unwrap();
+        let (head, base) = (dir.path().join("head.txt"), dir.path().join("base.txt"));
+        std::fs::write(&head, "tokio edges + ('a')\n").unwrap();
+        // No base copy given: nothing declared.
+        assert!(expectations(&head, None).unwrap().is_empty());
+        // The base revision has no file: the change added it.
+        assert_eq!(expectations(&head, Some(&base)).unwrap().len(), 1);
+        // The same bytes on the base: rows a merged change left behind.
+        std::fs::write(&base, "tokio edges + ('a')\n").unwrap();
+        assert!(expectations(&head, Some(&base)).unwrap().is_empty());
+        std::fs::write(&base, "").unwrap();
+        assert_eq!(expectations(&head, Some(&base)).unwrap().len(), 1);
+        // The change deleted the file: nothing declared.
+        assert!(expectations(&dir.path().join("gone.txt"), Some(&base)).unwrap().is_empty());
     }
 
     #[test]
