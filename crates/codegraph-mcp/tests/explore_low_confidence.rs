@@ -1,6 +1,9 @@
-//! A declaration keyword in a comment (`/// the blank class in a locale`) declares nothing: the
-//! explore that looks for a declaration of a query word the parser did not record printed the
-//! comment's lines as if they were that word's source.
+//! An explore query's plain words (`plan`, `stats`, `mcp`) name functions all over a project.
+//! When the query names a file, or the word's only other definition is in a bench or test file,
+//! such a definition is listed in one line with its range, not printed: its source is not what the
+//! query asks for, and every printed line stays in the agent's context for the rest of a long
+//! session. A word the query ties to the named code (a flow step, a qualified or
+//! identifier-shaped name) keeps its source. A declaration keyword in a comment declares nothing.
 use codegraph_core::CodeGraph;
 use codegraph_mcp::render;
 use serde_json::json;
@@ -53,11 +56,72 @@ fn project() -> (tempfile::TempDir, CodeGraph) {
 }
 
 #[test]
+/// Regression pin (already true on v0.0.13): a word the named file defines keeps the search to that
+/// file, so another file's definition of it appears only as a listing line.
+fn another_files_definition_of_a_word_the_named_file_defines_is_not_printed() {
+    let (_dir, cg) = project();
+    let text = explore(&cg, "Cache answer plan in src/cache.rs, which function decides a command is cacheable");
+    assert!(text.contains("self.answer(cmd)"), "the named file's plan is printed:\n{text}");
+    assert!(!text.contains("_tr_plan_"), "tr.rs's plan is not printed:\n{text}");
+    assert!(text.contains("- plan (function) :5–37"), "tr.rs's plan is listed:\n{text}");
+    cg.close();
+}
+
+#[test]
+fn a_plain_word_the_named_file_does_not_define_is_listed_in_one_line() {
+    let (_dir, cg) = project();
+    let text = explore(&cg, "Cache answer stats in src/cache.rs");
+    assert!(text.contains("!normalize(cmd).is_empty()"), "{text}");
+    assert!(!text.contains("        TR_STATS_BODY"), "Tr::stats is not printed:\n{text}");
+    let listing = text
+        .lines()
+        .find(|l| l.contains("stats (method) — src/tr.rs:46-48"))
+        .unwrap_or_else(|| panic!("Tr::stats is listed with its range:\n{text}"));
+    assert!(text.contains("source not shown") && text.contains("codegraphV_explore"), "{text}");
+    assert!(!listing.contains("Read"), "steers to explore, never to Read:\n{text}");
+    // The listed range is a query that returns the body, not the same listing again.
+    let follow_up = explore(&cg, "src/tr.rs:46-48");
+    assert!(follow_up.contains("        TR_STATS_BODY"), "{follow_up}");
+    cg.close();
+}
+
+#[test]
 fn a_doc_comment_is_no_declaration_of_a_query_word() {
     let (_dir, cg) = project();
     // `in` names nothing; the comment "blank class in a UTF-8 locale" is not its declaration.
     let text = explore(&cg, "Cache plan in src/cache.rs");
     assert!(text.contains("self.answer(cmd)"), "{text}");
     assert!(!text.contains("PROSE_COMMENT_MARKER"), "the doc comment is not printed:\n{text}");
+    cg.close();
+}
+
+#[test]
+fn a_name_the_query_spells_as_code_keeps_its_source_outside_the_named_file() {
+    let (_dir, cg) = project();
+    let text = explore(&cg, "Cache plan_tr_helper in src/cache.rs");
+    assert!(text.contains("n + 1"), "an identifier-shaped name is printed:\n{text}");
+    let text = explore(&cg, "Cache answer in src/cache.rs Tr::stats");
+    assert!(text.contains("TR_STATS_BODY\n") || text.contains("        TR_STATS_BODY"), "a qualified name is printed:\n{text}");
+    cg.close();
+}
+
+#[test]
+fn a_plain_word_on_the_flow_from_the_named_code_keeps_its_source() {
+    let (_dir, cg) = project();
+    let text = explore(&cg, "Cache answer normalize in src/cache.rs");
+    assert!(text.contains("cmd.trim().to_string()"), "normalize is a step of answer's flow:\n{text}");
+    cg.close();
+}
+
+#[test]
+fn a_plain_word_whose_definition_is_only_in_a_bench_is_listed_beside_production_code() {
+    let (_dir, cg) = project();
+    let text = explore(&cg, "Cache answer mcp");
+    assert!(text.contains("!normalize(cmd).is_empty()"), "{text}");
+    assert!(!text.contains("_bench_mcp_"), "the bench's mcp is not printed:\n{text}");
+    assert!(text.contains("mcp (function) — benches/calls.rs:1"), "it is listed:\n{text}");
+    // Asked for alone, or by a query about benches, it is printed.
+    assert!(explore(&cg, "mcp").contains("_bench_mcp_"));
+    assert!(explore(&cg, "Cache answer mcp bench").contains("_bench_mcp_"));
     cg.close();
 }
