@@ -16,7 +16,21 @@ pub fn is_imported_module_receiver(receiver: &str, r: &UnresolvedRef, ctx: &Ctx)
     let root = receiver.split('.').next().unwrap_or("");
     let mappings = ctx.get_import_mappings(&r.file_path, r.language);
     let Some(binding) = mappings.iter().find(|m| m.local_name == root) else { return false };
-    binding.is_namespace || ctx.is_out_of_repo_import(&binding.source, &r.file_path, r.language)
+    if binding.is_namespace || ctx.is_out_of_repo_import(&binding.source, &r.file_path, r.language) {
+        return true;
+    }
+    // So is a name the module exports as a module namespace, `import { z }` of zod's
+    // `export { z }` of `import * as z` (upstream bff60e89, their #2951): the import resolver
+    // links what imports it to that module's file.
+    if binding.is_default || !is_js_family(r.language) {
+        return false;
+    }
+    let mut as_import = r.clone();
+    as_import.reference_name = root.to_string();
+    as_import.reference_kind = EdgeKind::Imports.into();
+    crate::import_resolver::resolve_import(&as_import, ctx)
+        .and_then(|bound| ctx.node_by_id(&bound.target_node_id))
+        .is_some_and(|n| n.kind == NodeKind::File)
 }
 
 pub fn is_vue_component_method(n: &Node) -> bool {
