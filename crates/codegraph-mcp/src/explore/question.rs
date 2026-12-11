@@ -212,14 +212,13 @@ pub fn answer(cg: &CodeGraph, words: &[String], limit: usize) -> Vec<(Node, f64)
     // (explore-eval: five `decode_hex_escape` pushed `parse_escape` out of the answers).
     let mut names = HashSet::new();
     scored.retain(|(n, _)| names.insert((n.file_path.clone(), n.name.clone())));
-    follow_callees(cg, scored, &named, limit)
+    follow_callees(cg, scored, limit)
 }
 
-/// The answers, best first. Each of the first [`CALLEE_PARENTS`], and each the question names,
-/// is followed by the production definition it calls that scores best on the question, and
-/// that one by its own, [`CALLEE_DEPTH`] calls down: the work a question asks about is often
-/// done below the code whose words match it (`Mutex::lock` waits in the semaphore's `acquire`).
-fn follow_callees(cg: &CodeGraph, scored: Vec<(Node, f64)>, named: &HashSet<String>, limit: usize) -> Vec<(Node, f64)> {
+/// The answers, best first, each of the first [`CALLEE_PARENTS`] followed by the production
+/// definition it calls that scores best on the question: the work a question asks about is
+/// often done one call down from the code whose words match it (`lock` waits in `acquire`).
+fn follow_callees(cg: &CodeGraph, scored: Vec<(Node, f64)>, limit: usize) -> Vec<(Node, f64)> {
     let own: HashMap<&str, f64> = scored.iter().map(|(n, s)| (n.id.as_str(), *s)).collect();
     let mut placed: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
@@ -231,25 +230,19 @@ fn follow_callees(cg: &CodeGraph, scored: Vec<(Node, f64)>, named: &HashSet<Stri
             continue;
         }
         out.push((node.clone(), *score));
-        if i >= CALLEE_PARENTS && !named.contains(&node.name.to_lowercase()) {
+        if i >= CALLEE_PARENTS || is_non_production(&node.file_path) || out.len() >= limit {
             continue;
         }
-        let mut parent = node.clone();
-        for _ in 0..CALLEE_DEPTH {
-            if out.len() >= limit || is_non_production(&parent.file_path) {
-                break;
-            }
-            let best = cg
-                .get_callees(&parent.id, 1)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|r| answers_questions(r.node.kind) && !is_non_production(&r.node.file_path) && !placed.contains(&r.node.id))
-                .filter_map(|r| own.get(r.node.id.as_str()).map(|s| (r.node, *s)))
-                .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.0.id.cmp(&a.0.id)));
-            let Some((callee, s)) = best else { break };
+        let best = cg
+            .get_callees(&node.id, 1)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|r| answers_questions(r.node.kind) && !is_non_production(&r.node.file_path) && !placed.contains(&r.node.id))
+            .filter_map(|r| own.get(r.node.id.as_str()).map(|s| (r.node, *s)))
+            .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.0.id.cmp(&a.0.id)));
+        if let Some((callee, s)) = best {
             placed.insert(callee.id.clone());
-            out.push((callee.clone(), s));
-            parent = callee;
+            out.push((callee, s));
         }
     }
     out
@@ -257,8 +250,6 @@ fn follow_callees(cg: &CodeGraph, scored: Vec<(Node, f64)>, named: &HashSet<Stri
 
 /// How many leading answers bring the code they call along.
 const CALLEE_PARENTS: usize = 2;
-/// How far down a call chain an answer is followed.
-const CALLEE_DEPTH: usize = 2;
 
 /// Tests, examples, fixtures and benchmarks.
 fn is_non_production(path: &str) -> bool {
