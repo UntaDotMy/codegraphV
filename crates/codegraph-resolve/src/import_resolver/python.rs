@@ -7,12 +7,15 @@
 //! Two kinds of root, both derived from evidence:
 //!  - PROJECT roots — what `sys.path` holds for any code in the repo: the repo root; each service
 //!    root (a directory with its own `pyproject.toml`, `setup.cfg` or `setup.py`); the `src/` of
-//!    any of those; and the package directories their build config declares. These may answer an
-//!    importer anywhere, but only unambiguously.
+//!    any of those; the package directories their build config declares; and the import paths a
+//!    config at the top of the repo declares for pytest or Pyright
+//!    (`declared_python_import_paths`). These may answer an importer anywhere, but only
+//!    unambiguously.
 //!  - LOCAL roots — the parent of every top-level regular package, a script's own directory, a
-//!    namespace package's parent seen from inside it. These answer only importers within their
-//!    REACH: a fixture's `tests/fixtures/proj/requests/` must never become the application's
-//!    `requests`.
+//!    namespace package's parent seen from inside it, and an import path declared by a config
+//!    below the top, or lying in a folder like `tests/` (`python_import_root_at`). These answer
+//!    only importers within their REACH: a fixture's `tests/fixtures/proj/requests/` must never
+//!    become the application's `requests`.
 
 use super::{find_exported_symbol, resolve_import_path, Want};
 use crate::ctx::Ctx;
@@ -174,30 +177,82 @@ fn build_python_module_index(ctx: &Ctx) -> PythonModuleIndex {
             add_local(&mut local_roots, parent_dir(&top), parent_dir(&top));
         }
     }
+    // Whether `dir` is a regular package or lies inside one.
+    let in_package = |dir: &str| -> bool {
+        let mut d = dir.to_string();
+        while !d.is_empty() {
+            if package_dirs.contains(&d) {
+                return true;
+            }
+            d = parent_dir(&d);
+        }
+        false
+    };
+    // The directories that hold another directory of Python.
+    let with_subdirs: HashSet<String> = dirs.iter().filter(|d| !d.is_empty()).map(|d| parent_dir(d)).collect();
     for service in &dirs {
         let has_config = files.contains(&join_rel(service, "setup.py"))
             || ctx.file_exists(&join_rel(service, "pyproject.toml"))
             || ctx.file_exists(&join_rel(service, "setup.cfg"));
-        if !has_config && !service.is_empty() {
+        let is_service = has_config || service.is_empty();
+        // A tool's own config file (`pytest.ini`, `pyrightconfig.json`) can sit in a folder with
+        // no build config, and looking for one is six probes of the disk (`pytest.toml`,
+        // `.pytest.toml`, `pytest.ini`, `.pytest.ini`, `tox.ini`, `pyrightconfig.json`). So
+        // it is looked for only where it can name a folder: in one that holds another folder of
+        // Python, and is no part of a package, which is not where a tool is run from. That leaves
+        // out the leaves of the tree, nearly all of it, and a tree of packages whole.
+        if !is_service && (!with_subdirs.contains(service) || in_package(service)) {
             continue;
         }
-        let reach = if service.is_empty() { None } else { service_reach(service) };
-        let mut roots = vec![service.clone()];
-        let src = join_rel(service, "src");
-        if dirs.contains(&src) && !package_dirs.contains(&src) {
-            roots.push(src);
-        }
-        for declared in declared_python_roots(ctx, service) {
-            if dirs.contains(&declared) {
-                roots.push(declared);
+        // The folder's config files, each read once. A build config is read as it always was,
+        // outright, and a folder that is no service was just asked for both and has neither. A
+        // tool's own file is read only if it is there.
+        let texts: RefCell<HashMap<String, Option<String>>> = RefCell::new(HashMap::new());
+        let read = |name: &str| -> Option<String> {
+            if let Some(text) = texts.borrow().get(name) {
+                return text.clone();
+            }
+            let file = join_rel(service, name);
+            let text = if name == "pyproject.toml" || name == "setup.cfg" {
+                if is_service { ctx.read_file(&file).map(|t| t.to_string()) } else { None }
+            } else if ctx.file_exists(&file) {
+                ctx.read_file(&file).map(|t| t.to_string())
+            } else {
+                None
+            };
+            texts.borrow_mut().insert(name.to_string(), text.clone());
+            text
+        };
+        if is_service {
+            let reach = if service.is_empty() { None } else { service_reach(service) };
+            let mut roots = vec![service.clone()];
+            let src = join_rel(service, "src");
+            if dirs.contains(&src) && !package_dirs.contains(&src) {
+                roots.push(src);
+            }
+            for declared in declared_python_roots(&read, service) {
+                if dirs.contains(&declared) {
+                    roots.push(declared);
+                }
+            }
+            for root in roots {
+                match &reach {
+                    None => {
+                        project_roots.insert(root);
+                    }
+                    Some(r) => add_local(&mut local_roots, root, r.clone()),
+                }
             }
         }
-        for root in roots {
-            match &reach {
-                None => {
-                    project_roots.insert(root);
-                }
-                Some(r) => add_local(&mut local_roots, root, r.clone()),
+        for written in declared_python_import_paths(&read) {
+            let Some((root, reach)) = python_import_root_at(service, &written) else { continue };
+            if !dirs.contains(&root) {
+                continue;
+            }
+            if reach.is_empty() {
+                project_roots.insert(root);
+            } else {
+                add_local(&mut local_roots, root, reach);
             }
         }
     }
@@ -207,8 +262,9 @@ fn build_python_module_index(ctx: &Ctx) -> PythonModuleIndex {
     PythonModuleIndex { files, package_dirs, dirs, project_roots, local_roots, heads_by_name: RefCell::new(HashMap::new()) }
 }
 
-/// Package roots a build config declares, relative to the repo root.
-fn declared_python_roots(ctx: &Ctx, service: &str) -> Vec<String> {
+/// Package roots a build config declares, relative to the repo root. `read` gives a file of the
+/// service by name, or `None`.
+fn declared_python_roots(read: &dyn Fn(&str) -> Option<String>, service: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut add = |raw: &str| {
         let t = js_trim(raw);
@@ -220,7 +276,7 @@ fn declared_python_roots(ctx: &Ctx, service: &str) -> Vec<String> {
         }
         out.push(join_rel(service, &dir));
     };
-    if let Some(toml) = ctx.read_file(&join_rel(service, "pyproject.toml")).filter(|s| !s.is_empty()) {
+    if let Some(toml) = read("pyproject.toml").filter(|s| !s.is_empty()) {
         for (table, body) in ini_tables(&toml) {
             match table.as_str() {
                 "tool.setuptools.packages.find" => {
@@ -261,7 +317,7 @@ fn declared_python_roots(ctx: &Ctx, service: &str) -> Vec<String> {
             }
         }
     }
-    if let Some(cfg) = ctx.read_file(&join_rel(service, "setup.cfg")).filter(|s| !s.is_empty()) {
+    if let Some(cfg) = read("setup.cfg").filter(|s| !s.is_empty()) {
         for (table, body) in ini_tables(&cfg) {
             if table == "options" {
                 if let Some(m) = re!(r"^\s*package_dir\s*=\s*(?:\n\s+)?=\s*(\S+)\s*$", "m").captures(&body) {
@@ -277,9 +333,218 @@ fn declared_python_roots(ctx: &Ctx, service: &str) -> Vec<String> {
     out
 }
 
-/// `[table]` sections of a TOML / INI file, with the body under each.
+/// The import paths the tool configs of one folder declare, as written there: pytest's
+/// `pythonpath` and Pyright's `extraPaths`, the two settings that say "modules are imported from
+/// this folder" and nothing else (upstream #3470). `import helpers` in `tests/test_attr.py` is
+/// `server/helpers.py` in a project whose `pyproject.toml` says `pythonpath = ["server"]`, and no
+/// `__init__.py` chain or `src/` convention shows it.
+///
+/// Each tool is read as it reads itself, so a setting it ignores declares nothing:
+///  - pytest takes one config file, the first of `pytest.toml`, `.pytest.toml`, `pytest.ini` and
+///    `.pytest.ini` that exists, whatever it holds, then `pyproject.toml` with a `[tool.pytest]`
+///    or `[tool.pytest.ini_options]` table, `tox.ini` with `[pytest]`, `setup.cfg` with
+///    `[tool:pytest]`.
+///  - Pyright and BasedPyright take `pyrightconfig.json`, and their `pyproject.toml` tables only
+///    without one. The `extraPaths` of one execution environment are that environment's, and are
+///    not read.
+///
+/// `read` gives a file of the folder by name, or `None`. A sync reads them through a fresh
+/// context, so a config added or removed since the last pass is seen.
+pub fn declared_python_import_paths(read: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for written in pytest_python_path(read).into_iter().chain(pyright_extra_paths(read)) {
+        if !written.is_empty() && !out.contains(&written) {
+            out.push(written);
+        }
+    }
+    out
+}
+
+/// The bodies of the tables of `content` named one of `names`; none for a file that is not there.
+fn table_bodies(content: Option<&str>, names: &[&str]) -> Vec<String> {
+    match content {
+        Some(c) if !c.is_empty() => ini_tables(c).into_iter().filter(|(name, _)| names.contains(&name.as_str())).map(|(_, body)| body).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// pytest's `pythonpath`, from the one config file pytest takes ([`declared_python_import_paths`]).
+fn pytest_python_path(file: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
+    let toml = |bodies: Vec<String>| -> Vec<String> { bodies.iter().flat_map(|b| toml_path_list(b, TomlPathKey::PythonPath, true)).collect() };
+    let ini = |bodies: Vec<String>| -> Vec<String> { bodies.iter().flat_map(|b| ini_path_list(b)).collect() };
+    for name in ["pytest.toml", ".pytest.toml"] {
+        if let Some(text) = file(name) {
+            return toml(table_bodies(Some(&text), &["pytest"]));
+        }
+    }
+    for name in ["pytest.ini", ".pytest.ini"] {
+        if let Some(text) = file(name) {
+            return ini(table_bodies(Some(&text), &["pytest"]));
+        }
+    }
+    // The other three are pytest's only with its table in them.
+    let pyproject = table_bodies(file("pyproject.toml").as_deref(), &["tool.pytest", "tool.pytest.ini_options"]);
+    if !pyproject.is_empty() {
+        return toml(pyproject);
+    }
+    let tox = table_bodies(file("tox.ini").as_deref(), &["pytest"]);
+    if !tox.is_empty() {
+        return ini(tox);
+    }
+    ini(table_bodies(file("setup.cfg").as_deref(), &["tool:pytest"]))
+}
+
+/// Pyright's and BasedPyright's project-wide `extraPaths` ([`declared_python_import_paths`]).
+fn pyright_extra_paths(file: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
+    if let Some(json) = file("pyrightconfig.json") {
+        // Pyright reads it as JSON with comments and trailing commas.
+        let config = jsonc_parser::parse_to_serde_value(&json, &jsonc_parser::ParseOptions::default()).ok().flatten();
+        return match config.as_ref().and_then(|c| c.get("extraPaths")).and_then(|e| e.as_array()) {
+            Some(items) => items.iter().filter_map(|i| i.as_str().map(str::to_string)).collect(),
+            None => Vec::new(),
+        };
+    }
+    table_bodies(file("pyproject.toml").as_deref(), &["tool.pyright", "tool.basedpyright"])
+        .iter()
+        .flat_map(|b| toml_path_list(b, TomlPathKey::ExtraPaths, false))
+        .collect()
+}
+
+/// The key whose value [`toml_path_list`] reads.
+#[derive(Clone, Copy)]
+enum TomlPathKey {
+    PythonPath,
+    ExtraPaths,
+}
+
+/// The strings of the TOML value of `key` in a table body: the items of an array, which may run
+/// over lines with comments and a trailing comma, or, where `split_string` says a plain string is
+/// a space-separated list (pytest's `ini_options`, kept in the form of the INI file they replace),
+/// its words.
+fn toml_path_list(body: &str, key: TomlPathKey, split_string: bool) -> Vec<String> {
+    let at = match key {
+        TomlPathKey::PythonPath => re!(r#"^[ \t]*["']?pythonpath["']?[ \t]*=[ \t]*"#, "m").find(body),
+        TomlPathKey::ExtraPaths => re!(r#"^[ \t]*["']?extraPaths["']?[ \t]*=[ \t]*"#, "m").find(body),
+    };
+    let Some(at) = at else { return Vec::new() };
+    let chars: Vec<char> = body[at.end()..].chars().collect();
+    let mut i = 0usize;
+    // The string that starts at `i`, leaving `i` past it; None where there is none on that line.
+    let string = |i: &mut usize| -> Option<String> {
+        let quote = *chars.get(*i)?;
+        if (quote != '"' && quote != '\'') || (chars.get(*i + 1) == Some(&quote) && chars.get(*i + 2) == Some(&quote)) {
+            return None;
+        }
+        let mut value = String::new();
+        *i += 1;
+        while *i < chars.len() {
+            let ch = chars[*i];
+            if ch == quote {
+                *i += 1;
+                return Some(value);
+            }
+            if ch == '\n' || ch == '\r' {
+                return None;
+            }
+            // A basic string escapes a backslash or a quote; a literal one escapes nothing.
+            if ch == '\\' && quote == '"' {
+                *i += 1;
+                if let Some(&next) = chars.get(*i) {
+                    value.push(next);
+                }
+            } else {
+                value.push(ch);
+            }
+            *i += 1;
+        }
+        None
+    };
+    if chars.first() != Some(&'[') {
+        let one = if split_string { string(&mut i) } else { None };
+        return one.map_or_else(Vec::new, |s| s.split_whitespace().map(str::to_string).collect());
+    }
+    let mut out = Vec::new();
+    i = 1;
+    while i < chars.len() && chars[i] != ']' {
+        match chars[i] {
+            '#' => {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+            }
+            ',' | ' ' | '\t' | '\n' | '\r' => i += 1,
+            _ => match string(&mut i) {
+                Some(item) => out.push(item),
+                // Anything else is no path list: keep what was read.
+                None => break,
+            },
+        }
+    }
+    out
+}
+
+/// The paths of the INI value of `pythonpath` in a section body, as pytest reads a list of paths:
+/// split on spaces, over the indented lines that continue the value, with quotes around a path that
+/// has a space. A comment is a line of its own; what follows ` #` on a line is dropped too, which
+/// costs a folder with that name and never adds one.
+fn ini_path_list(body: &str) -> Vec<String> {
+    let Some(value) = re!(r"^pythonpath[ \t]*[=:](.*(?:\r?\n[ \t]+.*)*)", "m").captures(body) else { return Vec::new() };
+    let mut out = Vec::new();
+    for line in value.text(1).unwrap_or("").split('\n') {
+        let text = js_trim(line.strip_suffix('\r').unwrap_or(line));
+        if text.starts_with('#') || text.starts_with(';') {
+            continue;
+        }
+        let text = re!(r"\s[#;].*$").replace_all_str(text, "");
+        for word in re!(r#""([^"]*)"|'([^']*)'|(\S+)"#, "g").captures_iter(&text) {
+            out.push(word.text(1).or(word.text(2)).or(word.text(3)).unwrap_or("").to_string());
+        }
+    }
+    out
+}
+
+/// The root a declared import path names, and the folder whose code it answers. `written` is
+/// relative to `service`, the folder of the config, and may climb out of it (`../code` in
+/// `tests/pytest.ini`) but not out of the repo; an absolute path, a home folder or a variable names
+/// nothing the index holds. The config governs the code of its own folder, so that is the reach
+/// (the whole project, for a config at the top), except for a path through a folder named as
+/// non-project code ([`PYTHON_NON_PROJECT_DIRS`]): `pythonpath = ["tests/support"]` puts the
+/// helpers of the tests on the path of the tests, and must not make `tests/support/requests.py` the
+/// application's `requests`. `None` for a path that names no folder of the repo.
+fn python_import_root_at(service: &str, written: &str) -> Option<(String, String)> {
+    let rel = js_trim(written).replace('\\', "/");
+    if rel.is_empty() || rel.starts_with('/') || rel.starts_with('~') || re!(r"^[A-Za-z]:").is_match(&rel) || rel.contains('$') {
+        return None;
+    }
+    let normalized = nodepath::posix::normalize(&join_rel(service, &rel));
+    let joined = normalized.trim_end_matches('/');
+    if joined == ".." || joined.starts_with("../") {
+        return None;
+    }
+    let root = if joined == "." { String::new() } else { joined.to_string() };
+    let mut reach = service.to_string();
+    if is_within(&root, service) {
+        let below = if service.is_empty() { root.as_str() } else { root.get(service.len() + 1..).unwrap_or("") };
+        let mut at = service.to_string();
+        for segment in below.split('/') {
+            if segment.is_empty() {
+                break;
+            }
+            at = join_rel(&at, segment);
+            if PYTHON_NON_PROJECT_DIRS.contains(&segment) {
+                reach = at;
+                break;
+            }
+        }
+    }
+    Some((root, reach))
+}
+
+/// `[table]` sections of a TOML / INI file, with the body under each. A TOML `[[array.of.tables]]`
+/// header ends the table before it and is kept under its doubled brackets, so that no key of one of
+/// its entries reads as a key of the table above it.
 fn ini_tables(content: &str) -> Vec<(String, String)> {
-    let headers: Vec<(usize, usize, String)> = re!(r"^[ \t]*\[([^\[\]\n]+)\][ \t]*(?:#.*)?$", "gm")
+    let headers: Vec<(usize, usize, String)> = re!(r"^[ \t]*(\[\[[^\[\]\n]+\]\]|\[[^\[\]\n]+\])[ \t]*(?:#.*)?$", "gm")
         .captures_iter(content)
         .map(|h| {
             let whole = h.get(0).unwrap();
@@ -287,9 +552,11 @@ fn ini_tables(content: &str) -> Vec<(String, String)> {
         })
         .collect();
     let mut out = Vec::new();
-    for (i, (_, end_of_header, name)) in headers.iter().enumerate() {
+    for (i, (_, end_of_header, header)) in headers.iter().enumerate() {
         let end = if i + 1 < headers.len() { headers[i + 1].0 } else { content.len() };
-        out.push((js_trim(name).replace(['"', '\''], ""), content[*end_of_header..end].to_string()));
+        let name = js_trim(header.trim_start_matches('[').trim_end_matches(']')).replace(['"', '\''], "");
+        let name = if header.starts_with("[[") { format!("[[{name}]]") } else { name };
+        out.push((name, content[*end_of_header..end].to_string()));
     }
     out
 }
@@ -783,5 +1050,116 @@ pub fn python_star_allows(file_path: &str, name: &str, ctx: &Ctx) -> bool {
     match python_star_exports(file_path, ctx) {
         Some(names) => names.contains(name),
         None => !name.starts_with('_'),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::declared_python_import_paths;
+
+    /// The paths the configs `files` declare, in the order they are read (upstream 4d198948,
+    /// `python-declared-import-roots.test.ts`, "reading the declared import paths of one folder").
+    fn paths(files: &[(&str, &str)]) -> Vec<String> {
+        let read = |name: &str| files.iter().find(|(n, _)| *n == name).map(|(_, text)| text.to_string());
+        declared_python_import_paths(&read)
+    }
+
+    #[test]
+    fn reads_nothing_where_no_file_configures_either_tool() {
+        assert!(paths(&[]).is_empty());
+        assert!(paths(&[
+            ("pyproject.toml", "[project]\nname = \"x\"\n"),
+            ("setup.cfg", "[metadata]\nname = x\n"),
+            ("tox.ini", "[tox]\nenvlist = py\n"),
+        ])
+        .is_empty());
+    }
+
+    #[test]
+    fn reads_a_toml_array_with_single_quotes_comments_a_trailing_comma_and_a_bracket_inside_a_string() {
+        let toml = "[tool.pytest.ini_options]\npythonpath = [ # all of them\n  'one',\n  \"two]\", # with a bracket\n  \"three\\\\four\",\n]\ntestpaths = [\"tests\"]\n";
+        assert_eq!(paths(&[("pyproject.toml", toml)]), ["one", "two]", "three\\four"]);
+    }
+
+    #[test]
+    fn splits_a_string_value_on_spaces_as_pytest_reads_an_ini_value() {
+        assert_eq!(paths(&[("pyproject.toml", "[tool.pytest.ini_options]\npythonpath = \"one  two\"\n")]), ["one", "two"]);
+        assert_eq!(paths(&[("pyproject.toml", "[tool.pytest.ini_options]\npythonpath = 'one'\n")]), ["one"]);
+    }
+
+    #[test]
+    fn reads_an_ini_value_on_one_line_or_several_with_eq_or_colon_quotes_and_comments_between() {
+        assert_eq!(paths(&[("pytest.ini", "[pytest]\npythonpath = one two\n")]), ["one", "two"]);
+        assert_eq!(paths(&[("pytest.ini", "[pytest]\npythonpath: one\n")]), ["one"]);
+        assert_eq!(
+            paths(&[("pytest.ini", "[pytest]\npythonpath =\n    one\n    ; not this\n    \"two three\"\ntestpaths = tests\n")]),
+            ["one", "two three"]
+        );
+    }
+
+    #[test]
+    fn reads_a_key_only_in_the_table_of_the_tool_up_to_the_next_table_of_any_kind() {
+        assert!(paths(&[("pyproject.toml", "[tool.pytest.ini_options]\naddopts = \"-q\"\n\n[tool.ruff]\npythonpath = [\"no\"]\n")]).is_empty());
+        assert!(paths(&[(
+            "pyproject.toml",
+            "[tool.pyright]\nstrict = [\"a\"]\n\n[[tool.pyright.executionEnvironments]]\nroot = \"a\"\nextraPaths = [\"no\"]\n"
+        )])
+        .is_empty());
+        assert!(paths(&[("pytest.ini", "[other]\npythonpath = no\n\n[pytest]\naddopts = -q\n")]).is_empty());
+    }
+
+    #[test]
+    fn takes_pytests_first_config_file_and_no_other() {
+        let all = [
+            ("pytest.toml", "[pytest]\npythonpath = [\"a\"]\n"),
+            (".pytest.toml", "[pytest]\npythonpath = [\"b\"]\n"),
+            ("pytest.ini", "[pytest]\npythonpath = c\n"),
+            (".pytest.ini", "[pytest]\npythonpath = d\n"),
+            ("pyproject.toml", "[tool.pytest.ini_options]\npythonpath = [\"e\"]\n"),
+            ("tox.ini", "[pytest]\npythonpath = f\n"),
+            ("setup.cfg", "[tool:pytest]\npythonpath = g\n"),
+        ];
+        for (i, (file, _)) in all.iter().enumerate() {
+            let expected = "abcdefg"[i..i + 1].to_string();
+            assert_eq!(paths(&all[i..]), [expected], "{file}");
+        }
+        // The first four are pytest's whatever they hold; the others only with its table.
+        let mut emptied = all;
+        emptied[0].1 = "";
+        assert!(paths(&emptied).is_empty());
+        assert!(paths(&[("pytest.ini", ""), all[5]]).is_empty());
+        assert_eq!(paths(&[("pyproject.toml", "[project]\nname = \"x\"\n"), ("tox.ini", "[tox]\nenvlist = py\n"), all[6]]), ["g"]);
+    }
+
+    #[test]
+    fn takes_pyrightconfig_json_before_pyproject_toml_and_both_tools_tables_when_there_is_none() {
+        let toml = "[tool.pyright]\nextraPaths = [\"a\"]\n\n[tool.basedpyright]\nextraPaths = [\"b\"]\n";
+        assert_eq!(paths(&[("pyproject.toml", toml)]), ["a", "b"]);
+        assert_eq!(paths(&[("pyproject.toml", toml), ("pyrightconfig.json", "{ \"extraPaths\": [\"c\"] }")]), ["c"]);
+        assert!(paths(&[("pyproject.toml", toml), ("pyrightconfig.json", "{}")]).is_empty());
+    }
+
+    #[test]
+    fn reads_only_strings_from_extra_paths_at_the_top_of_pyrightconfig_json_and_nothing_from_a_file_it_cannot_read() {
+        assert_eq!(
+            paths(&[(
+                "pyrightconfig.json",
+                "{ \"executionEnvironments\": [{ \"root\": \"a\", \"extraPaths\": [\"no\"] }], \"extraPaths\": [\"yes\", 3, null] }"
+            )]),
+            ["yes"]
+        );
+        assert!(paths(&[("pyrightconfig.json", "{ \"extraPaths\": \"one\" }")]).is_empty());
+        assert!(paths(&[("pyrightconfig.json", "{ not json")]).is_empty());
+    }
+
+    #[test]
+    fn gives_the_paths_of_both_tools_once_each() {
+        assert_eq!(
+            paths(&[(
+                "pyproject.toml",
+                "[tool.pytest.ini_options]\npythonpath = [\"server\", \"lib\"]\n[tool.pyright]\nextraPaths = [\"lib\", \"server\", \"more\"]\n"
+            )]),
+            ["server", "lib", "more"]
+        );
     }
 }
