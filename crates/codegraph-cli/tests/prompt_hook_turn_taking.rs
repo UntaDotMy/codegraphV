@@ -1,7 +1,7 @@
 //! A prompt that is only a turn-taking reply ("continue", "ok, go ahead") is not a request about
 //! code: the hook injected unrelated symbols such as `ident_continue` for it, because the word
-//! is a rare segment of indexed names. Such a prompt gets nothing; a request that merely contains
-//! one of those words still does.
+//! is a rare segment of indexed names. Such a prompt gets nothing, and so does any prompt whose
+//! only link to the code is a plain word; a name written as code still gets its one line.
 use std::{
     io::Write,
     path::Path,
@@ -40,7 +40,8 @@ fn a_turn_taking_prompt_injects_nothing_and_a_request_still_does() {
          pub fn looks_like_cpp(text: &str) -> bool { text.is_empty() }\n\
          pub fn looks_like_objc(text: &str) -> bool { text.is_empty() }\n\
          pub fn is_ready(flag: bool) -> bool { flag }\n\
-         pub fn ready_flag(flag: bool) -> bool { flag }\n",
+         pub fn ready_flag(flag: bool) -> bool { flag }\n\
+         pub fn usage_errors(n: u32) -> u32 { n }\n",
     )
     .unwrap();
     let init = Command::new(env!("CARGO_BIN_EXE_codegraphV"))
@@ -69,14 +70,15 @@ fn a_turn_taking_prompt_injects_nothing_and_a_request_still_does() {
         assert!(out.is_empty(), "{prompt:?} injected: {out}");
     }
 
-    // Requests: a prose request (MEDIUM), one that contains "continue" with a real subject, and a
-    // structural question (HIGH) all still inject.
-    let out = hook(project.path(), "the refund amount looks off");
-    assert!(out.contains("refund_"), "{out}");
-    let out = hook(project.path(), "continue the refund work");
-    assert!(out.contains("refund_"), "{out}");
-    let out = hook(project.path(), "how does continue_loop work?");
-    assert!(out.contains("continue_loop"), "{out}");
-    let out = hook(project.path(), "do is_ready");
-    assert!(out.contains("is_ready"), "{out}");
+    // Plain words are not names, however many indexed names share them (owner 2026-12-11: "usage"
+    // named wc's `UsageText` and awk's `usage_errors`, sending the agent on unneeded explores).
+    for prompt in ["the refund amount looks off", "continue the refund work", "fix the usage text"] {
+        let out = hook(project.path(), prompt);
+        assert!(out.is_empty(), "{prompt:?} injected: {out}");
+    }
+    // A name written exactly as code still gets its one line.
+    for (prompt, name) in [("how does continue_loop work?", "continue_loop"), ("do is_ready", "is_ready")] {
+        let out = hook(project.path(), prompt);
+        assert!(out.contains(name) && out.trim_end().lines().count() == 1, "{prompt:?}: {out}");
+    }
 }
