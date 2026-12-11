@@ -778,6 +778,17 @@ fn run() -> Result<()> {
                     print_json(&status)?;
                 } else {
                     println!("Project: {}\nFiles: {}\nSymbols: {}\nEdges: {}\nBackend: {}\nIndex state: {}",cg.project_root(),status["fileCount"],status["nodeCount"],status["edgeCount"],status["backend"],status["index"]["state"]);
+                    let changed = &status["index"]["changedSinceSync"];
+                    if let Some(files) = changed["files"].as_array().filter(|f| !f.is_empty()) {
+                        let total: u64 = ["added", "modified", "removed"].iter().filter_map(|k| changed[*k].as_u64()).sum();
+                        let names: Vec<&str> = files.iter().filter_map(Value::as_str).take(5).collect();
+                        let more = if total as usize > names.len() { format!(", +{} more", total as usize - names.len()) } else { String::new() };
+                        println!(
+                            "Changed since the last sync: {total} file{} ({}{more}). Answers miss these edits until `codegraphV sync`.",
+                            if total == 1 { "" } else { "s" },
+                            names.join(", ")
+                        );
+                    }
                     print_language_coverage(&cg, &coverage)?;
                     if status["rebuildInProgress"] == true {
                         println!("\n{REBUILD_NOTE}");
