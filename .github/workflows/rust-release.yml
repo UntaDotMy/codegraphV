@@ -119,10 +119,37 @@ jobs:
           sha256sum codegraphV-* > SHA256SUMS
           cat SHA256SUMS
           echo "Platforms published:"; for f in codegraphV-*; do echo "  $f"; done
+      # SHA256SUMS proves integrity only; the attestation proves the archives were built by
+      # this workflow from this repository. Verify with:
+      #   gh attestation verify <file> -R colbymchenry/codegraph
+      # Sigstore's transparency log can fail an upload with a 500 for a while (2026-12-11: three
+      # release attempts lost to it; its status page advises retrying). Three tries with a pause;
+      # the last one fails the job, so a release never ships without its attestation.
       - name: Attest build provenance for release archives
-        # SHA256SUMS proves integrity only; the attestation proves the archives were built by
-        # this workflow from this repository. Verify with:
-        #   gh attestation verify <file> -R colbymchenry/codegraph
+        id: attest1
+        continue-on-error: true
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            dist/codegraphV-*
+            dist/SHA256SUMS
+      - name: Wait before retrying the attestation
+        if: steps.attest1.outcome == 'failure'
+        run: sleep 120
+      - name: Attest build provenance (second try)
+        id: attest2
+        if: steps.attest1.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            dist/codegraphV-*
+            dist/SHA256SUMS
+      - name: Wait before the last attestation try
+        if: steps.attest2.outcome == 'failure'
+        run: sleep 300
+      - name: Attest build provenance (last try)
+        if: steps.attest2.outcome == 'failure'
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
