@@ -582,3 +582,23 @@ fn a_lone_framing_word_is_still_looked_up_as_a_name() {
     let text = explore_text(dir.path(), "is");
     assert!(text.contains("31337"), "{text}");
 }
+
+/// Real-usage report 0.0.14, findings 1, 4, 5 and 6: "how does run_batch handle fail_fast" put an
+/// unrelated `run_batch` first and never showed the line that implements the behaviour. The file
+/// whose code uses more of the question's words comes first, and the lines that use them are
+/// listed with the words they matched.
+#[test]
+fn a_question_ranks_the_code_that_uses_its_words_and_shows_those_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("find.rs"), "pub fn run_batch(cmds: &[String]) -> usize {\n    cmds.len()\n}\n").unwrap();
+    std::fs::write(
+        dir.path().join("mcp.rs"),
+        "pub struct Batch {\n    pub fail_fast: bool,\n}\n\n/// The run_batch tool.\npub fn batch(b: &Batch, failed: bool) -> bool {\n    if b.fail_fast && failed {\n        return false;\n    }\n    true\n}\n",
+    )
+    .unwrap();
+    let text = explore_text(dir.path(), "how does run_batch handle fail_fast");
+    let (mcp, find) = (text.find("**mcp.rs**"), text.find("**find.rs**"));
+    assert!(mcp.is_some() && (find.is_none() || mcp < find), "mcp.rs first:\n{text}");
+    let lines = text.find("**Lines that use the question's words**").unwrap_or_else(|| panic!("{text}"));
+    assert!(text[lines..].contains("mcp.rs:7 `if b.fail_fast && failed {` (fail_fast)"), "{text}");
+}
