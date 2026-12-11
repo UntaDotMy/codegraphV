@@ -449,6 +449,16 @@ Each of these cost real debugging time; they are not hypothetical.
    sync binds it when its page appears. An absolute URL is no path of the app:
    Vue Router's call reader keeps only destinations that start with `/`, as
    its markup reader does.
+22. **A handler class is the one the routes file names, not one of its name.**
+   Laravel's `[UserController::class, 'show']` and `Route::resource('users',
+   UserController::class)` mean the class PHP resolves there: the file's `use`
+   imports (an alias, a group use, a namespace import with `Admin\X::class`),
+   else its own namespace. The handler is written fully qualified with a
+   leading `\` (`\App\Http\Controllers\Admin\UserController@show`), and that
+   class's own method is the route's target, or nothing: the top-level
+   `UserController` beside `Admin\UserController` is never a fallback. Only a
+   name the file neither imports nor qualifies falls back to the
+   `app/Http/Controllers/` path convention.
 
 ---
 
