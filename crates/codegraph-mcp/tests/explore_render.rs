@@ -560,3 +560,25 @@ fn a_snake_case_field_is_found_whole_not_by_its_fragments() {
     assert!(text.contains("pub fail_fast: bool"), "{text}");
     assert!(!text.contains("seq.rs"), "{text}");
 }
+
+/// A question's own words ("where", "is", "the") frame it; they name no code. A method that
+/// happens to be called `is` must not lead the answer to "where is the run tool implemented".
+#[test]
+fn a_questions_framing_words_name_no_definition() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("tr.rs"), "pub struct Set;\nimpl Set {\n    pub fn is(&self) -> bool { 31337 > 0 }\n}\n").unwrap();
+    std::fs::write(dir.path().join("tool.rs"), "pub fn run() -> u32 { 4242 }\n").unwrap();
+    let text = explore_text(dir.path(), "where is the run tool implemented");
+    assert!(text.contains("4242"), "{text}");
+    assert!(!text.contains("31337"), "{text}");
+    assert!(!text.contains("`is`"), "{text}");
+}
+
+/// Asked on its own, or as the only name in the query, the same word is still a name.
+#[test]
+fn a_lone_framing_word_is_still_looked_up_as_a_name() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("tr.rs"), "pub struct Set;\nimpl Set {\n    pub fn is(&self) -> bool { 31337 > 0 }\n}\n").unwrap();
+    let text = explore_text(dir.path(), "is");
+    assert!(text.contains("31337"), "{text}");
+}

@@ -197,6 +197,7 @@ struct Cand {
 }
 
 pub struct Walker<'t> {
+    named_siblings: crate::ts::NamedSiblings<'t>,
     src: &'t str,
     file_path: &'t str,
     line_starts: Vec<usize>,
@@ -222,6 +223,7 @@ pub fn extract(file_path: &str, source: &str) -> Result<EmitOut, String> {
     let tree = crate::ts::parse(&grammar, "java", source)?;
 
     let mut w = Walker {
+        named_siblings: Default::default(),
         src: source,
         file_path,
         line_starts: util::line_starts(source),
@@ -1359,29 +1361,12 @@ impl<'t> Walker<'t> {
         // Preceding-sibling scan (TS-style class decorators) — Java annotations
         // are inside modifiers, so this is inert here; kept for parity of shape.
         let Some(parent) = decl.parent() else { return };
-        let decl_start = decl.start_byte();
-        let mut decl_idx: isize = -1;
-        for i in 0..parent.named_child_count() {
-            if let Some(sib) = parent.named_child(i) {
-                if sib.start_byte() == decl_start {
-                    decl_idx = i as isize;
-                    break;
-                }
-            }
-        }
-        if decl_idx > 0 {
-            let mut j = decl_idx - 1;
-            while j >= 0 {
-                let Some(sib) = parent.named_child(j as usize) else {
-                    j -= 1;
-                    continue;
-                };
-                if !matches!(sib.kind(), "decorator" | "annotation" | "marker_annotation") {
-                    break;
-                }
-                self.consider_decorator(sib, decorated_row);
-                j -= 1;
-            }
+        let stacked: Vec<Node<'t>> = self.named_siblings.before(parent, decl.start_byte()).iter().rev()
+            .take_while(|sib| matches!(sib.kind(), "decorator" | "annotation" | "marker_annotation"))
+            .copied()
+            .collect();
+        for sib in stacked {
+            self.consider_decorator(sib, decorated_row);
         }
     }
 
