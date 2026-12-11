@@ -333,6 +333,70 @@ pub fn is_ts_bare_type_name(r: &UnresolvedRef, ctx: &Ctx) -> bool {
         && !scope.module_blocks.iter().any(|b| in_block(r.line, r.column, b))
 }
 
+/// The packages that make a project's own exports callable by a bare name with no import
+/// written: Nuxt's auto-imports of `composables/` and `utils/`, and unplugin-auto-import's.
+const JS_AUTO_IMPORT_PACKAGES: [&str; 4] = ["nuxt", "nuxt3", "@nuxt/kit", "unplugin-auto-import"];
+
+/// Whether `r` calls or constructs a standard global (`JS_STANDARD_GLOBALS`) that its ES module
+/// neither declares nor imports (upstream 6e03cda6, their #3238): `parseInt(s)`, `new
+/// Response(body)` are the runtime's, never another module's export, which is reached only
+/// through an import the import resolver has followed already. Not in a script, a file with no
+/// import or export, whose top level other scripts share; nor in a project whose build
+/// auto-imports its own exports.
+pub fn is_js_bare_global_name(r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    if !(is_calls(r) || r.reference_kind == ReferenceKind::Edge(EdgeKind::Instantiates))
+        || !is_js_family(r.language)
+        || !crate::js_builtins::JS_STANDARD_GLOBALS.contains(r.reference_name.as_str())
+        || !is_ts_js_file(&r.file_path)
+        || ctx.get_import_mappings(&r.file_path, r.language).iter().any(|m| m.local_name == r.reference_name)
+    {
+        return false;
+    }
+    let Some(scope) = ts_global_scope(&r.file_path, ctx) else { return false };
+    !scope.script
+        && !scope.import_aliases.contains(&r.reference_name)
+        && !JS_AUTO_IMPORT_PACKAGES.iter().any(|p| ctx.is_declared_outside_package(p, &r.file_path))
+        && is_js_written_bare(r, ctx)
+        && !super::js_binding::is_js_bound_at_ref(r, ctx)
+}
+
+/// Whether a call or `new` recorded by a bare name was written so: `parseInt(…)`, `new
+/// Response(…)`. A member recorded by its last name, `this.set(…)` or `new ctx.Request(…)`, is
+/// some object's; nor is a name its column doesn't find.
+fn is_js_written_bare(r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    let line = line_at(ctx, &r.file_path, r.line).unwrap_or_default();
+    if r.reference_kind == ReferenceKind::Edge(EdgeKind::Instantiates) {
+        if let Some(made) = re!(r"^new\s+([\w$.]+)").captures(after_col(&line, r.column)).and_then(|c| c.text(1).map(str::to_string)) {
+            return made == r.reference_name;
+        }
+    }
+    starts_with_at(&line, &r.reference_name, r.column) && !is_written_qualified(r, ctx)
+}
+
+/// Whether a value a bare global name (`is_js_bare_global_name`) may be `n`: one of the file's
+/// own, or a global declaration: at a script's top level, directly inside `declare global`, or one
+/// the code hangs on the global object (`window.helper = …`). A test's or fixture's globals are
+/// its tests' only.
+pub fn is_js_value_in_scope(n: &Node, r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    if n.file_path == r.file_path || !is_ts_js_file(&n.file_path) {
+        return true;
+    }
+    let Some(scope) = ts_global_scope(&n.file_path, ctx) else { return true };
+    if is_test_file(&n.file_path) && !is_test_file(&r.file_path) {
+        return false;
+    }
+    if scope.global_words.contains(&format!("{}:{}", n.start_line, n.start_column)) {
+        return true;
+    }
+    // `window.helper = function helper() {…}`: a global wherever it is written.
+    let line = line_at(ctx, &n.file_path, n.start_line).unwrap_or_default();
+    codegraph_jsre::Re::cached(
+        &format!(r"(?:^|[^\w$.])(?:window|globalThis|global|self)\s*\.\s*{}\s*=(?!=)", codegraph_jsre::escape_regex(&n.name)),
+        "",
+    )
+    .is_match(&line)
+}
+
 /// `ns.Type` / `a . Type`: the name as written follows a `.`.
 pub fn is_written_qualified(r: &UnresolvedRef, ctx: &Ctx) -> bool {
     let line = line_at(ctx, &r.file_path, r.line).unwrap_or_default();

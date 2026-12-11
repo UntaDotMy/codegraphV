@@ -594,6 +594,52 @@ fn namespace_declaring_file(file: &str, name: &str, language: Language, ctx: &Ct
     None
 }
 
+/// The module whose namespace object `file` exports as `name`, when that export is one (upstream
+/// bff60e89, their #2951): `export * as name from './m'`, or a namespace import the file exports
+/// by clause, zod's `import * as z from './external.js'; export { z }`, through named re-exports
+/// and `export *` lines, as the barrels that pass the name on write them. None when the file
+/// declares the name itself, or exports no namespace by it.
+fn namespace_export_module(file: &str, name: &str, language: Language, ctx: &Ctx, depth: usize, seen: &mut HashSet<String>) -> Option<String> {
+    if depth > REEXPORT_MAX_DEPTH || !seen.insert(file.to_string()) {
+        return None;
+    }
+    let index = super::exports::get_file_export_index(file, ctx);
+    if super::exports::exported_by_name(file, &index, name, ctx).is_some() {
+        return None;
+    }
+    let re_exports = ctx.get_re_exports(file, language);
+    let namespaced = re_exports.iter().find_map(|rex| match rex {
+        crate::types::ReExport::Namespace { exported_name, source } if exported_name == name => Some(source.clone()),
+        _ => None,
+    });
+    if let Some(source) = namespaced {
+        return resolve_import_path(&source, file, language, ctx);
+    }
+    if let Some(source) = ctx.read_file(file).filter(|s| s.contains("export")) {
+        for alias in crate::alias_binding::extract_local_export_aliases(&source) {
+            if alias.exported_name != name {
+                continue;
+            }
+            let mappings = ctx.get_import_mappings(file, language);
+            if let Some(imported) = mappings.iter().find(|m| m.is_namespace && m.local_name == alias.local_name) {
+                return resolve_import_path(&imported.source, file, language, ctx);
+            }
+        }
+    }
+    for rex in re_exports.iter() {
+        let next_name = match rex {
+            crate::types::ReExport::Wildcard { .. } => name,
+            crate::types::ReExport::Named { exported_name, original_name, .. } if exported_name == name => original_name.as_str(),
+            _ => continue,
+        };
+        let Some(next) = resolve_import_path(rex.source(), file, language, ctx) else { continue };
+        if let Some(found) = namespace_export_module(&next, next_name, language, ctx, depth + 1, seen) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 fn type_qualifier(r: &UnresolvedRef, ctx: &Ctx) -> Option<Vec<String>> {
     let line = ctx.get_file_lines(&r.file_path)?.get((r.line as usize).wrapping_sub(1))?.clone();
     let units: Vec<u16> = line.encode_utf16().collect();
@@ -1175,6 +1221,29 @@ pub fn resolve_via_import(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
                 let w = want(imp.is_default, imp.is_namespace, exported_name, member_name.as_deref());
                 let amb = AmbientWant { is_default: imp.is_default, is_namespace: imp.is_namespace, exported_name, member_name: member_name.as_deref() };
                 let target = find_imported_export(&imp.source, resolved_path.as_deref(), &w, &amb, r, ctx);
+                // A name the module exports as a module namespace (`export * as ns from './m'`, or
+                // zod's `import * as z from './external.js'; export { z }`) is that module, as
+                // `import * as` of it is (upstream bff60e89, their #2951): `z.ipv4()` is what the
+                // module exports as `ipv4` and nothing else, and the import links the module's file.
+                let namespace = if target.is_none() && !imp.is_namespace && !imp.is_default && is_esm_import_language(r.language) {
+                    resolved_path.as_deref().and_then(|path| namespace_export_module(path, exported_name, r.language, ctx, 0, &mut HashSet::new()))
+                } else {
+                    None
+                };
+                if let Some(namespace) = namespace {
+                    if member_read {
+                        let member = &r.reference_name[imp.local_name.len() + 1..];
+                        let w = want(false, true, member.split('.').next().unwrap_or(""), Some(member));
+                        if let Some(found) = find_exported_symbol(&namespace, &w, r.language, ctx, &mut HashSet::new(), 0) {
+                            return Some(imported(r, &found.id, 0.9));
+                        }
+                    } else if r.is_kind(EdgeKind::Imports) {
+                        if let Some(file_node) = ctx.get_nodes_in_file(&namespace).iter().find(|n| n.kind == NodeKind::File) {
+                            return Some(imported(r, &file_node.id, 0.9));
+                        }
+                    }
+                    continue;
+                }
                 // `named.second()` through a default binding is the export named `second`.
                 // Where the module states no default, that name comes first: the binding found
                 // so far is only the guess at the first export.

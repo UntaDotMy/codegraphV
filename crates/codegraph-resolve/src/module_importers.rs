@@ -298,6 +298,21 @@ pub fn reopen_references_through_object_members(
                 }
                 names.entry(import.file_path).or_default().insert(ref_name);
             }
+            // The object a module default-exports (upstream b66de29e, their #3393),
+            // `export default { … }`: a default import binds it, and its binding links the
+            // module's file.
+            if holder.kind == NodeKind::Constant && holder.qualified_name == "default" {
+                for import in store.get_imports_into(&format!("file:{}", holder.file_path), &holder.file_path)? {
+                    let Some(ref_name) = import.ref_name else { continue };
+                    if !is_barrel_language(import.language) {
+                        continue;
+                    }
+                    let binds = reader.entry(&import.file_path, import.language).mappings.iter().any(|m| m.is_default && m.local_name == ref_name);
+                    if binds {
+                        names.entry(import.file_path).or_default().insert(ref_name);
+                    }
+                }
+            }
             for (importer, bound) in &names {
                 let bound_names: Vec<String> = bound.iter().cloned().collect();
                 for edge in store.get_resolution_edges_through(importer, &bound_names)? {
