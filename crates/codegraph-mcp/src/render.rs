@@ -1251,9 +1251,13 @@ pub fn explore(
     // lines that use them are listed with the words they matched (real-usage report 0.0.14,
     // findings 1, 4, 5, 6: an unrelated same-name function ranked first and the implementing
     // line was never shown). Pinned files and line anchors keep their place.
-    if extracted.line_anchors.is_empty() {
+    // Only a question that names code (`fail_fast`) among words that name nothing: on prose
+    // alone, common words ("lock", "task", "wait") pushed the answer out of the budget, and on
+    // a query of names alone the section only added tokens (explore-eval on #195: behavior
+    // recall 0.375 -> 0.333, named-query median tokens 1530 -> 1703).
+    if extracted.line_anchors.is_empty() && !undefined.is_empty() {
         let words = question_words(&tokens);
-        if words.len() >= 2 {
+        if words.len() >= 2 && words.iter().any(|w| w.code) {
             let (order, lines) = rank_by_question_words(cg, &relevant, &words);
             let pinned = &extracted.pinned_files;
             let mut entries: Vec<(usize, (String, (Vec<Node>, Vec<Focus>)))> = relevant.into_iter().enumerate().collect();
