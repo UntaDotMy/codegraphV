@@ -1492,7 +1492,7 @@ pub fn status(cg: &CodeGraph) -> Result<Value> {
 /// `codegraphV_context`: the CLI's `context` over MCP — the entry points, related symbols and
 /// (unless `includeCode` is false) their source for a task described in words (real-usage report
 /// 0.0.14, finding 11: `context --no-code` answered in under 800 chars, but only on the CLI).
-pub fn context(cg: &CodeGraph, args: &Value) -> Result<ToolResult, Box<dyn std::error::Error>> {
+pub fn context(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     let task = match required(args, "task") {
         Ok(task) => task,
         Err(guidance) => return Ok(guidance),
