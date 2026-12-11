@@ -1007,10 +1007,38 @@ enum PythonScopeImport {
     Module,
     /// A function-local from-import, the one import that binds it there (its key).
     From(String),
-    /// Bound some other way: a parameter, an assignment or other local, a nested `def` or
-    /// `class`, a function-local `import … as name`, two different imports, or the reference's
-    /// own statement. The file's mappings stay as they are.
-    Unchanged,
+    /// A function-local `import module as name` (or `import name`), the one import that binds it
+    /// there. The file's mappings stay as they are.
+    ModuleImport,
+    /// Bound locally (upstream's `'local'`): a parameter, an assignment or other local, a nested
+    /// `def` or `class`, two different imports, or the reference's own statement (a lambda
+    /// parameter, a comprehension variable, a walrus). The file's mappings stay as they are.
+    Local,
+}
+
+/// The reference [`is_python_bound_around_call`] last answered (file, line, column, name), and
+/// the answer: it is asked of every same-named candidate of one call.
+#[derive(Default)]
+struct PythonBoundAroundLast(std::cell::RefCell<Option<(String, bool)>>);
+
+/// Whether a bare Python call's name is bound by the code around it rather than by the module
+/// (upstream's `pythonReceiverBinding(…) === 'local'`): the calling function or one enclosing it
+/// binds it (a parameter, an assignment, a `for`/`with`/`except` target, a nested `def`), or the
+/// call sits in a lambda or comprehension that does. Class bodies in between bind nothing a method
+/// can see.
+pub fn is_python_bound_around_call(r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    let key = format!("{}\0{}\0{}\0{}", r.file_path, r.line, r.column, r.reference_name);
+    let last = ctx.memo::<PythonBoundAroundLast>();
+    if let Some((seen, bound)) = last.0.borrow().as_ref() {
+        if *seen == key {
+            return *bound;
+        }
+    }
+    let bound = r.language == Language::Python
+        && re!(r"^[A-Za-z_]\w*$").is_match(&r.reference_name)
+        && matches!(python_scope_import(&r.reference_name, r, ctx), PythonScopeImport::Local);
+    *last.0.borrow_mut() = Some((key, bound));
+    bound
 }
 
 /// Walks the functions around `r`, innermost first, as `python_binds_locally` does; the first
@@ -1025,7 +1053,7 @@ fn python_scope_import(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> PythonScopeI
         }
         // A lambda parameter, a comprehension variable or a walrus in the reference's statement.
         if python_line_bindings(&lines, i, &statements, name).iter().any(|b| matches!(b, PythonBinding::Other)) {
-            return PythonScopeImport::Unchanged;
+            return PythonScopeImport::Local;
         }
     }
     let param = Re::cached(&format!(r"[(,]\s*\*{{0,2}}{}\s*[:=,)]", escape_regex(name)), "");
@@ -1054,17 +1082,19 @@ fn python_scope_import(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> PythonScopeI
                 && n.end_line <= scope.end_line
         });
         if param.is_match(&header) || nested {
-            return PythonScopeImport::Unchanged;
+            return PythonScopeImport::Local;
         }
+        // Two imports binding the name differently: which one a reference reads depends on the
+        // path the function took, so it is bound locally.
         let mut imported: Option<&String> = None;
         for b in &bindings {
             match b {
-                PythonBinding::Import { key } if !key.ends_with(":*") && imported.is_none_or(|k| k == key) => imported = Some(key),
-                _ => return PythonScopeImport::Unchanged,
+                PythonBinding::Import { key } if imported.is_none_or(|k| k == key) => imported = Some(key),
+                _ => return PythonScopeImport::Local,
             }
         }
         if let Some(key) = imported {
-            return PythonScopeImport::From(key.clone());
+            return if key.ends_with(":*") { PythonScopeImport::ModuleImport } else { PythonScopeImport::From(key.clone()) };
         }
     }
     PythonScopeImport::Module
@@ -1096,7 +1126,7 @@ pub fn python_bare_imports_in_scope(r: &UnresolvedRef, imports: Rc<Vec<ImportMap
     }
     let key_of = |m: &ImportMapping| if m.is_namespace { format!("{}:*", m.source) } else { format!("{}:{}", m.source, m.exported_name) };
     let kept: Vec<ImportMapping> = match python_scope_import(name, r, ctx) {
-        PythonScopeImport::Unchanged => return imports,
+        PythonScopeImport::Local | PythonScopeImport::ModuleImport => return imports,
         PythonScopeImport::Module => {
             let module: HashSet<String> = python_global_bindings(name, &r.file_path, ctx)
                 .iter()

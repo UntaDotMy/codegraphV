@@ -346,13 +346,27 @@ pub fn fits_python_call_shape(n: &Node, shape: &PythonCallShape, r: &UnresolvedR
             if n.kind == NodeKind::Method {
                 return false;
             }
+            // `from django.shortcuts import render`: the call is the package's.
+            if n.file_path != r.file_path && is_python_name_imported_from_outside(&r.reference_name, r, ctx) {
+                return false;
+            }
+            // A pytest fixture is what a test's parameter of its name receives.
+            if is_fixture_in_reach(n, &r.file_path, ctx) {
+                return true;
+            }
+            // A name the code around the call binds itself — a parameter or a local of the calling
+            // function or of a function enclosing it, a loop target, the call's own comprehension
+            // variable or lambda parameter — is that value, never a module-level namesake, the
+            // file's own included (upstream #3037, #3230, #3231). A def nested where the call can
+            // see it is that binding.
+            if !n.qualified_name.contains("::") && super::python::is_python_bound_around_call(r, ctx) {
+                return false;
+            }
             if n.file_path == r.file_path {
                 return true;
             }
-            if is_python_name_imported_from_outside(&r.reference_name, r, ctx) {
-                return false;
-            }
-            is_fixture_in_reach(n, &r.file_path, ctx) || !is_python_locally_bound(&r.reference_name, r, ctx)
+            // `view = UserView.as_view()` … `view(request)`: the file's own value.
+            !is_python_locally_bound(&r.reference_name, r, ctx)
         }
         PythonCallShape::Chained { owner } => {
             if n.kind == NodeKind::Method {
