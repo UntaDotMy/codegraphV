@@ -187,13 +187,40 @@ pub fn match_member_function_ref(r: &UnresolvedRef, ctx: &Ctx) -> Option<Resolve
             return result(&descendants, 0.8);
         }
     }
+    // A lone function likewise stands only when the receiver is the module that declares it:
+    // `option.prompt`, an attribute a parameter carries, is not the project's one `prompt()`
+    // function, which code reaches as `termui.prompt` or by its bare name.
     let by_name: Vec<NodeRef> = ctx.get_nodes_by_name(member).iter().cloned().collect();
     let unique = result(&by_name, 0.8);
     let target = unique.as_ref().and_then(|u| ctx.node_by_id(&u.target_node_id));
     match target {
         Some(t) if t.kind == NodeKind::Method && !shares_receiver_word(receiver_link(receiver), &t.qualified_name) => None,
+        Some(t) if t.kind == NodeKind::Function && !names_module_of(receiver, &t, ctx) => None,
         _ => unique,
     }
+}
+
+/// Whether a dotted receiver's last link is the module that declares the function `f`, the only
+/// thing a module-level function is a member of: in Python the file (`termui.prompt` for
+/// `termui.py`) or, for a package's `__init__.py`, its folder; in Go the package, by its
+/// `package` clause or else its directory. A function declared inside another is no module's
+/// member.
+fn names_module_of(receiver: &str, f: &NodeRef, ctx: &Ctx) -> bool {
+    if f.qualified_name.contains("::") {
+        return false;
+    }
+    let last = &receiver[receiver.rfind('.').map_or(0, |i| i + 1)..];
+    let parts: Vec<&str> = f.file_path.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
+    let folder = parts.len().checked_sub(2).map(|i| parts[i]);
+    if f.language == Language::Go {
+        return match go_package_clause(&f.file_path, ctx) {
+            Some(package) => last == package,
+            None => folder == Some(last),
+        };
+    }
+    let file = parts.last().copied().unwrap_or("");
+    let stem = file.rfind('.').map_or(file, |i| &file[..i]);
+    if stem == "__init__" { folder == Some(last) } else { last == stem }
 }
 
 pub fn match_function_ref(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
