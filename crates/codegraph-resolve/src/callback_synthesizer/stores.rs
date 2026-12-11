@@ -496,6 +496,12 @@ pub fn pinia_store_edges(ctx: &Ctx) -> Vec<Edge> {
 // ── Vuex string-keyed dispatch / commit bridge ───────────────────────────────
 
 const VUEX_FANOUT_CAP: usize = 120;
+/// The collections a Vuex store names: a store split into files (upstream b66de29e, their #3393)
+/// names them only in the store file that assembles it, `import actions from './actions'`, while
+/// `actions.js` itself, `export default { FETCH_LIST() {…} }`, says nothing of Vuex. A file a
+/// store file default-imports as its actions, mutations or getters is a store file too, holding
+/// that collection.
+const VUEX_COLLECTION_NAMES: [&str; 3] = ["actions", "mutations", "getters"];
 
 /// A path segment (dir or filename stem) equals `seg`.
 fn path_has_segment(file_path: &str, seg: &str) -> bool {
@@ -505,7 +511,7 @@ fn path_has_segment(file_path: &str, seg: &str) -> bool {
 pub fn vuex_dispatch_edges(ctx: &Ctx) -> Vec<Edge> {
     let store_file_cache: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::new());
     let signal_re = re!(r"\bdefineStore\b|\bcreateStore\b|\bVuex\b|\bmutations\b|\bactions\b|\bgetters\b|\bnamespaced\b", "g");
-    let is_store_file = |file: &str| -> bool {
+    let has_store_signals = |file: &str| -> bool {
         if let Some(v) = store_file_cache.borrow().get(file) {
             return *v;
         }
@@ -522,12 +528,55 @@ pub fn vuex_dispatch_edges(ctx: &Ctx) -> Vec<Edge> {
         store_file_cache.borrow_mut().insert(file.to_string(), v);
         v
     };
+    // The files store files default-import as collections, and which collection each is, found
+    // once: the first time a candidate's file is asked about.
+    let collection_files: RefCell<Option<HashMap<String, &'static str>>> = RefCell::new(None);
+    let collection_of = |file: &str| -> Option<&'static str> {
+        if collection_files.borrow().is_none() {
+            let mut found: HashMap<String, &'static str> = HashMap::new();
+            for store in ctx.get_all_files() {
+                if !pinia_consumer_ext(&store) {
+                    continue;
+                }
+                let Some(c) = ctx.read_file(&store) else { continue };
+                if !re!(r"\bimport\s+(?:actions|mutations|getters)\s+from\b").is_match(&c) || !has_store_signals(&store) {
+                    continue;
+                }
+                let language = super::jsx::language_for_jsx_file(&store);
+                for im in ctx.get_import_mappings(&store, language).iter() {
+                    let Some(name) = VUEX_COLLECTION_NAMES.iter().find(|n| im.is_default && **n == im.local_name) else { continue };
+                    let target = im.resolved_path.clone().or_else(|| crate::import_resolver::resolve_import_path(&im.source, &store, language, ctx));
+                    if let Some(target) = target {
+                        found.entry(target).or_insert(*name);
+                    }
+                }
+            }
+            *collection_files.borrow_mut() = Some(found);
+        }
+        collection_files.borrow().as_ref().and_then(|m| m.get(file).copied())
+    };
+    let is_store_file = |file: &str| -> bool { has_store_signals(file) || collection_of(file).is_some() };
+    // The collection a function is known to be in: its owner's name (`const mutations = { … }`
+    // holds `mutations::SET_TOKEN`), else its file's.
+    let collection_holding = |n: &NodeRef| -> Option<&'static str> {
+        let owner = n.qualified_name.rfind("::").map_or("", |cut| &n.qualified_name[..cut]);
+        VUEX_COLLECTION_NAMES.iter().find(|c| **c == owner).copied().or_else(|| collection_of(&n.file_path))
+    };
 
-    let resolve = |key: &str, dispatch_file: &str| -> Option<NodeRef> {
+    // `dispatch` runs an action and `commit` a mutation, so a function known to be in another
+    // collection (`const mutations = { … }`'s, a getter) is never the target: an action and the
+    // mutation it commits often share a name.
+    let resolve = |verb: &str, key: &str, dispatch_file: &str| -> Option<NodeRef> {
         let segs: Vec<&str> = key.split('/').collect();
         let action = segs[segs.len() - 1];
-        let cands: Vec<NodeRef> =
-            ctx.get_nodes_by_name(action).iter().filter(|n| n.kind == NodeKind::Function && is_store_file(&n.file_path)).cloned().collect();
+        let runs = if verb == "commit" { "mutations" } else { "actions" };
+        let cands: Vec<NodeRef> = ctx
+            .get_nodes_by_name(action)
+            .iter()
+            .filter(|n| n.kind == NodeKind::Function && is_store_file(&n.file_path))
+            .filter(|n| collection_holding(n).is_none_or(|holder| holder == runs))
+            .cloned()
+            .collect();
         if cands.is_empty() {
             return None;
         }
@@ -546,7 +595,7 @@ pub fn vuex_dispatch_edges(ctx: &Ctx) -> Vec<Edge> {
 
     let mut edges = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
-    let dispatch_re = re!(r##"\b(?:dispatch|commit)\s*\(\s*['"]([A-Za-z][\w/]*)['"]"##, "g");
+    let dispatch_re = re!(r##"\b(dispatch|commit)\s*\(\s*['"]([A-Za-z][\w/]*)['"]"##, "g");
     for file in ctx.get_all_files() {
         if !pinia_consumer_ext(&file) {
             continue;
@@ -563,10 +612,10 @@ pub fn vuex_dispatch_edges(ctx: &Ctx) -> Vec<Edge> {
             if added >= VUEX_FANOUT_CAP {
                 break;
             }
-            let key = m.text(1).unwrap_or("");
+            let key = m.text(2).unwrap_or("");
             let line = line_of(&safe, m.get(0).unwrap().start());
             let Some(disp) = enclosing_fn(&nodes_in_file, line).or_else(|| fallback.clone()) else { continue };
-            let Some(target) = resolve(key, &file) else { continue };
+            let Some(target) = resolve(m.text(1).unwrap_or(""), key, &file) else { continue };
             if target.id == disp.id || !seen.insert(format!("{}>{}", disp.id, target.id)) {
                 continue;
             }

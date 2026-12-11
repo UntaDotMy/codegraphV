@@ -1277,6 +1277,17 @@ impl Ctx {
                 }
             }
         }
+        // The `main` of each `package.json` beside the JS/TS sources: a relative import of the
+        // folder loads it, so an edit to it re-resolves the folder's importers (upstream
+        // f2fad8c1). Every such folder is read, a superset of those an import named.
+        let folder_mains: std::collections::BTreeMap<String, Option<String>> = dirs
+            .iter()
+            .filter_map(|dir| {
+                let path = if dir.is_empty() { "package.json".to_string() } else { format!("{dir}/package.json") };
+                let text = self.read_file(&path)?;
+                Some((path, crate::import_resolver::package_json_main(&text)))
+            })
+            .collect();
         let aliases: Vec<_> = dirs.into_iter().filter(|dir| dir.is_empty()
             || ["tsconfig.json", "jsconfig.json"].iter().any(|name|
                 std::path::Path::new(&nodepath::join(&[&self.project_root, dir, name])).is_file()))
@@ -1310,7 +1321,7 @@ impl Ctx {
             }
         }
         (
-            serde_json::to_string(&aliases).unwrap(),
+            serde_json::to_string(&(aliases, folder_mains)).unwrap(),
             serde_json::to_string(&modules).unwrap(),
             serde_json::to_string(&manifests).unwrap(),
         )

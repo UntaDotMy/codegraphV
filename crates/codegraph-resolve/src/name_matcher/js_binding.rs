@@ -953,6 +953,17 @@ pub fn js_receiver_binding_reading(receiver: &str, r: &UnresolvedRef, ctx: &Ctx)
     js_binding_reading(receiver, &sites[i], &file)
 }
 
+/// Whether a binding of `r`'s name holds where `r` is written: a declaration, a parameter, a
+/// destructured one (`.then(({ encode }) => encode(x))` after a dynamic import). Such a name is
+/// no global. Upstream 6e03cda6 `isJsBoundAtRef`.
+pub fn is_js_bound_at_ref(r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    let Some(file) = js_scope_file(&r.file_path, ctx) else {
+        return super::js_scope::is_locally_bound_js_name(&r.reference_name, &r.file_path, ctx);
+    };
+    let line_start = file.line_starts.get((r.line as usize).wrapping_sub(1)).copied().unwrap_or(file.units.len());
+    js_binding_at(&r.reference_name, &file, line_start + r.column as usize).is_some()
+}
+
 /// The methods React calls on a class component itself.
 const REACT_LIFECYCLE_METHODS: [&str; 13] = [
     "render",

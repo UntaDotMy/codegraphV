@@ -17,7 +17,10 @@ use super::visibility::{is_visible_across_files, is_visible_by_language};
 use super::csharp::is_csharp_type_visible;
 use super::java::java_file_scope;
 use super::kotlin::kotlin_file_scope;
-use super::reach::{is_cross_file_reachable, is_lexically_reachable, is_sealed_module, is_ts_bare_type_name, is_ts_type_in_scope};
+use super::reach::{
+    is_cross_file_reachable, is_js_bare_global_name, is_js_value_in_scope, is_lexically_reachable, is_sealed_module, is_ts_bare_type_name,
+    is_ts_type_in_scope,
+};
 use super::util::*;
 use super::{ambiguous_name_ceiling, same_language_family};
 use crate::ambient_modules::{ambient_module_declarations, declaring_file_answers};
@@ -170,6 +173,13 @@ pub fn match_by_exact_name(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> 
         }
         bare_type_name.get().unwrap()
     };
+    let bare_global_name: Cell<Option<bool>> = Cell::new(None);
+    let js_bare_global_name = || {
+        if bare_global_name.get().is_none() {
+            bare_global_name.set(Some(is_js_bare_global_name(r, ctx)));
+        }
+        bare_global_name.get().unwrap()
+    };
     // Depends on the reference only, so it is asked once, not per same-named candidate.
     let locally_bound: Cell<Option<bool>> = Cell::new(None);
     let js_locally_bound = || {
@@ -214,6 +224,9 @@ pub fn match_by_exact_name(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> 
                 // `List<T> by list` is Kotlin's `List`, not a sealed class's `object List`.
                 && !(inheritance_ref && !super::kotlin::is_kotlin_supertype_visible(n, r, ctx))
                 && !(n.file_path != r.file_path && ts_bare_type_name() && !is_ts_type_in_scope(n, r, ctx))
+                // So is a call or `new` of a bare name the module doesn't import: a global's,
+                // `parseInt` or `Response`, never another module's export (upstream 6e03cda6).
+                && !(n.file_path != r.file_path && js_bare_global_name() && !is_js_value_in_scope(n, r, ctx))
                 && !(ambient_declarations.contains_key(&n.id) && !declaring_file_answers(&n.file_path, &r.file_path, ctx))
                 && (!import_ref || is_importable_kind(n.kind))
                 && is_lexically_reachable(n, r, ctx)
@@ -591,6 +604,7 @@ pub fn match_fuzzy(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             && !(bare_js && (is_type_member_kind(only.kind) || (only.file_path != r.file_path && is_locally_bound_js_name(&r.reference_name, &r.file_path, ctx))))
             && !(is_js_family(r.language) && is_out_of_repo_binding(&r.reference_name, r, ctx))
             && !(only.file_path != r.file_path && is_ts_bare_type_name(r, ctx) && !is_ts_type_in_scope(only, r, ctx))
+            && !(only.file_path != r.file_path && is_js_bare_global_name(r, ctx) && !is_js_value_in_scope(only, r, ctx))
             && !(only.kind == NodeKind::Method && is_bare_go_call(r, ctx))
             && !(only.kind != NodeKind::Function && is_bare_php_call(r, ctx))
             && is_lexically_reachable(only, r, ctx)

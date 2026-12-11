@@ -440,7 +440,7 @@ fn holder_extent_of(container: &Node, lines: &[String]) -> Option<(String, Strin
 /// written `name = { … }` (optionally inside `Object.freeze(…)` / `Object.seal(…)`).
 fn object_literal_member_spans(code: &str) -> Option<Vec<(usize, usize)>> {
     // Start at THIS declarator, including its columns, never a sibling on the same line.
-    let open = re!(r"^[^=]*=\s*(?:(?:Object\.(?:freeze|seal)\s*)?\(\s*)*\{").find(code)?;
+    let open = re!(r"^(?:export\s+default\s*|[^=]*=\s*)(?:(?:Object\.(?:freeze|seal)\s*)?\(\s*)*\{").find(code)?;
     let code_units: Vec<u16> = code.encode_utf16().collect();
     let mut members: Vec<(usize, usize)> = Vec::new();
     let mut depth: i64 = 0;

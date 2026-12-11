@@ -204,6 +204,61 @@ fn receiver_names_owner(receiver: &str, method: &Node, ctx: &Ctx) -> bool {
     shares_receiver_word(receiver, &method.qualified_name)
 }
 
+/// Whether `result` is no answer for a JS/TS call written two or more fields deep from `this` or
+/// `super` (`this.cache.list.push(1)`, `this.extractor.functionTypes.includes(t)`), which the
+/// extractor records by its method's bare name, keeping no receiver anything could type (#2948).
+/// It is matched by that name alone, so a property, a field or an enum member is no call's target,
+/// a method of one of JavaScript's own method names (`push`, `includes`, `has`, `set`) is the
+/// built-in's, as for `o.data.push()` on a parameter, and the file's import of the name is no
+/// member of anything. Upstream ac6149c5 `isRefusedDeepThisTarget`.
+pub fn is_refused_deep_this_target(result: &ResolvedRef, r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    if !is_js_family(r.language) || !is_calls(r) || !re!(r"^[A-Za-z_$][\w$]*$").is_match(&r.reference_name) {
+        return false;
+    }
+    let links = super::calls::bare_call_receiver(r, ctx).map(|b| b.links).unwrap_or_default();
+    let Some(last) = links.last().filter(|_| links.len() >= 2) else {
+        return false;
+    };
+    if result.resolved_by == ResolvedBy::Import {
+        return true;
+    }
+    let Some(target) = ctx.node_by_id(&result.target_node_id) else {
+        return false;
+    };
+    // The field the call is made on naming the method's class, as excalidraw's
+    // `this.app.cursor.set(…)` names `AppCursor`'s `set`, is evidence enough.
+    if JS_BUILTIN_METHODS.contains(r.reference_name.as_str())
+        && !(target.kind == NodeKind::Method && receiver_names_owner(last, &target, ctx))
+    {
+        return true;
+    }
+    target.kind == NodeKind::EnumMember
+        || (matches!(target.kind, NodeKind::Property | NodeKind::Field) && !ts_may_be_callable(&target))
+}
+
+/// Whether a TS property or field may hold something callable, as its declared type reads on the
+/// node (`Event<IScrollEvent> onDidScrollChange`, `() => void dispose`): anything but an array, a
+/// primitive or a built-in collection, whose member a call can't be (`string[] includes`).
+fn ts_may_be_callable(n: &Node) -> bool {
+    let is_space = codegraph_types::jscompat::is_js_space;
+    let signature = n.signature.as_deref().unwrap_or("").trim_matches(is_space);
+    // `signature.slice(0, signature.length - name.length)`, in UTF-16 units.
+    let keep = utf16_len(signature).saturating_sub(utf16_len(&n.name));
+    let mut units = 0;
+    let cut = signature
+        .char_indices()
+        .find(|(_, c)| {
+            units += c.len_utf16();
+            units > keep
+        })
+        .map_or(signature.len(), |(i, _)| i);
+    let ty = signature[..cut].trim_matches(is_space);
+    if ty.is_empty() {
+        return true;
+    }
+    !re!(r"(?:\[\]|^(?:string|number|boolean|bigint|symbol|undefined|null|(?:Readonly)?(?:Array|Map|Set|WeakMap|WeakSet)<.*>))$").is_match(ty)
+}
+
 fn is_unnamed_test_double(method: &Node, receiver: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool {
     let Some(cut) = method.qualified_name.rfind("::").filter(|c| *c > 0) else {
         return false;
@@ -1647,6 +1702,14 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     {
         return None;
     }
+    // So is the default binding of a module of the project's own (#3272).
+    if is_calls(r) && is_js_family(r.language) {
+        if let Some(own_module) = project_module_default_binding(&object_or_class, r, ctx) {
+            if let Some(settled) = project_module_member_call(&own_module, &method_name, r, ctx) {
+                return settled;
+            }
+        }
+    }
     if r.language == Language::CSharp {
         if let Some(aliased) = csharp_using_alias(&object_or_class, r, ctx) {
             return resolve_method_on_type(
@@ -2191,4 +2254,62 @@ fn match_by_method_name(
         }
     }
     None
+}
+
+/// The project module a member call's receiver is the default binding of, called on directly:
+/// `utils` in `utils.missing()` after `const utils = require('./utils')`, or a default import of
+/// the module. None for any other receiver. Upstream b2858dd6 `projectModuleDefaultBinding`.
+fn project_module_default_binding(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<String> {
+    if receiver.contains('.') {
+        return None;
+    }
+    let mappings = ctx.get_import_mappings(&r.file_path, r.language);
+    let binding = mappings.iter().find(|m| m.local_name == receiver)?;
+    if !binding.is_default || binding.is_namespace {
+        return None;
+    }
+    // A parameter or local of the name in scope at the call is the receiver instead, as
+    // isImportBinding reads it (#2953).
+    if is_locally_bound_js_name(receiver, &r.file_path, ctx)
+        && super::js_scope::js_binding_around_reference(receiver, r, ctx, None)
+    {
+        return None;
+    }
+    let file = ctx.resolve_module_file(&binding.source, &r.file_path, r.language)?;
+    ctx.is_indexed_file(&file).then_some(file)
+}
+
+/// A member called on a project module's default binding that the import resolver didn't place
+/// (#3272), when that settles it: `None` leaves the call to the guesses below, as before;
+/// `Some(None)` is no edge. Where the module states no default (a bag of `exports.x = …`) or
+/// states an object literal, the member is none of the module's; a default the module makes with
+/// `new` (`module.exports = new Panel()`) has the members of its class, which the module file
+/// declares or imports. Upstream b2858dd6 `projectModuleMemberCall`.
+fn project_module_member_call(file: &str, method_name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<Option<ResolvedRef>> {
+    let source = ctx.read_file(file).unwrap_or_else(|| Rc::from(""));
+    // `module.exports = …`, not `module.exports.x = …`: the module states a default.
+    let common_js = if source.contains("module.exports") {
+        re!(r"(?:^|[^\w$.])module\.exports\s*=(?![=>])\s*(new\s+([A-Za-z_$][\w$]*)\s*[(<;\r\n]|\{)?", "m").captures(&source)
+    } else {
+        None
+    };
+    if let Some(made) = common_js.as_ref().and_then(|c| c.text(2)) {
+        let language = ctx.get_nodes_in_file(file).first().map_or(r.language, |n| n.language);
+        let mut in_module = r.clone();
+        in_module.file_path = file.to_string();
+        in_module.language = language;
+        let declaring = ts_imported_type_file(made, &in_module, ctx).unwrap_or_else(|| file.to_string());
+        return Some(resolve_method_on_type(made, method_name, r, ctx, 0.85, ResolvedBy::InstanceMethod, Some(&declaring), 0));
+    }
+    if let Some(c) = &common_js {
+        return if c.text(1) == Some("{") { Some(None) } else { None };
+    }
+    // An ES module's default: `export default …`, `export { x as default }`, `export = …`.
+    let esm_default = (source.contains("default") || source.contains("export ="))
+        && re!(r"^[ \t]*export\s+(?:default\b|=)|\bas\s+default\b", "m").is_match(&source);
+    if esm_default {
+        None
+    } else {
+        Some(None)
+    }
 }

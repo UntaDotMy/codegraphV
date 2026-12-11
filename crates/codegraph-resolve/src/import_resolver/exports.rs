@@ -142,13 +142,20 @@ pub fn nodes_in_file_named(file_path: &str, name: &str, ctx: &Ctx) -> Vec<NodeRe
 enum DefaultValue {
     Anonymous,
     Named { name: String, name_at: usize, declared: bool },
+    /// `export default { … }`: an object literal, whose owner the extractor names `default`
+    /// (upstream b66de29e, their #3393).
+    Object,
 }
 
 /// The value of the `export default` statement whose value starts at byte `at`, in
 /// comment-stripped code: the name a declaration or a binding gives it, `Anonymous` for a
-/// function, class or arrow function without one, or `None` for any other expression.
+/// function, class or arrow function without one, an object literal (named `default` by its
+/// owner), or `None` for any other expression.
 fn read_default_export(code: &str, at: usize) -> Option<DefaultValue> {
     let rest = utf16_prefix(&code[at..], 2048);
+    if rest.starts_with('{') {
+        return Some(DefaultValue::Object);
+    }
     if let Some(decl) = re!(
         r"^(?:async\s+)?function\b\s*(?:\*\s*)?([A-Za-z_$][\w$]*)?|^(?:abstract\s+)?class\b(?:\s+(?!extends\b|implements\b)([A-Za-z_$][\w$]*))?"
     )
@@ -211,6 +218,18 @@ pub fn stated_default_export(file_path: &str, idx: &FileExportIndex, ctx: &Ctx) 
                 _ => {
                     stated.get_or_insert(StatedDefault::Unstated);
                 }
+            }
+            // An object literal's owner is the statement itself (upstream b66de29e).
+            if matches!(value, Some(DefaultValue::Object)) {
+                let from = line_at.at(whole.start());
+                let owner = nodes_in_file_named(file_path, "default", ctx)
+                    .into_iter()
+                    .find(|n| n.kind == codegraph_types::NodeKind::Constant && n.start_line == from);
+                if let Some(owner) = owner {
+                    stated = Some(StatedDefault::Node(owner));
+                    break;
+                }
+                continue;
             }
             let Some(DefaultValue::Named { name, name_at, declared }) = value else { continue };
             let named = nodes_in_file_named(file_path, &name, ctx);

@@ -873,6 +873,11 @@ impl ReferenceResolver {
         if resolved.resolved_by == ResolvedBy::Import && is_import_shadowed_by_js_binding(&resolved, r, ctx) {
             return None;
         }
+        // A call two or more fields deep from `this` is matched by its name alone: never a
+        // property, a field or an import, nor a built-in method name (#2948).
+        if crate::name_matcher::method::is_refused_deep_this_target(&resolved, r, ctx) {
+            return None;
+        }
         // A symbol an ambient module declares is reachable only from files that reach the module.
         if resolved.resolved_by != ResolvedBy::Import {
             let declarations = ambient_module_declarations(ctx);
