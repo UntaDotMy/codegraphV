@@ -1280,8 +1280,7 @@ pub fn explore(
             // "sender" name a field as often as the code asked about (explore-eval on #200: such
             // fields filled the file budget). A field or variable a plain word names is dropped.
             let plain: Vec<String> = words.iter().map(|w| w.word.clone()).collect();
-            let candidates: Vec<Node> = named.values().cloned().collect();
-            let answers = crate::explore::question::answer(cg, &plain, &candidates, QUESTION_ANSWERS);
+            let answers = crate::explore::question::answer(cg, &plain, QUESTION_ANSWERS);
             if !answers.is_empty() {
                 let answer_ids: HashSet<&str> = answers.iter().map(|(n, _)| n.id.as_str()).collect();
                 let plain_tokens: HashSet<&str> = tokens.iter().map(String::as_str).filter(|t| is_plain_word(t)).collect();

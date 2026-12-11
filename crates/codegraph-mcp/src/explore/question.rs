@@ -7,13 +7,13 @@
 //! - the docstring;
 //! - the body, read from the file, its identifiers split the same way.
 //!
-//! Candidates come from the index's full-text search for each word (name, docstring and
-//! signature, prefix-matched). Inverse document frequency is taken over the candidates, so a
-//! word every candidate uses ("string") counts for little and a rare one ("escaped") for much.
+//! Candidates are the definitions of every file that holds one of the words. Inverse document
+//! frequency is taken over them, so a word most code uses ("string") counts for little and a
+//! rare one ("escaped") for much.
 //! Nothing here knows any query or repository: it is the same scoring for every question.
 
 use codegraph_core::CodeGraph;
-use codegraph_types::{Node, NodeKind, SearchOptions};
+use codegraph_types::{Node, NodeKind};
 use std::collections::{HashMap, HashSet};
 
 /// Field weights: a word in the name says more than one in the docs, which says more than one
@@ -26,8 +26,6 @@ const BODY_WEIGHT: f64 = 1.0;
 /// BM25 saturation and length normalisation (the usual defaults).
 const K1: f64 = 1.2;
 const B: f64 = 0.75;
-/// Full-text hits taken per question word.
-const HITS_PER_WORD: usize = 40;
 /// Body lines read per definition: a type's body is read through the definitions it holds.
 const BODY_LINES: u32 = 400;
 
@@ -105,6 +103,10 @@ struct Document {
     doc: HashMap<String, usize>,
     body: HashMap<String, usize>,
     length: f64,
+    /// What the score is multiplied by (a test file's definition keeps a fifth).
+    factor: f64,
+    /// The question names this definition.
+    bonus: bool,
 }
 
 fn counts(stems: Vec<String>) -> HashMap<String, usize> {
@@ -115,10 +117,16 @@ fn counts(stems: Vec<String>) -> HashMap<String, usize> {
     map
 }
 
-/// The definitions that best answer `words` (the question's words without stop words), best
-/// first, each with its score; at most `limit`. `named` (definitions the words name) compete
-/// with the full-text hits on the same scores. Empty when fewer than two words remain.
-pub fn answer(cg: &CodeGraph, words: &[String], named: &[Node], limit: usize) -> Vec<(Node, f64)> {
+/// The definitions that best answer `words` (the question's words, stop words removed), best
+/// first, each with its score; at most `limit`. Empty when fewer than two words remain.
+///
+/// Every indexed file that holds one of the words is read, and each definition in it is a
+/// candidate: the code that answers a question often says so only in its body (`end` rejects
+/// trailing characters with `ErrorCode::TrailingCharacters`). Inverse document frequency is
+/// over those definitions. A definition whose name is one of the words gets its score again
+/// (the question named it); one in a test, bench or example file keeps a fifth of it, unless
+/// the question asks about tests.
+pub fn answer(cg: &CodeGraph, words: &[String], limit: usize) -> Vec<(Node, f64)> {
     let query: Vec<String> = {
         let mut seen = HashSet::new();
         words.iter().flat_map(|w| stems(w)).filter(|s| s.chars().count() >= 3 && seen.insert(s.clone())).collect()
@@ -126,46 +134,48 @@ pub fn answer(cg: &CodeGraph, words: &[String], named: &[Node], limit: usize) ->
     if query.len() < 2 {
         return Vec::new();
     }
-    // Candidates: the full-text hits of each word.
-    let mut pool: HashMap<String, Node> = HashMap::new();
-    for n in named.iter().filter(|n| answers_questions(n.kind)) {
-        pool.entry(n.id.clone()).or_insert_with(|| n.clone());
-    }
-    for word in &query {
-        let options = SearchOptions { limit: Some(HITS_PER_WORD), ..Default::default() };
-        for hit in cg.search_nodes(word, &options).unwrap_or_default() {
-            if answers_questions(hit.node.kind) {
-                pool.entry(hit.node.id.clone()).or_insert(hit.node);
+    let named: HashSet<String> = words.iter().map(|w| w.to_lowercase()).collect();
+    let tests_asked = named.iter().any(|w| TEST_WORDS.contains(&w.as_str()));
+    let root = std::path::Path::new(cg.project_root());
+    let mut documents: Vec<Document> = Vec::new();
+    let mut read = 0u64;
+    for file in cg.get_files().unwrap_or_default() {
+        if read > MAX_BYTES_READ {
+            break;
+        }
+        let Ok(text) = std::fs::read_to_string(root.join(&file.path)) else { continue };
+        let lower = text.to_lowercase();
+        if !query.iter().any(|t| lower.contains(t.as_str())) {
+            continue;
+        }
+        read += text.len() as u64;
+        let lines: Vec<&str> = text.lines().collect();
+        let in_tests = is_non_production(&file.path);
+        let path = counts(stems(file.path.rsplit_once('.').map_or(file.path.as_str(), |(p, _)| p)));
+        for node in cg.get_nodes_by_file(&file.path).unwrap_or_default() {
+            if !answers_questions(node.kind) {
+                continue;
             }
+            let start = node.start_line.max(1) as usize;
+            let end = (node.end_line.min(node.start_line.saturating_add(BODY_LINES)) as usize).min(lines.len());
+            let body_text = if start <= end { lines[start - 1..end].join("\n") } else { String::new() };
+            let name = counts(stems(&node.name));
+            let doc = counts(node.docstring.as_deref().map(stems).unwrap_or_default());
+            let body = counts(stems(&body_text));
+            let length = name.values().sum::<usize>() as f64 * NAME_WEIGHT
+                + path.values().sum::<usize>() as f64 * PATH_WEIGHT
+                + doc.values().sum::<usize>() as f64 * DOC_WEIGHT
+                + body.values().sum::<usize>() as f64 * BODY_WEIGHT;
+            let factor = if in_tests && !tests_asked { TEST_FACTOR } else { 1.0 };
+            let bonus = named.contains(&node.name.to_lowercase());
+            documents.push(Document { node, name, path: path.clone(), doc, body, length, factor, bonus });
         }
     }
-    if pool.is_empty() {
+    if documents.is_empty() {
         return Vec::new();
     }
-    // Fields, the body read once per file.
-    let mut files: HashMap<String, Vec<String>> = HashMap::new();
-    let mut documents: Vec<Document> = Vec::new();
-    for node in pool.into_values() {
-        let lines = files.entry(node.file_path.clone()).or_insert_with(|| {
-            std::fs::read_to_string(std::path::Path::new(cg.project_root()).join(&node.file_path))
-                .map(|t| t.lines().map(str::to_owned).collect())
-                .unwrap_or_default()
-        });
-        let start = node.start_line.max(1) as usize;
-        let end = (node.end_line.min(node.start_line.saturating_add(BODY_LINES)) as usize).min(lines.len());
-        let body_text = if start <= end { lines[start - 1..end].join("\n") } else { String::new() };
-        let name = counts(stems(&node.name));
-        let path = counts(stems(node.file_path.rsplit_once('.').map_or(node.file_path.as_str(), |(p, _)| p)));
-        let doc = counts(node.docstring.as_deref().map(stems).unwrap_or_default());
-        let body = counts(stems(&body_text));
-        let length = name.values().sum::<usize>() as f64 * NAME_WEIGHT
-            + path.values().sum::<usize>() as f64 * PATH_WEIGHT
-            + doc.values().sum::<usize>() as f64 * DOC_WEIGHT
-            + body.values().sum::<usize>() as f64 * BODY_WEIGHT;
-        documents.push(Document { node, name, path, doc, body, length });
-    }
     let n = documents.len() as f64;
-    let average = documents.iter().map(|d| d.length).sum::<f64>() / n.max(1.0);
+    let average = documents.iter().map(|d| d.length).sum::<f64>() / n;
     let df: HashMap<&String, f64> = query
         .iter()
         .map(|t| (t, documents.iter().filter(|d| d.name.contains_key(t) || d.path.contains_key(t) || d.doc.contains_key(t) || d.body.contains_key(t)).count() as f64))
@@ -174,7 +184,7 @@ pub fn answer(cg: &CodeGraph, words: &[String], named: &[Node], limit: usize) ->
         .into_iter()
         .map(|d| {
             let norm = 1.0 - B + B * d.length / average.max(1.0);
-            let score: f64 = query
+            let mut score: f64 = query
                 .iter()
                 .map(|t| {
                     let tf = NAME_WEIGHT * *d.name.get(t).unwrap_or(&0) as f64
@@ -189,6 +199,10 @@ pub fn answer(cg: &CodeGraph, words: &[String], named: &[Node], limit: usize) ->
                     idf * tf * (K1 + 1.0) / (tf + K1 * norm)
                 })
                 .sum();
+            score *= d.factor;
+            if d.bonus {
+                score += score.max(1.0);
+            }
             (d.node, score)
         })
         .filter(|(_, score)| *score > 0.0)
@@ -197,6 +211,18 @@ pub fn answer(cg: &CodeGraph, words: &[String], named: &[Node], limit: usize) ->
     scored.truncate(limit);
     scored
 }
+
+/// Tests, examples, fixtures and benchmarks.
+fn is_non_production(path: &str) -> bool {
+    codegraph_search::query_utils::is_test_file(path) || path.starts_with("benches/") || path.contains("/benches/") || path.starts_with("examples/") || path.contains("/examples/")
+}
+
+/// Words that ask about tests: their code then ranks like any other.
+const TEST_WORDS: &[&str] = &["test", "tests", "tested", "testing", "bench", "benchmark", "example", "examples", "fixture", "spec"];
+/// What a test file's definition keeps of its score.
+const TEST_FACTOR: f64 = 0.2;
+/// Source read per question, at most: a very large repository is scored on its first files.
+const MAX_BYTES_READ: u64 = 64 * 1024 * 1024;
 
 #[cfg(test)]
 mod tests {
