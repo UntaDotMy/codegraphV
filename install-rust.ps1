@@ -42,6 +42,11 @@ $tmp = Join-Path ([IO.Path]::GetTempPath()) ("codegraphV-install-" + [guid]::New
 New-Item -ItemType Directory -Force $tmp | Out-Null
 $staged = $null
 try {
+    # The verified-install marker's state, for putting it back if the swap fails.
+    $marker = $null
+    $markerWritten = $false
+    $swapped = $false
+    $previousMarker = $null
     Write-Host "Downloading codegraphV $version..."
     Invoke-WebRequest "$base/$name.zip" -OutFile "$tmp\$name.zip"
     Invoke-WebRequest "$base/SHA256SUMS" -OutFile "$tmp\SHA256SUMS"
@@ -55,16 +60,29 @@ try {
     # Copies earlier upgrades moved aside, and stage files a failed run left behind.
     Get-ChildItem -LiteralPath $dir -Filter 'codegraphV.exe.old*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
     Get-ChildItem -LiteralPath $dir -Filter '.codegraphV-*.new.exe' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    Get-ChildItem -LiteralPath $dir -Filter '.codegraphV-*.sha256' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
     # Finish the potentially failing copy while the current executable is still in place.
     # The staged file is on the destination filesystem, so the final swap is a rename.
     $staged = Join-Path $dir (".codegraphV-" + [guid]::NewGuid() + '.new.exe')
     Copy-Item -LiteralPath "$tmp\$name\codegraphV.exe" -Destination $staged
+    # Name the checked binary beside the install before it goes in place: a running MCP daemon
+    # hands its sessions only to the binary whose sha256 this names (codegraphV.sha256).
+    # [IO.File] resolves a relative path against the process directory, not $PWD: use the full one.
+    # Its UTF-8 has no BOM, which the daemon's reader needs (Set-Content's utf8 in 5.1 adds one).
+    $markerDir = (Resolve-Path -LiteralPath $dir).ProviderPath
+    $marker = Join-Path $markerDir 'codegraphV.sha256'
+    if (Test-Path -LiteralPath $marker) { $previousMarker = [IO.File]::ReadAllText($marker) }
+    $markerTemp = Join-Path $markerDir (".codegraphV-" + [guid]::NewGuid() + '.sha256')
+    [IO.File]::WriteAllText($markerTemp, (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash.ToLower() + "`n")
+    Move-Item -LiteralPath $markerTemp -Destination $marker -Force
+    $markerWritten = $true
     # A running codegraphV (an MCP server) locks its exe; Windows still lets it be renamed.
     $aside = "$target.old"
     if (Test-Path -LiteralPath $aside) { $aside = "$target.old-$([DateTime]::UtcNow.Ticks)" }
     if (Test-Path -LiteralPath $target) { Move-Item -LiteralPath $target -Destination $aside -Force }
     try {
         Move-Item -LiteralPath $staged -Destination $target -Force
+        $swapped = $true
     } catch {
         if ((Test-Path -LiteralPath $aside) -and -not (Test-Path -LiteralPath $target)) {
             Move-Item -LiteralPath $aside -Destination $target -Force
@@ -73,6 +91,11 @@ try {
     }
     Remove-Item -LiteralPath $aside -Force -ErrorAction SilentlyContinue
 } finally {
+    # The binary did not go in place: the marker goes back to what it named before.
+    if ($markerWritten -and -not $swapped) {
+        if ($null -ne $previousMarker) { [IO.File]::WriteAllText($marker, $previousMarker) }
+        else { Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue }
+    }
     if ($staged) { Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue }
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }

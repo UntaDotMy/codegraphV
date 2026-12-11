@@ -205,6 +205,16 @@ While an MCP session runs, the server checks GitHub at most once a day for a new
 and tells the agent when one exists. It never upgrades by itself. Turn the check off with
 `CODEGRAPHV_NO_UPDATE_CHECK=1` (or `DO_NOT_TRACK=1`).
 
+An upgrade does not end open agent sessions. Each session's MCP process keeps its connection to
+the agent; the project's daemon notices the new binary and leaves between two requests (after a
+running full sync, waiting at most 5 minutes for it), and the session moves to the new binary's
+daemon with its `initialize` replayed and its unanswered requests sent there. The installer
+writes the sha256 of the binary it checked against the release's `SHA256SUMS` to
+`codegraphV.sha256` beside it; when that file changed, the daemon moves only to a binary with that
+sha256. A binary copied in by hand, with the file unchanged, is taken as before. The daemon of
+the version you upgrade from does the check, so upgrading from a release without it moves
+sessions without the check.
+
 ## Benchmarks
 
 Every number below was produced by a script in this repository, and each section names the script

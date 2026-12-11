@@ -29,6 +29,8 @@ const DAEMON_RESPAWN_GAP: Duration = Duration::from_millis(250);
 const MAX_FRUITLESS_HANDOFFS: u32 = 3;
 /// How often a daemon looks at its own binary for an upgrade.
 const UPGRADE_POLL: Duration = Duration::from_secs(2);
+/// How long an upgrade hand-off waits for full syncs still answering before it goes anyway.
+const SYNC_DRAIN_CAP: Duration = Duration::from_secs(300);
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Endpoint {
@@ -132,7 +134,19 @@ fn sync_request(line: &str) -> Option<Value> {
 /// carries that sync's result once it ends. The wait runs on its own thread, so the event loop
 /// keeps serving every other client. Nothing is opened for it: with the project not open and
 /// watching here, this daemon writes nothing, so "method not found" sends the CLI to sync itself.
-fn hand_off_sync(pool: &ToolHandler, root: &str, id: Value, client: &mut Client) {
+/// Whether an upgrade hand-off may go now, and since when full syncs still answering have held
+/// it: not while one runs, unless one has for SYNC_DRAIN_CAP.
+fn sync_lets_handoff(syncing: bool, held_since: Option<Instant>, now: Instant) -> (bool, Option<Instant>) {
+    if !syncing {
+        return (true, None);
+    }
+    let since = held_since.unwrap_or(now);
+    (now.saturating_duration_since(since) >= SYNC_DRAIN_CAP, Some(since))
+}
+
+/// Answers a full-sync request from a thread of its own; `in_flight` counts those threads, so an
+/// upgrade hand-off waits for them (they would be cut off mid-sync).
+fn hand_off_sync(pool: &ToolHandler, root: &str, id: Value, client: &mut Client, in_flight: &Arc<std::sync::atomic::AtomicUsize>) {
     let ticket = pool.projects.get(root).and_then(|cg| cg.full_sync_ticket());
     let Some(ticket) = ticket else {
         let reply = json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"No watched project to sync here"}});
@@ -144,7 +158,16 @@ fn hand_off_sync(pool: &ToolHandler, root: &str, id: Value, client: &mut Client)
         return;
     };
     let write_lock = client.write_lock.clone();
+    struct InFlight(Arc<std::sync::atomic::AtomicUsize>);
+    impl Drop for InFlight {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+    in_flight.fetch_add(1, Ordering::Relaxed);
+    let guard = InFlight(in_flight.clone());
     std::thread::spawn(move || {
+        let _guard = guard;
         let reply = match ticket.wait() {
             Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":{"sync":result}}),
             Err(message) => json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":message}}),
@@ -444,6 +467,9 @@ pub fn run(root: &str, stop: &AtomicBool, idle_timeout: Duration) -> Result<()> 
     let mut idle = Instant::now();
     let mut binary = std::env::current_exe().ok().map(ExeWatch::new);
     let mut next_upgrade_poll = Instant::now() + UPGRADE_POLL;
+    // Full syncs answered from threads of their own, and since when one has held up a hand-off.
+    let syncs_in_flight = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut handoff_held_since: Option<Instant> = None;
     while !stop.load(Ordering::Relaxed) && !quit.load(Ordering::Relaxed) {
         // A connection flood must not keep the event loop in accept forever.
         for _ in 0..32 {
@@ -573,7 +599,7 @@ pub fn run(root: &str, stop: &AtomicBool, idle_timeout: Duration) -> Result<()> 
                     continue;
                 };
                 let responses = if let Some(request_id) = sync_request(&frame.line) {
-                    hand_off_sync(&pool, &root, request_id, client);
+                    hand_off_sync(&pool, &root, request_id, client, &syncs_in_flight);
                     Vec::new()
                 } else {
                     pool.swap_projects(&mut client.session.handler);
@@ -612,7 +638,13 @@ pub fn run(root: &str, stop: &AtomicBool, idle_timeout: Duration) -> Result<()> 
         // binary's daemon.
         if next_upgrade_poll <= Instant::now() {
             next_upgrade_poll = Instant::now() + UPGRADE_POLL;
-            if binary.as_mut().is_some_and(|b| b.poll(handoff::binary_runs)) {
+            // Every other request is answered on this loop before the next poll; a full sync runs
+            // on, so the hand-off waits for it (up to a cap: a stuck sync must not pin the old
+            // binary forever).
+            let (drained, held_since) =
+                sync_lets_handoff(syncs_in_flight.load(Ordering::Relaxed) > 0, handoff_held_since, Instant::now());
+            handoff_held_since = held_since;
+            if drained && binary.as_mut().is_some_and(|b| b.poll(handoff::binary_runs)) {
                 break;
             }
         }
@@ -630,6 +662,18 @@ pub fn run(root: &str, stop: &AtomicBool, idle_timeout: Duration) -> Result<()> 
 #[cfg(test)]
 mod control_tests {
     use super::*;
+
+    #[test]
+    fn a_running_full_sync_holds_an_upgrade_hand_off_up_to_the_cap() {
+        let start = Instant::now();
+        assert_eq!(sync_lets_handoff(false, None, start), (true, None), "nothing running: go");
+        assert_eq!(sync_lets_handoff(true, None, start), (false, Some(start)), "a sync starts the hold");
+        let later = start + SYNC_DRAIN_CAP - Duration::from_secs(1);
+        assert_eq!(sync_lets_handoff(true, Some(start), later), (false, Some(start)), "still under the cap");
+        let past = start + SYNC_DRAIN_CAP;
+        assert_eq!(sync_lets_handoff(true, Some(start), past), (true, Some(start)), "a stuck sync does not pin the old binary");
+        assert_eq!(sync_lets_handoff(false, Some(start), later), (true, None), "the sync ended: go, and the hold resets");
+    }
     #[test]
     fn overload_is_retryable_and_does_not_silently_drop_notifications() {
         let reply = overload_response(r#"{"jsonrpc":"2.0","id":42,"method":"tools/call"}"#).unwrap();
