@@ -220,3 +220,45 @@ fn a_dropped_connection_returns_to_the_live_daemon() {
     assert!(text(reply.last().unwrap()).contains("return 42"), "{reply:?}");
     assert_eq!(endpoint(root.path()).unwrap()["pid"], pid, "the same daemon still serves the project");
 }
+
+/// A checksum-verified upgrade: the installer names the binary it checked
+/// (`codegraph_mcp::handoff::VERIFIED_MARKER`) before the swap, and the session moves only to that
+/// binary — on the same connection, the agent's `initialize` kept.
+#[test]
+fn a_verified_upgrade_hands_the_session_only_to_the_binary_its_checksum_names() {
+    use codegraph_mcp::handoff::{file_sha256, VERIFIED_MARKER};
+    let root = project();
+    let (_install, exe) = install();
+    let mut server = initialized(&exe, root.path());
+    server.explore(1);
+    server.read_until(Duration::from_secs(20), answered(1));
+    let before = endpoint(root.path()).expect("a shared daemon serves the session")["pid"].clone();
+
+    // The installer writes the marker, then swaps the binary in. Here the marker names some other
+    // binary, as for a copy torn or changed after the check.
+    let marker = exe.with_file_name(VERIFIED_MARKER);
+    std::fs::write(&marker, format!("{}\n", "0".repeat(64))).unwrap();
+    std::fs::rename(&exe, exe.with_extension("old")).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_codegraphV"), &exe).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&exe)
+        .unwrap()
+        .set_modified(SystemTime::now() + Duration::from_secs(120))
+        .unwrap();
+    // Several upgrade polls (every 2 s) pass without a hand-off.
+    std::thread::sleep(Duration::from_secs(10));
+    server.explore(2);
+    let held = server.read_until(Duration::from_secs(20), answered(2));
+    assert!(held.iter().all(|v| v["method"] != "notifications/tools/list_changed"), "{held:?}");
+    assert_eq!(endpoint(root.path()).unwrap()["pid"], before, "the old daemon still serves the session");
+
+    // The marker now names the binary in place: the session moves to it.
+    std::fs::write(&marker, format!("{}\n", file_sha256(&exe).unwrap())).unwrap();
+    server.read_until(Duration::from_secs(60), |v| v["method"] == "notifications/tools/list_changed");
+    server.explore(3);
+    let moved = server.read_until(Duration::from_secs(30), answered(3));
+    assert!(moved.iter().all(|v| !v["id"].as_str().is_some_and(|id| id.starts_with("codegraphV-handoff"))), "{moved:?}");
+    assert_ne!(endpoint(root.path()).unwrap()["pid"], before, "a new daemon answers after the hand-off");
+    assert!(server.child.try_wait().unwrap().is_none(), "the agent's process never exited");
+}

@@ -1,4 +1,4 @@
-use codegraph_mcp::handoff::{daemon_accepts_client, proxy_uses_daemon, ExeWatch, Relay, TOOLS_CHANGED};
+use codegraph_mcp::handoff::{daemon_accepts_client, file_sha256, proxy_uses_daemon, ExeWatch, Relay, TOOLS_CHANGED, VERIFIED_MARKER};
 use serde_json::{json, Value};
 use std::{path::Path, time::{Duration, SystemTime}};
 
@@ -112,6 +112,62 @@ fn exe_watch_fires_once_a_replacement_is_stable_and_runs() {
     bump_mtime(&exe, 60);
     assert!(!watch.poll(|_| panic!("a file seen changed once may still be mid-copy")));
     assert!(watch.poll(|_| true), "stable and runnable");
+}
+
+fn write_marker(exe: &Path, sha: &str) {
+    std::fs::write(exe.with_file_name(VERIFIED_MARKER), format!("{sha}\n")).unwrap();
+}
+
+#[test]
+fn exe_watch_moves_to_the_binary_a_new_verified_marker_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("codegraphV");
+    std::fs::write(&exe, b"v1").unwrap();
+    let mut watch = ExeWatch::new(exe.clone());
+    std::fs::write(&exe, b"v2-release").unwrap();
+    bump_mtime(&exe, 60);
+    write_marker(&exe, &file_sha256(&exe).unwrap());
+    assert!(!watch.poll(|_| panic!("not stable yet")));
+    assert!(watch.poll(|_| true), "the binary the installer checked");
+}
+
+#[test]
+fn exe_watch_turns_down_a_binary_a_new_marker_does_not_name_until_it_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("codegraphV");
+    std::fs::write(&exe, b"v1").unwrap();
+    let mut watch = ExeWatch::new(exe.clone());
+    std::fs::write(&exe, b"v2-torn").unwrap();
+    bump_mtime(&exe, 60);
+    write_marker(&exe, &"ab".repeat(32));
+    assert!(!watch.poll(|_| panic!("not stable yet")));
+    assert!(!watch.poll(|_| panic!("a checksum mismatch never reaches the --version probe")));
+    assert!(!watch.poll(|_| panic!("a turned-down binary is not checked again unchanged")));
+    write_marker(&exe, &file_sha256(&exe).unwrap());
+    assert!(!watch.poll(|_| panic!("the marker changed: a fresh look, stable first")));
+    assert!(watch.poll(|_| true), "now the marker names it");
+}
+
+#[test]
+fn exe_watch_keeps_todays_rule_when_the_marker_did_not_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("codegraphV");
+    std::fs::write(&exe, b"v1").unwrap();
+    // A marker left by an earlier install: a dev build copied over it is still taken.
+    write_marker(&exe, &file_sha256(&exe).unwrap());
+    let mut watch = ExeWatch::new(exe.clone());
+    std::fs::write(&exe, b"v2-dev-build").unwrap();
+    bump_mtime(&exe, 60);
+    assert!(!watch.poll(|_| true));
+    assert!(watch.poll(|_| true));
+}
+
+#[test]
+fn file_sha256_is_lowercase_hex() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("f");
+    std::fs::write(&file, b"abc").unwrap();
+    assert_eq!(file_sha256(&file).unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
 }
 
 #[test]

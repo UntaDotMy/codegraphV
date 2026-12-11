@@ -203,6 +203,11 @@ pub fn execute(plan: &Plan, exe: &Path, env: &dyn Fn(&str) -> Option<String>, ho
             std::fs::remove_file(binary).is_ok()
         };
         if removed {
+            // The verified-install marker the install scripts write beside it.
+            let marker = dir.join(codegraph_mcp::handoff::VERIFIED_MARKER);
+            if marker.is_file() {
+                stale.push(marker);
+            }
             println!("Removed the codegraphV CLI: {}", binary.display());
             if remove_from_user_path(&dir) {
                 println!("Removed {} from your user PATH.", dir.display());

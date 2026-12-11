@@ -151,6 +151,7 @@ struct Extra {
 }
 
 pub struct Walker<'t> {
+    named_siblings: crate::ts::NamedSiblings<'t>,
     src: &'t str,
     file_path: &'t str,
     line_starts: Vec<usize>,
@@ -173,6 +174,7 @@ pub fn extract(file_path: &str, source: &str) -> Result<EmitOut, String> {
     let tree = crate::ts::parse(&grammar, "scala", source)?;
 
     let mut w = Walker {
+        named_siblings: Default::default(),
         src: source,
         file_path,
         line_starts: util::line_starts(source),
@@ -1030,24 +1032,12 @@ impl<'t> Walker<'t> {
         // Scan 2: preceding siblings (TS class style — inert for scala where
         // annotations are children, ported for fidelity).
         if let Some(parent) = decl.parent() {
-            let decl_start = decl.start_byte();
-            let mut decl_idx: Option<usize> = None;
-            for i in 0..parent.named_child_count() {
-                if let Some(sib) = parent.named_child(i) {
-                    if sib.start_byte() == decl_start {
-                        decl_idx = Some(i);
-                        break;
-                    }
-                }
-            }
-            if let Some(di) = decl_idx {
-                for j in (0..di).rev() {
-                    let Some(sib) = parent.named_child(j) else { continue };
-                    if !matches!(sib.kind(), "decorator" | "annotation" | "marker_annotation") {
-                        break;
-                    }
-                    self.consider_decorator(sib, decorated_row);
-                }
+            let stacked: Vec<Node<'t>> = self.named_siblings.before(parent, decl.start_byte()).iter().rev()
+                .take_while(|sib| matches!(sib.kind(), "decorator" | "annotation" | "marker_annotation"))
+                .copied()
+                .collect();
+            for sib in stacked {
+                self.consider_decorator(sib, decorated_row);
             }
         }
     }

@@ -87,6 +87,15 @@ pub fn derive_project_name_tokens(project_root: &Path) -> HashSet<String> {
     tokens
 }
 
+/// The English words that frame a question ("where is the X implemented")
+/// and never name the code asked about. Narrower than [`STOP_WORDS`], which
+/// also drops code words (`cache`, `type`, `file`) that an exact name lookup
+/// must keep.
+pub const QUESTION_WORDS: &[&str] = &[
+    "a", "an", "and", "are", "by", "do", "does", "for", "how", "in", "is", "of", "on", "or",
+    "the", "to", "what", "when", "where", "which", "who", "why", "with",
+];
+
 /// Common stop words to filter from search queries: generic English plus
 /// code-specific noise words.
 pub static STOP_WORDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {

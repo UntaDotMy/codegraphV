@@ -5,6 +5,9 @@
 //! proxy then starts the new binary's daemon, replays its session into it and tells the agent
 //! the tool list may have changed. The agent's connection never drops, which matters because
 //! Claude Code marks a stdio server that exits mid-session as failed until the user reconnects.
+//!
+//! An installer that checked the release's checksum says so beside the binary
+//! ([`VERIFIED_MARKER`]); a daemon then moves only to the binary whose sha256 that names.
 use indexmap::IndexMap;
 use serde_json::{json, Value};
 use std::{
@@ -13,6 +16,34 @@ use std::{
     process::{Command, Stdio},
     time::SystemTime,
 };
+
+/// Beside the binary: the sha256 (lowercase hex) of the binary `install-rust.ps1` /
+/// `install-rust.sh` checked against the release's SHA256SUMS, written before they put it in place.
+pub const VERIFIED_MARKER: &str = "codegraphV.sha256";
+
+/// The sha256 of a file as lowercase hex, or None when it can't be read.
+pub fn file_sha256(path: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 16];
+    loop {
+        let read = file.read(&mut buffer).ok()?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Some(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The sha256 a verified-install marker names: its first word, when that is 64 hex digits.
+fn read_marker(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let word = text.split_whitespace().next()?.to_ascii_lowercase();
+    (word.len() == 64 && word.bytes().all(|b| b.is_ascii_hexdigit())).then_some(word)
+}
 
 /// Sent to the agent after a hand-off: the new engine may expose different tools.
 pub const TOOLS_CHANGED: &str = r#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#;
@@ -120,27 +151,42 @@ fn stamp(path: &Path) -> Option<Stamp> {
 /// Notices the binary a daemon was started from being replaced by one that runs.
 pub struct ExeWatch {
     path: PathBuf,
+    marker: PathBuf,
     baseline: Option<Stamp>,
+    /// The verified-install marker's sha256 when the daemon started.
+    marker_at_start: Option<String>,
     /// A changed stamp seen on the previous poll; it must hold for a whole poll to count.
     candidate: Option<Stamp>,
-    rejected: Option<Stamp>,
+    /// A replacement turned down, with the marker it was judged against.
+    rejected: Option<(Stamp, Option<String>)>,
 }
 
 impl ExeWatch {
     pub fn new(path: PathBuf) -> Self {
         let baseline = stamp(&path);
-        Self { path, baseline, candidate: None, rejected: None }
+        let marker = path.with_file_name(VERIFIED_MARKER);
+        let marker_at_start = read_marker(&marker);
+        Self { path, marker, baseline, marker_at_start, candidate: None, rejected: None }
     }
 
     /// True once the binary differs from the one at start, has not changed since the previous
-    /// poll (an installer may still be copying it), and `runs` accepts it. A missing file is a
-    /// rename in progress, and a binary `runs` refused is not tried again until it changes.
+    /// poll (an installer may still be copying it), is the one a checksum-verified install named,
+    /// and `runs` accepts it. A missing file is a rename in progress. When the
+    /// [`VERIFIED_MARKER`] beside the binary changed since start, the binary's sha256 must equal
+    /// it; with the marker unchanged or absent (a rebuild, a copied dev build) there is nothing
+    /// to check it against. A binary turned down is not tried again until it or the marker
+    /// changes.
     pub fn poll(&mut self, runs: impl FnOnce(&Path) -> bool) -> bool {
         let Some(now) = stamp(&self.path) else {
             self.candidate = None;
             return false;
         };
-        if Some(now) == self.baseline || Some(now) == self.rejected {
+        if Some(now) == self.baseline {
+            self.candidate = None;
+            return false;
+        }
+        let marker = read_marker(&self.marker);
+        if self.rejected.as_ref().is_some_and(|(stamp, judged)| *stamp == now && *judged == marker) {
             self.candidate = None;
             return false;
         }
@@ -148,10 +194,14 @@ impl ExeWatch {
             self.candidate = Some(now);
             return false;
         }
-        if runs(&self.path) {
+        let verified = match &marker {
+            Some(expected) if marker != self.marker_at_start => file_sha256(&self.path).as_ref() == Some(expected),
+            _ => true,
+        };
+        if verified && runs(&self.path) {
             return true;
         }
-        self.rejected = Some(now);
+        self.rejected = Some((now, marker));
         self.candidate = None;
         false
     }

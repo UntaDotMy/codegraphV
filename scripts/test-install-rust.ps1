@@ -37,12 +37,12 @@ function Copy-Item {
 function Move-Item {
     [CmdletBinding()]
     param([string]$LiteralPath, [string]$Destination, [switch]$Force)
-    if ($scenario -eq 'swap-fails' -and $LiteralPath -eq $staged) { throw 'injected swap failure' }
+    if ($scenario -like 'swap-fails*' -and $LiteralPath -eq $staged) { throw 'injected swap failure' }
     if ($scenario -eq 'rename-fails' -and $LiteralPath -eq $target) { throw 'injected rename failure' }
     Microsoft.PowerShell.Management\Move-Item @PSBoundParameters
 }
 try {
-    foreach ($scenario in @('copy-fails', 'rename-fails', 'swap-fails', 'success')) {
+    foreach ($scenario in @('copy-fails', 'rename-fails', 'swap-fails', 'swap-fails-keeps-marker', 'success')) {
         $dir = Join-Path $testRoot $scenario
         $tmp = Join-Path $dir 'download'
         if (-not [IO.Path]::GetFullPath($tmp).StartsWith(
@@ -51,6 +51,8 @@ try {
         New-Item -ItemType Directory -Path $tmp -Force | Out-Null
         $target = Join-Path $dir 'codegraphV.exe'
         [IO.File]::WriteAllText($target, 'working original')
+        $markerPath = Join-Path $dir 'codegraphV.sha256'
+        if ($scenario -eq 'swap-fails-keeps-marker') { [IO.File]::WriteAllText($markerPath, "previous marker`n") }
         $staged = $null
         $version = 'v9.8.7'
         $name = "codegraphV-$version-windows-x64"
@@ -66,7 +68,15 @@ try {
         }
         if ([IO.File]::ReadAllText($target) -ne $expected) { throw "Executable not preserved for $scenario" }
         if (Test-Path -LiteralPath $tmp) { throw "Download staging leaked for $scenario" }
-        if (Get-ChildItem -LiteralPath $dir -Force | Where-Object { $_.Name -ne 'codegraphV.exe' }) {
+        # The marker names the binary in place after a success, and is what it was before a failure.
+        $expectedMarker = switch ($scenario) {
+            'success' { (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLower() + "`n" }
+            'swap-fails-keeps-marker' { "previous marker`n" }
+            default { $null }
+        }
+        $actualMarker = if (Test-Path -LiteralPath $markerPath) { [IO.File]::ReadAllText($markerPath) } else { $null }
+        if ($actualMarker -ne $expectedMarker) { throw "Verified-install marker wrong for ${scenario}: $actualMarker" }
+        if (Get-ChildItem -LiteralPath $dir -Force | Where-Object { $_.Name -ne 'codegraphV.exe' -and $_.Name -ne 'codegraphV.sha256' }) {
             throw "Swap staging or backup leaked for $scenario"
         }
         Write-Output "${scenario}: passed"

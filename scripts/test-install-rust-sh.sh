@@ -40,6 +40,32 @@ check "macOS arm64 is refused, naming Apple Silicon" Darwin arm64 "Apple Silicon
 check "Linux arm64 keeps its refusal" Linux aarch64 "No Linux arm64 build yet" ""
 check "macOS x64 gets past the refusal" Darwin x86_64 "Could not download" "Apple Silicon"
 
+# A whole install from a local release: curl serves the files from $work/release. The marker
+# beside the binary names the sha256 of the binary put in place, and no stage file is left.
+mkdir -p "$work/release/codegraphV-v0.0.13-linux-x64" "$work/serve"
+printf '#!/bin/sh\necho "codegraphV 0.0.13"\n' > "$work/release/codegraphV-v0.0.13-linux-x64/codegraphV"
+chmod +x "$work/release/codegraphV-v0.0.13-linux-x64/codegraphV"
+tar -czf "$work/release/codegraphV-v0.0.13-linux-x64.tar.gz" -C "$work/release" codegraphV-v0.0.13-linux-x64
+sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
+printf '%s  codegraphV-v0.0.13-linux-x64.tar.gz\n' "$(sha "$work/release/codegraphV-v0.0.13-linux-x64.tar.gz")" > "$work/release/SHA256SUMS"
+cp "$work/bin/uname" "$work/serve/uname"
+printf '#!/bin/sh\n# curl -fsSL <url> -o <file>\ncp "$RELEASE/$(basename "$2")" "$4"\n' > "$work/serve/curl"
+chmod +x "$work/serve/curl"
+set +e
+out=$(STUB_OS=Linux STUB_ARCH=x86_64 RELEASE="$work/release" PATH="$work/serve:$PATH" TMPDIR="$work" \
+  CODEGRAPHV_VERSION=v0.0.13 CODEGRAPHV_INSTALL_DIR="$work/local" sh "$installer" 2>&1)
+status=$?
+set -e
+marker=$(cat "$work/local/codegraphV.sha256" 2>/dev/null || true)
+left=$(ls -A "$work/local" | grep -v '^codegraphV$' | grep -v '^codegraphV.sha256$' || true)
+mode=$(ls -l "$work/local/codegraphV.sha256" 2>/dev/null | cut -c1-10)
+if [ "$status" -eq 0 ] && [ "$marker" = "$(sha "$work/local/codegraphV")" ] && [ -z "$left" ] && [ "$mode" = "-rw-r--r--" ]; then
+  echo "ok   a local install writes the verified-install marker for the binary in place"
+else
+  echo "FAIL local install: exit $status, marker '$marker' ($mode), left '$left', output: $out"
+  failures=$((failures + 1))
+fi
+
 if [ "$failures" -ne 0 ]; then
   echo "$failures check(s) failed"
   exit 1

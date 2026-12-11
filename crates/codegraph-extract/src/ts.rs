@@ -375,3 +375,31 @@ mod tests {
         assert!(err.unwrap().starts_with("defer:"));
     }
 }
+
+/// Each parent's named children, read once. tree-sitter finds a child by index
+/// (and a sibling) by walking from the first child, so reading a declaration's
+/// siblings that way for every declaration costs quadratic time in a file of
+/// many top-level declarations.
+#[derive(Default)]
+pub struct NamedSiblings<'t> {
+    parents: std::collections::HashMap<usize, (Vec<Node<'t>>, std::collections::HashMap<usize, usize>)>,
+}
+
+impl<'t> NamedSiblings<'t> {
+    /// The named children of `parent` before the first one starting at byte
+    /// `start`, in source order; empty when no named child starts there.
+    pub fn before(&mut self, parent: Node<'t>, start: usize) -> &[Node<'t>] {
+        let (children, first_at) = self.parents.entry(parent.id()).or_insert_with(|| {
+            let children: Vec<Node<'t>> = parent.named_children(&mut parent.walk()).collect();
+            let mut first_at = std::collections::HashMap::new();
+            for (i, child) in children.iter().enumerate() {
+                first_at.entry(child.start_byte()).or_insert(i);
+            }
+            (children, first_at)
+        });
+        match first_at.get(&start) {
+            Some(&i) => &children[..i],
+            None => &[],
+        }
+    }
+}

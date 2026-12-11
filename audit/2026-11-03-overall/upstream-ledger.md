@@ -244,7 +244,7 @@ All other rows retain their inherited status; they have not been silently promot
 
 ## Upstream past `e2af4146`: triage of 263 commits (2026-12-10)
 
-Every commit on upstream's `main` after `e2af4146` (1.6.3) up to 2026-12-10, from GitHub's compare API. The owner decided on 2026-12-10 that all of them are in scope for 0.0.14.
+Every commit on upstream's `main` after `e2af4146` (1.6.3) up to 2026-12-10, from GitHub's compare API. The owner decided on 2026-12-10 that all of them are in scope for 0.0.14, renumbered 0.0.15 on 2026-12-11 when v0.0.14 became a hotfix.
 
 How each status was reached (the last column says which):
 

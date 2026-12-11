@@ -85,11 +85,14 @@ echo "Downloading codegraphV $version..."
 fetch "$base/$name.tar.gz" "$tmp/$name.tar.gz"
 fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS"
 expected=$(grep " \*\{0,1\}$name.tar.gz\$" "$tmp/SHA256SUMS" | cut -d' ' -f1)
-if command -v sha256sum >/dev/null 2>&1; then
-  actual=$(sha256sum "$tmp/$name.tar.gz" | cut -d' ' -f1)
-else
-  actual=$(shasum -a 256 "$tmp/$name.tar.gz" | cut -d' ' -f1)
-fi
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  else
+    shasum -a 256 "$1" | cut -d' ' -f1
+  fi
+}
+actual=$(sha256_of "$tmp/$name.tar.gz")
 if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
   echo "Checksum mismatch for $name.tar.gz; nothing was installed." >&2
   exit 1
@@ -100,7 +103,26 @@ tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
 stage=$(mktemp "$dir/.codegraphV.new.XXXXXX")
 cp "$tmp/$name/codegraphV" "$stage"
 chmod +x "$stage"
-mv -f "$stage" "$dir/codegraphV"
+# Name the checked binary beside the install before it goes in place: a running MCP daemon hands
+# its sessions only to the binary whose sha256 this names (codegraphV.sha256).
+marker="$dir/codegraphV.sha256"
+had_marker=0
+previous_marker=""
+if [ -f "$marker" ]; then
+  had_marker=1
+  previous_marker=$(cat "$marker")
+fi
+marker_stage=$(mktemp "$dir/.codegraphV.new.XXXXXX")
+printf '%s\n' "$(sha256_of "$stage")" > "$marker_stage"
+# mktemp makes it 600; every user who runs this binary's daemon must read it.
+chmod 644 "$marker_stage"
+mv -f "$marker_stage" "$marker"
+if ! mv -f "$stage" "$dir/codegraphV"; then
+  # The binary did not go in place: the marker goes back to what it named before.
+  if [ "$had_marker" = 1 ]; then printf '%s\n' "$previous_marker" > "$marker"; else rm -f "$marker"; fi
+  echo "Could not put the new codegraphV in place; nothing was installed." >&2
+  exit 1
+fi
 # Copies earlier upgrades moved aside, and stage files a failed run left behind, are dead weight.
 rm -f "$dir"/codegraphV.old* "$dir"/.codegraphV-* "$dir"/.codegraphV.new.* 2>/dev/null || true
 

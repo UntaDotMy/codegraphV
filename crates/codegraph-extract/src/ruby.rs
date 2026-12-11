@@ -117,6 +117,8 @@ struct Cand {
 }
 
 pub struct Walker<'t> {
+    /// visibility_of per parent node id: each named child's start byte → index, and the visibility in force before each.
+    visibility_by_parent: std::cell::RefCell<HashMap<usize, (HashMap<usize, usize>, Vec<u8>)>>,
     src: &'t str,
     file_path: &'t str,
     line_starts: Vec<usize>,
@@ -139,6 +141,7 @@ pub fn extract(file_path: &str, source: &str) -> Result<EmitOut, String> {
     let tree = crate::ts::parse(&grammar, "ruby", source)?;
 
     let mut w = Walker {
+        visibility_by_parent: Default::default(),
         src: source,
         file_path,
         line_starts: util::line_starts(source),
@@ -374,22 +377,34 @@ impl<'t> Walker<'t> {
     /// Bug-for-bug: a BARE `private` line parses as identifier (invisible),
     /// and a matching call poisons every later sibling def regardless of
     /// ruby's actual arg-scoped semantics.
+    ///
+    /// Read once per parent, forward: each named child's answer is the last
+    /// deciding call before it. Walking back from every def cost quadratic
+    /// time in a file of many top-level methods.
     fn visibility_of(&self, node: Node) -> u8 {
-        let mut sibling = node.prev_named_sibling();
-        while let Some(s) = sibling {
-            if s.kind() == "call" {
-                if let Some(method) = s.child_by_field_name("method") {
-                    match self.text(method) {
-                        "private" => return 2,
-                        "protected" => return 3,
-                        "public" => return 1,
-                        _ => {}
+        let Some(parent) = node.parent() else { return 1 };
+        let mut cache = self.visibility_by_parent.borrow_mut();
+        let (index, before) = cache.entry(parent.id()).or_insert_with(|| {
+            let mut index = HashMap::new();
+            let mut before = Vec::new();
+            let mut current = 1; // public
+            for (i, child) in parent.named_children(&mut parent.walk()).enumerate() {
+                index.entry(child.start_byte()).or_insert(i);
+                before.push(current);
+                if child.kind() == "call" {
+                    if let Some(method) = child.child_by_field_name("method") {
+                        match self.text(method) {
+                            "private" => current = 2,
+                            "protected" => current = 3,
+                            "public" => current = 1,
+                            _ => {}
+                        }
                     }
                 }
             }
-            sibling = s.prev_named_sibling();
-        }
-        1 // public
+            (index, before)
+        });
+        index.get(&node.start_byte()).map_or(1, |&i| before[i])
     }
 
     // --- the visitNode hook (languages/ruby.ts:19-76) ---------------------------
