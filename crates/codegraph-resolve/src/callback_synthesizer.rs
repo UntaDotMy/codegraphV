@@ -12,6 +12,7 @@ mod channels;
 mod common;
 mod cpp_template;
 mod dispatch;
+mod event_emitter;
 mod go;
 mod go_func_field;
 mod iface;
@@ -70,7 +71,7 @@ fn synth_passes() -> Vec<SynthPass> {
         p("tauriEdges", |has| has(&["rust"]) && has(&VUE_SVELTE_AND_JS), tauri::tauri_edges),
         // A Spring / Laravel test's request onto the route it reaches.
         p("testRequestEdges", |has| has(&["java", "kotlin", "php"]), tier::test_request_edges),
-        p("emitterEdges", always, channels::event_emitter_edges),
+        p("emitterEdges", always, event_emitter::event_emitter_edges),
         p("renderEdges", always, channels::react_render_edges),
         p("jsxEdges", |has| has(&JS), jsx::react_jsx_child_edges),
         p("vueEdges", |has| has(&["vue"]), jsx::vue_template_edges),
@@ -550,7 +551,7 @@ fn report_timings(threads: usize, passes: &[SynthPass], order: &[usize], results
 /// channel: deleting one may make the full pass viable). A module a file's own lazy value loads
 /// feeds the JSX that names the value, even with no markup of its own: a page given its default
 /// export, or a barrel rewired, redraws it. So does every file a tag imported from the project is
-/// read through.
+/// read through, and every module an EventEmitter site's file imports a handler, class or emitter from.
 fn collect_inputs(ctx: &Ctx) -> Vec<String> {
     let mut found: IndexSet<String> = IndexSet::new();
     let mut tag_modules: HashMap<String, IndexSet<String>> = HashMap::new();
@@ -564,6 +565,9 @@ fn collect_inputs(ctx: &Ctx) -> Vec<String> {
             for read in lazy_value_modules(&file, ctx) {
                 found.insert(read);
             }
+        }
+        for read in event_emitter::input_modules(ctx, &file, &content) {
+            found.insert(read);
         }
         if re!(r"\.(?:[cm]?[jt]sx?|vue|svelte|astro)$").is_match(&file) && (content.contains("</") || content.contains("/>")) {
             for read in jsx::imported_tag_modules(ctx, &file, &content, &mut tag_modules) {

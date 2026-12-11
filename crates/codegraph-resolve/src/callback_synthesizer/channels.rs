@@ -1,12 +1,13 @@
-//! Field-backed observer channels, closure collections, string-keyed emitters, and the
-//! framework re-render hops (React / Flutter / ArkUI), plus C++ virtual overrides.
+//! Field-backed observer channels, closure collections and the framework re-render hops
+//! (React / Flutter / ArkUI), plus C++ virtual overrides. String-keyed EventEmitter channels are
+//! in `event_emitter.rs`.
 //! Port of the first half of `src/resolution/callback-synthesizer.ts`.
 
 use super::common::*;
 use crate::ctx::Ctx;
 use crate::meta;
 use crate::name_matcher::cpp_overload::cpp_specialization_arguments;
-use crate::synth_utils::{enclosing_fn, make_line_at};
+use crate::synth_utils::make_line_at;
 use crate::types::NodeRef;
 use codegraph_jsre::{escape_regex, re, Re};
 use codegraph_types::jscompat::{js_trim, utf16_len};
@@ -217,88 +218,6 @@ pub fn closure_collection_edges(ctx: &Ctx) -> Vec<Edge> {
                         "synthesizedBy" => "closure-collection", "field" => field.as_str(),
                         "registeredAt" => format!("{}:{}", reg.node.file_path, reg.line),
                     },
-                ));
-            }
-        }
-    }
-    edges
-}
-
-/// Phase 2: string-keyed EventEmitter channels (on('e', fn) ↔ emit('e')).
-pub fn event_emitter_edges(ctx: &Ctx) -> Vec<Edge> {
-    let mut emits_by_event: IndexMap<String, IndexSet<String>> = IndexMap::new();
-    let mut handlers_by_event: IndexMap<String, IndexMap<String, String>> = IndexMap::new();
-
-    for file in ctx.get_all_files() {
-        let Some(content) = ctx.read_file(&file) else { continue };
-        if content.is_empty() {
-            continue;
-        }
-        let has_emit = content.contains(".emit(") || content.contains(".fire(") || content.contains(".dispatchEvent(");
-        let has_on = content.contains(".on(") || content.contains(".once(") || content.contains(".addListener(");
-        if !has_emit && !has_on {
-            continue;
-        }
-        let nodes_in_file = ctx.get_nodes_in_file(&file);
-        let line_of = make_line_at(&content, 1);
-
-        if has_emit {
-            for m in re!(r##"\.(?:emit|fire|dispatchEvent)\(\s*['"]([^'"]+)['"]"##, "g").captures_iter(&content) {
-                let Some(disp) = enclosing_fn(&nodes_in_file, line_of.at(m.get(0).unwrap().start())) else { continue };
-                emits_by_event.entry(m.text(1).unwrap_or("").to_string()).or_default().insert(disp.id.clone());
-            }
-        }
-        if has_on {
-            let on_re = re!(
-                r##"\.(?:on|once|addListener)\(\s*['"]([^'"]+)['"]\s*,\s*(?:function\s+(\w+)|(?:this\.)?(\w+))"##,
-                "g"
-            );
-            for m in on_re.captures_iter(&content) {
-                let Some(handler_name) = m.text(2).filter(|s| !s.is_empty()).or(m.text(3)).filter(|s| !s.is_empty()) else {
-                    continue;
-                };
-                let Some(handler) =
-                    // A manual mock's function is a handler only test code registers (#2455).
-                    ctx.get_nodes_by_name(handler_name)
-                        .iter()
-                        .find(|n| {
-                            (n.kind == NodeKind::Function || n.kind == NodeKind::Method)
-                                && !crate::ctx::is_manual_mock_hidden_from(&n.file_path, &file)
-                        })
-                        .cloned()
-                else {
-                    continue;
-                };
-                handlers_by_event
-                    .entry(m.text(1).unwrap_or("").to_string())
-                    .or_default()
-                    .insert(handler.id.clone(), format!("{}:{}", file, line_of.at(m.get(0).unwrap().start())));
-            }
-        }
-    }
-
-    let mut edges = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    for (event, dispatchers) in &emits_by_event {
-        let Some(handlers) = handlers_by_event.get(event) else { continue };
-        // Precision guard: a generic event name with many handlers/dispatchers can't be matched
-        // without receiver-type info (Phase 3) — skip rather than over-link.
-        if dispatchers.len() > EVENT_FANOUT_CAP || handlers.len() > EVENT_FANOUT_CAP {
-            continue;
-        }
-        for d in dispatchers {
-            for (h, registered_at) in handlers {
-                if d == h {
-                    continue;
-                }
-                if !seen.insert(format!("{d}>{h}")) {
-                    continue;
-                }
-                edges.push(calls_edge(
-                    d,
-                    h,
-                    None,
-                    meta! { "synthesizedBy" => "event-emitter", "event" => event.as_str(), "registeredAt" => registered_at.as_str() },
                 ));
             }
         }
