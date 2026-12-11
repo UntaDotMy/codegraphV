@@ -410,7 +410,8 @@ fn render_cycles(cycles: &[Vec<String>], as_json: bool) -> Result<String> {
         return Ok("No circular imports found
 ".into());
     }
-    let files: usize = cycles.iter().map(Vec::len).sum();
+    // Distinct files: a file in two groups is one file (finding 20 counted it twice).
+    let files = cycles.iter().flatten().collect::<std::collections::HashSet<_>>().len();
     let mut out = format!("
 Circular imports: {} group{}, {files} files
 
@@ -936,7 +937,7 @@ fn run() -> Result<()> {
         Command::Callees(s) => symbol_command(s, false)?,
         Command::Cycles { path, json: as_json } => {
             let cg = open_read_only(&Project { path: Some(path) }, true)?;
-            let cycles = cg.find_circular_dependencies()?;
+            let cycles = cg.find_circular_dependency_groups()?;
             cg.close();
             print!("{}", render_cycles(&cycles, as_json)?);
             // Any cycle fails, so `codegraphV cycles || exit 1` is a CI check.
