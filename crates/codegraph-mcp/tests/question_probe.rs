@@ -47,6 +47,19 @@ fn rank_the_question_set() {
             for (n, score) in ranked.iter().take(8) {
                 println!("    {score:7.2} {} ({}) {}:{}", n.name, n.kind, n.file_path, n.start_line);
             }
+            // A target outside the first 8: what calls it, and where each caller ranks, to tell a
+            // missing edge from a missing hop.
+            let rank_of = |name: &str, path: &str| ranked.iter().position(|(n, _)| n.name == name && n.file_path == path).map_or("-".to_owned(), |i| (i + 1).to_string());
+            for t in q["targets"].as_array().unwrap() {
+                let (name, path) = t.as_str().unwrap().split_once('@').unwrap();
+                if ranked.iter().take(8).any(|(n, _)| n.name == name && n.file_path == path) {
+                    continue;
+                }
+                for def in cg.get_nodes_by_file(path).unwrap().into_iter().filter(|n| n.name == name) {
+                    let callers: Vec<String> = cg.get_callers(&def.id, 1).unwrap().iter().map(|r| format!("{}@{}:{}#{}", r.node.name, r.node.file_path, r.node.start_line, rank_of(&r.node.name, &r.node.file_path))).collect();
+                    println!("    miss {name}@{path}:{} callers [{}]", def.start_line, callers.join(", "));
+                }
+            }
         }
     }
 }
