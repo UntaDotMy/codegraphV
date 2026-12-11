@@ -18,6 +18,7 @@ on:
       - 'crates/codegraph-search/src/**'
       - 'scripts/bench/questions.json'
       - 'scripts/bench/compare_explore.py'
+      - 'scripts/bench/dump_explore.py'
       - '.github/workflows/explore-eval.yml'
   workflow_dispatch:
     inputs:
@@ -94,7 +95,18 @@ jobs:
           python3 scripts/bench/compare_explore.py "$RUNNER_TEMP/queries-base.json" "$RUNNER_TEMP/queries-head.json" "Named-symbol flow queries (control)" >> "$GITHUB_STEP_SUMMARY"
           cat "$GITHUB_STEP_SUMMARY"
 
+      # Each question's whole answer on both builds, to read why a target was or was not shown.
+      - name: Save the questions' answers
+        run: |
+          for build in base head; do
+            echo "== $build"
+            python3 scripts/bench/dump_explore.py "$RUNNER_TEMP/bin/$build" "$RUNNER_TEMP/eval-$build" \
+              scripts/bench/questions.json "$RUNNER_TEMP/answers/$build"
+          done
+
       - uses: actions/upload-artifact@v7
         with:
           name: explore-eval
-          path: ${{ runner.temp }}/*-*.json
+          path: |
+            ${{ runner.temp }}/*-*.json
+            ${{ runner.temp }}/answers/
