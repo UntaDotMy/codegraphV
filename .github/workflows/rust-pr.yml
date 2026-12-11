@@ -36,7 +36,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --no-fail-fast
       - name: Release build smoke
         run: cargo build --release --locked -p codegraph-cli
       # No user-visible text may use the original's names; deliberate uses are pinned allowances in
