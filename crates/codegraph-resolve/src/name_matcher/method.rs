@@ -1619,6 +1619,14 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     {
         return None;
     }
+    // So is the default binding of a module of the project's own (#3272).
+    if is_calls(r) && is_js_family(r.language) {
+        if let Some(own_module) = project_module_default_binding(&object_or_class, r, ctx) {
+            if let Some(settled) = project_module_member_call(&own_module, &method_name, r, ctx) {
+                return settled;
+            }
+        }
+    }
     if r.language == Language::CSharp {
         if let Some(aliased) = csharp_using_alias(&object_or_class, r, ctx) {
             return resolve_method_on_type(
@@ -2143,4 +2151,62 @@ fn match_by_method_name(
         }
     }
     None
+}
+
+/// The project module a member call's receiver is the default binding of, called on directly:
+/// `utils` in `utils.missing()` after `const utils = require('./utils')`, or a default import of
+/// the module. None for any other receiver. Upstream b2858dd6 `projectModuleDefaultBinding`.
+fn project_module_default_binding(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<String> {
+    if receiver.contains('.') {
+        return None;
+    }
+    let mappings = ctx.get_import_mappings(&r.file_path, r.language);
+    let binding = mappings.iter().find(|m| m.local_name == receiver)?;
+    if !binding.is_default || binding.is_namespace {
+        return None;
+    }
+    // A parameter or local of the name in scope at the call is the receiver instead, as
+    // isImportBinding reads it (#2953).
+    if is_locally_bound_js_name(receiver, &r.file_path, ctx)
+        && super::js_scope::js_binding_around_reference(receiver, r, ctx, None)
+    {
+        return None;
+    }
+    let file = ctx.resolve_module_file(&binding.source, &r.file_path, r.language)?;
+    ctx.is_indexed_file(&file).then_some(file)
+}
+
+/// A member called on a project module's default binding that the import resolver didn't place
+/// (#3272), when that settles it: `None` leaves the call to the guesses below, as before;
+/// `Some(None)` is no edge. Where the module states no default (a bag of `exports.x = …`) or
+/// states an object literal, the member is none of the module's; a default the module makes with
+/// `new` (`module.exports = new Panel()`) has the members of its class, which the module file
+/// declares or imports. Upstream b2858dd6 `projectModuleMemberCall`.
+fn project_module_member_call(file: &str, method_name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<Option<ResolvedRef>> {
+    let source = ctx.read_file(file).unwrap_or_else(|| Rc::from(""));
+    // `module.exports = …`, not `module.exports.x = …`: the module states a default.
+    let common_js = if source.contains("module.exports") {
+        re!(r"(?:^|[^\w$.])module\.exports\s*=(?![=>])\s*(new\s+([A-Za-z_$][\w$]*)\s*[(<;\r\n]|\{)?", "m").captures(&source)
+    } else {
+        None
+    };
+    if let Some(made) = common_js.as_ref().and_then(|c| c.text(2)) {
+        let language = ctx.get_nodes_in_file(file).first().map_or(r.language, |n| n.language);
+        let mut in_module = r.clone();
+        in_module.file_path = file.to_string();
+        in_module.language = language;
+        let declaring = ts_imported_type_file(made, &in_module, ctx).unwrap_or_else(|| file.to_string());
+        return Some(resolve_method_on_type(made, method_name, r, ctx, 0.85, ResolvedBy::InstanceMethod, Some(&declaring), 0));
+    }
+    if let Some(c) = &common_js {
+        return if c.text(1) == Some("{") { Some(None) } else { None };
+    }
+    // An ES module's default: `export default …`, `export { x as default }`, `export = …`.
+    let esm_default = (source.contains("default") || source.contains("export ="))
+        && re!(r"^[ \t]*export\s+(?:default\b|=)|\bas\s+default\b", "m").is_match(&source);
+    if esm_default {
+        None
+    } else {
+        Some(None)
+    }
 }
