@@ -26,7 +26,10 @@ fn executable_indexes_queries_syncs_and_serves_jsonrpc_without_node() {
         "export function finish(){return 42;}\nexport function start(){return finish();}\n",
     )
     .unwrap();
-    let initial: Value = serde_json::from_str(&run(dir.path(), &["status", "--json"])).unwrap();
+    // Not initialized: the answer is still JSON, and the exit is 1.
+    let initial = binary().args(["status", "--json"]).current_dir(dir.path()).output().unwrap();
+    assert_eq!(initial.status.code(), Some(1));
+    let initial: Value = serde_json::from_slice(&initial.stdout).unwrap();
     assert_eq!(initial["initialized"], false);
     let index: Value = serde_json::from_str(&run(dir.path(), &["init", "--yes"])).unwrap();
     assert_eq!(index["success"], true);

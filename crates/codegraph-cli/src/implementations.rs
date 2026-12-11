@@ -3,6 +3,7 @@
 //! and one `impact` can't answer, since it mixes implementors with dependents and tests. Renders
 //! the shared type-hierarchy derivation explore reads, not a walk of its own.
 use codegraph_core::CodeGraph;
+use codegraph_mcp::tools::ToolResult;
 use codegraph_graph::symbol_lookup::{describe_symbol_node, group_definitions};
 use codegraph_graph::test_code::is_test_code;
 use codegraph_graph::type_hierarchy::{build_type_hierarchy, can_have_hierarchy, MAX_DESCENDANTS, MAX_DESCENDANT_DEPTH};
@@ -23,7 +24,7 @@ fn definition(node: &Node) -> Value {
     json!({"id":node.id,"name":node.name,"kind":node.kind,"filePath":node.file_path,"startLine":node.start_line,"qualifiedName":node.qualified_name,"language":node.language})
 }
 
-pub fn run(cg: &CodeGraph, request: &Request<'_>) -> Result<String> {
+pub fn run(cg: &CodeGraph, request: &Request<'_>) -> Result<ToolResult> {
     let symbol = request.symbol;
     let depth = request.depth.clamp(1, MAX_DESCENDANT_DEPTH);
     let found = codegraph_mcp::render::lookup(cg, symbol)?;
@@ -31,11 +32,11 @@ pub fn run(cg: &CodeGraph, request: &Request<'_>) -> Result<String> {
         let options = SearchOptions { limit: Some(5), ..Default::default() };
         let similar: Vec<String> = cg.store().search_nodes(symbol, &options)?.into_iter().map(|m| m.node.name).collect();
         let hint = if similar.is_empty() { String::new() } else { format!(" Did you mean: {}?", similar.join(", ")) };
-        return Ok(format!("Symbol \"{symbol}\" not found in the index.{hint}"));
+        return Ok(ToolResult::not_found(format!("Symbol \"{symbol}\" not found in the index.{hint}")));
     }
     let targets: Vec<Node> = found.iter().filter(|n| can_have_hierarchy(n)).cloned().collect();
     if targets.is_empty() {
-        return Ok(format!("\"{symbol}\" is {} — not a type something can implement or extend.", describe_symbol_node(&found[0])));
+        return Ok(ToolResult::text(format!("\"{symbol}\" is {} — not a type something can implement or extend.", describe_symbol_node(&found[0]))));
     }
     let grouped = group_definitions(&targets, request.file);
     let ambiguous = grouped.groups.len() > 1;
@@ -102,7 +103,7 @@ pub fn run(cg: &CodeGraph, request: &Request<'_>) -> Result<String> {
         if let Some(note) = &note {
             out["note"] = json!(note);
         }
-        return Ok(serde_json::to_string_pretty(&out)?);
+        return Ok(ToolResult::text(serde_json::to_string_pretty(&out)?));
     }
 
     let mut text = String::new();
@@ -138,5 +139,5 @@ pub fn run(cg: &CodeGraph, request: &Request<'_>) -> Result<String> {
             text.push_str(&format!("\n  …the walk stops at {MAX_DESCENDANTS} subtypes or {MAX_DESCENDANT_DEPTH} levels; more exist.\n"));
         }
     }
-    Ok(text)
+    Ok(ToolResult::text(text))
 }

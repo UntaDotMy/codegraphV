@@ -358,12 +358,16 @@ impl Environment {
         *node = entry;
         Ok(serde_json::to_string_pretty(&object)?)
     }
+    /// Whether the client looks installed here: its config or instructions
+    /// file exists, or the folder it keeps one in does. The home and project
+    /// folders themselves always exist, so they are no sign of any client
+    /// (`~/.claude.json` sits in the home folder; `~/.claude/` is Claude's).
     pub fn detected(&self, id: &str, loc: Location) -> bool {
         if let Some(dir) = self.agent_dir(id, loc) {
             return self.supports(id, loc) && dir.exists();
         }
-        self.config_path(id, loc)
-            .is_ok_and(|p| p.exists() || p.parent().is_some_and(Path::exists))
+        let evidence = |p: PathBuf| p.exists() || p.parent().is_some_and(|dir| dir != self.home && dir != self.project && dir.exists());
+        self.config_path(id, loc).is_ok_and(evidence) || self.instructions_path(id, loc).is_some_and(evidence)
     }
     pub fn configured(&self, id: &str, loc: Location) -> bool {
         self.configured_as(&CODEGRAPHV, id, loc) || self.claude_hooks_configured(id, loc)
@@ -448,17 +452,12 @@ impl Environment {
         let targets: Vec<String> = match flag {
             "all" => TARGETS.iter().map(|s| s.to_string()).collect(),
             "none" => vec![],
-            "auto" => {
-                let mut found: Vec<_> = TARGETS
-                    .iter()
-                    .filter(|id| self.supports(id, loc) && self.detected(id, loc))
-                    .map(|id| id.to_string())
-                    .collect();
-                if found.is_empty() {
-                    found.push("claude".into());
-                }
-                found
-            }
+            // Only the clients that are there: none found configures nothing.
+            "auto" => TARGETS
+                .iter()
+                .filter(|id| self.supports(id, loc) && self.detected(id, loc))
+                .map(|id| id.to_string())
+                .collect(),
             _ => flag
                 .split(',')
                 .map(str::trim)

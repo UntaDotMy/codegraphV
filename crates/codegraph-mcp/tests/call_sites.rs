@@ -110,11 +110,11 @@ fn a_recursive_symbol_is_its_own_caller_and_callee() {
 fn the_text_surfaces_show_sites_recursion_and_a_cap() {
     let dir = project();
     let cg = CodeGraph::init_and_index(dir.path().to_str().unwrap(), None).unwrap();
-    let callers = render::relations(&cg, &json!({"symbol":"Logger.log"}), true).unwrap();
+    let callers = render::relations(&cg, &json!({"symbol":"Logger.log"}), true).unwrap().message();
     assert!(callers.contains("- build (method) - src/report.ts:9, 10"), "{callers}");
     assert!(callers.contains("- once (function) - src/once.ts:4"), "{callers}");
     assert!(callers.contains(&format!("- busy (function) - src/busy.ts:4, 5, 6, 7, 8, 9, 10, 11, 12, 13, +{} more", BUSY - 10)), "{callers}");
-    let factorial = render::relations(&cg, &json!({"symbol":"factorial"}), true).unwrap();
+    let factorial = render::relations(&cg, &json!({"symbol":"factorial"}), true).unwrap().message();
     assert!(factorial.contains("- factorial (function) - src/math.ts:2 — calls itself"), "{factorial}");
 
     let mut handler = ToolHandler::new(Some(dir.path().to_string_lossy().into_owned()), false);

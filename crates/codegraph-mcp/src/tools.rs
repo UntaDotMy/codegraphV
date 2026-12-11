@@ -21,12 +21,24 @@ pub struct ToolResult {
     pub content: Vec<Value>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_error: bool,
+    /// The symbol asked about is not in the index. Never sent over MCP, where
+    /// a miss is guidance, not an error; the CLI exits 1 on it.
+    #[serde(skip)]
+    pub not_found: bool,
 }
 impl ToolResult {
     pub fn text(text: impl Into<String>) -> Self {
         Self {
             content: vec![json!({"type":"text","text":text.into()})],
             is_error: false,
+            not_found: false,
+        }
+    }
+    /// A success-shaped answer that the symbol asked about is not indexed.
+    pub fn not_found(text: impl Into<String>) -> Self {
+        Self {
+            not_found: true,
+            ..Self::text(text)
         }
     }
     pub fn error(text: impl Into<String>) -> Self {
@@ -344,7 +356,7 @@ impl ToolHandler {
             text.push_str("\n\n");
         }
         text.push_str(&result.message());
-        ToolResult::text(text)
+        ToolResult { not_found: result.not_found, ..ToolResult::text(text) }
     }
     fn dispatch(
         &mut self,
@@ -355,9 +367,9 @@ impl ToolHandler {
         use crate::render;
         let text = match name {
             "codegraphV_search" => render::search(cg, args)?,
-            "codegraphV_callers" => render::relations(cg, args, true)?,
-            "codegraphV_callees" => render::relations(cg, args, false)?,
-            "codegraphV_impact" => render::impact(cg, args)?,
+            "codegraphV_callers" => return render::relations(cg, args, true),
+            "codegraphV_callees" => return render::relations(cg, args, false),
+            "codegraphV_impact" => return render::impact(cg, args),
             "codegraphV_node" => return render::node(cg, args),
             "codegraphV_explore" => return render::explore(cg, args, &mut self.shown),
             "codegraphV_files" => render::files(cg, args)?,

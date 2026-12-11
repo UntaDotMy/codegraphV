@@ -617,3 +617,23 @@ fn a_local_setup_from_the_home_folder_is_refused_and_never_configured() {
     assert_eq!(guard_hooks(&settings).len(), 1);
     assert_eq!(snapshot(&env.home), before);
 }
+
+/// With no agent client on the machine, `install` (target auto) configures
+/// nothing: it used to fall back to Claude and write its files anyway.
+#[test]
+fn auto_finds_no_target_on_a_machine_without_agent_clients() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = env(&dir);
+    for loc in [Location::Global, Location::Local] {
+        assert_eq!(env.resolve_targets("auto", loc).unwrap(), Vec::<String>::new(), "{loc:?}");
+    }
+}
+
+/// A client whose folder exists is found, and only that one.
+#[test]
+fn auto_finds_the_clients_that_are_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = env(&dir);
+    fs::create_dir_all(env.home.join(".claude")).unwrap();
+    assert_eq!(env.resolve_targets("auto", Location::Global).unwrap(), vec!["claude".to_string()]);
+}
