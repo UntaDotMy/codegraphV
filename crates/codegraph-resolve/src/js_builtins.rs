@@ -21,6 +21,39 @@ pub static JS_WINDOW_MEMBERS: LazyLock<HashSet<&'static str>> = LazyLock::new(||
         .collect()
 });
 
+/// The standard globals a script reaches by name in every JavaScript runtime it commonly runs on:
+/// ECMAScript's own (`parseInt`, `Uint8Array`, `Proxy`), the web platform's that browsers, Node,
+/// Deno and workers share (`Response`, `URL`, `TextEncoder`, `structuredClone`), plus the
+/// browser's common constructors and functions. A call or `new` of one in an ES module that
+/// neither declares nor imports the name is the global (upstream 6e03cda6, their #3238).
+pub static JS_STANDARD_GLOBALS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+    [
+        // ECMAScript.
+        "AggregateError", "Array", "ArrayBuffer", "Atomics", "BigInt", "BigInt64Array", "BigUint64Array",
+        "Boolean", "DataView", "Date", "decodeURI", "decodeURIComponent", "encodeURI", "encodeURIComponent",
+        "Error", "escape", "eval", "EvalError", "FinalizationRegistry", "Float32Array", "Float64Array",
+        "Function", "Int8Array", "Int16Array", "Int32Array", "Intl", "isFinite", "isNaN", "Iterator", "JSON",
+        "Map", "Math", "Number", "Object", "parseFloat", "parseInt", "Promise", "Proxy", "RangeError",
+        "ReferenceError", "Reflect", "RegExp", "Set", "SharedArrayBuffer", "String", "Symbol", "SyntaxError",
+        "TypeError", "Uint8Array", "Uint8ClampedArray", "Uint16Array", "Uint32Array", "unescape", "URIError",
+        "WeakMap", "WeakRef", "WeakSet",
+        // The web platform, as browsers, Node, Deno and workers all have it.
+        "AbortController", "AbortSignal", "atob", "Blob", "BroadcastChannel", "btoa",
+        "ByteLengthQueuingStrategy", "clearInterval", "clearTimeout", "CompressionStream",
+        "CountQueuingStrategy", "CustomEvent", "DecompressionStream", "DOMException", "Event", "EventTarget",
+        "fetch", "File", "FormData", "Headers", "MessageChannel", "MessageEvent", "MessagePort",
+        "queueMicrotask", "ReadableStream", "Request", "Response", "setInterval", "setTimeout",
+        "structuredClone", "TextDecoder", "TextDecoderStream", "TextEncoder", "TextEncoderStream",
+        "TransformStream", "URL", "URLSearchParams", "WebAssembly", "WebSocket", "WritableStream",
+        // The browser's.
+        "alert", "cancelAnimationFrame", "ClipboardItem", "confirm", "DOMParser", "FileReader", "getComputedStyle",
+        "Image", "IntersectionObserver", "matchMedia", "MutationObserver", "prompt", "requestAnimationFrame",
+        "requestIdleCallback", "ResizeObserver", "Worker", "XMLHttpRequest", "XMLSerializer",
+    ]
+    .into_iter()
+    .collect()
+});
+
 pub static JS_BUILTIN_METHODS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     ["at", "concat", "copyWithin", "entries", "every", "fill", "filter", "find", "findIndex", "findLast", "findLastIndex", "flat", "flatMap", "forEach", "includes", "indexOf", "join", "keys", "lastIndexOf", "map", "pop", "push", "reduce", "reduceRight", "reverse", "shift", "slice", "some", "sort", "splice", "toReversed", "toSorted", "toSpliced", "unshift", "values", "with", "subarray", "get", "set", "has", "add", "delete", "clear", "charAt", "charCodeAt", "codePointAt", "endsWith", "localeCompare", "match", "matchAll", "normalize", "padEnd", "padStart", "repeat", "replace", "replaceAll", "search", "split", "startsWith", "substring", "substr", "toLowerCase", "toUpperCase", "toLocaleLowerCase", "toLocaleUpperCase", "trim", "trimStart", "trimEnd", "trimLeft", "trimRight", "toString", "toLocaleString", "valueOf", "then", "catch", "finally", "call", "apply", "bind", "addEventListener", "removeEventListener", "dispatchEvent", "on", "once", "off", "emit", "addListener", "removeListener", "removeAllListeners", "prependListener", "prependOnceListener", "listeners", "rawListeners", "listenerCount", "eventNames", "setMaxListeners", "getMaxListeners", "next", "return", "throw", "drop", "take", "toArray", "text", "json", "arrayBuffer", "blob", "formData"].into_iter().collect()
 });

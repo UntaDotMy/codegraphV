@@ -40,7 +40,7 @@ use super::expo_router::{
     to_href, HrefLiteral, RootedRouteTable, RouteTable,
 };
 use super::nextjs::destinations_for_href;
-use super::object_literal::{match_bracket, read_fields};
+use super::object_literal::{match_bracket, read_fields, skip_string};
 use super::now_ms;
 use super::package_deps::depends_on;
 use crate::ctx::Ctx;
@@ -198,13 +198,19 @@ pub fn parse_tanstack_routes(content: &str) -> Vec<TanstackRouteEntry> {
 
     // ---- code-based: a fragment per route, composed through its parent ----
     let mut decls: IndexMap<String, Decl> = IndexMap::new();
-    let named = Re::cached(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]*?)?=\s*create(Root)?Route\s*\(\s*\{", "g");
+    // A root is written `createRootRoute({ … })`, `createRootRoute()` or
+    // `createRootRouteWithContext<Ctx>()({ … })` (upstream 2ac6a591).
+    let named = Re::cached(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]*?)?=\s*create(?:(Root)Route(WithContext)?|Route)\b", "g");
     for d in named.captures_iter(&safe) {
         let whole = d.get(0).expect("group 0");
-        let from = whole.end() - 1;
-        let Some(brace) = safe[from..].find('{').map(|i| i + from) else { continue };
-        let Some(end) = match_bracket(&safe, brace) else { continue };
-        let fields = read_fields(&safe, brace, end);
+        let Some(brace) = options_brace(&safe, whole.end(), d.text(2).is_some(), d.text(3).is_some()) else { continue };
+        let fields = match brace {
+            Some(brace) => {
+                let Some(end) = match_bracket(&safe, brace) else { continue };
+                read_fields(&safe, brace, end)
+            }
+            None => IndexMap::new(),
+        };
         let is_root = d.text(2).is_some();
         let path = if is_root {
             Some("/".to_string())
@@ -245,6 +251,77 @@ pub fn parse_tanstack_routes(content: &str) -> Vec<TanstackRouteEntry> {
         });
     }
     out
+}
+
+/// Where the options object of a route factory opens, the factory's name ending at `at`: the `{`
+/// of `createRoute({ … })` (upstream 2ac6a591).
+///
+/// A root is the root whatever it is given, and it is written three more ways than with an
+/// object: with nothing, `createRootRoute()`; with the type of its context, where a first call
+/// takes nothing and returns the factory, `createRootRouteWithContext<{ auth: Auth }>()({ … })`;
+/// and that with nothing, `…<Ctx>()()`. For those the answer is `Some(None)`, a root with no
+/// options to read, or the `{` of the second call. Read as no declaration at all, such a root left
+/// every route under it with a parent the file never declared, and a whole route tree came out
+/// empty: TanStack's own kitchen-sink example is written this way.
+///
+/// `None` when what follows the name is not such a call.
+fn options_brace(s: &str, at: usize, root: bool, with_context: bool) -> Option<Option<usize>> {
+    let after_space = |i: usize| -> usize {
+        s.get(i..).map_or(i, |rest| i + rest.find(|c: char| !is_js_space(c)).unwrap_or(rest.len()))
+    };
+    let b = s.as_bytes();
+    let mut i = after_space(at);
+    if root && b.get(i) == Some(&b'<') {
+        i = after_space(after_type_arguments(s, i)?);
+    }
+    if b.get(i) != Some(&b'(') {
+        return None;
+    }
+    if with_context {
+        let close = match_bracket(s, i)?;
+        i = after_space(close + 1);
+        if b.get(i) != Some(&b'(') {
+            return None;
+        }
+    }
+    let first = after_space(i + 1);
+    if b.get(first) == Some(&b'{') {
+        return Some(Some(first));
+    }
+    if root {
+        Some(None)
+    } else {
+        None
+    }
+}
+
+/// The index after the `>` that closes the type arguments opened at `open`, or `None`. Braces,
+/// parentheses, brackets and strings are stepped over, so the `>` of an arrow in a function type,
+/// or one inside an object type, closes nothing; a statement's end before the close means these
+/// were no type arguments.
+fn after_type_arguments(s: &str, open: usize) -> Option<usize> {
+    let b = s.as_bytes();
+    let mut depth = 0i32;
+    let mut i = open;
+    while i < b.len() {
+        match b[i] {
+            b'{' | b'(' | b'[' => i = match_bracket(s, i)?,
+            b'"' | b'\'' | b'`' => i = skip_string(s, i)?,
+            b'<' => depth += 1,
+            b'>' => {
+                if i == 0 || b[i - 1] != b'=' {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(i + 1);
+                    }
+                }
+            }
+            b';' => return None,
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 /// The address a code-based route sits at, following `getParentRoute` up.

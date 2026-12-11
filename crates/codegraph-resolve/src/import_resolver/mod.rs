@@ -398,9 +398,18 @@ fn resolve_relative_import(import_path: &str, from_dir: &str, language: Language
     let relative_path = nodepath::relative(project_root, &base_path).replace('\\', "/");
 
     // Try each extension. `require('..')` up to the project root is its `index.js`.
+    let mut main_tried = false;
     for ext in extensions {
         if relative_path.is_empty() && !ext.starts_with('/') {
             continue;
+        }
+        // A directory's `package.json` `main` comes before its index files, as Node loads a
+        // directory (upstream 5fd2d019, #2964).
+        if ext.starts_with('/') && !main_tried && is_folder_main_language(language) {
+            main_tried = true;
+            if let Some(main) = relative_directory_main(&relative_path, language, ctx) {
+                return Some(main);
+            }
         }
         let candidate = if relative_path.is_empty() { ext[1..].to_string() } else { format!("{relative_path}{ext}") };
         if ctx.file_exists(&candidate) {
@@ -414,6 +423,37 @@ fn resolve_relative_import(import_path: &str, from_dir: &str, language: Language
     }
 
     find_source_for_emitted_specifier(&relative_path, language, ctx)
+}
+
+/// The importers whose relative import of a folder reads the folder's `package.json` `main`, as
+/// Node and the bundlers do. Nix (`/default.nix`), Python (`/__init__.py`) and the rest load a
+/// folder their own way (upstream f2fad8c1).
+fn is_folder_main_language(language: Language) -> bool {
+    matches!(language, Language::JavaScript | Language::TypeScript | Language::Tsx | Language::Jsx)
+}
+
+/// A `package.json`'s `main`, trimmed; None when it has none or doesn't parse. A leading
+/// byte-order mark is skipped, as Node skips it (upstream f2fad8c1).
+pub fn package_json_main(text: &str) -> Option<String> {
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    let parsed: serde_json::Value = serde_json::from_str(text).ok()?;
+    let main = parsed.get("main")?.as_str()?.trim_matches(codegraph_types::jscompat::is_js_space);
+    (!main.is_empty()).then(|| main.to_string())
+}
+
+/// The indexed file a directory's `package.json` names as `main`: fastify's tests `require('..')`
+/// for the root's `"main": "fastify.js"`. None when the directory has no manifest, no `main`, or
+/// one outside the project. The sync snapshot reads the same manifests
+/// (`Ctx::refresh_module_configuration`), so an edit to a `main` re-resolves the importers.
+fn relative_directory_main(dir: &str, language: Language, ctx: &Ctx) -> Option<String> {
+    let manifest_path = if dir.is_empty() { "package.json".to_string() } else { format!("{dir}/package.json") };
+    let manifest = ctx.read_file(&manifest_path)?;
+    let main = package_json_main(&manifest)?;
+    let entry = nodepath::posix::normalize(&nodepath::posix::join(&[dir, &main]));
+    if entry.starts_with("..") || entry == "." {
+        return None;
+    }
+    indexed_target(&entry, language, ctx)
 }
 
 /// TypeScript under `moduleResolution: node16 | nodenext | bundler` writes the EMITTED extension
