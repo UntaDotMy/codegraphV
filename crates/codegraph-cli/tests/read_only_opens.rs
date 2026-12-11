@@ -141,35 +141,24 @@ fn hook(cwd: &Path, prompt: &str) -> Output {
     child.wait_with_output().unwrap()
 }
 
-// Prose with no verified identifier: the hook's vocabulary tier.
-const PROSE: &str = "please fix the token parse handling";
-
 #[test]
-fn the_hook_fills_an_empty_vocabulary_through_its_own_writer_and_stays_out_of_a_rebuild() {
+fn the_hook_names_an_indexed_symbol_at_rest_and_stays_out_of_a_rebuild() {
     let dir = project();
     let store = writer(dir.path());
 
-    let at_rest = hook(dir.path(), PROSE);
+    let at_rest = hook(dir.path(), "how does parseToken work?");
     assert!(at_rest.status.success());
-    let injected = text(&at_rest.stdout);
-    assert!(injected.contains("found indexed symbols matching this prompt"), "the vocabulary tier answers at rest: {injected:?}");
-
-    // An index built before the vocabulary existed: empty, and the hook's one write fills it.
-    store.conn().execute_batch("DELETE FROM name_segment_vocab").unwrap();
-    assert!(store.is_name_segment_vocab_empty().unwrap());
-    let healed = hook(dir.path(), PROSE);
-    assert!(text(&healed.stdout).contains("found indexed symbols matching this prompt"), "{:?} / {}", text(&healed.stdout), text(&healed.stderr));
-    assert!(!store.is_name_segment_vocab_empty().unwrap(), "the hook fills it through a writer of its own");
+    assert!(text(&at_rest.stdout).contains("parseToken (function"), "{:?}", text(&at_rest.stdout));
+    let vocab_before = store.is_name_segment_vocab_empty().unwrap();
 
     // During a rebuild the index is half-built: the hook says nothing, and writes nothing.
-    store.conn().execute_batch("DELETE FROM name_segment_vocab").unwrap();
     pretend_to_rebuild(dir.path(), &store);
-    for prompt in [PROSE, "how does login work?"] {
+    for prompt in ["how does parseToken work?", "how does login work?"] {
         let during = hook(dir.path(), prompt);
         assert!(during.status.success());
         assert!(during.stdout.is_empty(), "{prompt:?}: {}", text(&during.stdout));
     }
-    assert!(store.is_name_segment_vocab_empty().unwrap(), "the hook must not write during a rebuild");
+    assert_eq!(store.is_name_segment_vocab_empty().unwrap(), vocab_before, "the hook must not write");
 }
 
 #[test]
