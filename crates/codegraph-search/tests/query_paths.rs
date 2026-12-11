@@ -65,3 +65,18 @@ fn whole_path_shortcuts_preserve_unicode_spaces_and_case_collision_rules() {
         assert_eq!(result.line_anchors.first().map(|a| (a.start, a.end)), range, "{query}");
     }
 }
+
+/// A path quoted the way a compiler or grep line ends it (`src/mcp.rs:`, `src/mcp.rs:12:`) is still
+/// that file, and the line still anchors.
+#[test]
+fn a_trailing_colon_does_not_hide_a_path() {
+    let paths = vec!["src/mcp.rs".to_owned(), "src/seq.rs".to_owned()];
+    let opts = QueryPathOptions::default();
+    let whole = extract_query_paths("src/mcp.rs:", &paths, &opts);
+    assert_eq!(whole.pinned_files, ["src/mcp.rs"]);
+    let line = extract_query_paths("src/mcp.rs:12:", &paths, &opts);
+    assert_eq!(line.pinned_files, ["src/mcp.rs"]);
+    assert_eq!(line.line_anchors.iter().map(|a| (a.start, a.end)).collect::<Vec<_>>(), [(12, 12)]);
+    let in_prose = extract_query_paths("why does src/mcp.rs: fail_fast stop", &paths, &opts);
+    assert_eq!(in_prose.pinned_files, ["src/mcp.rs"]);
+}
