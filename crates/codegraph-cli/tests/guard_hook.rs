@@ -1,7 +1,7 @@
 //! `codegraphV guard-hook`: Claude Code's `PreToolUse` guard. In an indexed project a search that
-//! names indexed symbols, or a file listing over indexed files, is denied until the agent asked
-//! codegraphV this session; everything else passes, and every failure path allows (prints
-//! nothing, exits 0). The switch `CODEGRAPHV_GUARD=0` turns it off.
+//! names indexed symbols, or a file listing over indexed files, runs with a one-line hint to ask
+//! codegraphV until the agent did so this session; nothing is ever denied. Everything else passes
+//! silently, and every failure path prints nothing and exits 0. `CODEGRAPHV_GUARD=0` turns it off.
 use serde_json::{json, Value};
 use std::{
     io::Write,
@@ -27,7 +27,9 @@ fn run(cwd: &Path, stdin: &str, env: &[(&str, &str)]) -> Output {
     child.wait_with_output().unwrap()
 }
 
-/// None when the call is allowed, the deny reason otherwise.
+/// None when the call passes silently, the one-line hint otherwise. The guard never decides:
+/// a denial costs the agent a whole extra turn (owner, 2026-12-11), and an "allow" would skip
+/// the user's permission prompt, so a hint travels as `additionalContext` with no decision.
 fn decide(session: &str, cwd: &Path, tool: &str, input: Value) -> Option<String> {
     let event = json!({"session_id": session, "cwd": cwd, "hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": input});
     let out = run(cwd, &event.to_string(), &[]);
@@ -36,9 +38,13 @@ fn decide(session: &str, cwd: &Path, tool: &str, input: Value) -> Option<String>
         return None;
     }
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(v["hookSpecificOutput"]["hookEventName"], "PreToolUse");
-    assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
-    Some(v["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().to_owned())
+    let specific = &v["hookSpecificOutput"];
+    assert_eq!(specific["hookEventName"], "PreToolUse");
+    assert!(specific.get("permissionDecision").is_none(), "{tool} {input}: the guard must not decide: {v}");
+    assert!(v.get("decision").is_none() && v.get("continue").is_none(), "{v}");
+    let hint = specific["additionalContext"].as_str().unwrap().to_owned();
+    assert!(!hint.contains('\n') && hint.chars().count() <= 320, "one short line: {hint}");
+    Some(hint)
 }
 
 fn indexed_project() -> tempfile::TempDir {
