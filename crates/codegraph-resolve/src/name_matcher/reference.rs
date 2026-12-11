@@ -446,7 +446,9 @@ memo_map!(JvmPackagesMemo, String, Rc<HashSet<String>>);
 /// but Kotlin lets the project extend it. The call reaches a project extension on that type
 /// (`fun Modifier.pad()`, indexed as `Modifier::pad`) that the call site can see (its file, its
 /// package, an import of it by name or `.*`) and whose own file imports the same type. Compose's
-/// own `Modifier.fillMaxSize()` matches none and stays unlinked.
+/// own `Modifier.fillMaxSize()` matches none and stays unlinked. Either file may name the type
+/// through an import alias (upstream #3084): `fun DeclAlias.pad()`, indexed as `DeclAlias::pad`,
+/// extends the type its file imports as `DeclAlias`, whatever the calling file calls it.
 fn kotlin_extension_on_imported_type(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     if !r.is_kind(EdgeKind::Calls) {
         return None;
@@ -459,11 +461,24 @@ fn kotlin_extension_on_imported_type(r: &UnresolvedRef, ctx: &Ctx) -> Option<Res
     let binding = imports.iter().find(|m| m.local_name == receiver)?;
     let package = binding.source.rfind('.').map_or("", |dot| &binding.source[..dot]);
     let extensions: Vec<NodeRef> = ctx
-        .get_nodes_by_qualified_name(&format!("{}::{member}", binding.exported_name))
+        .get_nodes_by_name(member)
         .iter()
         .filter(|n| {
-            if n.kind != NodeKind::Method || n.language != Language::Kotlin || !is_kotlin_top_level_visible(n, r, ctx) {
+            if n.kind != NodeKind::Method || n.language != Language::Kotlin {
                 return false;
+            }
+            let receiver = n.qualified_name.rfind("::").map_or("", |cut| &n.qualified_name[..cut]);
+            let own_imports = ctx.get_import_mappings(&n.file_path, Language::Kotlin);
+            let alias = own_imports.iter().find(|m| m.local_name == receiver && m.local_name != m.exported_name);
+            let same_type = match alias {
+                Some(alias) => alias.source == binding.source,
+                None => receiver == binding.exported_name,
+            };
+            if !same_type || !is_kotlin_top_level_visible(n, r, ctx) {
+                return false;
+            }
+            if alias.is_some() {
+                return true;
             }
             let scope = kotlin_file_scope(&n.file_path, ctx);
             scope.imports.contains(&binding.source) || scope.stars.contains(package)
