@@ -519,13 +519,14 @@ fn own_method_spelled(nodes_in_file: &[NodeRef], class_node: &Node, method_name:
         .map(|n| (*n).clone())
 }
 
-/// A class's method by name, own first, then inherited. Ruby walks the class's real ancestors.
-pub fn class_strategy_method(class_node: &NodeRef, method_name: &str, ctx: &Ctx, kind: Option<RubyMethodKind>) -> Option<NodeRef> {
+/// A class's method by name, own first, then inherited. Ruby walks the class's real ancestors; read
+/// `from` a file, those the file runs with.
+pub fn class_strategy_method(class_node: &NodeRef, method_name: &str, ctx: &Ctx, kind: Option<RubyMethodKind>, from: Option<&str>) -> Option<NodeRef> {
     if let Some(own) = find_own_method(&ctx.get_nodes_in_file(&class_node.file_path), class_node, method_name, kind) {
         return Some(own);
     }
     if class_node.language == Language::Ruby {
-        return ruby_ancestor_method(&class_node.qualified_name, method_name, ctx, kind);
+        return ruby_ancestor_method(&class_node.qualified_name, method_name, ctx, kind, from);
     }
     inherited_class_method(std::slice::from_ref(class_node), method_name, ctx, kind)
 }

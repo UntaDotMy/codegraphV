@@ -589,6 +589,11 @@ pub fn resolve_method_on_type(
 }
 
 /// `kind` for a Ruby reference, none for any other.
+/// The file a Ruby class's ancestors are read from: the reference's, in Ruby.
+fn ruby_from(r: &UnresolvedRef) -> Option<&str> {
+    (r.language == Language::Ruby).then_some(r.file_path.as_str())
+}
+
 fn ruby_kind(r: &UnresolvedRef, kind: RubyMethodKind) -> Option<RubyMethodKind> {
     (r.language == Language::Ruby).then_some(kind)
 }
@@ -1448,6 +1453,15 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     }
     // Strategy 1: a class named exactly like the receiver.
     {
+        // A Ruby constant is the class Ruby's lookup finds where the call is written, as the calling
+        // file's run declares it, never a namesake: rails' activemodel tests call their own `Topic`,
+        // whose ancestry has no `validates_length_of` of activerecord's `Topic < ActiveRecord::Base`.
+        if r.language == Language::Ruby && re!(r"^[A-Z]\w*$").is_match(&object_or_class) {
+            if let Some(decls) = super::ruby::ruby_bare_constant_declarations(&object_or_class, r, ctx, None) {
+                let method = super::ruby::ruby_class_call_target(&decls, &method_name, r, ctx);
+                return method.map(|method| ResolvedRef::new(r, method.id.clone(), 0.85, ResolvedBy::QualifiedName));
+            }
+        }
         let named: Vec<NodeRef> = ctx
             .get_nodes_by_name(&object_or_class)
             .iter()
@@ -1486,6 +1500,10 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             if production_caller && is_test_path(&class_node.file_path) {
                 continue;
             }
+            // Nor, in Ruby, another test suite's class (is_ruby_declaration_visible).
+            if r.language == Language::Ruby && !super::ruby::is_ruby_declaration_visible(class_node, &r.file_path, ctx) {
+                continue;
+            }
             if class_node.language == Language::Cpp {
                 let Some(method) = cpp_method_of(class_node, &method_name, r, ctx) else {
                     continue;
@@ -1504,7 +1522,7 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             let method = if class_node.language == Language::Php {
                 php_class_method(class_node, &method_name, ctx)
             } else {
-                class_strategy_method(class_node, &method_name, ctx, ruby_kind(r, RubyMethodKind::Class))
+                class_strategy_method(class_node, &method_name, ctx, ruby_kind(r, RubyMethodKind::Class), ruby_from(r))
             };
             if let Some(method) = method {
                 return Some(ResolvedRef::new(
@@ -1676,6 +1694,10 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             if production_caller && is_test_path(&class_node.file_path) {
                 continue;
             }
+            // Nor, in Ruby, another test suite's class (is_ruby_declaration_visible).
+            if r.language == Language::Ruby && !super::ruby::is_ruby_declaration_visible(class_node, &r.file_path, ctx) {
+                continue;
+            }
             // A Ruby receiver named after a class may hold the class as well as an instance of it,
             // so neither of a class's two methods of the name is preferred: the first declared is taken.
             let method = if class_node.language == Language::Php && !php_named.iter().any(|n| n.id == class_node.id) {
@@ -1685,7 +1707,7 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             } else if r.language == Language::CSharp && is_std_method_name("csharp", &method_name) {
                 super::members::find_own_method(&ctx.get_nodes_in_file(&class_node.file_path), class_node, &method_name, None)
             } else {
-                class_strategy_method(class_node, &method_name, ctx, None)
+                class_strategy_method(class_node, &method_name, ctx, None, ruby_from(r))
             };
             // Inside the class a PHP variable is named after, it is another instance of that class
             // by its name alone, for what the class declares or takes from its traits: `$model->fill()`
@@ -1862,6 +1884,21 @@ fn match_by_method_name(
     if !is_test_path(&r.file_path) {
         target.retain(|m| !is_test_path(&m.file_path));
     }
+    // Nor a Ruby test another suite's: its classes exist only in that suite's runs
+    // (is_ruby_declaration_visible). The ones left are scored as they were with it among them,
+    // never taken as the one method of the name: `ActiveRecord.after_all_transactions_commit` in
+    // activerecord's tests is still `ActiveRecord`'s once activejob's test double is out of the
+    // running, but `self.class.send` no lone project `send`.
+    let mut ruby_suite_narrowed = false;
+    if r.language == Language::Ruby {
+        let kept: Vec<NodeRef> = target
+            .iter()
+            .filter(|m| m.language != Language::Ruby || super::ruby::is_ruby_declaration_visible(m, &r.file_path, ctx))
+            .cloned()
+            .collect();
+        ruby_suite_narrowed = kept.len() != target.len();
+        target = kept;
+    }
     let reachable: Vec<NodeRef> = target
         .iter()
         .filter(|m| is_lexically_reachable(m, r, ctx))
@@ -1911,6 +1948,7 @@ fn match_by_method_name(
     let python_chain = r.language == Language::Python && object_or_class.contains('.');
     if target.len() == 1
         && !narrowed
+        && !ruby_suite_narrowed
         && !scoped_out
         && !python_chain
         && target[0].language == r.language
@@ -1962,7 +2000,7 @@ fn match_by_method_name(
         && (method_name.ends_with('!') || method_name.ends_with('?'))
         && receiver_link(object_or_class).starts_with(|c: char| matches!(c, 'a'..='z' | '_'));
     if !ruby_bang_or_predicate
-        && (target.len() > 1 || (target.len() == 1 && (scoped_out || python_chain) && !narrowed))
+        && (target.len() > 1 || (target.len() == 1 && (scoped_out || python_chain || ruby_suite_narrowed) && !narrowed))
     {
         let link = if python_chain {
             object_or_class.rsplit('.').next().unwrap_or("")
