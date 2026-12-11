@@ -1567,15 +1567,20 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     } else {
         None
     };
-    // Strategy 1: a class named exactly like the receiver.
-    {
+    // Strategy 1: a class named exactly like the receiver. A miss ends this strategy only: the
+    // ones below still read the call.
+    'strategy1: {
         // A Ruby constant is the class Ruby's lookup finds where the call is written, as the calling
         // file's run declares it, never a namesake: rails' activemodel tests call their own `Topic`,
         // whose ancestry has no `validates_length_of` of activerecord's `Topic < ActiveRecord::Base`.
+        // A module (`ActiveRecord.after_all_transactions_commit`) has no class here, and the
+        // strategies below read it.
         if r.language == Language::Ruby && re!(r"^[A-Z]\w*$").is_match(&object_or_class) {
             if let Some(decls) = super::ruby::ruby_bare_constant_declarations(&object_or_class, r, ctx, None) {
-                let method = super::ruby::ruby_class_call_target(&decls, &method_name, r, ctx);
-                return method.map(|method| ResolvedRef::new(r, method.id.clone(), 0.85, ResolvedBy::QualifiedName));
+                if let Some(method) = super::ruby::ruby_class_call_target(&decls, &method_name, r, ctx) {
+                    return Some(ResolvedRef::new(r, method.id.clone(), 0.85, ResolvedBy::QualifiedName));
+                }
+                break 'strategy1;
             }
         }
         let named: Vec<NodeRef> = ctx
