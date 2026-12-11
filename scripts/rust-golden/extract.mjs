@@ -172,6 +172,17 @@ function compare(entry, idx, label) {
   // may never lose one or change one. A file showing a lost oracle row is a real failure, not
   // divergence; so is an addition on a file whose source holds no brace-form macro at all.
   const lost = onlyAdds(want, got);
+  // Native also indexes a Rust struct's named fields (`field` nodes, the struct's `contains` edge
+  // to each, and a `references` edge from each function that reads or sets one); the oracle has
+  // none (real-usage report 0.0.14, finding 3). Same one-directional rule: a file may gain only
+  // field nodes and edges that end at one of them, and may lose nothing.
+  if (f.language === 'rust' && lost.length === 0) {
+    const gained = onlyAdds(got, want);
+    if (gained.length && onlyFieldRows(gained)) {
+      fieldAdditions.push({ file: f.rel, gained: gained.length });
+      return 'ok';
+    }
+  }
   if (f.language === 'rust' && lost.length === 0 && hasItemMacro(f.source)) {
     const gained = onlyAdds(got, want);
     if (gained.length) {
@@ -192,6 +203,16 @@ function compare(entry, idx, label) {
 }
 
 const macroRecoveries = [];
+const fieldAdditions = [];
+/** Rows from `onlyAdds` that are all field nodes or edges ending at one of those fields. */
+function onlyFieldRows(rows) {
+  const parsed = rows.map((r) => {
+    const at = r.indexOf(': ');
+    return { part: r.slice(0, at), row: JSON.parse(r.slice(at + 2)) };
+  });
+  const fields = new Set(parsed.filter((p) => p.part === 'nodes' && p.row.kind === 'field').map((p) => p.row.id));
+  return parsed.every((p) => (p.part === 'nodes' ? fields.has(p.row.id) : p.part === 'edges' && fields.has(p.row.target)));
+}
 // Both engine sides of a comparison, in the same normalised shape `compare` uses.
 /**
  * A source holding a brace-form macro invocation. `compare` requires one before it will accept an
@@ -251,6 +272,9 @@ if (tolerant) console.log(`tolerant mode on the deferred files: ok ${tolerantTal
 if (macroRecoveries.length) {
   console.log(`\n${macroRecoveries.length} Rust file(s) gained items from an unwrapped macro body (documented divergence; nothing lost)`);
   for (const r of macroRecoveries.slice(0, 10)) console.log(`  ${r.file}`);
+}
+if (fieldAdditions.length) {
+  console.log(`\n${fieldAdditions.length} Rust file(s) gained struct field nodes and their uses (documented divergence; nothing lost)`);
 }
 for (const [kind, b] of [...buckets].sort((a, b) => b[1].count - a[1].count)) {
   console.log(`\n[${kind}] ${b.count} file(s)`);

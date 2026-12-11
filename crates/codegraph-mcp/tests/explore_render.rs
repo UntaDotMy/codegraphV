@@ -538,3 +538,25 @@ fn source_fragments_reject_invalid_ranges_and_protect_config_values() {
     assert!(config.contains("withheld"), "{config}");
     cg.close();
 }
+
+/// Real-usage report 0.0.14, finding 2: `explore "fail_fast"` showed only `fast` and
+/// `fast_step` from an unrelated file, because the field was not indexed and the
+/// relevance search matched the token's fragments. A named field now answers it.
+#[test]
+fn a_snake_case_field_is_found_whole_not_by_its_fragments() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("mcp.rs"),
+        "pub struct Batch {\n    /// Stop starting commands once one failed.\n    pub fail_fast: bool,\n}\n\nfn run(batch: &Batch) -> bool {\n    batch.fail_fast\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("seq.rs"),
+        "const FAST_STEP_LIMIT: u32 = 9;\n\nfn fast_step(n: u32) -> u32 { n + FAST_STEP_LIMIT }\n\nfn fast(n: u32) -> u32 { fast_step(n) }\n",
+    )
+    .unwrap();
+    let text = explore_text(dir.path(), "fail_fast");
+    assert!(text.contains("mcp.rs"), "{text}");
+    assert!(text.contains("pub fail_fast: bool"), "{text}");
+    assert!(!text.contains("seq.rs"), "{text}");
+}

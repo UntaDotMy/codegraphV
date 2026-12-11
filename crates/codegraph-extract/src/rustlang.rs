@@ -136,6 +136,8 @@ pub struct Walker<'t> {
     fs_values: HashMap<String, u32>,
     fs_value_counts: HashMap<String, u32>,
     value_scopes: Vec<ValueScope<'t>>,
+    /// This file's named struct and union fields, by name.
+    fs_fields: HashMap<String, Vec<u32>>,
 }
 
 /// Walk `source` as written — the entry the stack-budget tests use. Product extraction goes
@@ -175,6 +177,7 @@ pub(crate) fn extract_with_text(file_path: &str, parse_text: &str, source: &str)
         fs_values: HashMap::new(),
         fs_value_counts: HashMap::new(),
         value_scopes: Vec::new(),
+        fs_fields: HashMap::new(),
     };
 
     let line_count = source.bytes().filter(|b| *b == b'\n').count() as u32 + 1;
@@ -208,6 +211,7 @@ pub(crate) fn extract_with_text(file_path: &str, parse_text: &str, source: &str)
 
     w.visit_node(tree.root_node());
     w.flush_fn_ref_candidates();
+    w.flush_field_refs();
     w.flush_value_refs(tree.root_node());
     w.stack.pop();
 
@@ -680,10 +684,84 @@ impl<'t> Walker<'t> {
         self.stack.push(Scope { row, kind, name });
         for i in 0..body.named_child_count() {
             if let Some(c) = body.named_child(i) {
+                if c.kind() == "field_declaration" {
+                    self.extract_field(c);
+                }
                 self.visit_node(c);
             }
         }
         self.stack.pop();
+    }
+
+    /// A named struct or union field, `Struct::name`, signed `name: Type`.
+    /// codegraphV's own: the TypeScript reference indexes no Rust fields, so a
+    /// query for a field (`fail_fast`) found nothing but names that hold it.
+    fn extract_field(&mut self, field: Node<'t>) {
+        let Some(name_node) = field.child_by_field_name("name") else { return };
+        let name = self.text(name_node).to_string();
+        let signature = field.child_by_field_name("type").map(|ty| format!("{name}: {}", self.text(ty)));
+        let extra = Extra {
+            docstring: preceding_docstring(field, self.src),
+            visibility: Some(self.visibility_of(field)),
+            signature,
+            ..Extra::default()
+        };
+        if let Some(row) = self.create_node("field", &name, field, extra) {
+            self.fs_fields.entry(name).or_default().push(row);
+        }
+    }
+
+    /// Where each function reads or sets a field of this file: `x.name` (not a
+    /// method call) and `Struct { name: .. }` / `Struct { name }`. A name two
+    /// fields of the file share is left alone: which one is meant is not known
+    /// here. One edge per function and field, at the first such line.
+    fn flush_field_refs(&mut self) {
+        let fields: HashMap<String, u32> = std::mem::take(&mut self.fs_fields)
+            .into_iter()
+            .filter_map(|(name, rows)| (rows.len() == 1).then(|| (name, rows[0])))
+            .collect();
+        if fields.is_empty() {
+            return;
+        }
+        let refs_kind = edge_kind_index("references").unwrap();
+        let scopes: Vec<(u32, Node<'t>)> = self
+            .value_scopes
+            .iter()
+            .filter(|scope| matches!(self.nodes_meta[scope.row as usize].kind, "function" | "method"))
+            .map(|scope| (scope.row, scope.node))
+            .collect();
+        for (scope_row, scope_node) in scopes {
+            let mut seen: HashSet<u32> = HashSet::new();
+            let mut stack: Vec<Node> = vec![scope_node];
+            let mut visited = 0usize;
+            while let Some(n) = stack.pop() {
+                if visited >= MAX_VALUE_REF_NODES {
+                    break;
+                }
+                visited += 1;
+                if let Some(field_name) = field_use(n) {
+                    if let Some(&target) = fields.get(self.text(field_name)) {
+                        if seen.insert(target) {
+                            let meta = self.arena.put(r#"{"fieldRef":true}"#);
+                            self.tables.push_edge(&EdgeRow {
+                                source_idx: scope_row,
+                                target_idx: target,
+                                kind: refs_kind,
+                                provenance: 0,
+                                line: self.line_of(field_name),
+                                column: self.col_of(field_name),
+                                metadata_json: meta,
+                                source_id_str: NONE_STR,
+                                target_id_str: NONE_STR,
+                            });
+                        }
+                    }
+                }
+                for c in n.named_children(&mut n.walk()) {
+                    stack.push(c);
+                }
+            }
+        }
     }
 
     /// extractEnum — body required; enum_variant children → enum_member nodes
@@ -1698,6 +1776,23 @@ impl<'t> Walker<'t> {
                 }
             }
         }
+    }
+}
+
+/// The field name `n` uses, when `n` reads or sets a field: `x.name` that is
+/// not the callee of a method call, or a struct literal's `name: ..` / `name`.
+fn field_use(n: Node<'_>) -> Option<Node<'_>> {
+    match n.kind() {
+        "field_expression" => {
+            let name = n.child_by_field_name("field").filter(|f| f.kind() == "field_identifier")?;
+            let called = n.parent().is_some_and(|p| {
+                p.kind() == "call_expression" && p.child_by_field_name("function").is_some_and(|f| f.id() == n.id())
+            });
+            (!called).then_some(name)
+        }
+        "field_initializer" => n.child_by_field_name("field").filter(|f| f.kind() == "field_identifier"),
+        "shorthand_field_initializer" => n.named_child(0).filter(|f| f.kind() == "identifier"),
+        _ => None,
     }
 }
 
