@@ -94,13 +94,13 @@ fn a_drifted_file_among_many_is_still_flagged() {
     }
     let mut cg = codegraph_core::CodeGraph::init(dir.path().to_str().unwrap()).unwrap();
     cg.index_all(&Default::default(), None, None).unwrap();
-    let before = codegraph_mcp::render::relations(&cg, &json!({"symbol": "helper", "limit": 100}), true).unwrap();
+    let before = codegraph_mcp::render::relations(&cg, &json!({"symbol": "helper", "limit": 100}), true).unwrap().message();
     assert!(before.contains("caller_39"), "all 40 callers are listed: {before}");
     assert!(!before.contains("⚠"), "{before}");
     std::fs::write(dir.path().join("c17.ts"), "// moved\nimport { helper } from './lib';\nexport function caller_17() { return helper(); }\n").unwrap();
     for out in [
-        codegraph_mcp::render::relations(&cg, &json!({"symbol": "helper", "limit": 100}), true).unwrap(),
-        codegraph_mcp::render::impact(&cg, &json!({"symbol": "helper"})).unwrap(),
+        codegraph_mcp::render::relations(&cg, &json!({"symbol": "helper", "limit": 100}), true).unwrap().message(),
+        codegraph_mcp::render::impact(&cg, &json!({"symbol": "helper"})).unwrap().message(),
     ] {
         assert!(out.contains("⚠ Changed on disk after the last index sync: c17.ts."), "{out}");
     }
@@ -118,7 +118,7 @@ fn drifted_files_in_every_share_are_named_in_answer_order() {
     }
     let mut cg = codegraph_core::CodeGraph::init(dir.path().to_str().unwrap()).unwrap();
     cg.index_all(&Default::default(), None, None).unwrap();
-    let listed = codegraph_mcp::render::relations(&cg, &json!({"symbol": "helper", "limit": 200}), true).unwrap();
+    let listed = codegraph_mcp::render::relations(&cg, &json!({"symbol": "helper", "limit": 200}), true).unwrap().message();
     let order = caller_files_in_order(&listed);
     assert_eq!(order.len(), 45, "all 45 caller files are listed: {listed}");
     let drifted = [order[0].clone(), order[22].clone(), order[44].clone()];
@@ -127,8 +127,8 @@ fn drifted_files_in_every_share_are_named_in_answer_order() {
         std::fs::write(dir.path().join(f), format!("// moved\n{}", caller(i))).unwrap();
     }
     for out in [
-        codegraph_mcp::render::relations(&cg, &json!({"symbol": "helper", "limit": 200}), true).unwrap(),
-        codegraph_mcp::render::impact(&cg, &json!({"symbol": "helper"})).unwrap(),
+        codegraph_mcp::render::relations(&cg, &json!({"symbol": "helper", "limit": 200}), true).unwrap().message(),
+        codegraph_mcp::render::impact(&cg, &json!({"symbol": "helper"})).unwrap().message(),
     ] {
         let named: Vec<String> = caller_files_in_order(&out).into_iter().filter(|f| drifted.contains(f)).collect();
         assert_eq!(named.len(), 3, "{out}");
@@ -159,13 +159,13 @@ fn caller_files_in_order(out: &str) -> Vec<String> {
 fn relations_and_impact_flag_a_drifted_file() {
     let dir = tempfile::tempdir().unwrap();
     let cg = indexed(dir.path(), "main.rs", SMALL);
-    let before = codegraph_mcp::render::relations(&cg, &json!({"symbol": "plain_helper"}), true).unwrap();
+    let before = codegraph_mcp::render::relations(&cg, &json!({"symbol": "plain_helper"}), true).unwrap().message();
     assert!(!before.contains("⚠"), "{before}");
     std::fs::write(dir.path().join("main.rs"), format!("// a\n// b\n// c\n{SMALL}")).unwrap();
     for out in [
-        codegraph_mcp::render::relations(&cg, &json!({"symbol": "plain_helper"}), true).unwrap(),
-        codegraph_mcp::render::relations(&cg, &json!({"symbol": "direct"}), false).unwrap(),
-        codegraph_mcp::render::impact(&cg, &json!({"symbol": "plain_helper"})).unwrap(),
+        codegraph_mcp::render::relations(&cg, &json!({"symbol": "plain_helper"}), true).unwrap().message(),
+        codegraph_mcp::render::relations(&cg, &json!({"symbol": "direct"}), false).unwrap().message(),
+        codegraph_mcp::render::impact(&cg, &json!({"symbol": "plain_helper"})).unwrap().message(),
     ] {
         assert!(out.contains("⚠ Changed on disk after the last index sync: main.rs"), "{out}");
     }

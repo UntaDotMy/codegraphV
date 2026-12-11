@@ -54,6 +54,13 @@ fn project() -> &'static Path {
 }
 
 fn run(args: &[&str]) -> String {
+    let (code, out) = run_code(args);
+    assert_eq!(code, Some(0), "{args:?}: {out}");
+    out
+}
+
+/// The exit code and stdout of `implementations <args>`.
+fn run_code(args: &[&str]) -> (Option<i32>, String) {
     let home = tempfile::tempdir().unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_codegraphV"))
         .arg("implementations")
@@ -67,8 +74,7 @@ fn run(args: &[&str]) -> String {
         .env("CODEGRAPHV_NO_DAEMON", "1")
         .output()
         .unwrap();
-    assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8(out.stdout).unwrap()
+    (out.status.code(), String::from_utf8(out.stdout).unwrap())
 }
 
 fn json(args: &[&str]) -> Value {
@@ -141,5 +147,8 @@ fn lists_direct_implementors_and_follows_subclasses_with_depth() {
 #[test]
 fn says_so_when_the_symbol_is_not_a_type_or_unknown() {
     assert!(run(&["measure"]).contains("not a type something can implement or extend"));
-    assert!(run(&["NoSuchType"]).contains("not found"));
+    // A symbol that is not indexed is a miss: the same message, and exit 1.
+    let (code, out) = run_code(&["NoSuchType"]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("not found"), "{out}");
 }

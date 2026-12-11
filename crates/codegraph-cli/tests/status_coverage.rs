@@ -153,7 +153,8 @@ fn strict_does_not_fail_one_file_without_symbols_in_a_language_that_has_some() {
 #[test]
 fn strict_fails_with_no_index_in_either_mode() {
     let dir = tempfile::tempdir().unwrap();
-    assert_eq!(status(dir.path(), &[]).code, 0);
+    // No index is a miss in any mode (exit 1); --strict adds nothing to it.
+    assert_eq!(status(dir.path(), &[]).code, 1);
     assert_eq!(status(dir.path(), &["--strict"]).code, 1);
     assert_eq!(status_json(dir.path(), &["--strict"]).0, 1);
 }

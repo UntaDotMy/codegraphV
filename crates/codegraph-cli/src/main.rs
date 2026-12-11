@@ -2,6 +2,7 @@ use clap::{Args, Parser, Subcommand};
 mod guard_hook;
 mod implementations;
 mod migrate;
+mod phrasing;
 mod prompt_hook;
 mod remove_cli;
 mod upgrade;
@@ -26,7 +27,7 @@ fn release_memory() {
 }
 
 use codegraph_core::{directory, CodeGraph, IndexOptions, OpenOptions};
-use codegraph_mcp::{render, tools::ToolHandler};
+use codegraph_mcp::{render, tools::{ToolHandler, ToolResult}};
 use codegraph_types::*;
 use serde_json::{json, Value};
 use std::{
@@ -123,7 +124,8 @@ enum Command {
         #[arg(long)]
         strict: bool,
     },
-    /// Search indexed symbols.
+    /// Search indexed symbols (the MCP tool codegraphV_search).
+    #[command(alias = "search")]
     Query {
         search: String,
         #[command(flatten)]
@@ -255,7 +257,7 @@ enum Command {
         #[arg(long)]
         no_code: bool,
     },
-    #[command(hide = true)]
+    /// Run the MCP server for coding agents (`serve --mcp`, on stdin/stdout).
     Serve {
         #[command(flatten)]
         project: Project,
@@ -304,10 +306,15 @@ enum Command {
         /// Claude prompt hook choice; refresh preserves the existing choice by default.
         #[arg(long, value_parser=["preserve", "on", "off"])]
         prompt_hook: Option<String>,
+        /// Print one target's MCP configuration (or `auto`: each detected target's) and change
+        /// nothing.
         #[arg(long)]
         print_config: Option<String>,
         #[arg(long)]
         refresh: bool,
+        /// Show the files install would change, and change nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Remove codegraphV configuration from coding agents.
     Uninstall {
@@ -436,6 +443,8 @@ fn print_json(value: &impl serde::Serialize) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(value)?);
     Ok(())
 }
+/// What `install` says when target auto finds no supported client.
+const NO_CLIENT_FOUND: &str = "No supported coding agent was found on this machine, so nothing was changed. Name one with --target (for example --target claude); --print-config <target> shows its configuration.";
 fn tool(project: Project, name: &str, args: Value) -> Result<()> {
     let path = root(project.path.as_deref())?;
     let mut handler = ToolHandler::new(Some(path), false);
@@ -446,10 +455,30 @@ fn tool(project: Project, name: &str, args: Value) -> Result<()> {
         eprintln!("{REBUILD_NOTE}");
     }
     if result.is_error {
-        return Err(result.message().into());
+        return Err(phrasing::as_cli(&result.message()).into());
     }
-    println!("{}", result.message());
+    let missing = print_answer(&result);
+    drop(handler);
+    if missing {
+        exit_missing();
+    }
     Ok(())
+}
+/// Prints a lookup's answer as the CLI says it; true when the symbol asked
+/// about is not in the index.
+fn print_answer(result: &ToolResult) -> bool {
+    println!("{}", phrasing::as_cli(&result.message()));
+    result.not_found
+}
+/// Exit 1 for a symbol or project that is not there, so a script can tell; the
+/// message itself is already on stdout.
+fn exit_missing() -> ! {
+    let _ = io::Write::flush(&mut io::stdout());
+    std::process::exit(1);
+}
+/// Whether a lookup's JSON names no definition of the symbol asked about.
+fn no_targets(data: &Value) -> bool {
+    data["targets"].as_array().is_none_or(|targets| targets.is_empty())
 }
 /// `n` with thousands separators, as `status` prints counts.
 fn format_number(n: u64) -> String {
@@ -582,6 +611,7 @@ fn run() -> Result<()> {
             prompt_hook: None,
             print_config: None,
             refresh: false,
+            dry_run: false,
         },
         None => {
             use clap::CommandFactory;
@@ -714,9 +744,9 @@ fn run() -> Result<()> {
             // `--strict` (upstream 7889da66): the output is a plain status; only the exit differs.
             let mut strict_failed = false;
             let absolute = nodepath::resolve(&[&path]);
-            if !directory::is_initialized(&absolute)
-                && directory::find_nearest_code_graph_root(&absolute).is_none()
-            {
+            let initialized = directory::is_initialized(&absolute)
+                || directory::find_nearest_code_graph_root(&absolute).is_some();
+            if !initialized {
                 if as_json {
                     print_json(
                         &json!({"initialized":false,"version":env!("CARGO_PKG_VERSION"),"projectPath":absolute,"indexPath":directory::get_code_graph_dir(&absolute),"lastIndexed":null}),
@@ -772,6 +802,9 @@ fn run() -> Result<()> {
             }
             if strict && strict_failed {
                 std::process::exit(1);
+            }
+            if !initialized {
+                exit_missing();
             }
         }
         Command::Query {
@@ -922,8 +955,11 @@ fn run() -> Result<()> {
         } => {
             let cg = open_read_only(&project, true)?;
             let request = implementations::Request { symbol: &symbol, file: file.as_deref(), depth, json: as_json };
-            println!("{}", implementations::run(&cg, &request)?);
+            let missing = print_answer(&implementations::run(&cg, &request)?);
             cg.close();
+            if missing {
+                exit_missing();
+            }
         }
         Command::Impact {
             symbol,
@@ -934,17 +970,22 @@ fn run() -> Result<()> {
         } => {
             let args = json!({"symbol":symbol,"file":file,"depth":depth});
             let cg = open_read_only(&project, true)?;
+            let missing;
             if as_json {
                 let data = wire::impact(&cg, &args)?;
                 print_json(&data)?;
+                missing = no_targets(&data);
                 // On stderr, so stdout stays JSON (upstream #3260).
                 if let Some(notice) = render::drift_notice(&cg, &data) {
                     eprintln!("{notice}");
                 }
             } else {
-                println!("{}", render::impact(&cg, &args)?);
+                missing = print_answer(&render::impact(&cg, &args)?);
             }
             cg.close();
+            if missing {
+                exit_missing();
+            }
         }
         Command::Context {
             task,
@@ -1113,6 +1154,7 @@ fn run() -> Result<()> {
             prompt_hook,
             print_config,
             refresh,
+            dry_run,
         } => {
             use codegraph_installer::{Environment, InstallOptions, Location};
             let environment = Environment::current()?;
@@ -1122,15 +1164,30 @@ fn run() -> Result<()> {
                 Location::Global
             };
             if let Some(id) = print_config {
-                println!("{}", environment.print_config(&id, loc)?);
+                if id != "auto" {
+                    println!("{}", environment.print_config(&id, loc)?);
+                    return Ok(());
+                }
+                let found = environment.resolve_targets("auto", loc)?;
+                if found.is_empty() {
+                    println!("{NO_CLIENT_FOUND}");
+                }
+                for id in found {
+                    println!("# {id}: {}\n{}", environment.config_path(&id, loc)?.display(), environment.print_config(&id, loc)?);
+                }
                 return Ok(());
             }
             let mut targets = environment.resolve_targets(&target, loc)?;
+            if targets.is_empty() && target == "auto" && !refresh {
+                println!("{NO_CLIENT_FOUND}");
+                return Ok(());
+            }
             if refresh {
                 targets.retain(|id| environment.configured(id, loc));
             }
             if !yes
                 && !refresh
+                && !dry_run
                 && !targets.is_empty()
                 && !confirm(&format!(
                     "Configure {} at {} scope?",
@@ -1150,7 +1207,7 @@ fn run() -> Result<()> {
                 match choice { "on" => Some(true), "off" => Some(false), _ => None }
             } else if refresh || !targets.iter().any(|t| t == "claude") {
                 None
-            } else if yes {
+            } else if yes || dry_run {
                 Some(true)
             } else {
                 Some(confirm_default_yes(
@@ -1166,11 +1223,14 @@ fn run() -> Result<()> {
                             auto_allow: !no_permissions,
                             preserve_permissions: refresh && !no_permissions,
                             prompt_hook,
-                            dry_run: false,
+                            dry_run,
                         },
                     )
                 })
                 .collect();
+            if dry_run {
+                println!("Dry run: nothing is changed. Install would make these changes:");
+            }
             for (id, result) in environment.apply_many(&requests, loc, false)? {
                 for file in result.files {
                     println!("{id}: {} {}", file.action, file.path.display());
@@ -1178,6 +1238,12 @@ fn run() -> Result<()> {
                 for note in result.notes {
                     println!("{note}");
                 }
+            }
+            if dry_run {
+                if init {
+                    println!("--init: this project would be indexed.");
+                }
+                return Ok(());
             }
             if init {
                 let root = environment.project.to_string_lossy();
@@ -1257,17 +1323,22 @@ fn run() -> Result<()> {
 fn symbol_command(s: Symbol, callers: bool) -> Result<()> {
     let cg = open_read_only(&s.project, true)?;
     let args = json!({"symbol":s.symbol,"file":s.file,"limit":s.limit});
+    let missing;
     if s.json {
         let data = wire::relations(&cg, &args, callers)?;
         print_json(&data)?;
+        missing = no_targets(&data);
         // On stderr, so stdout stays JSON (upstream #3260).
         if let Some(notice) = render::drift_notice(&cg, &data) {
             eprintln!("{notice}");
         }
     } else {
-        println!("{}", render::relations(&cg, &args, callers)?);
+        missing = print_answer(&render::relations(&cg, &args, callers)?);
     }
     cg.close();
+    if missing {
+        exit_missing();
+    }
     Ok(())
 }
 /// A yes/no question whose default (Enter) is yes; no terminal answers yes, as --yes would.

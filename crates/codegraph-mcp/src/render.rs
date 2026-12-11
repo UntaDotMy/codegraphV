@@ -193,16 +193,16 @@ pub fn drift_notice(cg: &CodeGraph, data: &Value) -> Option<String> {
     })
 }
 
-pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<String> {
+pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResult> {
     if let Err(e) = required(args, "symbol") {
-        return Ok(e.message());
+        return Ok(ToolResult::text(e.message()));
     }
     let data = relation_data(cg, args, callers)?;
     if data["targets"].as_array().is_none_or(|a| a.is_empty()) {
-        return Ok(format!(
+        return Ok(ToolResult::not_found(format!(
             "No symbol found: {}",
             args["symbol"].as_str().unwrap_or_default()
-        ));
+        )));
     }
     let direction = if callers { "Callers" } else { "Callees" };
     let mut out = format!(
@@ -247,7 +247,7 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<String> 
         out.push_str(&notice);
         out.push('\n');
     }
-    Ok(out)
+    Ok(ToolResult::text(out))
 }
 pub fn impact_data(cg: &CodeGraph, args: &Value) -> Result<Value> {
     let symbol = args["symbol"].as_str().unwrap_or_default();
@@ -289,13 +289,13 @@ pub fn impact_data(cg: &CodeGraph, args: &Value) -> Result<Value> {
     if truncated { result["truncated"] = json!(true); }
     Ok(result)
 }
-pub fn impact(cg: &CodeGraph, args: &Value) -> Result<String> {
+pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     if let Err(e) = required(args, "symbol") {
-        return Ok(e.message());
+        return Ok(ToolResult::text(e.message()));
     }
     let data = impact_data(cg, args)?;
     if data["targets"].as_array().unwrap().is_empty() {
-        return Ok(format!("No symbol found: {}", args["symbol"]));
+        return Ok(ToolResult::not_found(format!("No symbol found: {}", args["symbol"].as_str().unwrap_or_default())));
     }
     let mut out = format!(
         "**Impact: {} affects {} symbols**\n\n",
@@ -313,7 +313,7 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<String> {
         out.push_str(&notice);
         out.push('\n');
     }
-    Ok(out)
+    Ok(ToolResult::text(out))
 }
 const MAX_NODE_BODIES: usize = 16;
 const MAX_NODE_LIST: usize = 20;
@@ -410,7 +410,7 @@ pub fn node(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
         }
     }
     if nodes.is_empty() {
-        return Ok(ToolResult::text(format!(
+        return Ok(ToolResult::not_found(format!(
             "No symbol found: {symbol}. Try codegraphV_explore with nearby symbol names."
         )));
     }
