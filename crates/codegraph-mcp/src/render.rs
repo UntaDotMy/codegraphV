@@ -1265,6 +1265,15 @@ pub fn explore(
         if words.len() >= 2 && words.iter().any(|w| w.code) {
             let (order, lines) = rank_by_question_words(cg, &relevant, &words);
             let pinned = &extracted.pinned_files;
+            // The definitions whose code answers the prose words (BM25F, as below) are shown with
+            // their source in the files they already lead: on explore-eval, the `from_str`
+            // question listed test lines and never showed the `end` that rejects trailing input.
+            let plain: Vec<String> = words.iter().map(|w| w.word.clone()).collect();
+            for (n, _) in crate::explore::question::answer(cg, &plain, QUESTION_ANSWERS) {
+                if relevant.contains_key(&n.file_path) && !demoted_ids.contains(&n.id) {
+                    add(&mut relevant, &n, true);
+                }
+            }
             let mut entries: Vec<(usize, (String, (Vec<Node>, Vec<Focus>)))> = relevant.into_iter().enumerate().collect();
             entries.sort_by_key(|(i, (file, _))| (!pinned.contains(file), std::cmp::Reverse(order.get(file).copied().unwrap_or(0)), *i));
             relevant = entries.into_iter().map(|(_, entry)| entry).collect();
