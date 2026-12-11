@@ -8,6 +8,7 @@
 use super::now_ms;
 use super::package_deps::depends_on;
 use crate::ctx::Ctx;
+use crate::synth_utils::{make_line_at, LineAt};
 use crate::import_resolver::resolve_import_path;
 use crate::types::{FrameworkExtractionResult, FrameworkResolver, ResolvedBy, ResolvedRef, UnresolvedRef};
 use codegraph_jsre::{re, Re};
@@ -386,7 +387,15 @@ fn handler_call_names(body: &str) -> Vec<String> {
 /// `reply.send(…)`, `ctx.body = …` aside — as references the Steps view's effect table reads at
 /// their own line and column. The body's plain calls above skip these names as framework noise on
 /// purpose (they are not the business flow); for the endpoint's contract they are the point.
-fn reply_refs(safe: &str, body_start: usize, body_end: usize, from_node_id: &str, file_path: &str, language: Language) -> Vec<UnresolvedRef> {
+fn reply_refs(
+    safe: &str,
+    line_at: &LineAt<'_>,
+    body_start: usize,
+    body_end: usize,
+    from_node_id: &str,
+    file_path: &str,
+    language: Language,
+) -> Vec<UnresolvedRef> {
     let mut out: Vec<UnresolvedRef> = Vec::new();
     let body = sub(safe, body_start, body_end);
     let reply_call =
@@ -400,7 +409,7 @@ fn reply_refs(safe: &str, body_start: usize, body_end: usize, from_node_id: &str
             from_node_id,
             format!("{}.{}", m.text(1).unwrap_or(""), m.text(2).unwrap_or("")),
             EdgeKind::Calls,
-            before.matches('\n').count() as u32 + 1,
+            line_at.at(at),
             utf16_len(&before[line_start..]) as u32,
             file_path,
             language,
@@ -540,7 +549,10 @@ impl FrameworkResolver for ExpressResolver {
                 now,
             )
         };
-        let line_of = |index: usize| safe[..index].matches('\n').count() as u32 + 1;
+        // One index of the file's newlines: counting them from the top for each route was
+        // quadratic in a file of thousands of routes.
+        let line_at = make_line_at(safe, 1);
+        let line_of = |index: usize| line_at.at(index);
 
         // Match the route head up to the first arg: receiver.METHOD('/path', (NOT the whole
         // call — handlers are often inline arrows whose `)`/`{}` the old single-regex couldn't
@@ -573,7 +585,7 @@ impl FrameworkResolver for ExpressResolver {
             let open_paren = whole.start() + open_rel;
             let call = scan_call(safe, open_paren);
             let args = call.as_ref().map(|c| inner(&c.structure)).unwrap_or("");
-            references.extend(handler_refs(safe, open_paren + 1, args, &route_id, line, file_path, lang));
+            references.extend(handler_refs(safe, &line_at, open_paren + 1, args, &route_id, line, file_path, lang));
         }
         // The chained form: `router.route('/:id').get(getProduct).put(protect, updateProduct)` —
         // one path, several methods, each with its own handler. One route node per method, at the
@@ -599,7 +611,7 @@ impl FrameworkResolver for ExpressResolver {
                 let node = route_node(line, method, route_path, utf16_len(link_whole.as_str()) as u32);
                 let route_id = node.id.clone();
                 nodes.push(node);
-                references.extend(handler_refs(safe, open_paren + 1, args, &route_id, line, file_path, lang));
+                references.extend(handler_refs(safe, &line_at, open_paren + 1, args, &route_id, line, file_path, lang));
                 at = call.close + 1;
             }
         }
@@ -939,7 +951,16 @@ fn top_level_args(args: &str) -> Vec<Arg> {
 /// its last name (`listUsers`, `userController.list`).
 ///
 /// `args_start` is where `args` begins in `safe`, for the reply-call offsets.
-fn handler_refs(safe: &str, args_start: usize, args: &str, from_node_id: &str, line: u32, file_path: &str, language: Language) -> Vec<UnresolvedRef> {
+fn handler_refs(
+    safe: &str,
+    line_at: &LineAt<'_>,
+    args_start: usize,
+    args: &str,
+    from_node_id: &str,
+    line: u32,
+    file_path: &str,
+    language: Language,
+) -> Vec<UnresolvedRef> {
     // A trailing options object (`…, handler, { cache: true }`) is not the handler; a trailing
     // array of handlers (`[validate, ctrl.create]`) is read as its last element.
     let mut parts: Vec<Arg> = top_level_args(args).into_iter().filter(|a| !js_trim(&a.text).is_empty()).collect();
@@ -1036,7 +1057,7 @@ fn handler_refs(safe: &str, args_start: usize, args: &str, from_node_id: &str, l
         .into_iter()
         .map(|name| UnresolvedRef::new(from_node_id, name, EdgeKind::Calls, line, 0, file_path, language))
         .collect();
-    refs.extend(reply_refs(safe, body_start, body_start + body.len(), from_node_id, file_path, language));
+    refs.extend(reply_refs(safe, line_at, body_start, body_start + body.len(), from_node_id, file_path, language));
     refs
 }
 
