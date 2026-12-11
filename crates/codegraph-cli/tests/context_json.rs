@@ -34,14 +34,16 @@ fn json_context_says_each_fact_once_and_is_no_larger_than_the_markdown() {
     let json = cli(dir.path(), &["context", task, "--format", "json"]);
 
     assert_eq!(json.trim_end().lines().count(), 1, "one line: {json}");
-    assert!(json.len() <= markdown.len(), "json {} chars > markdown {} chars:\n{json}\n---\n{markdown}", json.len(), markdown.len());
+    // Owner 2026-12-11: nodes are referenced by index; the JSON stays within 1.25x the markdown.
+    assert!(json.len() * 4 <= markdown.len() * 5, "json {} chars > 1.25x markdown {} chars:\n{json}\n---\n{markdown}", json.len(), markdown.len());
     let v: Value = serde_json::from_str(&json).unwrap();
-    let ids: Vec<&str> = v["nodes"].as_array().unwrap().iter().map(|n| n["id"].as_str().unwrap()).collect();
+    let nodes = v["nodes"].as_array().unwrap();
     let entries = v["entryPoints"].as_array().unwrap();
     assert!(!entries.is_empty(), "{json}");
     for entry in entries {
-        assert!(entry.as_str().is_some_and(|id| ids.contains(&id)), "an entry point is a node id: {json}");
+        assert!(entry.as_u64().is_some_and(|i| (i as usize) < nodes.len()), "an entry point is a node index: {json}");
     }
+    assert_eq!(nodes[entries[0].as_u64().unwrap() as usize]["name"], "oddsLifetime", "{json}");
     assert!(!json.contains("docstring") && !json.contains("\"language\""), "{json}");
     assert!(json.contains("Math.pow"), "the source is still there once: {json}");
     assert_eq!(json.matches("Math.pow").count(), 1, "{json}");

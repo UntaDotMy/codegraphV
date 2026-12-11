@@ -141,8 +141,9 @@ pub fn context_json(context: &TaskContext) -> Value {
 /// `context --format json`: the same context as the markdown, each fact once, on one line
 /// (real-usage report 0.0.14, finding 15: the reference's pretty JSON cost about 4.5x the
 /// markdown's characters, repeating entry points inside `nodes` and source inside `codeBlocks`).
-/// Entry points are node ids; a node keeps what locates and identifies it (its signature, not
-/// its docstring); an edge is `[source, target, kind, line]`; a code block names its node's id.
+/// `nodes` is a list; everything else names a node by its index in it (owner 2026-12-11: a
+/// 41-character id per reference was most of the size). An edge is `[source, target, kind,
+/// line]`; a code block is `{node, content}`, with its own place only when it has no node.
 /// `context_json` keeps the reference's full shape for parity checks.
 pub fn format_context_as_json(context: &TaskContext) -> String {
     serde_json::to_string(&compact_context_json(context)).expect("context serialization")
@@ -150,8 +151,10 @@ pub fn format_context_as_json(context: &TaskContext) -> String {
 
 /// The compact shape `format_context_as_json` prints.
 pub fn compact_context_json(context: &TaskContext) -> Value {
-    let node = |n: &Node| {
-        let mut v = serde_json::json!({"id": n.id, "kind": n.kind, "name": n.name, "filePath": n.file_path,
+    let nodes: Vec<&Node> = context.subgraph.nodes.values().collect();
+    let index = |id: &str| nodes.iter().position(|n| n.id == id);
+    let node = |n: &&Node| {
+        let mut v = serde_json::json!({"kind": n.kind, "name": n.name, "filePath": n.file_path,
             "startLine": n.start_line, "endLine": n.end_line});
         if n.qualified_name != n.name {
             v["qualifiedName"] = Value::String(n.qualified_name.clone());
@@ -165,24 +168,20 @@ pub fn compact_context_json(context: &TaskContext) -> Value {
         .subgraph
         .edges
         .iter()
-        .map(|e| serde_json::json!([e.source, e.target, e.kind, e.line]))
+        .filter_map(|e| Some(serde_json::json!([index(&e.source)?, index(&e.target)?, e.kind, e.line])))
         .collect();
     let blocks: Vec<Value> = context
         .code_blocks
         .iter()
-        .map(|b| {
-            let mut v = serde_json::json!({"filePath": b.file_path, "startLine": b.start_line, "endLine": b.end_line,
-                "content": b.content});
-            if let Some(n) = &b.node {
-                v["node"] = Value::String(n.id.clone());
-            }
-            v
+        .map(|b| match b.node.as_ref().and_then(|n| index(&n.id)) {
+            Some(i) => serde_json::json!({"node": i, "content": b.content}),
+            None => serde_json::json!({"filePath": b.file_path, "startLine": b.start_line, "endLine": b.end_line,
+                "content": b.content}),
         })
         .collect();
-    serde_json::json!({"query": context.query, "summary": context.summary,
-        "entryPoints": context.entry_points.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
-        "nodes": context.subgraph.nodes.values().map(node).collect::<Vec<_>>(), "edges": edges,
-        "codeBlocks": blocks, "relatedFiles": context.related_files, "stats": context.stats})
+    serde_json::json!({"query": context.query,
+        "entryPoints": context.entry_points.iter().filter_map(|n| index(&n.id)).collect::<Vec<_>>(),
+        "nodes": nodes.iter().map(node).collect::<Vec<_>>(), "edges": edges, "codeBlocks": blocks})
 }
 
 pub fn format_subgraph_tree(graph: &Subgraph, entries: &[Node]) -> String {
