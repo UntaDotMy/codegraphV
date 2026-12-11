@@ -695,6 +695,14 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     if r.language == Language::Python && r.is_kind(EdgeKind::Calls) && re!(r"\]\.\w+$").is_match(&r.reference_name) {
         return match_python_element_call(r, ctx);
     }
+    // A C# call on a literal (`"hi".Shout()`): an extension method of its type, or nothing.
+    if r.language == Language::CSharp {
+        match super::csharp::match_csharp_literal_call(r, ctx) {
+            Tri::Value(v) => return Some(v),
+            Tri::Null => return None,
+            Tri::Undefined => {}
+        }
+    }
     let name = r.reference_name.as_str();
     let dot_match = (if is_js_family(r.language) {
         re!(r"^([\w.]+)\.([\w$]+)$").captures(name)
@@ -1281,6 +1289,15 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             }
             if awaited.is_some() {
                 return None;
+            }
+            // A C# method the receiver's type lacks is an extension method that takes that type, or
+            // none of the project's for a keyword type (upstream #2906).
+            if r.language == Language::CSharp {
+                match super::csharp::match_csharp_extension_call(&t, &method_name, r, ctx) {
+                    Tri::Value(v) => return Some(v),
+                    Tri::Null => return None,
+                    Tri::Undefined => {}
+                }
             }
             if is_esm_family(r.language)
                 && (JS_BUILT_INS.contains(t.as_str()) || TS_PRIMITIVE_TYPES.contains(t.as_str()))
