@@ -37,7 +37,7 @@ era). The bump:
   external scanner):
   - `src/parser.c` `4ce468358b6f4e25a35c8cf6bc0eaf60665bc22d602f8c939323c2347255cd15`
   - `src/scanner.c` `e7a6196d6e78bf4c6728502e924c867dee5d851c6253e43fcdb8ba169009bc58`
-- **Since 0.0.14 the crate is no longer a dependency:** `crates/codegraph-extract/grammars/ruby` carries
+- **Since 0.0.15 the crate is no longer a dependency:** `crates/codegraph-extract/grammars/ruby` carries
   the same tarball's `parser.c` and headers, with `scanner.c` from tree-sitter-ruby `ad907a69`
   (sha256 `88c1c036d5af7c22a1bc9cc5e50411d414ac9624afed676d42957c566ac4083d`), which saves a
   heredoc word's length in four bytes; see `crates/codegraph-extract/build.rs`.
