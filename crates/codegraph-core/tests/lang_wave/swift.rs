@@ -107,10 +107,13 @@ mod try_await_condition {
 
     #[test]
     fn parses_every_sample_without_an_error() {
+        // As upstream asks: the tree itself has no error anywhere.
+        let grammar = codegraph_extract::grammar_for("swift").expect("the swift grammar");
         let mut failures = Vec::new();
         for source in [KIT, SMALL, OTHERS] {
-            if let Err(e) = codegraph_extract::extract_file("Kit.swift", source, Language::Swift) {
-                failures.push(format!("{e}: {source}"));
+            let tree = codegraph_extract::ts::parse(&grammar, "swift", source).expect("a parse");
+            if tree.root_node().has_error() {
+                failures.push(source);
             }
         }
         assert!(failures.is_empty(), "{failures:#?}");
