@@ -87,6 +87,7 @@ use crate::docstring::preceding_docstring;
 use crate::ids;
 use crate::textutil as util;
 use regex::Regex;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 use crate::ts::Node;
@@ -404,6 +405,9 @@ pub struct Walker<'t> {
     /// declaration is walked in C, and in C++ unless the tree has errors and
     /// its braces don't balance (no brace scopes; only under the hatch).
     walk_declared_types: bool,
+    /// visibility_of per parent node id: the parent of a top-level declaration
+    /// is the whole file, so reading it again for each one cost quadratic time.
+    visibility_by_parent: RefCell<HashMap<usize, Option<u8>>>,
 }
 
 pub fn extract(file_path: &str, source: &str, language: &str) -> Result<EmitOut, String> {
@@ -448,6 +452,7 @@ pub fn extract(file_path: &str, source: &str, language: &str) -> Result<EmitOut,
         class_scopes: NestedIntervals::new(),
         class_scope_rows: HashSet::new(),
         walk_declared_types,
+        visibility_by_parent: RefCell::default(),
     };
 
     let line_count = source.bytes().filter(|b| *b == b'\n').count() as u32 + 1;
@@ -1006,24 +1011,27 @@ impl<'t> Walker<'t> {
     /// cppExtractor.getVisibility: the FIRST access_specifier among the
     /// parent's children decides (document order, not nearest-preceding —
     /// bug-for-bug with the TS loop).
+    /// The first access specifier among the node's siblings that names one,
+    /// read once per parent.
     fn visibility_of(&self, node: Node) -> Option<u8> {
         let parent = node.parent()?;
-        for i in 0..parent.child_count() {
-            let Some(child) = parent.child(i) else { continue };
-            if child.kind() == "access_specifier" {
-                let text = self.text(child);
-                if text.contains("public") {
-                    return Some(1);
-                }
-                if text.contains("private") {
-                    return Some(2);
-                }
-                if text.contains("protected") {
-                    return Some(3);
-                }
-            }
+        if let Some(&known) = self.visibility_by_parent.borrow().get(&parent.id()) {
+            return known;
         }
-        None
+        let visibility = parent.children(&mut parent.walk()).filter(|c| c.kind() == "access_specifier").find_map(|child| {
+            let text = self.text(child);
+            if text.contains("public") {
+                Some(1)
+            } else if text.contains("private") {
+                Some(2)
+            } else if text.contains("protected") {
+                Some(3)
+            } else {
+                None
+            }
+        });
+        self.visibility_by_parent.borrow_mut().insert(parent.id(), visibility);
+        visibility
     }
 
     /// cExtractor.isConst: any named `type_qualifier` child reading "const".
