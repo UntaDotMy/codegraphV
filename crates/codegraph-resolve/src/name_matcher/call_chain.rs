@@ -44,10 +44,10 @@ pub fn lookup_callee_return_type(callee: &str, r: &UnresolvedRef, ctx: &Ctx) -> 
     candidates.find(|n| n.kind == NodeKind::Function).and_then(|n| n.return_type.clone())
 }
 
-/// When several classes share a simple type name, the caller file's import of that type is the
-/// only signal that names WHICH one (#314).
+/// One `importedFqnOf` upstream: the import of the type, or the Java class the file's package or
+/// on-demand imports supply ([`super::method::imported_fqn_of`]).
 fn imported_fqn_of(type_name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<String> {
-    ctx.get_import_mappings(&r.file_path, r.language).iter().find(|i| i.local_name == type_name).map(|i| i.source.clone())
+    super::method::imported_fqn_of(type_name, r, ctx)
 }
 
 /// `^(.+)\(\)\.(\w+)$`: the inner callee and the outer method of an encoded chain.

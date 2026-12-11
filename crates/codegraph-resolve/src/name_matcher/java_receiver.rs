@@ -280,7 +280,7 @@ pub fn java_type_ref(written: &str, file_path: &str, ctx: &Ctx) -> Option<JavaTy
     if decls.is_empty() {
         return None;
     }
-    let pins: Vec<String> = if pkg.is_empty() {
+    let mut pins: Vec<String> = if pkg.is_empty() {
         ctx.get_import_mappings(file_path, Language::Java)
             .iter()
             .filter(|i| i.local_name == outer)
@@ -289,6 +289,13 @@ pub fn java_type_ref(written: &str, file_path: &str, ctx: &Ctx) -> Option<JavaTy
     } else {
         vec![format!("{pkg}.{outer}")]
     };
+    // A class the file's own package or an on-demand import supplies, which the import mappings
+    // don't list (upstream #3291).
+    if pins.is_empty() && re!(r"^[A-Z][\w$]*$").is_match(outer) {
+        if let Tri::Value(scoped) = super::java::java_class_in_scope(outer, file_path, ctx) {
+            pins.push(super::java::java_type_fqn(&scoped));
+        }
+    }
     if pins.is_empty() {
         if !decls
             .iter()

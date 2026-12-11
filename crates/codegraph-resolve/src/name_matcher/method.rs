@@ -296,11 +296,19 @@ pub(crate) fn is_undeclared_type_name(type_name: &str, r: &UnresolvedRef, ctx: &
             .any(|n| is_method_owner_kind(n) && same_language_family(n.language, r.language))
 }
 
+/// When several classes share a simple type name, the caller file's import of that type is the
+/// only signal that names WHICH one (#314). A Java class the file names without importing it by
+/// name is its own package's, or the one its on-demand imports supply (upstream #3291), which the
+/// import mappings don't list.
 pub(crate) fn imported_fqn_of(type_name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<String> {
-    ctx.get_import_mappings(&r.file_path, r.language)
-        .iter()
-        .find(|i| i.local_name == type_name)
-        .map(|i| i.source.clone())
+    let imported = ctx.get_import_mappings(&r.file_path, r.language).iter().find(|i| i.local_name == type_name).map(|i| i.source.clone());
+    if imported.is_some() || r.language != Language::Java || !re!(r"^[A-Z][\w$]*$").is_match(type_name) {
+        return imported;
+    }
+    match super::java::java_class_in_scope(type_name, &r.file_path, ctx) {
+        Tri::Value(scoped) => Some(super::java::java_type_fqn(&scoped)),
+        _ => None,
+    }
 }
 
 // -- Method on a type --------------------------------------------------------------------------
@@ -1451,6 +1459,24 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             return bounded.value();
         }
     }
+    // A Java class named at the call is the one the calling file can see (upstream #2976), or,
+    // written with its package, the one that names (#3290). A name two on-demand imports both
+    // supply is ambiguous, which javac rejects: no class's method is meant.
+    let java_class: Option<NodeRef> = if r.language == Language::Java && kind == MatchKind::Dot {
+        if object_or_class.contains('.') {
+            super::java::java_qualified_receiver_type(&object_or_class, ctx)
+        } else if re!(r"^[A-Z][\w$]*$").is_match(&object_or_class) {
+            match super::java::java_class_in_scope(&object_or_class, &r.file_path, ctx) {
+                Tri::Null => return None,
+                Tri::Value(found) => Some(found),
+                Tri::Undefined => None,
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     // Strategy 1: a class named exactly like the receiver.
     {
         // A Ruby constant is the class Ruby's lookup finds where the call is written, as the calling
@@ -1488,6 +1514,10 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             let named: Vec<NodeRef> = class_candidates.iter().filter(|c| php_file_names_class(c, &r.file_path, ctx)).cloned().collect();
             let rest: Vec<NodeRef> = class_candidates.iter().filter(|c| !named.iter().any(|n| n.id == c.id)).cloned().collect();
             class_candidates = named.into_iter().chain(rest).collect();
+        }
+        // The Java class the file sees under that name, or the one its package names.
+        if let Some(java_class) = &java_class {
+            class_candidates = vec![java_class.clone()];
         }
         let production_caller = !is_test_path(&r.file_path);
         for class_node in &class_candidates {
