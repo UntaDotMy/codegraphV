@@ -204,6 +204,61 @@ fn receiver_names_owner(receiver: &str, method: &Node, ctx: &Ctx) -> bool {
     shares_receiver_word(receiver, &method.qualified_name)
 }
 
+/// Whether `result` is no answer for a JS/TS call written two or more fields deep from `this` or
+/// `super` (`this.cache.list.push(1)`, `this.extractor.functionTypes.includes(t)`), which the
+/// extractor records by its method's bare name, keeping no receiver anything could type (#2948).
+/// It is matched by that name alone, so a property, a field or an enum member is no call's target,
+/// a method of one of JavaScript's own method names (`push`, `includes`, `has`, `set`) is the
+/// built-in's, as for `o.data.push()` on a parameter, and the file's import of the name is no
+/// member of anything. Upstream ac6149c5 `isRefusedDeepThisTarget`.
+pub fn is_refused_deep_this_target(result: &ResolvedRef, r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    if !is_js_family(r.language) || !is_calls(r) || !re!(r"^[A-Za-z_$][\w$]*$").is_match(&r.reference_name) {
+        return false;
+    }
+    let links = super::calls::bare_call_receiver(r, ctx).map(|b| b.links).unwrap_or_default();
+    let Some(last) = links.last().filter(|_| links.len() >= 2) else {
+        return false;
+    };
+    if result.resolved_by == ResolvedBy::Import {
+        return true;
+    }
+    let Some(target) = ctx.node_by_id(&result.target_node_id) else {
+        return false;
+    };
+    // The field the call is made on naming the method's class, as excalidraw's
+    // `this.app.cursor.set(…)` names `AppCursor`'s `set`, is evidence enough.
+    if JS_BUILTIN_METHODS.contains(r.reference_name.as_str())
+        && !(target.kind == NodeKind::Method && receiver_names_owner(last, &target, ctx))
+    {
+        return true;
+    }
+    target.kind == NodeKind::EnumMember
+        || (matches!(target.kind, NodeKind::Property | NodeKind::Field) && !ts_may_be_callable(&target))
+}
+
+/// Whether a TS property or field may hold something callable, as its declared type reads on the
+/// node (`Event<IScrollEvent> onDidScrollChange`, `() => void dispose`): anything but an array, a
+/// primitive or a built-in collection, whose member a call can't be (`string[] includes`).
+fn ts_may_be_callable(n: &Node) -> bool {
+    let is_space = codegraph_types::jscompat::is_js_space;
+    let signature = n.signature.as_deref().unwrap_or("").trim_matches(is_space);
+    // `signature.slice(0, signature.length - name.length)`, in UTF-16 units.
+    let keep = utf16_len(signature).saturating_sub(utf16_len(&n.name));
+    let mut units = 0;
+    let cut = signature
+        .char_indices()
+        .find(|(_, c)| {
+            units += c.len_utf16();
+            units > keep
+        })
+        .map_or(signature.len(), |(i, _)| i);
+    let ty = signature[..cut].trim_matches(is_space);
+    if ty.is_empty() {
+        return true;
+    }
+    !re!(r"(?:\[\]|^(?:string|number|boolean|bigint|symbol|undefined|null|(?:Readonly)?(?:Array|Map|Set|WeakMap|WeakSet)<.*>))$").is_match(ty)
+}
+
 fn is_unnamed_test_double(method: &Node, receiver: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool {
     let Some(cut) = method.qualified_name.rfind("::").filter(|c| *c > 0) else {
         return false;
