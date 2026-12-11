@@ -1,5 +1,5 @@
-//! Swift and Objective-C: upstream 99014e22, 7efa65b6 (its tests only; the grammar bump is its own
-//! PR, needed only if these fail on the vendored 0.7.3), 09eaa78d and f84c70ad.
+//! Swift and Objective-C: upstream 99014e22, 7efa65b6 (with its grammar bump to tree-sitter-swift
+//! 0.7.4), 09eaa78d and f84c70ad.
 
 /// Upstream 99014e22 (`swift-type-visibility.test.ts`, the two cases it adds, #3213): a type's
 /// supertypes are the ones its own header names, not a nested type's.
@@ -76,10 +76,9 @@ where T: Equatable {
 }
 
 /// Upstream 7efa65b6 (`swift-try-await-condition.test.ts`, #3212): `if try await f() {` parses;
-/// upstream needed tree-sitter-swift 0.7.4 for it. Rust vendors 0.7.3 with a local `try!` scanner
-/// fix, so these decide whether the bump is needed. Upstream runs them on its two engines; Rust
-/// has one. "Parses without an error" is read as `extract_file` not deferring, which it does
-/// only for a tree with errors.
+/// upstream needed tree-sitter-swift 0.7.4 for it, and Rust vendors the same 0.7.4 sources.
+/// Upstream runs them on its two engines; Rust has one. "Parses without an error" is the tree's
+/// own `has_error`, as upstream reads it.
 mod try_await_condition {
     use crate::*;
     use codegraph_types::{Language, ReferenceKind};

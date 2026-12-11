@@ -41,7 +41,8 @@ fn main() {
     let root = manifest.join("grammars");
     // kotlin: fwcd main@d6af96d, unpatched (upstream 69bbb389); its scanner has a
     // `_Static_assert`, which MSVC accepts only from /std:c11. lua: v0.4.1; scala: v0.26.2;
-    // dart: UserNobody14 d4d8f3e; swift: crate 0.7.3 src/ with the `try!` scanner fix.
+    // dart: UserNobody14 d4d8f3e; swift: crate 0.7.4 src/ (upstream 7efa65b6) with
+    // docs/grammars/tree-sitter-swift.patch on its scanner.
     compile(&root, "kotlin", true, false);
     compile(&root, "lua", false, false);
     compile(&root, "scala", false, false);
