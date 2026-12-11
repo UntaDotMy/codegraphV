@@ -341,6 +341,211 @@ fn looks_like_cpp(source: &str) -> bool {
 
 static OBJC_SIGNALS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"@(?:interface|implementation|protocol|synthesize)\b").unwrap());
 
+// -- Declaration-only C++ headers (upstream c12cf610, #3397) ------------------------------------
+// The patterns are JavaScript regexes (lookaheads, JS `\w`/`\s`), so they run on codegraph_jsre.
+
+/// A possibly scoped name: `qstring`, `std::string`. Written without spaces or a leading `::`, so a
+/// run of names splits into tokens one way only — with either, `a :: b :: c …` splits
+/// combinatorially and the scan never ends.
+const CPP_ID: &str = r"[A-Za-z_]\w*";
+fn cpp_qid() -> String {
+    format!(r"{CPP_ID}(?:::{CPP_ID})*")
+}
+/// A template argument list of type-like tokens, nested one level: `<IDiaDataSource>`,
+/// `<std::string, int>`, `<std::vector<int>>`. No operators but `*` — a comparison chain such as
+/// `a < b && c > d` can't be one.
+const CPP_TEMPLATE_ARGS: &str = r"<[\w\s:*,]*(?:<[\w\s:*,]*>[\w\s:*,]*)*>";
+/// Where a declaration can begin: the start of the code, or after the `;`, `{` or `}` that ends
+/// what came before. A line that merely continues an expression (`return a +⏎ b * f(c & d);`)
+/// never follows one.
+const C_STATEMENT_START: &str = r"(?:^|[;{}])\s*";
+
+/// `const T &` / `T const &` — a reference to const, anywhere. In C, `const` is followed by a type
+/// and then a declarator, never by `&` (a cast's `)` or a pointer's `*` always comes between:
+/// `(const char *)&x`).
+static CPP_CONST_REF: LazyLock<codegraph_jsre::Re> = LazyLock::new(|| {
+    codegraph_jsre::Re::new(
+        &format!(
+            r"\bconst\s+(?:(?:unsigned|signed|short|long|struct|union|enum|class|typename)\s+)*{}(?:{CPP_TEMPLATE_ARGS})?(?:\s*\*)*\s*&(?![&=])|\bconst\s*&(?![&=])",
+            cpp_qid()
+        ),
+        "",
+    )
+});
+
+/// A declaration whose type is a template instantiation, at the start of a declaration: `extern
+/// CComPtr<IDiaDataSource> g_pDiaDataSource;`, `std::vector<int> &items();`. The `<` touches its
+/// name, and a declarator name follows the `>` — `a < b > c;` is no C statement anyone writes.
+static CPP_TEMPLATE_DECLARATION: LazyLock<codegraph_jsre::Re> = LazyLock::new(|| {
+    codegraph_jsre::Re::new(
+        &format!(
+            r"{C_STATEMENT_START}(?:(?:extern|static|inline|const|volatile|typedef|constexpr|thread_local|mutable)\s+)*{}{CPP_TEMPLATE_ARGS}[\s*&]*(?:const\b[\s*&]*)?{CPP_ID}\s*[;=(\[{{]",
+            cpp_qid()
+        ),
+        "",
+    )
+});
+
+/// The head of a function declaration or definition: return-type tokens, then the declarator name
+/// and its `(`, at the start of a declaration (`HRESULT GetPath(`, `static qstring
+/// GetFileContext(`, `char *dup(`). Group 1 is the type tokens, group 2 the name.
+static CPP_FUNCTION_HEAD: LazyLock<codegraph_jsre::Re> = LazyLock::new(|| {
+    codegraph_jsre::Re::new(&format!(r"{C_STATEMENT_START}((?:{}(?:{CPP_TEMPLATE_ARGS})?[\s*&]+){{1,8}})({CPP_ID})\s*\(", cpp_qid()), "g")
+});
+
+/// Words of a statement, never of a declaration's type: `return f(a & b);`, `else g(x = 1);`,
+/// mimalloc's `if mi_unlikely(p != NULL)`, or a statement macro with no `;` before the next line's
+/// `return f(&x);`.
+const C_STATEMENT_KEYWORDS: &[&str] =
+    &["return", "else", "if", "while", "for", "switch", "do", "case", "default", "goto", "break", "continue", "sizeof", "asm", "__asm", "__asm__"];
+/// Specifiers and qualifiers. A function head needs a type besides these, so a function-like macro
+/// declaring something (`static DECLARE_BITMAP(map, 1 << N);`) is not one.
+const C_DECL_SPECIFIERS: &[&str] = &[
+    "extern", "static", "inline", "__inline", "__inline__", "const", "volatile", "register", "typedef", "restrict", "__restrict", "__extension__", "thread_local",
+    "_Thread_local", "__thread", "constexpr",
+];
+/// Names that a `(` follows without being a function's: keywords, operators and builtins.
+const C_NOT_FUNCTION_NAMES: &[&str] = &[
+    "if", "while", "for", "switch", "return", "sizeof", "typeof", "__typeof", "__typeof__", "typeof_unqual", "_Alignof", "alignof", "__alignof__", "_Alignas",
+    "alignas", "_Atomic", "_Generic", "_Static_assert", "static_assert", "__attribute", "__attribute__", "__declspec", "asm", "__asm", "__asm__", "volatile",
+    "__volatile__", "decltype", "noexcept", "throw", "defined", "__builtin_offsetof", "__builtin_va_arg",
+];
+
+/// A code-only view of a header for `find_cpp_declaration_syntax`: each comment and string or
+/// character literal becomes one space, and preprocessor directives — continuation lines included
+/// — are dropped, so prose, a format string or a macro body (`#define MIN(a, b) ((a) < (b) ? …)`,
+/// `#define REF(T) T &`) never reads as a declaration. One left-to-right pass over comments and
+/// literals, so a `//` in a string or a quote in a comment can't open the other. A comment is one
+/// space to the preprocessor too, so a block comment's newlines go with it. A backslash continues a
+/// line before `\n` or `\r\n`.
+fn c_declaration_view(source: &str) -> String {
+    let noise = codegraph_jsre::re!(r#"\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:[^"\\\n]|\\(?:\r\n|[\s\S]))*"|'(?:[^'\\\n]|\\(?:\r\n|[\s\S]))*'"#, "g");
+    let directive = codegraph_jsre::re!(r"^[ \t]*#(?:[^\\\n]|\\(?:\r\n|[\s\S]))*", "gm");
+    directive.replace_all_str(&noise.replace_all_str(source, " "), "")
+}
+
+/// What a parameter list holds at its top level — outside nested parentheses and brackets, so an
+/// array bound (`int a[N & M]`), an attribute or a function pointer's own parameters drop out.
+/// `open` is the list's `(` (a byte offset). None when the list doesn't close within a few
+/// thousand characters or runs into a `;`, `{` or `}` — no C parameter list holds one, and stopping
+/// there means no stretch of the code is scanned twice — or when it holds none of the characters
+/// `has_cpp_parameter_syntax` looks for: the common case, kept to one scan with no string built.
+fn top_level_parameters(code: &str, open: usize) -> Option<String> {
+    let bytes = code.as_bytes();
+    let mut depth = 0;
+    let mut nested = false;
+    let mut close = None;
+    let end = bytes.len().min(open + 4000);
+    for (i, &ch) in bytes.iter().enumerate().take(end).skip(open + 1) {
+        match ch {
+            b';' | b'{' | b'}' => return None,
+            b'(' | b'[' => {
+                depth += 1;
+                nested = true;
+            }
+            b')' | b']' => {
+                if depth == 0 {
+                    if ch != b')' {
+                        return None;
+                    }
+                    close = Some(i);
+                    break;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    let mut params = code[open + 1..close?].to_string();
+    if !params.contains(['&', '=', '<']) {
+        return None;
+    }
+    // Innermost groups first, until none is left.
+    while nested && params.contains(['(', '[']) {
+        let flat = codegraph_jsre::re!(r"\([^()[\]]*\)|\[[^()[\]]*\]", "g").replace_all_str(&params, " ");
+        if flat == params {
+            return None;
+        }
+        params = flat;
+    }
+    Some(params)
+}
+
+/// Whether a function's top-level parameters use syntax only C++ has: a reference, a default
+/// argument or a template-instantiated type. A C parameter is a declaration — specifiers and a
+/// declarator — so none of these can appear in one.
+fn has_cpp_parameter_syntax(params: &str) -> bool {
+    // A reference declarator after its type, spaced the way references are and bitwise `&` isn't:
+    // `bstr_t& path`, `UInt64 &resPos`, `T*&`, unnamed `Foo&`. An address-of (`f(&x)`, `f(a,
+    // &b)`) has no type before it, and an operand pair spaced evenly (`x & mask`, `x&mask`) is
+    // left alone.
+    static REFERENCE: LazyLock<codegraph_jsre::Re> =
+        LazyLock::new(|| codegraph_jsre::Re::new(r"[\w>*]&(?=[\s,]|$)|[\w>*]\s+&(?=[A-Za-z_])|[\w>*]\s*&\s*(?:,|$)", ""));
+    // A default argument: a type, a name, then `=` (`int depth = 0`, `qvector<qstring>* p = nullptr`).
+    static DEFAULT_ARGUMENT: LazyLock<codegraph_jsre::Re> =
+        LazyLock::new(|| codegraph_jsre::Re::new(&format!(r"(?:^|,)\s*(?:{}(?:{CPP_TEMPLATE_ARGS})?[\s*&]+)+{CPP_ID}\s*=(?!=)", cpp_qid()), ""));
+    // A parameter of template-instantiated type: `qvector<qstring>* paths`, `const std::map<K, V> &m`.
+    static TEMPLATE_PARAMETER: LazyLock<codegraph_jsre::Re> = LazyLock::new(|| {
+        codegraph_jsre::Re::new(&format!(r"(?:^|,)\s*(?:(?:const|volatile|struct|class|typename|enum)\s+)*{}{CPP_TEMPLATE_ARGS}", cpp_qid()), "")
+    });
+    REFERENCE.is_match(params) || DEFAULT_ARGUMENT.is_match(params) || TEMPLATE_PARAMETER.is_match(params)
+}
+
+/// Heuristic: does a `.h` file declare something with syntax that only C++ has (upstream #3397)? A
+/// declaration-only C++ header — free function prototypes and `extern` variables, no `class`,
+/// `namespace` or `template` — gives `looks_like_cpp` nothing to see, so it went to the C grammar,
+/// whose error recovery dropped every symbol. Returns the declaration that decides it, for tests
+/// and diagnostics, or None.
+///
+/// Three shapes, read from a code-only view (`c_declaration_view`) of the whole file:
+/// - a reference to const (`const qstring &name`);
+/// - a declaration whose type is a template instantiation (`extern CComPtr<IDiaDataSource> g_p;`);
+/// - a function whose parameters hold a reference, a default argument or a template type
+///   (`HRESULT f(bstr_t& p, T *q = nullptr);`). The function head is held to what a C declaration
+///   looks like, so a call or an expression can't stand in for one: it begins a declaration,
+///   carries a type besides specifiers and qualifiers, and its name is neither a keyword (`if`,
+///   `sizeof`, `__attribute__`) nor an ALL-CAPS macro (`static DEFINE_SPINLOCK(x);`).
+///
+/// An Objective-C header — an `#import`, or an `@` anywhere in its code (`@interface`, `@"…"`,
+/// `@[…]`) — is left alone: its generics and block parameters look like C++, and
+/// `looks_like_objc` only samples the head of the file. A C header that declares C++ this way in
+/// an `#ifdef __cplusplus` section reads as C++, as one with a class or a template there already
+/// does.
+pub fn find_cpp_declaration_syntax(source: &str) -> Option<String> {
+    if codegraph_jsre::re!(r"^[ \t]*#[ \t]*import\b", "m").is_match(source) {
+        return None;
+    }
+    let code = c_declaration_view(source);
+    if code.contains('@') {
+        return None;
+    }
+    if let Some(m) = CPP_CONST_REF.find(&code) {
+        return Some(m.as_str().trim().to_string());
+    }
+    let lead = |s: &str| s.strip_prefix([';', '{', '}']).unwrap_or(s).trim().to_string();
+    if let Some(m) = CPP_TEMPLATE_DECLARATION.find(&code) {
+        return Some(lead(m.as_str()));
+    }
+    for m in CPP_FUNCTION_HEAD.captures_iter(&code) {
+        let (Some(whole), Some(name)) = (m.get(0), m.text(2)) else { continue };
+        if C_NOT_FUNCTION_NAMES.contains(&name) || codegraph_jsre::re!(r"^_*[A-Z][A-Z0-9_]*$").is_match(name) {
+            continue;
+        }
+        let types = codegraph_jsre::re!(r"<[^<>]*(?:<[^<>]*>[^<>]*)*>", "g").replace_all_str(m.text(1).unwrap_or(""), " ");
+        let words: Vec<&str> = codegraph_jsre::re!(r"[A-Za-z_]\w*", "g").captures_iter(&types).filter_map(|w| w.text(0)).collect();
+        if words.iter().any(|w| C_STATEMENT_KEYWORDS.contains(w)) || words.iter().all(|w| C_DECL_SPECIFIERS.contains(w)) {
+            continue;
+        }
+        let open = whole.end() - 1;
+        if let Some(params) = top_level_parameters(&code, open) {
+            if has_cpp_parameter_syntax(&params) {
+                return Some(format!("{}{params})", lead(whole.as_str())));
+            }
+        }
+    }
+    None
+}
+
 /// Heuristic: does a `.h` file contain Objective-C constructs?
 fn looks_like_objc(source: &str) -> bool {
     OBJC_SIGNALS.is_match(utf16_prefix(source, 8192))
@@ -399,6 +604,11 @@ pub fn detect_language(
             }
             if looks_like_objc(src) {
                 return Language::parse("objc").unwrap();
+            }
+            // A declaration-only C++ header (upstream #3397) — checked after Objective-C, whose
+            // `NSArray<NSString *> *` generics and block parameter lists share its shapes.
+            if find_cpp_declaration_syntax(src).is_some() {
+                return Language::parse("cpp").unwrap();
             }
         }
     }
@@ -502,6 +712,24 @@ mod tests {
 
     fn d(path: &str, src: Option<&str>) -> &'static str {
         detect_language(path, src, None, None).as_str()
+    }
+
+    /// Upstream c12cf610 (`cpp-declaration-only-headers.test.ts`): what decides each of the issue's
+    /// three headers (#3397).
+    #[test]
+    fn the_declaration_that_makes_a_header_cpp() {
+        let pdb = "#pragma once\n\nextern CComPtr<IDiaDataSource> g_pDiaDataSource;\nextern CComPtr<IDiaSession> g_pDiaSession;\nextern bool g_dia_available;\n\nbool init_dia_session();\nqstring get_dia_type_declaration(IDiaSymbol* type, int depth = 0);\n";
+        let program = "#pragma once\n\nHRESULT GetMaxVersionVsInstallationPath(bstr_t& bstrVsInstallationPath, ULONGLONG& ullVersion, qvector<qstring>* installation_paths = nullptr);\n";
+        let old_pdb = "// helper functions provided by the new pdb plugin\nbool apply_name(ea_t ea, const qstring &name, int maybe_func);\nvoid load_vc_til(void);\n";
+        assert_eq!(find_cpp_declaration_syntax(pdb).as_deref(), Some("extern CComPtr<IDiaDataSource> g_pDiaDataSource;"));
+        assert_eq!(
+            find_cpp_declaration_syntax(program).as_deref(),
+            Some("HRESULT GetMaxVersionVsInstallationPath(bstr_t& bstrVsInstallationPath, ULONGLONG& ullVersion, qvector<qstring>* installation_paths = nullptr)")
+        );
+        assert_eq!(find_cpp_declaration_syntax(old_pdb).as_deref(), Some("const qstring &"));
+        // Plain C and Objective-C stay as they were.
+        assert_eq!(find_cpp_declaration_syntax("int f(int a, int b);\nint g(void) { return a & b; }\n"), None);
+        assert_eq!(find_cpp_declaration_syntax("#import <Foundation/Foundation.h>\nvoid f(const NSString &s);\n"), None);
     }
 
     #[test]
