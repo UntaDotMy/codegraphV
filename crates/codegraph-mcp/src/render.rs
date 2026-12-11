@@ -216,7 +216,20 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
         let target: Node = serde_json::from_value(definition["definition"].clone())?;
         out.push_str(&format!("**{}**\n", location(&target)));
         let rows_key = if callers { "callers" } else { "callees" };
-        for row in definition[rows_key].as_array().into_iter().flatten() {
+        let rows: Vec<&Value> = definition[rows_key].as_array().into_iter().flatten().collect();
+        // A callee reached only by a type or value reference is not called (real-usage report
+        // 0.0.14, finding 14): calls come first, the references after under their own heading.
+        let called = |row: &Value| {
+            callers
+                || data["edges"].as_array().into_iter().flatten().any(|e| {
+                    e["target"] == row["id"] && matches!(e["kind"].as_str(), Some("calls" | "instantiates"))
+                })
+        };
+        let (calls, references): (Vec<&Value>, Vec<&Value>) = rows.into_iter().partition(|row| called(row));
+        for (i, row) in calls.iter().chain(references.iter()).enumerate() {
+            if i == calls.len() {
+                out.push_str("References (not calls):\n");
+            }
             let name = row["name"].as_str().unwrap_or_default();
             let kind = row["kind"].as_str().unwrap_or_default();
             let file = row["filePath"].as_str().unwrap_or_default();
