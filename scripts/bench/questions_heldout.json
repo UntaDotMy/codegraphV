@@ -1,0 +1,94 @@
+{
+  "_doc": "Held-out behavior questions (.github/workflows/explore-eval.yml): written before any ranking change and never used to tune it, so a gain on questions.json that does not carry over here is overfitting. Same format as queries.json.",
+  "repos": [
+    {
+      "name": "serde_json",
+      "cargo": "serde_json-1.0.145",
+      "queries": [
+        {
+          "id": "sjh-01",
+          "q": "how is a number too large for u64 parsed",
+          "targets": [
+            "parse_long_integer@src/de.rs"
+          ]
+        },
+        {
+          "id": "sjh-02",
+          "q": "how does to_writer_pretty write indented output",
+          "targets": [
+            "to_writer_pretty@src/ser.rs"
+          ]
+        },
+        {
+          "id": "sjh-03",
+          "q": "what error is reported when an object key is not a string",
+          "targets": [
+            "key_must_be_a_string@src/ser.rs"
+          ]
+        },
+        {
+          "id": "sjh-04",
+          "q": "how does from_reader read JSON from an io stream",
+          "targets": [
+            "from_reader@src/de.rs"
+          ]
+        },
+        {
+          "id": "sjh-05",
+          "q": "how are the line and column of an error position computed",
+          "targets": [
+            "position_of_index@src/read.rs"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "tokio",
+      "cargo": "tokio-1.53.1",
+      "queries": [
+        {
+          "id": "tkh-01",
+          "q": "how does a timeout stop waiting when the deadline passes",
+          "targets": [
+            "Timeout@src/time/timeout.rs"
+          ]
+        },
+        {
+          "id": "tkh-02",
+          "q": "how does a broadcast receiver notice it lagged behind",
+          "targets": [
+            "recv_ref@src/sync/broadcast.rs"
+          ]
+        },
+        {
+          "id": "tkh-03",
+          "q": "how does block_in_place move work off the worker thread",
+          "targets": [
+            "block_in_place@src/runtime/scheduler/multi_thread/worker.rs"
+          ]
+        },
+        {
+          "id": "tkh-04",
+          "q": "how does a watch receiver learn that the value changed",
+          "targets": [
+            "changed@src/sync/watch.rs"
+          ]
+        },
+        {
+          "id": "tkh-05",
+          "q": "how does yield_now give other tasks a chance to run",
+          "targets": [
+            "yield_now@src/task/yield_now.rs"
+          ]
+        },
+        {
+          "id": "tkh-06",
+          "q": "how are semaphore permits given back",
+          "targets": [
+            "release@src/sync/batch_semaphore.rs"
+          ]
+        }
+      ]
+    }
+  ]
+}
