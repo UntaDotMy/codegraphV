@@ -19,6 +19,7 @@ pub fn mask_cpp_raw_strings_source(source: &str) -> String {
 mod cconditional;
 mod conly;
 mod php;
+mod rn_extern;
 mod cpp;
 mod cshared;
 pub(crate) mod jsre;
