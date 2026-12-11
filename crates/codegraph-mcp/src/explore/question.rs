@@ -208,9 +208,48 @@ pub fn answer(cg: &CodeGraph, words: &[String], limit: usize) -> Vec<(Node, f64)
         .filter(|(_, score)| *score > 0.0)
         .collect();
     scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.id.cmp(&b.0.id)));
-    scored.truncate(limit);
-    scored
+    // One place per name in a file: the impls of one trait method there say the same thing
+    // (explore-eval: five `decode_hex_escape` pushed `parse_escape` out of the answers).
+    let mut names = HashSet::new();
+    scored.retain(|(n, _)| names.insert((n.file_path.clone(), n.name.clone())));
+    follow_callees(cg, scored, limit)
 }
+
+/// The answers, best first, each of the first [`CALLEE_PARENTS`] followed by the production
+/// definition it calls that scores best on the question: the work a question asks about is
+/// often done one call down from the code whose words match it (`lock` waits in `acquire`).
+fn follow_callees(cg: &CodeGraph, scored: Vec<(Node, f64)>, limit: usize) -> Vec<(Node, f64)> {
+    let own: HashMap<&str, f64> = scored.iter().map(|(n, s)| (n.id.as_str(), *s)).collect();
+    let mut placed: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for (i, (node, score)) in scored.iter().enumerate() {
+        if out.len() >= limit {
+            break;
+        }
+        if !placed.insert(node.id.clone()) {
+            continue;
+        }
+        out.push((node.clone(), *score));
+        if i >= CALLEE_PARENTS || is_non_production(&node.file_path) || out.len() >= limit {
+            continue;
+        }
+        let best = cg
+            .get_callees(&node.id, 1)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|r| answers_questions(r.node.kind) && !is_non_production(&r.node.file_path) && !placed.contains(&r.node.id))
+            .filter_map(|r| own.get(r.node.id.as_str()).map(|s| (r.node, *s)))
+            .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.0.id.cmp(&a.0.id)));
+        if let Some((callee, s)) = best {
+            placed.insert(callee.id.clone());
+            out.push((callee, s));
+        }
+    }
+    out
+}
+
+/// How many leading answers bring the code they call along.
+const CALLEE_PARENTS: usize = 2;
 
 /// Tests, examples, fixtures and benchmarks.
 fn is_non_production(path: &str) -> bool {

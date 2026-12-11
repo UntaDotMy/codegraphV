@@ -928,7 +928,7 @@ struct QuestionWord {
 }
 
 /// Definitions a question in words brings forward (explore/question.rs).
-const QUESTION_ANSWERS: usize = 6;
+const QUESTION_ANSWERS: usize = 8;
 
 /// Most lines the "Lines that use the question's words" section lists.
 const QUESTION_LINES_SHOWN: usize = 8;
