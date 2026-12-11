@@ -14,6 +14,10 @@ fn rank_the_question_set() {
     let work = std::env::var("QUESTION_PROBE_WORK").expect("QUESTION_PROBE_WORK");
     let set = std::env::var("QUESTION_PROBE_SET").expect("QUESTION_PROBE_SET");
     let spec: Value = serde_json::from_str(&std::fs::read_to_string(set).unwrap()).unwrap();
+    // The whole ranking, one JSON line per question, for scripts/bench/semantic_probe.py; and no
+    // per-question print for a set that must not be tuned on.
+    let mut out = std::env::var("QUESTION_PROBE_OUT").ok().map(|p| std::fs::File::create(p).unwrap());
+    let quiet = std::env::var("QUESTION_PROBE_QUIET").is_ok();
     for repo in spec["repos"].as_array().unwrap() {
         let root = std::path::Path::new(&work).join(repo["name"].as_str().unwrap()).join("rust");
         let cg = CodeGraph::open(root.to_str().unwrap(), OpenOptions { read_only: true, ..Default::default() }).unwrap();
@@ -25,7 +29,15 @@ fn rank_the_question_set() {
                 .filter(|w| !codegraph_search::query_utils::STOP_WORDS.contains(w.to_lowercase().as_str()))
                 .map(str::to_owned)
                 .collect();
-            let ranked = codegraph_mcp::explore::question::answer(&cg, &words, 300);
+            let ranked = codegraph_mcp::explore::question::answer(&cg, &words, 3000);
+            if let Some(file) = out.as_mut() {
+                let list: Vec<Value> = ranked.iter().map(|(n, _)| serde_json::json!({"name": n.name, "path": n.file_path})).collect();
+                use std::io::Write;
+                writeln!(file, "{}", serde_json::json!({"id": q["id"], "ranked": list})).unwrap();
+            }
+            if quiet {
+                continue;
+            }
             let place = |target: &str| {
                 let (name, path) = target.split_once('@').unwrap();
                 ranked.iter().position(|(n, _)| n.name == name && n.file_path == path).map_or("-".to_owned(), |i| (i + 1).to_string())
