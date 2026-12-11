@@ -889,17 +889,21 @@ fn low_confidence_definitions(named: &IndexMap<String, Node>, tokens: &[String],
 }
 
 /// The query's symbol tokens: words and `a.b` / `a::b` paths, deduplicated in order.
+/// The query's words, each looked up as a name. A question's framing words
+/// ("where", "is", "the") are dropped while another word is left to look up:
+/// they name no code, and a method called `is` must not answer "where is X".
 fn query_tokens(query: &str) -> Vec<String> {
     let mut seen = HashSet::new();
-    query
+    let tokens: Vec<&str> = query
         .split(|c: char| !(codegraph_search::query_utils::is_query_word_char(c) || matches!(c, '_' | '$' | '.' | ':' | '#')))
         .map(|t| t.trim_matches(|c| matches!(c, '.' | ':')))
         .flat_map(codegraph_search::query_utils::split_at_cjk_switches)
         .filter(|t| t.chars().any(|c| c.is_alphabetic() || c == '_'))
         .filter(|t| seen.insert(t.to_string()))
-        .map(str::to_string)
-        .take(16)
-        .collect()
+        .collect();
+    let framing = |t: &&str| codegraph_search::query_utils::QUESTION_WORDS.contains(t);
+    let keep_all = tokens.iter().all(framing);
+    tokens.into_iter().filter(|t| keep_all || !framing(t)).map(str::to_string).take(16).collect()
 }
 
 /// Lines of each focus range taken before any range's full body.
