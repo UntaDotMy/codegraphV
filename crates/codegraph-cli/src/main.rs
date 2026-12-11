@@ -261,6 +261,9 @@ enum Command {
         no_code: bool,
     },
     /// Run the MCP server for coding agents (`serve --mcp`, on stdin/stdout).
+    ///
+    /// Every tool is listed by default. CODEGRAPHV_MCP_TOOLS, a comma list such as
+    /// `explore,callers,context`, lists only those.
     Serve {
         #[command(flatten)]
         project: Project,

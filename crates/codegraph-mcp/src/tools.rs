@@ -68,8 +68,10 @@ pub fn tool_definitions(require_project: bool) -> Vec<Value> {
         .collect();
     definitions.retain(|t| {
         let name = t["name"].as_str().unwrap().trim_start_matches("codegraphV_");
+        // Every tool by default (owner 2026-12-11, real-usage report 0.0.14, findings 10/11/16);
+        // `CODEGRAPHV_MCP_TOOLS=explore,…` narrows the list.
         if raw.trim().is_empty() {
-            name == "explore"
+            true
         } else {
             selected.is_empty() || selected.contains(&name)
         }
@@ -374,6 +376,7 @@ impl ToolHandler {
             "codegraphV_explore" => return render::explore(cg, args, &mut self.shown),
             "codegraphV_files" => render::files(cg, args)?,
             "codegraphV_status" => serde_json::to_string_pretty(&render::status(cg)?)?,
+            "codegraphV_context" => return render::context(cg, args),
             _ => return Ok(ToolResult::text(format!("Unknown tool: {name}"))),
         };
         Ok(ToolResult::text(text))

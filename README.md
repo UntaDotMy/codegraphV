@@ -44,7 +44,8 @@ Everything runs on your machine. The rewrite keeps:
 
 - **The same MCP tools:** `codegraphV_explore`, `codegraphV_node`, `codegraphV_search`,
   `codegraphV_callers`, `codegraphV_callees`, `codegraphV_impact`, `codegraphV_files` and
-  `codegraphV_status`.
+  `codegraphV_status`, plus `codegraphV_context` (the CLI's `context`). All are listed by
+  default; set `CODEGRAPHV_MCP_TOOLS` to a comma list (e.g. `explore,callers`) to list fewer.
 - **The same languages:** TypeScript, JavaScript, Python, Go, Rust, Java, C#, PHP, Ruby, C,
   C++, Objective-C, Swift, Kotlin, Scala, Dart, Svelte, Vue, Astro, Liquid, Pascal/Delphi,
   Lua, Luau, R, CFML, COBOL, VB.NET, Erlang, Solidity, Terraform, Nix, ArkTS and more.

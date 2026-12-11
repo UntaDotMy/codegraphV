@@ -1514,3 +1514,24 @@ pub fn status(cg: &CodeGraph) -> Result<Value> {
     data["index"] = json!({"builtWithVersion":build.version,"builtWithExtractionVersion":build.extraction_version,"currentExtractionVersion":codegraph_core::codegraph::EXTRACTION_VERSION,"reindexRecommended":!rebuilding && (cg.is_index_stale() || framework_changes.is_some()),"frameworksChangedSinceIndex":framework_changes.map(|c| json!({"added":c.added,"removed":c.removed})),"state":cg.get_index_state().map(|s|s.as_str()),"pendingRefs":cg.get_pending_reference_count()?,"filesNeedingReindex":health.needs_reindex,"filesWithParseErrors":health.parse_errors,"changedSinceSync":changed});
     Ok(data)
 }
+
+/// `codegraphV_context`: the CLI's `context` over MCP — the entry points, related symbols and
+/// (unless `includeCode` is false) their source for a task described in words (real-usage report
+/// 0.0.14, finding 11: `context --no-code` answered in under 800 chars, but only on the CLI).
+pub fn context(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
+    let task = match required(args, "task") {
+        Ok(task) => task,
+        Err(guidance) => return Ok(guidance),
+    };
+    let options = BuildContextOptions {
+        format: Some(ContextFormat::Markdown),
+        max_nodes: args.get("maxNodes").map(|_| crate::tools::number(args, "maxNodes", 20, 1, 200)),
+        include_code: Some(args.get("includeCode").and_then(Value::as_bool).unwrap_or(true)),
+        ..Default::default()
+    };
+    let text = match cg.build_context(&TaskInput::Text(task.to_owned()), &options)? {
+        codegraph_context::BuildOutput::Text(text) => text,
+        codegraph_context::BuildOutput::Context(context) => serde_json::to_string(&context)?,
+    };
+    Ok(ToolResult::text(text))
+}
