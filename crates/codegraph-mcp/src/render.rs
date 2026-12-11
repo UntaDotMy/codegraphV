@@ -811,8 +811,25 @@ fn named_definitions(cg: &CodeGraph, tokens: &[String], paths: &[String], pinned
     Ok((out, undefined))
 }
 
+/// Whether `line` is a comment in `language`: a declaration keyword in prose (`/// the blank
+/// class in a locale`) declares nothing.
+fn is_comment_line(line: &str, language: &str) -> bool {
+    let t = line.trim_start();
+    if t.starts_with("//") || t.starts_with("/*") || t.starts_with('*') {
+        return true;
+    }
+    // Language ids as `codegraph_types::Language` spells them.
+    let hash = matches!(language, "python" | "ruby" | "r" | "nix" | "yaml" | "terraform" | "properties");
+    let dashes = matches!(language, "lua" | "luau");
+    (hash && t.starts_with('#'))
+        || (dashes && t.starts_with("--"))
+        || (language == "erlang" && t.starts_with('%'))
+        || (language == "vbnet" && t.starts_with('\''))
+}
+
 /// Declaration lines for names the parser did not see (a type inside `pin_project! { … }`).
-fn declaration_lines(lines: &[&str], names: &[String]) -> Vec<u32> {
+/// Comment lines are prose, never the declaration.
+fn declaration_lines(lines: &[&str], names: &[String], language: &str) -> Vec<u32> {
     let mut found = Vec::new();
     for name in names {
         let re = codegraph_jsre::Re::cached(
@@ -822,7 +839,7 @@ fn declaration_lines(lines: &[&str], names: &[String]) -> Vec<u32> {
             ),
             "",
         );
-        if let Some(i) = lines.iter().position(|l| re.is_match(l)) {
+        if let Some(i) = lines.iter().position(|l| !is_comment_line(l, language) && re.is_match(l)) {
             found.push(i as u32 + 1);
         }
     }
@@ -1150,7 +1167,7 @@ pub fn explore(
         let lines: Vec<_> = source.split('\n').collect();
         let last = lines.len() as u32;
         let mut focus = focus;
-        for line in declaration_lines(&lines, &undefined) {
+        for line in declaration_lines(&lines, &undefined, record.language.as_str()) {
             focus.push(Focus { start: line, end: line + HEAD_LINES });
         }
         if focus.is_empty() && !pinned {
