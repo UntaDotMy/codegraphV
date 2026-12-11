@@ -1,6 +1,6 @@
 //! `affected` answers "what depends on this change", not only "which tests to run" (real-usage
 //! report 0.0.14, finding 12: `affected lib/model.ts` said "0 affected test files" while main.ts
-//! imported it). `--tests-only` keeps the test-selection output scripts pipe into a runner.
+//! imported it). `--quiet` and `--tests-only` keep the test-selection output scripts pipe into a runner.
 use serde_json::Value;
 use std::{path::Path, process::Command};
 
@@ -31,8 +31,8 @@ fn affected_lists_dependent_source_files_and_tests_apart() {
 
     let tests_only = cli(dir.path(), &["affected", "lib/model.ts", "--tests-only"]);
     assert_eq!(tests_only.trim_end(), "1 affected test files:\nlib/model.test.ts");
-    assert_eq!(cli(dir.path(), &["affected", "lib/model.ts", "--tests-only", "--quiet"]).trim_end(), "lib/model.test.ts");
-    assert_eq!(cli(dir.path(), &["affected", "lib/model.ts", "--quiet"]).trim_end(), "main.ts\nlib/model.test.ts");
+    // `--quiet` is what scripts pipe into a test runner: tests only, as before.
+    assert_eq!(cli(dir.path(), &["affected", "lib/model.ts", "--quiet"]).trim_end(), "lib/model.test.ts");
 
     let json: Value = serde_json::from_str(&cli(dir.path(), &["affected", "lib/model.ts", "--json"])).unwrap();
     assert_eq!(json["affectedFiles"], serde_json::json!(["main.ts"]), "{json}");
