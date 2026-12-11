@@ -1,6 +1,8 @@
 //! Function references: a function passed as a value (`register(handler)`, `target=self.run`).
 
+use super::csharp::is_csharp_type_kind;
 use super::infer::{infer_local_receiver_type, GoReceiverDecl};
+use super::members::infer_member_receiver_type;
 use super::js_imports::{import_binds_other, is_out_of_repo_binding};
 use super::js_scope::js_function_local_scope;
 use super::method::{receiver_link, resolve_method_on_type, shares_receiver_word};
@@ -19,6 +21,32 @@ use crate::types::{NodeRef, ResolvedBy, ResolvedRef, Tri, UnresolvedRef};
 use codegraph_jsre::re;
 use codegraph_types::{Language, NodeKind, ReferenceKind};
 use std::collections::HashSet;
+
+/// A C# method group through a receiver, `worker.Run` in `Task.Run(worker.Run)` or `Action later =
+/// worker.Run;` (upstream #2906): the method of the type the receiver's declaration gives it (a
+/// local, a parameter, a field, a property), or of the type the receiver names (`Worker.Run`, a
+/// static method). None when the receiver can't be typed, is typed by a keyword type (its methods
+/// are .NET's), or the type has no method of that name: a property read (`person.Name`) is captured
+/// the same way and links nothing.
+fn match_csharp_method_group(receiver: &str, member: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
+    // Most such values are a property or an enum member (`x.Name`, `StringComparison.Ordinal`): no
+    // project method has the name, so there is no receiver to type.
+    if !ctx.get_nodes_by_name(member).iter().any(|n| n.kind == NodeKind::Method && n.language == Language::CSharp) {
+        return None;
+    }
+    let ident = re!(r"^[A-Za-z_]\w*$").is_match(receiver);
+    let mut ty = if ident { infer_local_receiver_type(receiver, r, ctx, None).or_else(|| infer_member_receiver_type(receiver, r, ctx)) } else { None };
+    if ty.is_none()
+        && re!(r"^[A-Z]\w*$").is_match(receiver)
+        && ctx.get_nodes_by_name(receiver).iter().any(|n| n.language == Language::CSharp && is_csharp_type_kind(n.kind))
+    {
+        ty = Some(receiver.to_string());
+    }
+    let ty = ty.filter(|t| !t.starts_with(|c: char| c.is_ascii_lowercase()))?;
+    let found = resolve_method_on_type(&ty, member, r, ctx, 0.9, ResolvedBy::FunctionRef, None, 0)?;
+    let target = ctx.node_by_id(&found.target_node_id)?;
+    (target.kind == NodeKind::Method && target.id != r.from_node_id).then_some(found)
+}
 
 pub fn match_member_function_ref(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     let dot = r.reference_name.rfind('.')?;
@@ -65,6 +93,12 @@ pub fn match_member_function_ref(r: &UnresolvedRef, ctx: &Ctx) -> Option<Resolve
             let same: Vec<NodeRef> = ctx.get_nodes_by_qualified_name(&node.qualified_name).iter().filter(|n| n.file_path == node.file_path).cloned().collect();
             result(&same, 0.9)
         });
+    }
+    // A C# method group through a receiver (`Task.Run(worker.Run)`, upstream #2906) is a method of
+    // the receiver's declared type, or of the type it names (`Worker.Run`), or nothing: never one
+    // found by its name alone.
+    if r.language == Language::CSharp {
+        return match_csharp_method_group(receiver, member, r, ctx);
     }
     if r.language == Language::Go {
         if receiver.contains('.') {
@@ -166,7 +200,7 @@ pub fn match_function_ref(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     if r.reference_name.starts_with("this.") {
         return None;
     }
-    if matches!(r.language, Language::Python | Language::Go) && r.reference_name.contains('.') {
+    if matches!(r.language, Language::Python | Language::Go | Language::CSharp) && r.reference_name.contains('.') {
         return match_member_function_ref(r, ctx);
     }
     let bare_fn_only = matches!(

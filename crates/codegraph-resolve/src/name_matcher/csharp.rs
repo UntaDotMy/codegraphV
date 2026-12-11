@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::rc::Rc;
 
-fn is_csharp_type_kind(kind: NodeKind) -> bool {
+pub(crate) fn is_csharp_type_kind(kind: NodeKind) -> bool {
     matches!(kind, NodeKind::Class | NodeKind::Interface | NodeKind::Enum | NodeKind::Struct)
 }
 

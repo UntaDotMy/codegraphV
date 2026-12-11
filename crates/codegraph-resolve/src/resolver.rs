@@ -1144,7 +1144,7 @@ impl ReferenceResolver {
                 let hit = self.resolve_this_member_fn_ref(r);
                 return self.gate_language(hit, r);
             }
-            if matches!(r.language, Language::Python | Language::Go) && r.reference_name.contains('.') {
+            if matches!(r.language, Language::Python | Language::Go | Language::CSharp) && r.reference_name.contains('.') {
                 return self.gate_language(match_function_ref(r, ctx), r);
             }
             let via_import = self.gate_language(resolve_via_import(r, ctx), r);
