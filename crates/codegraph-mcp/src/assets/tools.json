@@ -1,17 +1,17 @@
 [
   {
     "name": "codegraphV_search",
-    "description": "Quick symbol search by name. Returns locations only (no code). Use codegraphV_explore instead to get the actual source / understand an area in one call.",
+    "description": "Find symbols by name: locations only. codegraphV_explore returns their source.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "query": {
           "type": "string",
-          "description": "Symbol name or partial name (e.g., \"auth\", \"signIn\", \"UserService\")"
+          "description": "Symbol name or part of one, e.g. \"signIn\"."
         },
         "kind": {
           "type": "string",
-          "description": "Filter by node kind",
+          "description": "Only this kind.",
           "enum": [
             "function",
             "method",
@@ -25,12 +25,12 @@
         },
         "limit": {
           "type": "number",
-          "description": "Maximum results (default: 10)",
+          "description": "Most results (default 10).",
           "default": 10
         },
         "projectPath": {
           "type": "string",
-          "description": "Absolute project, directory or file path; resolves the nearest enclosing .codegraphV/ index. Omit for the default project; required when none is indexed."
+          "description": "Absolute path in the project; its nearest .codegraphV/ index is used. Required when no default project is open."
         }
       },
       "required": [
@@ -52,20 +52,20 @@
       "properties": {
         "symbol": {
           "type": "string",
-          "description": "Name of the function, method, or class to find callers for"
+          "description": "Function, method or class."
         },
         "file": {
           "type": "string",
-          "description": "Narrow to the definition in this file (path or suffix) when several same-named symbols exist (e.g. one UserService per app in a monorepo)"
+          "description": "Pick the definition in this file (path or suffix) when several share the name."
         },
         "limit": {
           "type": "number",
-          "description": "Maximum number of callers to return (default: 20)",
+          "description": "Most callers (default 20).",
           "default": 20
         },
         "projectPath": {
           "type": "string",
-          "description": "Absolute project, directory or file path; resolves the nearest enclosing .codegraphV/ index. Omit for the default project; required when none is indexed."
+          "description": "Absolute path in the project; its nearest .codegraphV/ index is used. Required when no default project is open."
         }
       },
       "required": [
@@ -87,20 +87,20 @@
       "properties": {
         "symbol": {
           "type": "string",
-          "description": "Name of the function, method, or class to find callees for"
+          "description": "Function, method or class."
         },
         "file": {
           "type": "string",
-          "description": "Narrow to the definition in this file (path or suffix) when several same-named symbols exist"
+          "description": "Pick the definition in this file (path or suffix) when several share the name."
         },
         "limit": {
           "type": "number",
-          "description": "Maximum number of callees to return (default: 20)",
+          "description": "Most callees (default 20).",
           "default": 20
         },
         "projectPath": {
           "type": "string",
-          "description": "Absolute project, directory or file path; resolves the nearest enclosing .codegraphV/ index. Omit for the default project; required when none is indexed."
+          "description": "Absolute path in the project; its nearest .codegraphV/ index is used. Required when no default project is open."
         }
       },
       "required": [
@@ -122,20 +122,20 @@
       "properties": {
         "symbol": {
           "type": "string",
-          "description": "Name of the symbol to analyze impact for"
+          "description": "Symbol to change."
         },
         "file": {
           "type": "string",
-          "description": "Narrow to the definition in this file (path or suffix) when several same-named symbols exist"
+          "description": "Pick the definition in this file (path or suffix) when several share the name."
         },
         "depth": {
           "type": "number",
-          "description": "How many levels of dependencies to traverse (default: 2)",
+          "description": "Dependency levels to follow (default 2).",
           "default": 2
         },
         "projectPath": {
           "type": "string",
-          "description": "Absolute project, directory or file path; resolves the nearest enclosing .codegraphV/ index. Omit for the default project; required when none is indexed."
+          "description": "Absolute path in the project; its nearest .codegraphV/ index is used. Required when no default project is open."
         }
       },
       "required": [
@@ -151,43 +151,43 @@
   },
   {
     "name": "codegraphV_node",
-    "description": "Two modes. (1) READ A FILE — use INSTEAD of the Read tool: pass `file` (a path or basename) with no `symbol` and it returns that file's current on-disk source with line numbers, exactly the shape Read gives you (`<n>\\t<line>`, safe to Edit from), narrowable with `offset`/`limit` just like Read — PLUS a one-line note of which files depend on it. Same bytes as Read, faster (served from the index), with the blast radius attached. Use it whenever you would Read a source file. (2) ONE SYMBOL you can name — its location, signature, verbatim source (includeCode=true) and caller/callee trail in one call, so before changing it you see what calls it and what your edit would break. For an AMBIGUOUS name it returns EVERY matching definition's body in one call (so you never Read a file to find the right overload); pass `file`/`line` to pin one. Use codegraphV_explore for several related symbols or the full flow.",
+    "description": "One symbol: location, signature, source (includeCode) and callers/callees; an ambiguous name returns every definition. Or `file` alone: the file's numbered source like Read, plus the files that depend on it.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "symbol": {
           "type": "string",
-          "description": "Name of the symbol to read (symbol mode). Omit it and pass `file` alone to read a whole file like Read."
+          "description": "Symbol to read. Omit it and pass `file` to read a file."
         },
         "includeCode": {
           "type": "boolean",
-          "description": "Symbol mode: include the symbol's full body (default: false). Ignored in file mode, which always returns source unless `symbolsOnly` is set.",
+          "description": "Symbol mode: include the body (default false).",
           "default": false
         },
         "file": {
           "type": "string",
-          "description": "A file path or basename (e.g. \"harness.rs\", \"src/auth/session.ts\"). Pass it ALONE (no symbol) to READ the file like the Read tool — its full source with line numbers + which files depend on it. Or pass it WITH a symbol to disambiguate an overloaded name to the definition in this file."
+          "description": "Path or basename. Alone: read the file. With `symbol`: pick that file's definition."
         },
         "offset": {
           "type": "number",
-          "description": "File mode: 1-based line to start reading from, exactly like Read's offset. Defaults to the start of the file."
+          "description": "File mode: first line, 1-based (like Read)."
         },
         "limit": {
           "type": "number",
-          "description": "File mode: maximum number of lines to return, exactly like Read's limit. Defaults to the whole file (capped at 2000 lines, like Read)."
+          "description": "File mode: most lines (default whole file, up to 2000)."
         },
         "symbolsOnly": {
           "type": "boolean",
-          "description": "File mode: return just the file's symbol map + dependents (a cheap structural overview) instead of its source.",
+          "description": "File mode: the file's symbols and dependents instead of its source.",
           "default": false
         },
         "line": {
           "type": "number",
-          "description": "Symbol mode only: disambiguate to the definition at/around this line (use with the file:line a trail showed you)."
+          "description": "Symbol mode: pick the definition at or near this line."
         },
         "projectPath": {
           "type": "string",
-          "description": "Absolute project, directory or file path; resolves the nearest enclosing .codegraphV/ index. Omit for the default project; required when none is indexed."
+          "description": "Absolute path in the project; its nearest .codegraphV/ index is used. Required when no default project is open."
         }
       },
       "required": []
@@ -243,13 +243,13 @@
   },
   {
     "name": "codegraphV_status",
-    "description": "Index health check: files, nodes, edges, last indexed time, and added/modified/removed counts. Skip unless debugging.",
+    "description": "Index health: files, nodes, edges, last indexed time, changed-file counts. Skip unless debugging.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "projectPath": {
           "type": "string",
-          "description": "Absolute project, directory or file path; resolves the nearest enclosing .codegraphV/ index. Omit for the default project; required when none is indexed."
+          "description": "Absolute path in the project; its nearest .codegraphV/ index is used. Required when no default project is open."
         }
       }
     },
@@ -262,21 +262,21 @@
   },
   {
     "name": "codegraphV_files",
-    "description": "Indexed file tree with language + symbol counts. Faster than Glob for project layout.",
+    "description": "Indexed file tree with languages and symbol counts.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "description": "Filter to files under this directory path (e.g., \"src/components\"). Returns all files if not specified."
+          "description": "Only files under this directory."
         },
         "pattern": {
           "type": "string",
-          "description": "Filter files matching this glob pattern (e.g., \"*.tsx\", \"**/*.test.ts\")"
+          "description": "Glob filter, e.g. \"**/*.test.ts\"."
         },
         "format": {
           "type": "string",
-          "description": "Output format: \"tree\" (hierarchical, default), \"flat\" (simple list), \"grouped\" (by language), \"package\" (by the nearest package.json or composer.json that names a package)",
+          "description": "tree (default), flat, grouped (by language) or package (by nearest package.json/composer.json).",
           "enum": [
             "tree",
             "flat",
@@ -287,16 +287,16 @@
         },
         "includeMetadata": {
           "type": "boolean",
-          "description": "Include file metadata like language and symbol count (default: true)",
+          "description": "Language and symbol counts (default true).",
           "default": true
         },
         "maxDepth": {
           "type": "number",
-          "description": "Maximum directory depth to show (default: unlimited)"
+          "description": "Deepest directory level shown."
         },
         "projectPath": {
           "type": "string",
-          "description": "Absolute project, directory or file path; resolves the nearest enclosing .codegraphV/ index. Omit for the default project; required when none is indexed."
+          "description": "Absolute path in the project; its nearest .codegraphV/ index is used. Required when no default project is open."
         }
       }
     },
