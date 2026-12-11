@@ -1181,6 +1181,23 @@ pub fn explore(
             .collect::<Vec<_>>().join(", ");
         out.push_str(&format!("No indexed file matches requested path(s): {missing}. Check the indexed path; any results below match the remaining query terms.\n\n"));
     }
+    // A query whose names define nothing used to list whatever shared one of its words, as if it
+    // matched (real-usage report 0.0.14, finding 13). Say so first, and which words the results share.
+    if named.is_empty() && demoted.is_empty() && flow.chains.is_empty() && !undefined.is_empty()
+        && extracted.pinned_files.is_empty() && extracted.line_anchors.is_empty()
+    {
+        let names = undefined.iter().map(|t| format!("`{}`", metadata_preview(t, 80))).collect::<Vec<_>>().join(", ");
+        let shared = cg
+            .get_explore_miss_diagnostics(&extracted.stripped_query)
+            .map(|d| d.matched)
+            .unwrap_or_default();
+        let words = if shared.is_empty() {
+            String::new()
+        } else {
+            format!(" Results below only share the word(s): {}.", shared.join(", "))
+        };
+        out.push_str(&format!("No indexed symbol is named {names}.{words}\n\n"));
+    }
     if !flow.chains.is_empty() {
         out.push_str("**Flow among named symbols**\n\n");
         let mut omitted_chains = 0;

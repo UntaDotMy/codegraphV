@@ -602,3 +602,25 @@ fn a_question_ranks_the_code_that_uses_its_words_and_shows_those_lines() {
     let lines = text.find("**Lines that use the question's words**").unwrap_or_else(|| panic!("{text}"));
     assert!(text[lines..].contains("mcp.rs:7 `if b.fail_fast && failed {` (fail_fast)"), "{text}");
 }
+
+/// Real-usage report 0.0.14, finding 13: `explore zzzxqqq_nonexistent_symbol` listed ten unrelated
+/// symbols that shared the word "symbol", with no sign that nothing was named that. A query whose
+/// names define nothing now says so first, and which of its words the listed results share.
+#[test]
+fn a_query_naming_nothing_says_so_before_loose_matches() {
+    // explore_text initializes the project, so each query gets its own copy of it.
+    let project = || {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("model.ts"),
+            "export class SnapshotProtocol { symbol = 'x'; }\nexport function hasToken(symbol: string) { return symbol.length > 0; }\n",
+        )
+        .unwrap();
+        dir
+    };
+    let (missing, present) = (project(), project());
+    let text = explore_text(missing.path(), "zzzxqqq_nonexistent_symbol");
+    assert!(text.contains("No indexed symbol is named `zzzxqqq_nonexistent_symbol`"), "{text}");
+    let named = explore_text(present.path(), "hasToken");
+    assert!(!named.contains("No indexed symbol is named"), "{named}");
+}

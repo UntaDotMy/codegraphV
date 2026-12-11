@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 
 /// The extraction version this engine stamps into an index it builds (`extraction-version.ts`).
 /// Bump when a release changes extraction output enough that existing indexes should be rebuilt.
-pub const EXTRACTION_VERSION: u32 = 28;
+pub const EXTRACTION_VERSION: u32 = 29;
 
 /// The package version stamped as `indexed_with_version`.
 pub const PACKAGE_VERSION: &str = env!("CARGO_PKG_VERSION");
