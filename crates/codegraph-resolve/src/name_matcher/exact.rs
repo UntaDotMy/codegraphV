@@ -2,7 +2,7 @@
 //! (case-folded) name — the core of `src/resolution/name-matcher.ts`.
 
 use super::enclosing_member::match_enclosing_scope_member;
-use super::calls::{is_bare_go_call, is_bare_js_call, is_bare_php_call, is_bare_r_call};
+use super::calls::{is_bare_go_call, is_bare_js_call, is_bare_php_call, is_bare_r_call, is_collapsed_non_recursion};
 use super::cpp_tu::c_source_ext;
 use super::js_binding::js_declarations_in_scope;
 use super::js_imports::{is_out_of_repo_binding, is_this_call_in_own_file, is_vue_component_method};
@@ -260,6 +260,7 @@ pub fn match_by_exact_name(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> 
     // once, the one the arguments fit, else the nearest, is chosen below — among those overloads
     // only, so a sibling class's namesake stays out of it.
     let overloads: Vec<NodeRef>;
+    let others: Vec<NodeRef>;
     let mut pool: &[NodeRef] = &candidates;
     if let Some(member) = &member {
         overloads = candidates.iter().filter(|c| c.qualified_name == member.qualified_name && c.file_path == member.file_path).cloned().collect();
@@ -267,6 +268,17 @@ pub fn match_by_exact_name(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> 
             return Some(ResolvedRef::new(r, member.id.clone(), 0.9, ResolvedBy::ExactMatch));
         }
         pool = &overloads;
+    }
+    // A Pascal call written through a receiver is not the routine making it (match_reference drops
+    // that answer): SynEdit's `Attribute[i].Assign(…)` in `TSynCustomHighlighter.Assign`, whose node
+    // now spans the call (#3453), is one of the others.
+    if r.language == Language::Pascal
+        && pool.len() > 1
+        && pool.iter().any(|c| c.id == r.from_node_id)
+        && is_collapsed_non_recursion(r, ctx)
+    {
+        others = pool.iter().filter(|c| c.id != r.from_node_id).cloned().collect();
+        pool = &others;
     }
     if pool.len() > ambiguous_name_ceiling() {
         return None;
