@@ -914,7 +914,7 @@ mod tests {
     }
 
     /// An env lookup answering only `pairs`.
-    fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + '_ {
+    fn env_of<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |name: &str| {
             pairs
                 .iter()
