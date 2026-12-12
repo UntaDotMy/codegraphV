@@ -20,7 +20,7 @@ on:
       - 'scripts/bench/questions_heldout.json'
       - 'scripts/bench/compare_explore.py'
       - 'scripts/bench/dump_explore.py'
-      - 'scripts/bench/semantic_probe.py'
+
       - 'crates/codegraph-mcp/tests/question_probe.rs'
       - '.github/workflows/explore-eval.yml'
   workflow_dispatch:
@@ -119,7 +119,7 @@ jobs:
           QUESTION_PROBE_OUT: ${{ runner.temp }}/bm25-questions.jsonl
         run: cargo test --locked -p codegraph-mcp --test question_probe -- --ignored --nocapture
 
-      # The held-out set's BM25F rankings, written but not printed, for the semantic probe's totals.
+      # The held-out set's BM25F rankings, written but not printed.
       - name: Rank the held-out questions (totals only)
         env:
           QUESTION_PROBE_WORK: ${{ runner.temp }}/eval-head
@@ -127,20 +127,6 @@ jobs:
           QUESTION_PROBE_OUT: ${{ runner.temp }}/bm25-heldout.jsonl
           QUESTION_PROBE_QUIET: "1"
         run: cargo test --locked -p codegraph-mcp --test question_probe -- --ignored --nocapture
-
-      # Would static code embeddings find the targets, alone or fused with BM25F?
-      - name: Probe semantic retrieval
-        run: |
-          python3 -m pip install --quiet model2vec==0.12.1
-          python3 scripts/bench/semantic_probe.py "$RUNNER_TEMP/eval-head" scripts/bench/questions.json "$RUNNER_TEMP/bm25-questions.jsonl"
-          echo "== held-out (totals only)"
-          python3 scripts/bench/semantic_probe.py "$RUNNER_TEMP/eval-head" scripts/bench/questions_heldout.json "$RUNNER_TEMP/bm25-heldout.jsonl" --totals-only
-          python3 -m pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu
-          python3 -m pip install --quiet sentence-transformers==5.3.0 einops
-          export SEM_MODEL=CodeRankEmbed
-          python3 scripts/bench/semantic_probe.py "$RUNNER_TEMP/eval-head" scripts/bench/questions.json "$RUNNER_TEMP/bm25-questions.jsonl"
-          echo "== held-out (totals only)"
-          python3 scripts/bench/semantic_probe.py "$RUNNER_TEMP/eval-head" scripts/bench/questions_heldout.json "$RUNNER_TEMP/bm25-heldout.jsonl" --totals-only
 
       - uses: actions/upload-artifact@v7
         with:
