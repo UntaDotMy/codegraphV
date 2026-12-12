@@ -3,8 +3,10 @@
 //! serde_json writes `tri!(self.ignore_value())` where other code writes
 //! `self.ignore_value()?`, and declares `tri!` in `src/lib.rs`, away from the files that use it.
 //! A macro's arguments are read as code when the macro is a standard expression macro, when the
-//! file declares it to take code, or when they parse as Rust expressions; a body only a DSL
-//! reads (`select!`'s `=>` arms) does not parse, and the standard macros that never evaluate
+//! file declares it to take code, or when they parse as Rust expressions and the macro is
+//! written bare or through `crate::`/`self::`, so it could be this crate's own; a body only a
+//! DSL reads (`select!`'s `=>` arms) does not parse, a macro from another crate (`other::tri!`)
+//! is left alone even when its arguments parse, and the standard macros that never evaluate
 //! their arguments (`stringify!`) are left alone.
 use codegraph_extract::extract_source;
 use codegraph_types::Language;
@@ -52,4 +54,20 @@ fn a_macro_the_file_declares_to_drop_its_arguments_is_not_read() {
     let source = "macro_rules! keep {\n    ($t:tt) => {};\n}\nfn go() {\n    keep!(run());\n}\n";
     let calls = calls_from(source, "go");
     assert!(!calls.iter().any(|c| c.ends_with("run")), "calls: {calls:?}");
+}
+
+#[test]
+fn a_macro_from_another_crate_is_not_read_even_when_its_arguments_parse() {
+    let source = "struct De;\nimpl De {\n    fn deserialize_ignored_any(&mut self) -> Result<(), E> {\n        other::tri!(self.ignore_value());\n        Ok(())\n    }\n}\n";
+    let calls = calls_from(source, "deserialize_ignored_any");
+    assert!(!calls.iter().any(|c| c.ends_with("ignore_value")), "calls: {calls:?}");
+}
+
+#[test]
+fn a_macro_of_this_crate_written_through_crate_is_read() {
+    let plain = "struct De;\nimpl De {\n    fn deserialize_ignored_any(&mut self) -> Result<(), E> {\n        self.ignore_value()?;\n        Ok(())\n    }\n}\n";
+    let wrapped = "struct De;\nimpl De {\n    fn deserialize_ignored_any(&mut self) -> Result<(), E> {\n        crate::tri!(self.ignore_value());\n        Ok(())\n    }\n}\n";
+    let expected = calls_from(plain, "deserialize_ignored_any");
+    assert!(expected.iter().any(|c| c.ends_with("ignore_value")), "plain form: {expected:?}");
+    assert_eq!(calls_from(wrapped, "deserialize_ignored_any"), expected);
 }

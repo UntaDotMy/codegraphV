@@ -1155,7 +1155,7 @@ impl<'t> Walker<'t> {
     /// arguments pass as values (upstream e0dc1758, their #3484), which join the
     /// file's other candidates, behind them, for the gate at its end. A macro the
     /// file declares to take Rust code is read like the listed ones, and so is one
-    /// declared elsewhere whose arguments parse as Rust expressions
+    /// this crate declares elsewhere whose arguments parse as Rust expressions
     /// (`macro_reads_code`). Ported from
     /// upstream 4fb11bc4's and e0dc1758's kernel, which mirrors its rust-macro-calls.ts.
     fn extract_rust_macro_refs(&mut self, node: Node<'t>) {
@@ -2142,11 +2142,13 @@ const NON_EVALUATING_MACROS: &[&str] = &[
 
 /// Whether a call of macro `name` (`own`: written bare or through `crate::`/`self::`) has
 /// arguments that are Rust code: a standard expression macro, one the file declares to take
-/// code, or — for a macro declared elsewhere, as serde_json's `tri!` is in `src/lib.rs` — a
-/// `(..)` or `[..]` argument list that parses, error-free, as Rust expressions. A DSL body
-/// (`select!`'s `=>` arms, `quote!`'s `#x`) fails that parse; a macro the file declares and
-/// that does not take code, and the standard macros that never evaluate their arguments, are
-/// refused by name.
+/// code, or — for a macro this crate declares elsewhere, as serde_json's `tri!` is in
+/// `src/lib.rs` — a `(..)` or `[..]` argument list that parses, error-free, as Rust expressions.
+/// The parse is trusted only for a macro that could be this crate's own: one from another
+/// crate (`tokio::join!`) is never read on the strength of the parse, since its arguments may
+/// be futures or DSL-shaped even when they parse. A DSL body (`select!`'s `=>` arms, `quote!`'s
+/// `#x`) fails that parse; a macro the file declares and that does not take code, and the
+/// standard macros that never evaluate their arguments, are refused by name.
 fn macro_reads_code(name: &str, own: bool, tree: Node, src: &str, declared: &MacroDecls) -> bool {
     if RUST_EXPRESSION_MACROS.contains(&name) || (own && declared.code.contains(name)) {
         return true;
@@ -2154,7 +2156,7 @@ fn macro_reads_code(name: &str, own: bool, tree: Node, src: &str, declared: &Mac
     if declared.other.contains(name) || NON_EVALUATING_MACROS.contains(&name) || declared.code.contains(name) {
         return false;
     }
-    macro_args_parse_as_expressions(tree, src)
+    own && macro_args_parse_as_expressions(tree, src)
 }
 
 /// Whether a `(..)`/`[..]` token tree, as written, parses error-free as a Rust expression:
