@@ -223,7 +223,9 @@ pub fn answer(cg: &CodeGraph, words: &[String], limit: usize) -> Vec<(Node, f64)
 /// a neighbor with no lexical overlap stays silent, however well connected it is. A kept
 /// neighbor is shown with the greater of its own score and half its seed's score, so a
 /// lexically weak but well-connected definition is not left below the answers it belongs
-/// with. Depth 1 only; the 2-hop extension is a later step.
+/// with. A kept neighbor brings its own best neighbor along in turn, one more hop
+/// out, with the inherited score decayed again, so the neighborhood reaches two
+/// calls from the seed.
 fn follow_neighbors(cg: &CodeGraph, scored: Vec<(Node, f64)>, limit: usize) -> Vec<(Node, f64)> {
     let own: HashMap<&str, f64> = scored.iter().map(|(n, s)| (n.id.as_str(), *s)).collect();
     let mut placed: HashSet<String> = HashSet::new();
@@ -239,24 +241,51 @@ fn follow_neighbors(cg: &CodeGraph, scored: Vec<(Node, f64)>, limit: usize) -> V
         if i >= SEED_PARENTS || is_non_production(&node.file_path) || out.len() >= limit {
             continue;
         }
-        let best = cg
-            .get_callees(&node.id, 1)
-            .unwrap_or_default()
-            .into_iter()
-            .chain(cg.get_callers(&node.id, 1).unwrap_or_default())
-            .filter(|r| answers_questions(r.node.kind) && !is_non_production(&r.node.file_path) && !placed.contains(&r.node.id))
-            .filter_map(|r| own.get(r.node.id.as_str()).map(|s| (r.node, *s)))
-            .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.0.id.cmp(&a.0.id)));
-        if let Some((neighbor, s)) = best {
-            placed.insert(neighbor.id.clone());
-            out.push((neighbor, s.max(score * 0.5)));
-        }
+        walk_neighbors(cg, node, *score, 1, &own, &mut placed, &mut out, limit);
     }
     out
 }
 
+/// Walk the call graph from `node`, up to [`MAX_HOPS`] hops from the seed. At each
+/// hop the best-scoring production definition it calls or is called by that has its
+/// own BM25F score and is not yet placed is put right after the node that led to it,
+/// with the greater of its own score and its seed's score decayed by
+/// [`NEIGHBOR_DECAY`] per hop, and walked from in turn, so chains stay together.
+fn walk_neighbors(
+    cg: &CodeGraph,
+    node: &Node,
+    seed_score: f64,
+    hop: usize,
+    own: &HashMap<&str, f64>,
+    placed: &mut HashSet<String>,
+    out: &mut Vec<(Node, f64)>,
+    limit: usize,
+) {
+    if hop > MAX_HOPS || out.len() >= limit {
+        return;
+    }
+    let best = cg
+        .get_callees(&node.id, 1)
+        .unwrap_or_default()
+        .into_iter()
+        .chain(cg.get_callers(&node.id, 1).unwrap_or_default())
+        .filter(|r| answers_questions(r.node.kind) && !is_non_production(&r.node.file_path) && !placed.contains(&r.node.id))
+        .filter_map(|r| own.get(r.node.id.as_str()).map(|s| (r.node, *s)))
+        .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.0.id.cmp(&a.0.id)));
+    if let Some((neighbor, own_score)) = best {
+        let inherited = seed_score * NEIGHBOR_DECAY.powi(hop as i32);
+        placed.insert(neighbor.id.clone());
+        out.push((neighbor.clone(), own_score.max(inherited)));
+        walk_neighbors(cg, &neighbor, seed_score, hop + 1, own, placed, out, limit);
+    }
+}
+
 /// How many leading answers bring their neighborhood along.
 const SEED_PARENTS: usize = 2;
+/// A kept neighbor inherits this much of its seed's score per hop.
+const NEIGHBOR_DECAY: f64 = 0.5;
+/// How far the walk goes from a seed.
+const MAX_HOPS: usize = 2;
 
 /// Tests, examples, fixtures and benchmarks.
 fn is_non_production(path: &str) -> bool {
