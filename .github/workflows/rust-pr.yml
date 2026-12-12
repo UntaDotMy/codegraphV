@@ -39,6 +39,20 @@ jobs:
       - run: cargo test --workspace --locked --no-fail-fast
       - name: Release build smoke
         run: cargo build --release --locked -p codegraph-cli
+      # Release binary for the Part 2 deep-test (B-05-R1): testers install
+      # the CI-built PR-head binary instead of building locally.
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows'
+        with:
+          name: codegraphV-${{ runner.os }}
+          path: target/release/codegraphV.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: runner.os != 'Windows'
+        with:
+          name: codegraphV-${{ runner.os }}
+          path: target/release/codegraphV
+          if-no-files-found: error
       # No user-visible text may use the original's names; deliberate uses are pinned allowances in
       # crates/xtask/check_names_rules.rs. Linux only: the check reads text, the same on every OS.
       - name: Name check
