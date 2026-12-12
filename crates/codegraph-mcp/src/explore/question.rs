@@ -212,13 +212,19 @@ pub fn answer(cg: &CodeGraph, words: &[String], limit: usize) -> Vec<(Node, f64)
     // (explore-eval: five `decode_hex_escape` pushed `parse_escape` out of the answers).
     let mut names = HashSet::new();
     scored.retain(|(n, _)| names.insert((n.file_path.clone(), n.name.clone())));
-    follow_callees(cg, scored, limit)
+    follow_neighbors(cg, scored, limit)
 }
 
-/// The answers, best first, each of the first [`CALLEE_PARENTS`] followed by the production
-/// definition it calls that scores best on the question: the work a question asks about is
-/// often done one call down from the code whose words match it (`lock` waits in `acquire`).
-fn follow_callees(cg: &CodeGraph, scored: Vec<(Node, f64)>, limit: usize) -> Vec<(Node, f64)> {
+/// Dora (Hill, Pollock & Vijay-Shanker, ASE 2007): the answers, best first, each of the
+/// first [`SEED_PARENTS`] followed by the production definition it calls or is called by
+/// that scores best on the question. The work a question asks about is often done one
+/// call away from the code whose words match it (`lock` waits in `acquire`). A neighbor is kept only when
+/// it shares a stem with the question itself, i.e. it has its own BM25F score above zero;
+/// a neighbor with no lexical overlap stays silent, however well connected it is. A kept
+/// neighbor is shown with the greater of its own score and half its seed's score, so a
+/// lexically weak but well-connected definition is not left below the answers it belongs
+/// with. Depth 1 only; the 2-hop extension is a later step.
+fn follow_neighbors(cg: &CodeGraph, scored: Vec<(Node, f64)>, limit: usize) -> Vec<(Node, f64)> {
     let own: HashMap<&str, f64> = scored.iter().map(|(n, s)| (n.id.as_str(), *s)).collect();
     let mut placed: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
@@ -230,26 +236,27 @@ fn follow_callees(cg: &CodeGraph, scored: Vec<(Node, f64)>, limit: usize) -> Vec
             continue;
         }
         out.push((node.clone(), *score));
-        if i >= CALLEE_PARENTS || is_non_production(&node.file_path) || out.len() >= limit {
+        if i >= SEED_PARENTS || is_non_production(&node.file_path) || out.len() >= limit {
             continue;
         }
         let best = cg
             .get_callees(&node.id, 1)
             .unwrap_or_default()
             .into_iter()
+            .chain(cg.get_callers(&node.id, 1).unwrap_or_default())
             .filter(|r| answers_questions(r.node.kind) && !is_non_production(&r.node.file_path) && !placed.contains(&r.node.id))
             .filter_map(|r| own.get(r.node.id.as_str()).map(|s| (r.node, *s)))
             .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.0.id.cmp(&a.0.id)));
-        if let Some((callee, s)) = best {
-            placed.insert(callee.id.clone());
-            out.push((callee, s));
+        if let Some((neighbor, s)) = best {
+            placed.insert(neighbor.id.clone());
+            out.push((neighbor, s.max(score * 0.5)));
         }
     }
     out
 }
 
-/// How many leading answers bring the code they call along.
-const CALLEE_PARENTS: usize = 2;
+/// How many leading answers bring their neighborhood along.
+const SEED_PARENTS: usize = 2;
 
 /// Tests, examples, fixtures and benchmarks.
 fn is_non_production(path: &str) -> bool {
