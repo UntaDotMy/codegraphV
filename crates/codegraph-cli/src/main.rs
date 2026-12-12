@@ -351,6 +351,9 @@ enum Command {
         /// Reinstall even when already on that version
         #[arg(long)]
         force: bool,
+        /// Revert to the previous version the installer kept (`codegraphV.prev`)
+        #[arg(long, conflicts_with_all = ["version", "check", "force"])]
+        rollback: bool,
     },
     /// Move from the original codegraph to codegraphV: agent configuration, project indexes
     /// (kept, not rebuilt) and the original's install.
@@ -674,8 +677,17 @@ fn run() -> Result<()> {
         }
         Command::PromptHook => prompt_hook::run(),
         Command::GuardHook => guard_hook::run(),
-        Command::Upgrade { version, check, force } => {
-            let code = upgrade::run(version, check, force);
+        Command::Upgrade {
+            version,
+            check,
+            force,
+            rollback,
+        } => {
+            let code = if rollback {
+                upgrade::rollback()
+            } else {
+                upgrade::run(version, check, force)
+            };
             if code != 0 {
                 std::process::exit(code);
             }

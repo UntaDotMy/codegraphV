@@ -275,7 +275,7 @@ fn env_truthy(raw: Option<String>) -> bool {
     raw.is_some_and(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"))
 }
 
-/// The check is off entirely — no network call, no notice — under CODEGRAPH_NO_UPDATE_CHECK
+/// The check is off entirely — no network call, no notice — under CODEGRAPHV_NO_UPDATE_CHECK
 /// or DO_NOT_TRACK.
 pub fn update_check_disabled(env: &dyn Fn(&str) -> Option<String>) -> bool {
     env_truthy(env("CODEGRAPHV_NO_UPDATE_CHECK")) || env_truthy(env("DO_NOT_TRACK"))
@@ -422,14 +422,192 @@ pub fn check_for_update_in_background(current: &str) {
     });
 }
 
-/// The notice appended to the MCP initialize instructions.
-pub fn initialize_instructions(base: &str, notice: Option<&str>) -> String {
+/// The notice appended to the MCP initialize instructions. `seamless_upgrade` is true
+/// only when the session is hosted by a daemon that will hand it to the new binary (see
+/// [`seamless_upgrade_available`]): only then may the instructions claim the engine
+/// swaps over without reconnecting. An in-process server keeps the old binary until
+/// restart, so it gets the plain notice.
+pub fn initialize_instructions(base: &str, notice: Option<&str>, seamless_upgrade: bool) -> String {
     match notice {
         None => base.to_string(),
-        Some(notice) => format!(
-            "{base}\n\n---\n{notice} This server keeps running the old version until the user upgrades — mention it when convenient; do not run the upgrade yourself."
-        ),
+        Some(notice) => {
+            if seamless_upgrade {
+                format!(
+                    "{base}\n\n---\n{notice} This server upgrades itself to the new version when it is idle, and the engine swaps over without reconnecting — no action is needed."
+                )
+            } else {
+                format!(
+                    "{base}\n\n---\n{notice} This server keeps running the old version until the user upgrades — mention it when convenient; do not run the upgrade yourself."
+                )
+            }
+        }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Auto-upgrade (opt-in, Phase 1 of the seamless update)
+// ---------------------------------------------------------------------------
+
+/// `CODEGRAPHV_AUTO_UPGRADE=1` opts in. Default off: without it the server keeps the old
+/// version and the agent is told not to upgrade. The update check's own off switches
+/// (`CODEGRAPHV_NO_UPDATE_CHECK`, `DO_NOT_TRACK`) switch auto-upgrade off too.
+pub fn auto_upgrade_enabled(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    env_truthy(env("CODEGRAPHV_AUTO_UPGRADE")) && !update_check_disabled(env)
+}
+
+/// Whether the seamless upgrade may be claimed and triggered: auto-upgrade opted in AND
+/// this session is hosted by a daemon that will hand it to the new binary. An in-process
+/// server has no daemon, so it keeps the old binary until restart — claiming a swap
+/// there would be false, and triggering there would swap a binary nobody hands over to.
+pub fn seamless_upgrade_available(
+    env: &dyn Fn(&str) -> Option<String>,
+    daemon_hosted: bool,
+) -> bool {
+    daemon_hosted && auto_upgrade_enabled(env)
+}
+
+/// The record of the last auto-upgrade attempt: the tag it tried and when.
+pub fn auto_upgrade_attempt_path(dir: &Path) -> PathBuf {
+    dir.join("auto-upgrade-attempt.json")
+}
+
+pub fn read_auto_upgrade_attempt(dir: &Path) -> Option<(String, f64)> {
+    let raw = std::fs::read_to_string(auto_upgrade_attempt_path(dir)).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    Some((value["tag"].as_str()?.to_string(), value["at"].as_f64()?))
+}
+
+pub fn record_auto_upgrade_attempt(dir: &Path, tag: &str, now_ms: f64) {
+    // Fail silent: a read-only home must not break the server.
+    let _ = std::fs::create_dir_all(dir);
+    let text = serde_json::json!({"tag": tag, "at": now_ms}).to_string();
+    let _ = std::fs::write(auto_upgrade_attempt_path(dir), text);
+}
+
+/// One attempt per tag per day: a new tag is always due; the same tag is due again only
+/// after the update-check TTL, so a failed upgrade is retried tomorrow, not on every request.
+pub fn auto_upgrade_due(last: Option<(&str, f64)>, tag: &str, now_ms: f64) -> bool {
+    match last {
+        None => true,
+        Some((last_tag, at)) => last_tag != tag || now_ms - at >= UPDATE_CHECK_TTL_MS,
+    }
+}
+
+/// The newer release the background check already found, from the on-disk cache. Never
+/// touches the network: the check refreshes the cache on its own cadence.
+pub fn latest_update_available(dir: &Path, current: &str) -> Option<String> {
+    latest_update_available_in(&read_update_check_cache(dir)?, current)
+}
+
+fn latest_update_available_in(cache: &UpdateCheckCache, current: &str) -> Option<String> {
+    let latest = canonical_version_tag(cache.latest.as_deref()?)?;
+    let current = canonical_version_tag(current)?;
+    is_update_available(&current, &latest).then_some(latest)
+}
+
+/// Start a program detached: no wait, stdio discarded, and out of this process's group,
+/// so a group SIGINT/SIGTERM (or a closing console) cannot kill a mid-swap upgrade — the
+/// upgrade is lost and retried tomorrow, not corrupted, but it need not be lost at all.
+/// Unix: its own process group (`process_group(0)`); Windows: `DETACHED_PROCESS`, no
+/// console. False when it cannot even start.
+pub fn spawn_program(program: &Path, args: &[&str]) -> bool {
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // DETACHED_PROCESS: no console, so console control events never reach it.
+        command.creation_flags(0x0000_0008);
+    }
+    command.spawn().is_ok()
+}
+
+/// Everything `maybe_auto_upgrade` reads from the outside world, injected so the trigger
+/// is testable without the real home directory, clock, or a spawned process.
+pub struct AutoUpgradeDeps<'a> {
+    /// `std::env::var`-style lookup; decides the opt-in and the off switches.
+    pub env: &'a dyn Fn(&str) -> Option<String>,
+    /// `~/.codegraphV`, where the update cache and the attempt record live.
+    pub state_dir: Option<&'a Path>,
+    /// This binary, re-run as `upgrade <tag>`.
+    pub exe: &'a Path,
+    /// The clock, in milliseconds since the Unix epoch.
+    pub now: f64,
+    /// `spawn_program`: starts the upgrade detached.
+    pub spawn: &'a dyn Fn(&Path, &[&str]) -> bool,
+    /// Kicks a background refresh of the update cache when it is stale, so the next idle
+    /// moment sees a fresh tag instead of a possibly superseded one.
+    pub kick_refresh: &'a dyn Fn(&Path, &str),
+}
+
+/// The auto-upgrade decision, with every outside input injected (see [`AutoUpgradeDeps`]):
+/// when the opt-in is on and the background check has already found a newer release, run
+/// `codegraphV upgrade <tag>` detached, once per tag per day. The installer replaces the
+/// binary by rename; the daemon notices within 2–4 s — two 2 s polls must agree the
+/// stamp is stable, then a sync in flight drains — and hands the sessions to the new
+/// binary. Never blocks, never fails the server. True when an upgrade was started.
+pub fn maybe_auto_upgrade_with(current: &str, deps: AutoUpgradeDeps<'_>) -> bool {
+    if !auto_upgrade_enabled(deps.env) {
+        return false;
+    }
+    let Some(dir) = deps.state_dir else {
+        return false;
+    };
+    let cached = read_update_check_cache(dir);
+    if !cache_is_fresh(cached.as_ref(), deps.now) {
+        // A stale cache may name a tag a newer release has superseded: refresh in the
+        // background and wait for the next idle moment instead of upgrading to it.
+        (deps.kick_refresh)(dir, current);
+        return false;
+    }
+    let Some(tag) = cached
+        .as_ref()
+        .and_then(|cache| latest_update_available_in(cache, current))
+    else {
+        return false;
+    };
+    let last = read_auto_upgrade_attempt(dir);
+    if !auto_upgrade_due(
+        last.as_ref().map(|(tag, at)| (tag.as_str(), *at)),
+        &tag,
+        deps.now,
+    ) {
+        return false;
+    }
+    // Record first: a failed spawn is retried tomorrow, not on the next request.
+    record_auto_upgrade_attempt(dir, &tag, deps.now);
+    if deps.exe.as_os_str().is_empty() {
+        return false;
+    }
+    eprintln!("[CodeGraphV] Auto-upgrading to {tag} (CODEGRAPHV_AUTO_UPGRADE is on).");
+    (deps.spawn)(deps.exe, &["upgrade", tag.as_str()])
+}
+
+/// The auto-upgrade trigger, called at idle moments (server start, initialize). See
+/// [`maybe_auto_upgrade_with`] for the decision; this is only the real-world inputs.
+pub fn maybe_auto_upgrade(current: &str) -> bool {
+    maybe_auto_upgrade_with(
+        current,
+        AutoUpgradeDeps {
+            env: &process_env,
+            state_dir: default_state_dir().as_deref(),
+            exe: &std::env::current_exe().unwrap_or_default(),
+            now: now_ms(),
+            spawn: &spawn_program,
+            kick_refresh: &|dir: &Path, current: &str| {
+                spawn_refresh(dir.to_path_buf(), current.to_string(), |_| {})
+            },
+        },
+    )
 }
 
 #[cfg(test)]
@@ -549,13 +727,464 @@ mod tests {
     #[test]
     fn off_switches_and_instructions() {
         let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |name: &str| pairs.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string())
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.to_string())
+            }
         };
-        assert!(update_check_disabled(&env(&[("CODEGRAPHV_NO_UPDATE_CHECK", "1")])));
+        assert!(update_check_disabled(&env(&[(
+            "CODEGRAPHV_NO_UPDATE_CHECK",
+            "1"
+        )])));
         assert!(update_check_disabled(&env(&[("DO_NOT_TRACK", "true")])));
         assert!(!update_check_disabled(&env(&[("DO_NOT_TRACK", "0")])));
         assert!(!update_check_disabled(&env(&[])));
-        assert_eq!(initialize_instructions("base", None), "base");
-        assert!(initialize_instructions("base", Some("N.")).starts_with("base\n\n---\nN. This server keeps running"));
+        assert_eq!(initialize_instructions("base", None, false), "base");
+        assert!(initialize_instructions("base", Some("N."), false)
+            .starts_with("base\n\n---\nN. This server keeps running"));
+    }
+
+    #[test]
+    fn auto_upgrade_opt_in_and_off_switches() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        assert!(auto_upgrade_enabled(&env(&[(
+            "CODEGRAPHV_AUTO_UPGRADE",
+            "1"
+        )])));
+        assert!(auto_upgrade_enabled(&env(&[(
+            "CODEGRAPHV_AUTO_UPGRADE",
+            "true"
+        )])));
+        assert!(!auto_upgrade_enabled(&env(&[])));
+        assert!(!auto_upgrade_enabled(&env(&[(
+            "CODEGRAPHV_AUTO_UPGRADE",
+            "0"
+        )])));
+        assert!(!auto_upgrade_enabled(&env(&[(
+            "CODEGRAPHV_AUTO_UPGRADE",
+            "false"
+        )])));
+        // The update check's own off switches also switch auto-upgrade off.
+        assert!(!auto_upgrade_enabled(&env(&[
+            ("CODEGRAPHV_AUTO_UPGRADE", "1"),
+            ("CODEGRAPHV_NO_UPDATE_CHECK", "1"),
+        ])));
+        assert!(!auto_upgrade_enabled(&env(&[
+            ("CODEGRAPHV_AUTO_UPGRADE", "1"),
+            ("DO_NOT_TRACK", "1"),
+        ])));
+    }
+
+    #[test]
+    fn auto_upgrade_attempt_guard_once_per_tag_per_day() {
+        let t0 = 1_000_000_000_000.0;
+        assert!(auto_upgrade_due(None, "v0.0.2", t0));
+        let last = Some(("v0.0.2", t0));
+        assert!(!auto_upgrade_due(last, "v0.0.2", t0 + 1000.0));
+        assert!(auto_upgrade_due(last, "v0.0.3", t0 + 1000.0));
+        assert!(auto_upgrade_due(
+            last,
+            "v0.0.2",
+            t0 + UPDATE_CHECK_TTL_MS + 1.0
+        ));
+    }
+
+    #[test]
+    fn initialize_instructions_with_seamless_upgrade() {
+        let base = "base";
+        let notice = "CodeGraphV v0.0.2 is available (this server is running v0.0.1). Update with `codegraphV upgrade`.";
+        let off = initialize_instructions(base, Some(notice), false);
+        assert!(
+            off.contains("keeps running the old version until the user upgrades"),
+            "{off}"
+        );
+        assert!(off.contains("do not run the upgrade yourself"), "{off}");
+        // `true` is the seamless case: a daemon-hosted session the daemon hands over.
+        let on = initialize_instructions(base, Some(notice), true);
+        assert!(on.contains("upgrades itself"), "{on}");
+        assert!(on.contains("without reconnecting"), "{on}");
+        assert!(!on.contains("do not run the upgrade yourself"), "{on}");
+        assert_eq!(initialize_instructions(base, None, true), "base");
+    }
+
+    #[test]
+    fn seamless_upgrade_needs_a_daemon_as_well_as_the_opt_in() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        let on = env(&[("CODEGRAPHV_AUTO_UPGRADE", "1")]);
+        assert!(seamless_upgrade_available(&on, true));
+        // Opted in but in-process: no daemon hands the session over, so no claim, no trigger.
+        assert!(!seamless_upgrade_available(&on, false));
+        let off = env(&[]);
+        assert!(!seamless_upgrade_available(&off, true));
+        assert!(!seamless_upgrade_available(&off, false));
+        // The update check's off switches turn it off even with a daemon.
+        let blocked = env(&[("CODEGRAPHV_AUTO_UPGRADE", "1"), ("DO_NOT_TRACK", "1")]);
+        assert!(!seamless_upgrade_available(&blocked, true));
+    }
+
+    #[test]
+    fn latest_update_available_reads_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        assert!(latest_update_available(d, "0.0.1").is_none());
+        let t0 = 1_000_000_000_000.0;
+        refresh_update_check(d, t0, "0.0.1", || Ok("v0.0.2".into()));
+        assert_eq!(
+            latest_update_available(d, "0.0.1").as_deref(),
+            Some("v0.0.2")
+        );
+        assert!(latest_update_available(d, "0.0.2").is_none());
+    }
+
+    #[test]
+    fn auto_upgrade_attempt_is_recorded_and_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        assert!(read_auto_upgrade_attempt(d).is_none());
+        record_auto_upgrade_attempt(d, "v0.0.2", 1_000_000_000_000.0);
+        assert_eq!(
+            read_auto_upgrade_attempt(d),
+            Some(("v0.0.2".to_string(), 1_000_000_000_000.0))
+        );
+    }
+
+    #[test]
+    fn spawn_program_runs_a_binary_detached() {
+        // The test binary itself, asked for its version: harmless on every platform.
+        let exe = std::env::current_exe().unwrap();
+        assert!(spawn_program(&exe, &["--version"]));
+        assert!(!spawn_program(Path::new("/definitely/not/a/binary"), &[]));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn spawn_program_detaches_from_the_parent_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("child-pgid");
+        // The child writes its own pid and process group id: a detached child leads its own
+        // group, so the two are equal. A child left in this process's group would report
+        // this process's group id instead, which can never equal the child's fresh pid.
+        let script = format!(
+            "echo $$ $(ps -o pgid= -p $$ | tr -d ' ') > \"{}\"",
+            out.display()
+        );
+        assert!(spawn_program(Path::new("sh"), &["-c", &script]));
+        let mut text = String::new();
+        for _ in 0..200 {
+            if let Ok(read) = std::fs::read_to_string(&out) {
+                text = read;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut parts = text.split_whitespace();
+        let pid: i32 = parts.next().unwrap_or_default().parse().unwrap_or(-1);
+        let pgid: i32 = parts.next().unwrap_or_default().parse().unwrap_or(-2);
+        assert!(
+            pid > 0 && pgid > 0,
+            "child did not report pid/pgid: {text:?}"
+        );
+        assert_eq!(pid, pgid, "spawned child must lead its own process group");
+        // Belt and braces: the child's group is not this test process's group either.
+        let mine = std::process::Command::new("ps")
+            .args(["-o", "pgid=", "-p", &std::process::id().to_string()])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .and_then(|s| s.trim().parse::<i32>().ok());
+        if let Some(mine) = mine {
+            assert_ne!(pgid, mine, "child must not share the test process's group");
+        }
+    }
+
+    /// An env lookup answering only `pairs`.
+    fn env_of<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |name: &str| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| v.to_string())
+        }
+    }
+
+    /// The trigger's inputs, with the spawn and the refresh kick recording their calls.
+    fn deps<'a>(
+        env: &'a dyn Fn(&str) -> Option<String>,
+        dir: Option<&'a Path>,
+        exe: &'a Path,
+        now: f64,
+        spawn: &'a dyn Fn(&Path, &[&str]) -> bool,
+        kick_refresh: &'a dyn Fn(&Path, &str),
+    ) -> AutoUpgradeDeps<'a> {
+        AutoUpgradeDeps {
+            env,
+            state_dir: dir,
+            exe,
+            now,
+            spawn,
+            kick_refresh,
+        }
+    }
+
+    /// A cache naming `latest` as found at `at`, as the background check would have
+    /// written it.
+    fn seed_update_cache(dir: &Path, at: f64, latest: &str) {
+        refresh_update_check(dir, at, "0.0.1", || Ok(latest.to_string()));
+    }
+
+    #[test]
+    fn maybe_auto_upgrade_triggers_once_per_tag_per_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let t0 = 1_000_000_000_000.0;
+        seed_update_cache(d, t0, "v0.0.2");
+        let spawned: std::cell::RefCell<Vec<(PathBuf, Vec<String>)>> =
+            std::cell::RefCell::new(Vec::new());
+        let spawn = |program: &Path, args: &[&str]| {
+            spawned.borrow_mut().push((
+                program.to_path_buf(),
+                args.iter().map(|a| a.to_string()).collect(),
+            ));
+            true
+        };
+        let kicked: std::cell::RefCell<Vec<(PathBuf, String)>> =
+            std::cell::RefCell::new(Vec::new());
+        let kick_refresh = |dir: &Path, current: &str| {
+            kicked
+                .borrow_mut()
+                .push((dir.to_path_buf(), current.to_string()));
+        };
+        let env = env_of(&[("CODEGRAPHV_AUTO_UPGRADE", "1")]);
+        let exe = Path::new("/fake/bin/codegraphV");
+        assert!(maybe_auto_upgrade_with(
+            "0.0.1",
+            deps(&env, Some(d), exe, t0, &spawn, &kick_refresh)
+        ));
+        assert_eq!(
+            spawned.borrow().as_slice(),
+            &[(
+                exe.to_path_buf(),
+                vec!["upgrade".to_string(), "v0.0.2".to_string()]
+            )]
+        );
+        assert_eq!(
+            read_auto_upgrade_attempt(d),
+            Some(("v0.0.2".to_string(), t0))
+        );
+        // Same tag, same day: not due again, no second spawn.
+        assert!(!maybe_auto_upgrade_with(
+            "0.0.1",
+            deps(&env, Some(d), exe, t0 + 1000.0, &spawn, &kick_refresh)
+        ));
+        assert_eq!(spawned.borrow().len(), 1);
+        // A new tag is due at once.
+        write_update_check_cache(
+            d,
+            &UpdateCheckCache {
+                last_attempt_at: t0,
+                last_success_at: Some(t0),
+                latest: Some("v0.0.3".into()),
+            },
+        );
+        assert!(maybe_auto_upgrade_with(
+            "0.0.1",
+            deps(&env, Some(d), exe, t0 + 2000.0, &spawn, &kick_refresh)
+        ));
+        assert_eq!(spawned.borrow().len(), 2);
+        assert_eq!(
+            spawned.borrow()[1].1,
+            vec!["upgrade".to_string(), "v0.0.3".to_string()]
+        );
+        // The cache was fresh throughout: no refresh was kicked.
+        assert!(kicked.borrow().is_empty());
+    }
+
+    #[test]
+    fn maybe_auto_upgrade_stays_off_without_the_opt_in_or_a_newer_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let t0 = 1_000_000_000_000.0;
+        seed_update_cache(d, t0, "v0.0.2");
+        let spawned: std::cell::RefCell<Vec<(PathBuf, Vec<String>)>> =
+            std::cell::RefCell::new(Vec::new());
+        let spawn = |program: &Path, args: &[&str]| {
+            spawned.borrow_mut().push((
+                program.to_path_buf(),
+                args.iter().map(|a| a.to_string()).collect(),
+            ));
+            true
+        };
+        let kicked: std::cell::RefCell<Vec<(PathBuf, String)>> =
+            std::cell::RefCell::new(Vec::new());
+        let kick_refresh = |dir: &Path, current: &str| {
+            kicked
+                .borrow_mut()
+                .push((dir.to_path_buf(), current.to_string()));
+        };
+        let exe = Path::new("/fake/bin/codegraphV");
+        // No opt-in: nothing happens and nothing is recorded.
+        let env = env_of(&[]);
+        assert!(!maybe_auto_upgrade_with(
+            "0.0.1",
+            deps(&env, Some(d), exe, t0, &spawn, &kick_refresh)
+        ));
+        assert!(spawned.borrow().is_empty());
+        assert!(read_auto_upgrade_attempt(d).is_none());
+        // The update check's own off switch turns it off too.
+        let env = env_of(&[
+            ("CODEGRAPHV_AUTO_UPGRADE", "1"),
+            ("CODEGRAPHV_NO_UPDATE_CHECK", "1"),
+        ]);
+        assert!(!maybe_auto_upgrade_with(
+            "0.0.1",
+            deps(&env, Some(d), exe, t0, &spawn, &kick_refresh)
+        ));
+        assert!(spawned.borrow().is_empty());
+        // Opt-in on, but no newer release in the cache: already current.
+        let env = env_of(&[("CODEGRAPHV_AUTO_UPGRADE", "1")]);
+        assert!(!maybe_auto_upgrade_with(
+            "0.0.2",
+            deps(&env, Some(d), exe, t0, &spawn, &kick_refresh)
+        ));
+        assert!(spawned.borrow().is_empty());
+        // Opt-in on, but no cache at all (fresh machine, check never ran).
+        let empty = tempfile::tempdir().unwrap();
+        assert!(!maybe_auto_upgrade_with(
+            "0.0.1",
+            deps(&env, Some(empty.path()), exe, t0, &spawn, &kick_refresh)
+        ));
+        assert!(spawned.borrow().is_empty());
+        // No state dir at all (no home): nothing happens.
+        assert!(!maybe_auto_upgrade_with(
+            "0.0.1",
+            deps(&env, None, exe, t0, &spawn, &kick_refresh)
+        ));
+        assert!(spawned.borrow().is_empty());
+        // Only the no-cache case kicked a refresh (for the empty dir); the off and
+        // up-to-date cases never reach the cache.
+        assert_eq!(
+            kicked.borrow().as_slice(),
+            &[(empty.path().to_path_buf(), "0.0.1".to_string())]
+        );
+    }
+
+    #[test]
+    fn maybe_auto_upgrade_records_the_attempt_even_when_the_spawn_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let t0 = 1_000_000_000_000.0;
+        seed_update_cache(d, t0, "v0.0.2");
+        let env = env_of(&[("CODEGRAPHV_AUTO_UPGRADE", "1")]);
+        let exe = Path::new("/fake/bin/codegraphV");
+        let kicked: std::cell::RefCell<Vec<(PathBuf, String)>> =
+            std::cell::RefCell::new(Vec::new());
+        let kick_refresh = |dir: &Path, current: &str| {
+            kicked
+                .borrow_mut()
+                .push((dir.to_path_buf(), current.to_string()));
+        };
+        let spawn = |_: &Path, _: &[&str]| false;
+        assert!(!maybe_auto_upgrade_with(
+            "0.0.1",
+            deps(&env, Some(d), exe, t0, &spawn, &kick_refresh)
+        ));
+        // Recorded anyway: a failed upgrade is retried tomorrow, not on the next request.
+        assert_eq!(
+            read_auto_upgrade_attempt(d),
+            Some(("v0.0.2".to_string(), t0))
+        );
+        assert!(!maybe_auto_upgrade_with(
+            "0.0.1",
+            deps(&env, Some(d), exe, t0 + 1000.0, &spawn, &kick_refresh)
+        ));
+        assert!(kicked.borrow().is_empty());
+    }
+
+    #[test]
+    fn maybe_auto_upgrade_with_no_exe_records_and_does_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let t0 = 1_000_000_000_000.0;
+        seed_update_cache(d, t0, "v0.0.2");
+        let env = env_of(&[("CODEGRAPHV_AUTO_UPGRADE", "1")]);
+        let kicked: std::cell::RefCell<Vec<(PathBuf, String)>> =
+            std::cell::RefCell::new(Vec::new());
+        let kick_refresh = |dir: &Path, current: &str| {
+            kicked
+                .borrow_mut()
+                .push((dir.to_path_buf(), current.to_string()));
+        };
+        let spawn = |_: &Path, _: &[&str]| panic!("must not spawn without an exe");
+        assert!(!maybe_auto_upgrade_with(
+            "0.0.1",
+            deps(&env, Some(d), Path::new(""), t0, &spawn, &kick_refresh)
+        ));
+        assert_eq!(
+            read_auto_upgrade_attempt(d),
+            Some(("v0.0.2".to_string(), t0))
+        );
+        assert!(kicked.borrow().is_empty());
+    }
+
+    #[test]
+    fn maybe_auto_upgrade_skips_a_stale_cache_and_kicks_a_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let t0 = 1_000_000_000_000.0;
+        seed_update_cache(d, t0, "v0.0.2");
+        let env = env_of(&[("CODEGRAPHV_AUTO_UPGRADE", "1")]);
+        let exe = Path::new("/fake/bin/codegraphV");
+        let spawned: std::cell::RefCell<Vec<(PathBuf, Vec<String>)>> =
+            std::cell::RefCell::new(Vec::new());
+        let spawn = |program: &Path, args: &[&str]| {
+            spawned.borrow_mut().push((
+                program.to_path_buf(),
+                args.iter().map(|a| a.to_string()).collect(),
+            ));
+            true
+        };
+        let kicked: std::cell::RefCell<Vec<(PathBuf, String)>> =
+            std::cell::RefCell::new(Vec::new());
+        let kick_refresh = |dir: &Path, current: &str| {
+            kicked
+                .borrow_mut()
+                .push((dir.to_path_buf(), current.to_string()));
+        };
+        // A day later the cache is stale: no upgrade to the possibly superseded tag,
+        // but a refresh is kicked so the next idle moment sees a fresh tag.
+        let stale = t0 + UPDATE_CHECK_TTL_MS + 1.0;
+        assert!(!maybe_auto_upgrade_with(
+            "0.0.1",
+            deps(&env, Some(d), exe, stale, &spawn, &kick_refresh)
+        ));
+        assert!(spawned.borrow().is_empty());
+        assert!(read_auto_upgrade_attempt(d).is_none());
+        assert_eq!(
+            kicked.borrow().as_slice(),
+            &[(d.to_path_buf(), "0.0.1".to_string())]
+        );
+        // Once the refresh lands, the trigger fires on the fresh cache.
+        seed_update_cache(d, stale, "v0.0.2");
+        assert!(maybe_auto_upgrade_with(
+            "0.0.1",
+            deps(&env, Some(d), exe, stale, &spawn, &kick_refresh)
+        ));
+        assert_eq!(spawned.borrow().len(), 1);
     }
 }
