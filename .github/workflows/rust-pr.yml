@@ -10,16 +10,21 @@
 # than on its change. The release workflow still builds the macOS archive and its own test leg
 # runs on `macos-15-intel`, so macOS code is validated there, at release time.
 name: Rust PR
+
 on:
   pull_request:
     branches: [main, rust-rewrite]
+
 permissions:
   contents: read
+
 concurrency:
   group: rust-pr-${{ github.ref }}
   cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
+
 jobs:
   test:
     strategy:
