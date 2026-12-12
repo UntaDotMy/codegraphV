@@ -218,16 +218,18 @@ pub fn answer(cg: &CodeGraph, words: &[String], limit: usize) -> Vec<(Node, f64)
 /// Dora (Hill, Pollock & Vijay-Shanker, ASE 2007): the answers, best first, each of the
 /// first [`SEED_PARENTS`] followed by the production definition it calls or is called by
 /// that scores best on the question. The work a question asks about is often done one
-/// call away from the code whose words match it (`lock` waits in `acquire`). A neighbor is kept only when
-/// it shares a stem with the question itself, i.e. it has its own BM25F score above zero;
-/// a neighbor with no lexical overlap stays silent, however well connected it is. A kept
-/// neighbor is shown with the greater of its own score and half its seed's score, so a
-/// lexically weak but well-connected definition is not left below the answers it belongs
-/// with. Depth 1 only; the 2-hop extension is a later step.
+/// call away from the code whose words match it (`lock` waits in `acquire`). At most ONE
+/// neighbor is brought forward per question, from the first seed that has one: a second
+/// neighbor costs more tokens than it returns. A neighbor is kept only when it shares
+/// enough with the question itself, i.e. its own BM25F score is at least a quarter of its
+/// seed's; a lexically weak neighbor stays silent, however well connected it is. A kept
+/// neighbor is shown with the greater of its own score and a quarter of its seed's score.
+/// Depth 1 only; the 2-hop extension is a later step.
 fn follow_neighbors(cg: &CodeGraph, scored: Vec<(Node, f64)>, limit: usize) -> Vec<(Node, f64)> {
     let own: HashMap<&str, f64> = scored.iter().map(|(n, s)| (n.id.as_str(), *s)).collect();
     let mut placed: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
+    let mut neighbor_placed = false;
     for (i, (node, score)) in scored.iter().enumerate() {
         if out.len() >= limit {
             break;
@@ -236,7 +238,11 @@ fn follow_neighbors(cg: &CodeGraph, scored: Vec<(Node, f64)>, limit: usize) -> V
             continue;
         }
         out.push((node.clone(), *score));
-        if i >= SEED_PARENTS || is_non_production(&node.file_path) || out.len() >= limit {
+        if neighbor_placed
+            || i >= SEED_PARENTS
+            || is_non_production(&node.file_path)
+            || out.len() >= limit
+        {
             continue;
         }
         let best = cg
@@ -246,10 +252,12 @@ fn follow_neighbors(cg: &CodeGraph, scored: Vec<(Node, f64)>, limit: usize) -> V
             .chain(cg.get_callers(&node.id, 1).unwrap_or_default())
             .filter(|r| answers_questions(r.node.kind) && !is_non_production(&r.node.file_path) && !placed.contains(&r.node.id))
             .filter_map(|r| own.get(r.node.id.as_str()).map(|s| (r.node, *s)))
+            .filter(|(_, s)| *s >= score * NEIGHBOR_MIN_FRACTION)
             .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.0.id.cmp(&a.0.id)));
         if let Some((neighbor, s)) = best {
             placed.insert(neighbor.id.clone());
-            out.push((neighbor, s.max(score * 0.5)));
+            neighbor_placed = true;
+            out.push((neighbor, s.max(score * NEIGHBOR_FRACTION)));
         }
     }
     out
@@ -257,6 +265,15 @@ fn follow_neighbors(cg: &CodeGraph, scored: Vec<(Node, f64)>, limit: usize) -> V
 
 /// How many leading answers bring their neighborhood along.
 const SEED_PARENTS: usize = 2;
+/// A neighbor is brought forward only when its own score is at least this fraction of its
+/// seed's (retune: a quarter, up from any score above zero; 0.25 is a calibration
+/// hypothesis, half the old decay, not from literature — the eval decides it).
+const NEIGHBOR_MIN_FRACTION: f64 = 0.25;
+/// A brought-forward neighbor is shown with at least this fraction of its seed's score
+/// (retune: a quarter, down from a half). The gate above already enforces the neighbor's
+/// own score to be at least this much, so the floor here never binds; it stays as
+/// belt-and-braces for the display.
+const NEIGHBOR_FRACTION: f64 = 0.25;
 
 /// Tests, examples, fixtures and benchmarks.
 fn is_non_production(path: &str) -> bool {
