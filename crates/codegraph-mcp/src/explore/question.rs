@@ -53,11 +53,27 @@ pub fn split_identifier(text: &str) -> Vec<String> {
 }
 
 /// A light stem: `escaped`, `escapes`, `escaping` and `escape` meet at `escap`; `characters`
-/// and `character` at `charact`; `sender` and `send` at `send`. A plural ending goes first,
-/// then one of -ing, -ed, -er, -e.
+/// and `character` at `charact`; `sender` and `send` at `send`; `notifies` and `notify` at
+/// `notify`. An -ies or -ie ending goes to -y first, then a plural ending, then one of -ing, -ed, -er, -e.
 pub fn stem(word: &str) -> String {
     let mut w = word.to_lowercase();
     let long_enough = |rest: &str| rest.chars().count() >= 3;
+    // -ies -> -y, as in the search stemmer (query_utils::get_stem_variants): before the
+    // plural strip below, which would otherwise leave "notifi" for "notifies".
+    // Companion -ie -> -y rule (B-05-R1), >3 guard (one lower than the -ies
+    // rule's >4), before the plural strip: the singular side ("movie") must
+    // normalise too, or -ie nouns split from their -ies plural ("movies" ->
+    // "movy" vs "movie" -> "movi"). The >3 (not >4) is what lets a 4-char
+    // singular meet its 5-char plural ("okie"/"okies" -> "oky"); 3-char -ie
+    // verbs ("die", "tie") stay guarded. The cut is at the ASCII "ie",
+    // so byte slicing stays on a char boundary. Residual false conflation, negligible:
+    // "cookie" now meets "cooky" and "birdie" meets "birdy".
+    if w.ends_with("ies") && w.chars().count() > 4 {
+        return format!("{}y", &w[..w.len() - 3]);
+    }
+    if w.ends_with("ie") && w.chars().count() > 3 {
+        return format!("{}y", &w[..w.len() - 2]);
+    }
     if !w.ends_with("ss") {
         for suffix in ["es", "s"] {
             if let Some(rest) = w.strip_suffix(suffix).filter(|r| long_enough(r)) {
@@ -283,5 +299,50 @@ mod tests {
         assert_eq!(stem("sender"), stem("send"));
         assert_eq!(stem("indexes"), stem("index"));
         assert_eq!(stem("class"), "class");
+        // B-05: -ies verbs meet their -y base (the search stemmer already does this).
+        assert_eq!(stem("notifies"), stem("notify"));
+        assert_eq!(stem("tries"), stem("try"));
+        assert_eq!(stem("carries"), stem("carry"));
+        assert_eq!(stem("entries"), stem("entry"));
+    }
+
+    #[test]
+    fn ie_nouns_meet_their_ies_plural() {
+        // B-05-R1: the -ies -> -y rule split -ie nouns from their plural
+        // ("movies" -> "movy" vs "movie" -> "movi"); the -ie -> -y companion
+        // rule normalises the singular side too, so all eleven meet again.
+        assert_eq!(stem("movies"), stem("movie"));
+        assert_eq!(stem("cookies"), stem("cookie"));
+        assert_eq!(stem("zombies"), stem("zombie"));
+        assert_eq!(stem("brownies"), stem("brownie"));
+        assert_eq!(stem("calories"), stem("calorie"));
+        assert_eq!(stem("selfies"), stem("selfie"));
+        assert_eq!(stem("hoodies"), stem("hoodie"));
+        assert_eq!(stem("doggies"), stem("doggie"));
+        assert_eq!(stem("birdies"), stem("birdie"));
+        assert_eq!(stem("eeries"), stem("eerie"));
+        assert_eq!(stem("tootsies"), stem("tootsie"));
+        // Short -ie verbs stay safe under the guards on both rules (>3 on
+        // -ie, >4 on -ies).
+        assert_eq!(stem("dies"), stem("die"));
+        assert_eq!(stem("ties"), stem("tie"));
+        assert_eq!(stem("lies"), stem("lie"));
+        assert_eq!(stem("pies"), stem("pie"));
+        assert_eq!(stem("unties"), stem("untie"));
+    }
+
+    #[test]
+    fn okies_meets_okie_after_ie_guard_lowered() {
+        // B-05-R1 follow-up (Afiq's residual edge): the >4 guard on the -ie rule
+        // split a 4-char -ie singular from its 5-char -ies plural ("okie" ->
+        // "oki" vs "okies" -> "oky"), a regression vs pre-B-05 where both met
+        // at "oki". The -ie guard is >3, so this pair meets again.
+        assert_eq!(stem("okies"), stem("okie"));
+        // Guard pairs: 3-char -ie verbs stay safe under the >3 guard.
+        assert_eq!(stem("dies"), stem("die"));
+        assert_eq!(stem("ties"), stem("tie"));
+        assert_eq!(stem("lies"), stem("lie"));
+        assert_eq!(stem("pies"), stem("pie"));
+        assert_eq!(stem("vies"), stem("vie"));
     }
 }

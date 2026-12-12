@@ -1109,7 +1109,10 @@ pub fn explore(
 ) -> Result<ToolResult> {
     let query = match required(args, "query") {
         Ok(s) => s,
-        Err(e) => return Ok(e),
+        // B-02: an empty query is a caller error, not guidance. As a plain
+        // text result the CLI printed it and still exited 0; as an error
+        // the MCP caller sees isError and the CLI exits 1.
+        Err(e) => return Ok(ToolResult::error(e.message())),
     };
     let files = cg.get_files()?;
     let paths: Vec<_> = files.iter().map(|f| f.path.clone()).collect();

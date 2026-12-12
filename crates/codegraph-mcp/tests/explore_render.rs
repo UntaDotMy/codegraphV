@@ -641,3 +641,27 @@ fn a_query_naming_nothing_says_so_before_loose_matches() {
     let named = explore_text(present.path(), "hasToken");
     assert!(!named.contains("No indexed symbol is named"), "{named}");
 }
+
+/// B-02: an empty query is a caller error, not an answer. It must come back as
+/// an error (isError), name the problem, and carry no symbol with it.
+#[test]
+fn empty_query_is_an_error_not_an_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("lib.rs"), "pub fn target() -> u32 { 42 }\n").unwrap();
+    let cg = codegraph_core::CodeGraph::init_and_index(dir.path().to_str().unwrap(), None).unwrap();
+    for query in ["", "   "] {
+        let result = explore(&cg, &json!({"query": query}), &mut HashMap::new()).unwrap();
+        assert!(result.is_error, "empty query {query:?} must error: {}", result.message());
+        assert!(
+            result.message().contains("must be a non-empty string"),
+            "empty query {query:?} must name the problem: {}",
+            result.message()
+        );
+        assert!(
+            !result.message().contains("target"),
+            "empty query {query:?} returned a symbol: {}",
+            result.message()
+        );
+    }
+    cg.close();
+}

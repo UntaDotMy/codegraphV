@@ -312,3 +312,53 @@ fn a_sync_that_reads_a_long_ruby_heredoc_word_does_not_abort() {
     assert!(run(dir.path(), &["query", "pong", "--json"]).contains("later.rb"));
     assert!(ruby_clean_file_indexed(dir.path()));
 }
+
+/// B-02: `query ""` used to return the first symbols in the index, and
+/// `explore ""` errored in words but still exited 0. Both must now error,
+/// exit non-zero, and print no symbol.
+#[test]
+fn empty_query_errors_with_a_nonzero_exit_and_no_symbols() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("app.ts"),
+        "export function finish(){return 42;}\n",
+    )
+    .unwrap();
+    run(dir.path(), &["init", "--yes"]);
+    let query = binary().args(["query", ""]).current_dir(dir.path()).output().unwrap();
+    assert_eq!(
+        query.status.code(),
+        Some(1),
+        "query \"\" must exit 1: stdout={} stderr={}",
+        String::from_utf8_lossy(&query.stdout),
+        String::from_utf8_lossy(&query.stderr)
+    );
+    assert!(
+        !String::from_utf8_lossy(&query.stdout).contains("finish"),
+        "query \"\" returned a symbol: {}",
+        String::from_utf8_lossy(&query.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&query.stderr).contains("must be a non-empty string"),
+        "query \"\" must name the problem: {}",
+        String::from_utf8_lossy(&query.stderr)
+    );
+    let explore = binary().args(["explore", ""]).current_dir(dir.path()).output().unwrap();
+    assert_eq!(
+        explore.status.code(),
+        Some(1),
+        "explore \"\" must exit 1: stdout={} stderr={}",
+        String::from_utf8_lossy(&explore.stdout),
+        String::from_utf8_lossy(&explore.stderr)
+    );
+    assert!(
+        !String::from_utf8_lossy(&explore.stdout).contains("finish"),
+        "explore \"\" returned a symbol: {}",
+        String::from_utf8_lossy(&explore.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&explore.stderr).contains("must be a non-empty string"),
+        "explore \"\" must name the problem: {}",
+        String::from_utf8_lossy(&explore.stderr)
+    );
+}
