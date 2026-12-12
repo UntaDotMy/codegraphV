@@ -164,9 +164,17 @@ fn in_process_session_execs_into_a_replacement_and_resumes() {
     );
 
     // Wait for the exec: the process keeps its PID, but its exe stops pointing
-    // at the deleted inode once the new binary has taken over.
+    // at the deleted inode once the new binary has taken over. The genuine
+    // proof the resumed process IS the replacement is that /proc/<pid>/exe
+    // now points at the replacement file itself: session.pid() alone cannot
+    // prove it (Child::id() is fixed at spawn, so comparing it to itself
+    // is vacuous).
     wait_for_exec(pid);
-    assert_eq!(session.pid(), pid, "exec keeps the process id");
+    let exe_link = std::fs::read_link(format!("/proc/{pid}/exe")).unwrap();
+    assert_eq!(
+        exe_link, exe,
+        "exec must run the replacement binary at {exe:?}, not the deleted old one: {exe_link:?}"
+    );
 
     // No re-initialize: the resumed session must answer tool calls as the same
     // initialized session, not refuse them as uninitialized, and it must be

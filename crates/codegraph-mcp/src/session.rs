@@ -588,6 +588,7 @@ impl LinePump {
     /// at once, in order, before any newly read input; a trailing partial
     /// line stays buffered until the client sends the rest.
     pub(crate) fn start(&mut self, prefix: Vec<u8>) {
+        use std::sync::atomic::Ordering;
         if self.running {
             return;
         }
@@ -606,7 +607,14 @@ impl LinePump {
                 let _ = done_tx.send(done);
             }) {
             Ok(_) => self.running = true,
-            Err(_) => self.done = None,
+            Err(_) => {
+                self.done = None;
+                // No reader thread: nothing will ever arrive on the
+                // channel, and the serve loop would spin on timeouts
+                // forever without ever seeing EOF. Signal EOF so it ends
+                // the session instead of spinning.
+                self.eof.store(true, Ordering::Relaxed);
+            }
         }
     }
 }
@@ -742,6 +750,12 @@ fn pump_run(
 /// `read_frame`: a line longer than the limit, or a tail already longer
 /// than the limit with no newline in sight, is an error, reported on the
 /// channel the same way. Returns Err after reporting; the caller stops.
+/// Every send here is `try_send`, never a blocking `send`: the error paths
+/// can run while the serve loop is blocked in `stop_and_drain` (not
+/// consuming), so a blocking error report into a full queue would stall
+/// the drain past its 10 s timeout and lose the tail. A report dropped
+/// because the queue is full or disconnected is acceptable: the pump still
+/// stops promptly and hands the tail back.
 #[cfg(unix)]
 fn flush_lines(
     buf: &mut Vec<u8>,
@@ -753,7 +767,7 @@ fn flush_lines(
         let line_end = start + rel + 1;
         if line_end - start > MAX_FRAME_BYTES {
             pending.cancel_all();
-            let _ = sender.send(Err(io::Error::new(
+            let _ = sender.try_send(Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "MCP frame exceeds 1 MiB",
             )));
@@ -763,7 +777,7 @@ fn flush_lines(
             Ok(line) => line,
             Err(_) => {
                 pending.cancel_all();
-                let _ = sender.send(Err(io::Error::new(
+                let _ = sender.try_send(Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "MCP frame is not valid UTF-8",
                 )));
@@ -778,7 +792,7 @@ fn flush_lines(
             Ok(frame) => frame,
             Err(error) => {
                 pending.cancel_all();
-                let _ = sender.send(Err(io::Error::new(io::ErrorKind::InvalidData, error)));
+                let _ = sender.try_send(Err(io::Error::new(io::ErrorKind::InvalidData, error)));
                 return Err(());
             }
         };
@@ -787,7 +801,7 @@ fn flush_lines(
             Err(std::sync::mpsc::TrySendError::Disconnected(_)) => return Err(()),
             Err(std::sync::mpsc::TrySendError::Full(_)) => {
                 pending.cancel_all();
-                let _ = sender.send(Err(io::Error::new(
+                let _ = sender.try_send(Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "MCP request queue full; reconnect and retry",
                 )));
@@ -800,7 +814,7 @@ fn flush_lines(
     // become a valid frame, however much more of it arrives.
     if buf.len() > MAX_FRAME_BYTES {
         pending.cancel_all();
-        let _ = sender.send(Err(io::Error::new(
+        let _ = sender.try_send(Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "MCP frame exceeds 1 MiB",
         )));
@@ -849,16 +863,22 @@ enum ExecAttempt {
 /// that arrives during the attempt aborts it and is returned for answering, so no
 /// request is ever lost to the swap.
 ///
-/// The reader is stopped and drained before the handoff is saved, so bytes it
-/// consumed but never framed travel in the handoff's `pending_input` and the
-/// successor completes them. Bytes that arrive after the drain stay in the
-/// kernel pipe buffer (nobody is reading stdin any more) and the successor
-/// reads them from the same stdin fd. If the attempt aborts, the reader is
-/// restarted with the drained bytes as its prefix, so the bytes are never
-/// lost on the abort path either. One known narrowing: a `notifications/cancelled`
-/// the old reader already swallowed while its `tools/call` is still in flight
-/// across the exec is not carried over, so the successor runs that call
-/// instead of short-circuiting it; the call is still answered exactly once.
+/// The reader keeps running through the handoff save and the pre-check, so a
+/// request that arrives in that window is framed and caught by the final
+/// check, answered by the old process. It is stopped and drained only just
+/// before the exec, and the handoff is re-saved with the drained tail, so
+/// bytes it consumed but never framed travel in `pending_input` and the
+/// successor completes them. (The re-saved file is technically unvalidated
+/// by `--resume-check`, but only the `pending_input` bytes change and
+/// `load_resume` validates the rest.) Bytes that arrive after the drain stay
+/// in the kernel pipe buffer (nobody is reading stdin any more) and the
+/// successor reads them from the same stdin fd. If the attempt aborts after
+/// the drain, the reader is restarted with the drained bytes as its prefix,
+/// so the bytes are never lost on the abort path either. One known narrowing:
+/// a `notifications/cancelled` the old reader already swallowed while its
+/// `tools/call` is still in flight across the exec is not carried over, so
+/// the successor runs that call instead of short-circuiting it; the call is
+/// still answered exactly once.
 fn try_exec_upgrade(
     lines: &std::sync::mpsc::Receiver<io::Result<crate::requests::RequestFrame>>,
     session: &Session,
@@ -872,21 +892,17 @@ fn try_exec_upgrade(
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return ExecAttempt::Aborted,
     }
-    // Stop the reader and take its leftover bytes before saving: from here on
-    // nothing consumes stdin, so everything not yet framed is either in the
-    // handoff (drained) or still in the kernel pipe buffer (unread).
+    // Save the handoff while the reader is still running: a request that
+    // arrives during the save or the pre-check is framed by the pump and
+    // caught by the final check below, answered by the old process.
+    // Draining first would deafen the attempt for the whole pre-check (up
+    // to the 10 s probe timeout): arrivals would sit unread in the kernel
+    // buffer, the final check would see nothing, and the exec would proceed
+    // under a request the old process never answered.
     let mut pump = pump;
-    let leftover = pump.as_mut().map(|p| p.stop_and_drain()).unwrap_or_default();
-    let restart = |pump: &mut Option<&mut dyn PumpDrain>, leftover: Vec<u8>| {
-        if let Some(p) = pump.as_mut() {
-            p.restart(leftover);
-        }
-    };
     let handoff = resume_handoff_path();
     let mut state = ResumeState::from_session(session);
-    state.pending_input = leftover.clone();
     if save_resume(&state, &handoff).is_err() {
-        restart(&mut pump, leftover);
         return ExecAttempt::Failed;
     }
     // Pre-check the replacement: it must run and accept this handoff. A binary
@@ -895,10 +911,33 @@ fn try_exec_upgrade(
     // fresh current_exe() (that points at the deleted inode after a rename).
     if !resume_check_runs(exe, &handoff) {
         let _ = std::fs::remove_file(&handoff);
-        restart(&mut pump, leftover);
         return ExecAttempt::Failed;
     }
     // Final check: a request that arrived during save/pre-check aborts the exec.
+    match lines.try_recv() {
+        Ok(frame) => {
+            let _ = std::fs::remove_file(&handoff);
+            return ExecAttempt::Frame(frame);
+        }
+        Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+            let _ = std::fs::remove_file(&handoff);
+            return ExecAttempt::Aborted;
+        }
+    }
+    // Only now stop the reader and take its leftover bytes: everything it
+    // consumed but never framed. A frame the pump forwarded after the final
+    // check is still in the channel, so check once more before execing, or
+    // it dies with the old process image.
+    let leftover = pump
+        .as_mut()
+        .map(|p| p.stop_and_drain())
+        .unwrap_or_default();
+    let restart = |pump: &mut Option<&mut dyn PumpDrain>, leftover: Vec<u8>| {
+        if let Some(p) = pump.as_mut() {
+            p.restart(leftover);
+        }
+    };
     match lines.try_recv() {
         Ok(frame) => {
             let _ = std::fs::remove_file(&handoff);
@@ -908,8 +947,18 @@ fn try_exec_upgrade(
         Err(std::sync::mpsc::TryRecvError::Empty) => {}
         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
             let _ = std::fs::remove_file(&handoff);
+            restart(&mut pump, leftover);
             return ExecAttempt::Aborted;
         }
+    }
+    // The drained tail travels in the handoff, so the successor completes
+    // the split line. Re-save with it now: the pre-check already validated
+    // the handoff format, and only the pending_input bytes change;
+    // load_resume validates the rest on the successor side.
+    state.pending_input = leftover.clone();
+    if save_resume(&state, &handoff).is_err() {
+        restart(&mut pump, leftover);
+        return ExecAttempt::Failed;
     }
     exec_into(exe, &handoff, &state);
     // exec_into only returns on failure; keep serving on the old binary.

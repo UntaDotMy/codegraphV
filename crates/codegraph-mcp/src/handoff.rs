@@ -246,20 +246,35 @@ impl ExeWatch {
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Run `command` to completion, killing it after `timeout`. False when it
-/// cannot start, times out, or exits non-zero.
+/// cannot start, times out, or exits non-zero. Implemented as a `try_wait`
+/// poll loop on purpose: `std::process::Child` has no `wait_timeout` method
+/// (that comes from the `wait-timeout` crate's `ChildExt`, which this crate
+/// does not depend on), so calling one would not compile.
 pub(crate) fn probe_runs_with_timeout(mut command: Command, timeout: Duration) -> bool {
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(_) => return false,
     };
-    match child.wait_timeout(timeout) {
-        Ok(Some(status)) => status.success(),
-        Ok(None) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            false
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // try_wait itself failed: reap the child rather than leaking a
+            // process that may still be running.
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
         }
-        Err(_) => false,
     }
 }
 
