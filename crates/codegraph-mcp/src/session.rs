@@ -431,7 +431,7 @@ pub fn serve_stdio<W: Write>(
     session: Session,
     prefix: Vec<u8>,
 ) -> io::Result<()> {
-    use std::os::unix::io::AsFd;
+    use std::os::unix::io::{AsFd, AsRawFd};
     let fd = std::io::stdin().as_fd().as_raw_fd();
     let pending = crate::requests::PendingRequests::default();
     let (sender, lines) = std::sync::mpsc::sync_channel::<io::Result<crate::requests::RequestFrame>>(MAX_QUEUED_FRAMES);
@@ -485,7 +485,7 @@ fn serve_loop<W: Write>(
                     // The replacement's path, from the watch built at start: a fresh
                     // current_exe() now points at the deleted inode (" (deleted)").
                     if let Some(exe) = exe_watch.as_ref().map(|w| w.path().to_path_buf()) {
-                        match try_exec_upgrade(&lines, &session, &exe, pump.as_deref_mut()) {
+                        match try_exec_upgrade(&lines, &session, &exe, &mut pump) {
                             ExecAttempt::Aborted => {}
                             ExecAttempt::Failed => {
                                 // A replacement that can never take over
@@ -874,7 +874,14 @@ enum ExecAttempt {
 /// in the kernel pipe buffer (nobody is reading stdin any more) and the
 /// successor reads them from the same stdin fd. If the attempt aborts after
 /// the drain, the reader is restarted with the drained bytes as its prefix,
-/// so the bytes are never lost on the abort path either. One known narrowing:
+/// so on the abort path the bytes are delayed, not lost. One exception to
+/// delayed-not-lost: if the drain itself times out, `stop_and_drain`
+/// returns empty and leaves the reader thread running, and the exec still
+/// proceeds; the old image then dies with that thread and whatever partial
+/// line it had consumed but never framed, so that tail is lost, not
+/// delayed. That is near-unreachable in practice: the reader only ever
+/// blocks in `poll` for 50 ms, so it notices the stop flag within ~50 ms
+/// plus one read, against a 10 s drain timeout. One known narrowing:
 /// a `notifications/cancelled` the old reader already swallowed while its
 /// `tools/call` is still in flight across the exec is not carried over, so
 /// the successor runs that call instead of short-circuiting it; the call is
@@ -883,7 +890,7 @@ fn try_exec_upgrade(
     lines: &std::sync::mpsc::Receiver<io::Result<crate::requests::RequestFrame>>,
     session: &Session,
     exe: &Path,
-    pump: Option<&mut dyn PumpDrain>,
+    pump: &mut Option<&mut dyn PumpDrain>,
 ) -> ExecAttempt {
     // Grace double-check: the reader thread may have read a line just as the idle
     // timeout fired. If a frame arrives here, answer it instead of execing.
@@ -899,7 +906,6 @@ fn try_exec_upgrade(
     // to the 10 s probe timeout): arrivals would sit unread in the kernel
     // buffer, the final check would see nothing, and the exec would proceed
     // under a request the old process never answered.
-    let mut pump = pump;
     let handoff = resume_handoff_path();
     let mut state = ResumeState::from_session(session);
     if save_resume(&state, &handoff).is_err() {
@@ -941,13 +947,13 @@ fn try_exec_upgrade(
     match lines.try_recv() {
         Ok(frame) => {
             let _ = std::fs::remove_file(&handoff);
-            restart(&mut pump, leftover);
+            restart(&mut *pump, leftover);
             return ExecAttempt::Frame(frame);
         }
         Err(std::sync::mpsc::TryRecvError::Empty) => {}
         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
             let _ = std::fs::remove_file(&handoff);
-            restart(&mut pump, leftover);
+            restart(&mut *pump, leftover);
             return ExecAttempt::Aborted;
         }
     }
@@ -957,13 +963,13 @@ fn try_exec_upgrade(
     // load_resume validates the rest on the successor side.
     state.pending_input = leftover.clone();
     if save_resume(&state, &handoff).is_err() {
-        restart(&mut pump, leftover);
+        restart(&mut *pump, leftover);
         return ExecAttempt::Failed;
     }
     exec_into(exe, &handoff, &state);
     // exec_into only returns on failure; keep serving on the old binary.
     let _ = std::fs::remove_file(&handoff);
-    restart(&mut pump, leftover);
+    restart(&mut *pump, leftover);
     ExecAttempt::Failed
 }
 
@@ -1260,7 +1266,7 @@ mod resume_tests {
             &lines,
             &session,
             &dir.path().join("no-such-binary"),
-            None,
+            &mut None,
         );
         assert!(
             matches!(attempt, ExecAttempt::Failed),
@@ -1280,7 +1286,7 @@ mod resume_tests {
             .unwrap();
         sender.try_send(Ok(frame)).unwrap();
         let session = Session::new(None, false);
-        let attempt = try_exec_upgrade(&lines, &session, Path::new("/nonexistent"), None);
+        let attempt = try_exec_upgrade(&lines, &session, Path::new("/nonexistent"), &mut None);
         assert!(
             matches!(attempt, ExecAttempt::Frame(_)),
             "an arriving request aborts the attempt as Frame, never as Failed"
@@ -1325,6 +1331,7 @@ mod pump_tests {
             .expect("the pump must forward the line")
             .expect("the pump must not error")
             .line
+            .clone()
     }
 
     #[test]
@@ -1384,7 +1391,8 @@ mod pump_tests {
         let err = lines
             .recv_timeout(Duration::from_secs(5))
             .expect("the pump must report the oversized line")
-            .unwrap_err();
+            .err()
+            .expect("the pump must report an error, not a frame");
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         let _ = pump.stop_and_drain();
     }
