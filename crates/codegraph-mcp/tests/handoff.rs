@@ -187,3 +187,45 @@ fn exe_watch_ignores_a_replacement_that_does_not_run_or_is_still_changing() {
     std::fs::remove_file(&exe).unwrap();
     assert!(!watch.poll(|_| panic!("a missing binary is mid-rename, not an upgrade")));
 }
+
+#[test]
+fn exe_watch_rejects_an_accepted_binary_until_the_binary_changes() {
+    // A caller that accepted the replacement and then found it cannot take
+    // over (a failing --resume-check, a failed exec) latches it: without
+    // the latch poll keeps returning true for the same stamp and the
+    // failure is retried every poll for the rest of the session.
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("codegraphV");
+    std::fs::write(&exe, b"v1").unwrap();
+    let mut watch = ExeWatch::new(exe.clone());
+    std::fs::write(&exe, b"v2-longer").unwrap();
+    bump_mtime(&exe, 60);
+    assert!(!watch.poll(|_| true), "not stable yet");
+    assert!(watch.poll(|_| true), "stable and runnable");
+    watch.reject_accepted();
+    assert!(!watch.poll(|_| panic!("a rejected binary is not probed again")));
+    assert!(!watch.poll(|_| panic!("still rejected while unchanged")));
+    std::fs::write(&exe, b"v3-longer-still").unwrap();
+    bump_mtime(&exe, 120);
+    assert!(!watch.poll(|_| panic!("changed again: stable first")));
+    assert!(watch.poll(|_| true), "a changed binary is tried again");
+}
+
+#[test]
+fn exe_watch_rejects_an_accepted_binary_until_the_marker_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("codegraphV");
+    std::fs::write(&exe, b"v1").unwrap();
+    let mut watch = ExeWatch::new(exe.clone());
+    std::fs::write(&exe, b"v2-longer").unwrap();
+    bump_mtime(&exe, 60);
+    assert!(!watch.poll(|_| true), "not stable yet");
+    assert!(watch.poll(|_| true), "stable and runnable");
+    watch.reject_accepted();
+    assert!(!watch.poll(|_| panic!("a rejected binary is not probed again")));
+    // The marker now names this binary: judged against a new marker, the
+    // same binary gets a fresh look.
+    write_marker(&exe, &file_sha256(&exe).unwrap());
+    assert!(!watch.poll(|_| panic!("the marker changed: a fresh look, stable first")));
+    assert!(watch.poll(|_| true), "now the marker names it");
+}

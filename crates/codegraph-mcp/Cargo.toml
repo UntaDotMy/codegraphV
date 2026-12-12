@@ -18,6 +18,7 @@ serde.workspace = true
 serde_json.workspace = true
 indexmap.workspace = true
 sha2.workspace = true
+libc = "0.2"
 url = "2"
 globset = "0.4"
 getrandom = "0.3"

@@ -1,9 +1,141 @@
 //! Lazy, newline-delimited MCP session. No engine is opened during initialize.
 use crate::tools::{ToolHandler, INSTRUCTIONS, NO_INDEX_INSTRUCTIONS};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 pub(crate) const MAX_FRAME_BYTES: usize = 1_048_576;
 pub(crate) const MAX_QUEUED_FRAMES: usize = 32;
+
+/// The handoff format version a resumed server accepts. A newer binary that changes
+/// the format bumps this; an older binary that does not know `--resume-check` fails
+/// the pre-check, so it never takes over a session it cannot resume.
+pub const RESUME_FORMAT: u32 = 1;
+
+/// How often the in-process fallback looks at its own binary for an upgrade
+/// (matches the daemon's `UPGRADE_POLL`).
+const UPGRADE_POLL: Duration = Duration::from_secs(2);
+/// Grace period after an idle timeout before an exec: a request that arrives here
+/// aborts the exec, so the request is answered, not lost.
+const EXEC_GRACE: Duration = Duration::from_millis(100);
+
+/// The session state a replacement binary needs to resume an in-process MCP session
+/// without the client re-initializing. Saved to a handoff file before an exec
+/// self-restart, loaded by the new binary's `--resume`. Projects are NOT carried:
+/// the handler re-opens them on demand from the on-disk index, exactly as a fresh
+/// session does.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ResumeState {
+    pub format: u32,
+    /// The client's `initialize` params (rootUri/rootPath, capabilities).
+    pub initialize_params: Value,
+    /// Whether the session was started with an explicit `--path`.
+    pub explicit_path: bool,
+    /// The `--path` argument, when one was given.
+    pub path: Option<String>,
+    pub watch: bool,
+    pub initialized: bool,
+    pub roots_requested: bool,
+    /// Raw input bytes the old reader had consumed from stdin but not yet
+    /// framed when the exec fired: a partial line (no newline yet) that
+    /// would otherwise die with the old process image. The successor seeds
+    /// its reader with these bytes, so the line completes when the client
+    /// sends the rest. Always a line tail, never a whole line: the
+    /// drainable reader forwards every complete line the moment it reads
+    /// it, so only an unterminated tail can be left over.
+    #[serde(default)]
+    pub pending_input: Vec<u8>,
+}
+
+impl ResumeState {
+    /// Capture the state of a live session for a handoff.
+    pub fn from_session(session: &Session) -> Self {
+        ResumeState {
+            format: RESUME_FORMAT,
+            initialize_params: session.initialize_params.clone().unwrap_or(json!({})),
+            explicit_path: session.explicit_path,
+            path: session.cli_path.clone(),
+            watch: session.handler.watch,
+            initialized: session.initialized,
+            roots_requested: session.roots_requested,
+            // Drained by the exec attempt itself, not by the session: the
+            // reader's leftover bytes are attached after the drain.
+            pending_input: Vec::new(),
+        }
+    }
+}
+
+/// A unique handoff file for one exec attempt, in the OS temp dir.
+pub fn resume_handoff_path() -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "codegraphV-resume-{}-{}.json",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ))
+}
+
+/// Write a resume state atomically (temp file + rename) with mode 0600 on Unix,
+/// so a torn write is never read as a handoff.
+pub fn save_resume(state: &ResumeState, path: &Path) -> io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    let text = serde_json::to_string(state)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    {
+        // The mode is set at creation (0600 on Unix), so the file is never
+        // briefly world-readable, and set again before any content is
+        // written: a tmp file left by an earlier crashed run may already
+        // exist with wider permissions, and the creation mode only applies
+        // to files OpenOptions itself creates. Either way the mode is 0600
+        // before the first byte of content is written.
+        #[cfg(unix)]
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let mut file = opts.open(&tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)
+}
+
+/// Read and validate a resume state. Rejects garbage, a wrong format version, and
+/// missing fields: a handoff the new binary cannot understand must never resume.
+pub fn load_resume(path: &Path) -> Result<ResumeState, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let state: ResumeState = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    if state.format != RESUME_FORMAT {
+        return Err(format!(
+            "unsupported resume format {} (this binary reads {})",
+            state.format, RESUME_FORMAT
+        ));
+    }
+    if !state.initialize_params.is_object() {
+        return Err("resume state is missing initialize params".into());
+    }
+    // from_session only ever sets explicit_path beside a path, so a handoff
+    // that claims one without the other is corrupt, not a session to restore.
+    if state.explicit_path && state.path.is_none() {
+        return Err("resume state claims an explicit --path but has none".into());
+    }
+    Ok(state)
+}
+
+/// Whether a handoff file is one this binary can resume from (the `--resume-check`
+/// pre-check: load and validate, without serving).
+pub fn validate_resume(path: &Path) -> Result<(), String> {
+    load_resume(path).map(|_| ())
+}
 
 /// At most one sentinel byte beyond the limit is read, including for unterminated input.
 pub(crate) fn read_frame(reader: &mut impl BufRead) -> io::Result<Option<String>> {
@@ -34,6 +166,11 @@ pub struct Session {
     roots_requested: bool,
     pub exiting: bool,
     explicit_path: bool,
+    /// The `--path` argument the session was started with, when one was given.
+    cli_path: Option<String>,
+    /// The client's `initialize` params, kept so an exec self-restart can resume
+    /// the session without the client re-initializing.
+    initialize_params: Option<Value>,
 }
 impl Session {
     pub(crate) fn process_frame(&mut self, frame: &crate::requests::RequestFrame) -> Vec<Value> {
@@ -46,11 +183,44 @@ impl Session {
     pub fn new(path: Option<String>, watch: bool) -> Self {
         let explicit_path = path.is_some();
         Self {
-            handler: ToolHandler::new(path, watch),
+            handler: ToolHandler::new(path.clone(), watch),
             initialized: false,
             roots_requested: false,
             exiting: false,
             explicit_path,
+            cli_path: path,
+            initialize_params: None,
+        }
+    }
+    /// Rebuild a session from a resume handoff, so the new binary serves the same
+    /// session the old one was serving: initialized, same default project, same
+    /// roots state, no re-initialize from the client.
+    pub fn restore(state: &ResumeState) -> Self {
+        let mut session = Session::new(state.path.clone(), state.watch);
+        // Take explicit_path from the handoff rather than re-deriving it
+        // from path: the two are captured together by from_session and
+        // load_resume rejects a handoff that disagrees, but restore must
+        // not silently re-derive one from the other if that ever changes.
+        session.explicit_path = state.explicit_path;
+        session.initialized = state.initialized;
+        session.roots_requested = state.roots_requested;
+        session.initialize_params = Some(state.initialize_params.clone());
+        session.apply_initialize_params(&state.initialize_params);
+        session.handler.reset_session();
+        session
+    }
+    /// Set the handler's default project from the client's initialize params
+    /// (rootUri, then rootPath), unless the session was started with an explicit
+    /// `--path`, which wins. Shared by the initialize handler and `restore`.
+    fn apply_initialize_params(&mut self, params: &Value) {
+        if self.explicit_path {
+            return;
+        }
+        for key in ["rootUri", "rootPath"] {
+            if let Some(path) = params[key].as_str().and_then(file_path) {
+                self.handler.default_path = Some(path);
+                break;
+            }
         }
     }
     pub fn process(&mut self, line: &str) -> Vec<Value> {
@@ -97,14 +267,8 @@ impl Session {
             "initialize" => {
                 self.initialized = true;
                 self.handler.reset_session();
-                if !self.explicit_path {
-                    for key in ["rootUri", "rootPath"] {
-                        if let Some(path) = params[key].as_str().and_then(file_path) {
-                            self.handler.default_path = Some(path);
-                            break;
-                        }
-                    }
-                }
+                self.initialize_params = Some(params.clone());
+                self.apply_initialize_params(&params);
                 let result = json!({"protocolVersion":PROTOCOL_VERSION,"capabilities":{"tools":{"listChanged":true}},"serverInfo":server_info(),"instructions":codegraph_installer::upgrade::initialize_instructions(if self.handler.default_root().is_some(){INSTRUCTIONS}else{NO_INDEX_INSTRUCTIONS},codegraph_installer::upgrade::get_update_notice(env!("CARGO_PKG_VERSION")).as_deref())});
                 let mut messages = vec![response(id, result)];
                 if !self.explicit_path && params["capabilities"].get("roots").is_some() {
@@ -201,14 +365,26 @@ fn emit<W: Write>(writer: &mut W, response: &Value) -> io::Result<()> {
 /// Serve newline-delimited requests from `reader`. Lines are read on their own thread, so a
 /// project opened for a `projectPath` is released on its own idle deadline while the client is
 /// quiet (#2087).
+///
+/// On Unix the production path is [`serve_stdio`], whose reader can be drained at exec time;
+/// this generic form (used by tests, and on Windows) reads on a plain thread instead and
+/// cannot recover bytes its reader has buffered but not forwarded.
 pub fn serve<R: BufRead + Send + 'static, W: Write>(
-    mut reader: R,
-    mut writer: W,
+    reader: R,
+    writer: W,
     path: Option<String>,
     watch: bool,
 ) -> io::Result<()> {
-    let mut session = Session::new(path, watch);
-    codegraph_installer::upgrade::check_for_update_in_background(env!("CARGO_PKG_VERSION"));
+    serve_with_session(reader, writer, Session::new(path, watch))
+}
+
+/// Serve with a session built by the caller: a fresh one, or one restored from a
+/// resume handoff by a replacement binary after an exec self-restart.
+pub fn serve_with_session<R: BufRead + Send + 'static, W: Write>(
+    mut reader: R,
+    writer: W,
+    session: Session,
+) -> io::Result<()> {
     let pending = crate::requests::PendingRequests::default();
     let (sender, lines) = std::sync::mpsc::sync_channel::<io::Result<crate::requests::RequestFrame>>(MAX_QUEUED_FRAMES);
     std::thread::spawn(move || {
@@ -239,35 +415,562 @@ pub fn serve<R: BufRead + Send + 'static, W: Write>(
             }
         }
     });
+    serve_loop(writer, session, lines, None)
+}
+
+/// Serve a session on the process's own stdin/stdout (Unix), with a reader
+/// that can be drained at exec time (see [`LinePump`]). `prefix` seeds the
+/// reader's line buffer: bytes a previous process consumed but never framed
+/// (a handoff's `pending_input`, or a drained tail after an aborted exec
+/// attempt). The production entry point; `serve`/`serve_with_session` are
+/// the generic form for tests and for Windows, where this reader is not
+/// available.
+#[cfg(unix)]
+pub fn serve_stdio<W: Write>(
+    writer: W,
+    session: Session,
+    prefix: Vec<u8>,
+) -> io::Result<()> {
+    use std::os::unix::io::AsFd;
+    let fd = std::io::stdin().as_fd().as_raw_fd();
+    let pending = crate::requests::PendingRequests::default();
+    let (sender, lines) = std::sync::mpsc::sync_channel::<io::Result<crate::requests::RequestFrame>>(MAX_QUEUED_FRAMES);
+    let mut pump = LinePump::new(fd, sender, pending);
+    pump.start(prefix);
+    serve_loop(writer, session, lines, Some(&mut pump))
+}
+
+/// The serve loop shared by [`serve_with_session`] and [`serve_stdio`]:
+/// answer frames until the client goes away or the session exits, and at
+/// each idle moment try the exec self-restart. `pump` is the drainable
+/// reader when one is in use; it is None for the generic reader thread,
+/// whose buffered bytes cannot be recovered (its exec attempts carry no
+/// pending_input).
+fn serve_loop<W: Write>(
+    mut writer: W,
+    mut session: Session,
+    lines: std::sync::mpsc::Receiver<io::Result<crate::requests::RequestFrame>>,
+    mut pump: Option<&mut dyn PumpDrain>,
+) -> io::Result<()> {
+    codegraph_installer::upgrade::check_for_update_in_background(env!("CARGO_PKG_VERSION"));
+    // Watch this binary for a replacement: when a verified install (or a rebuild)
+    // replaces it, the session execs into the new binary instead of serving the
+    // old one until the session ends. Same gate as the daemon's ExeWatch.
+    let mut exe_watch = std::env::current_exe().ok().map(crate::handoff::ExeWatch::new);
     loop {
-        let next = match session.handler.next_release_due() {
-            Some(due) => lines.recv_timeout(due.saturating_duration_since(std::time::Instant::now())),
-            None => lines.recv().map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected),
+        // Bound the wait so the upgrade poll runs every UPGRADE_POLL even when no
+        // project release is due (the old code blocked forever in recv() then).
+        let now = std::time::Instant::now();
+        let wait = match session.handler.next_release_due() {
+            Some(due) => due.saturating_duration_since(now).min(UPGRADE_POLL),
+            None => UPGRADE_POLL,
         };
+        let next = lines.recv_timeout(wait);
         let frame = match next {
             Ok(line) => line?,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                // The drainable reader signals EOF with a flag, not by
+                // dropping the channel (its sender is kept across
+                // restarts): a closed stdin ends the session here, after
+                // any frames already queued have been answered.
+                if pump.as_ref().is_some_and(|p| p.at_eof()) {
+                    break;
+                }
                 session.handler.release_idle(std::time::Instant::now());
+                // Idle moment, no request in flight: if the binary was replaced by
+                // one that runs, exec into it. A request that arrives while the
+                // exec is prepared aborts it and is answered, not lost.
+                let fired = exe_watch.as_mut().is_some_and(|w| w.poll(crate::handoff::binary_runs));
+                if fired {
+                    // The replacement's path, from the watch built at start: a fresh
+                    // current_exe() now points at the deleted inode (" (deleted)").
+                    if let Some(exe) = exe_watch.as_ref().map(|w| w.path().to_path_buf()) {
+                        match try_exec_upgrade(&lines, &session, &exe, pump.as_deref_mut()) {
+                            ExecAttempt::Aborted => {}
+                            ExecAttempt::Failed => {
+                                // A replacement that can never take over
+                                // (a downgrade predating --resume-check, a
+                                // binary that cannot exec) is not retried
+                                // until the binary or the marker changes.
+                                if let Some(w) = exe_watch.as_mut() {
+                                    w.reject_accepted();
+                                }
+                            }
+                            ExecAttempt::Frame(frame) => {
+                                if process_one_frame(&mut session, &mut writer, frame?)? {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
                 continue;
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         };
-        if frame.line.trim().is_empty() {
-            continue;
-        }
-        for response in session.process_frame(&frame) {
-            if let Err(error) = emit(&mut writer, &response) {
-                if client_gone(&error) {
-                    return Ok(());
-                }
-                return Err(error);
-            }
-        }
-        if session.exiting {
+        if process_one_frame(&mut session, &mut writer, frame)? {
             break;
         }
     }
     Ok(())
+}
+
+/// What a drainable stdin reader offers the serve loop at exec time.
+/// Implemented by [`LinePump`] on Unix; the generic reader thread has no
+/// implementation, so its exec attempts pass None instead.
+trait PumpDrain {
+    /// Stop the reader and return the bytes it consumed but never framed.
+    fn stop_and_drain(&mut self) -> Vec<u8>;
+    /// Start the reader again after a drain, seeded with the drained bytes.
+    fn restart(&mut self, prefix: Vec<u8>);
+    /// True once stdin has ended (EOF or an unreadable fd).
+    fn at_eof(&self) -> bool;
+}
+
+/// What the reader thread hands back when it stops: the bytes it had
+/// consumed from stdin but never framed (a partial line tail), and whether
+/// it stopped because stdin ended rather than because it was asked to.
+#[cfg(unix)]
+struct PumpDone {
+    leftover: Vec<u8>,
+    at_eof: bool,
+}
+
+/// The stdin reader for [`serve_stdio`]: a thread that polls fd 0 with a
+/// short timeout instead of blocking in `read_line`, so it can be stopped
+/// on demand and hand back every byte it consumed but never forwarded.
+///
+/// The old reader thread did `read_line` on a `BufReader<Stdin>`, whose
+/// 8 KB userspace buffer could hold whole pipelined lines while the main
+/// thread saw an empty channel: invisible to every exec abort check, those
+/// lines died with the old process image on exec. This pump instead reads
+/// raw chunks off the fd (no userspace buffering anywhere: the fd is read
+/// with `libc::read`, never through `Stdin`'s own buffer) and forwards
+/// every complete line the moment it is read, so the only bytes it can
+/// hold at drain time are a partial line tail, which the drain returns.
+///
+/// The pump borrows its fd and never closes it: fd 0 belongs to the
+/// process (or, in tests, to a socket the test owns).
+#[cfg(unix)]
+pub(crate) struct LinePump {
+    fd: std::os::unix::io::RawFd,
+    /// A sender for the frames channel, kept so the channel stays open
+    /// across pump restarts (the running thread holds its own clone).
+    spare: std::sync::mpsc::SyncSender<io::Result<crate::requests::RequestFrame>>,
+    pending: crate::requests::PendingRequests,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    eof: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    done: Option<std::sync::mpsc::Receiver<PumpDone>>,
+    running: bool,
+}
+
+#[cfg(unix)]
+impl LinePump {
+    pub(crate) fn new(
+        fd: std::os::unix::io::RawFd,
+        spare: std::sync::mpsc::SyncSender<io::Result<crate::requests::RequestFrame>>,
+        pending: crate::requests::PendingRequests,
+    ) -> Self {
+        Self {
+            fd,
+            spare,
+            pending,
+            stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            eof: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            done: None,
+            running: false,
+        }
+    }
+
+    /// Spawn the reader thread, seeding its line buffer with `prefix`
+    /// (bytes a previous pump consumed but never framed, or a handoff's
+    /// `pending_input`). Complete lines in the prefix are framed and sent
+    /// at once, in order, before any newly read input; a trailing partial
+    /// line stays buffered until the client sends the rest.
+    pub(crate) fn start(&mut self, prefix: Vec<u8>) {
+        if self.running {
+            return;
+        }
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        self.done = Some(done_rx);
+        self.stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let sender = self.spare.clone();
+        let pending = self.pending.clone();
+        let stop = self.stop.clone();
+        let eof = self.eof.clone();
+        let fd = self.fd;
+        match std::thread::Builder::new()
+            .name("codegraphV-stdin-pump".into())
+            .spawn(move || {
+                let done = pump_run(fd, &sender, &pending, prefix, &stop, &eof);
+                let _ = done_tx.send(done);
+            }) {
+            Ok(_) => self.running = true,
+            Err(_) => self.done = None,
+        }
+    }
+}
+
+#[cfg(unix)]
+impl PumpDrain for LinePump {
+    /// Ask the reader thread to stop and wait for its leftover bytes: the
+    /// partial line it had consumed but not yet framed. Empty when the
+    /// thread already ended or never started. On timeout the thread is
+    /// left running (it will exit on its own once it notices the flag)
+    /// and a later call retries the wait; `restart` stays a no-op until
+    /// the thread has actually handed back, so two threads never read
+    /// the same fd.
+    fn stop_and_drain(&mut self) -> Vec<u8> {
+        use std::sync::atomic::Ordering;
+        self.stop.store(true, Ordering::Relaxed);
+        let Some(done_rx) = self.done.as_ref() else {
+            return Vec::new();
+        };
+        match done_rx.recv_timeout(PUMP_DRAIN_TIMEOUT) {
+            Ok(done) => {
+                self.running = false;
+                self.done = None;
+                done.leftover
+            }
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// Spawn the reader thread again after a drain, seeding it with the
+    /// drained bytes. No-op while a thread is still running, and no-op
+    /// once stdin has ended: there is nothing left to read.
+    fn restart(&mut self, prefix: Vec<u8>) {
+        use std::sync::atomic::Ordering;
+        if self.running || self.eof.load(Ordering::Relaxed) {
+            return;
+        }
+        self.start(prefix);
+    }
+
+    /// True once stdin has ended (EOF or an unreadable fd). The serve
+    /// loop checks this on each idle timeout, because the channel itself
+    /// never disconnects while the pump's spare sender is held.
+    fn at_eof(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        self.eof.load(Ordering::Relaxed)
+    }
+}
+
+/// How long the reader thread waits in `poll` between checks of its stop
+/// flag: the drain at exec time never waits longer than this plus one read.
+#[cfg(unix)]
+const PUMP_POLL_TIMEOUT_MS: i32 = 50;
+/// How long the main thread waits for the reader thread to hand back its
+/// leftover bytes at exec time. The reader only ever blocks in `poll` for
+/// `PUMP_POLL_TIMEOUT_MS`, so this is generous; on timeout the exec
+/// proceeds with whatever was captured (possibly nothing) rather than
+/// stalling the session.
+#[cfg(unix)]
+const PUMP_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The reader thread body: poll fd 0, read what is ready, frame complete
+/// lines at once. Never blocks in a read while holding bytes: `poll` says
+/// data is ready before every `read`, and each chunk is fully framed
+/// before the next poll, so at any moment the only unforwarded bytes are
+/// the partial line tail in `buf`.
+#[cfg(unix)]
+fn pump_run(
+    fd: std::os::unix::io::RawFd,
+    sender: &std::sync::mpsc::SyncSender<io::Result<crate::requests::RequestFrame>>,
+    pending: &crate::requests::PendingRequests,
+    prefix: Vec<u8>,
+    stop: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    eof: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> PumpDone {
+    use std::sync::atomic::Ordering;
+    let mut buf: Vec<u8> = prefix;
+    // A handoff's pending_input (or a drained tail) may already hold
+    // whole lines: frame them before reading anything new, in order.
+    if flush_lines(&mut buf, sender, pending).is_err() {
+        return PumpDone { leftover: buf, at_eof: false };
+    }
+    let mut scratch = vec![0u8; 16384];
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        let ready = unsafe { libc::poll(&mut pfd, 1, PUMP_POLL_TIMEOUT_MS) };
+        if ready < 0 {
+            if io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            eof.store(true, Ordering::Relaxed);
+            break;
+        }
+        if ready == 0 {
+            continue; // timeout: re-check the stop flag
+        }
+        if pfd.revents & libc::POLLNVAL != 0 {
+            eof.store(true, Ordering::Relaxed);
+            break;
+        }
+        if pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) == 0 {
+            continue;
+        }
+        let n = unsafe {
+            libc::read(fd, scratch.as_mut_ptr() as *mut libc::c_void, scratch.len())
+        };
+        if n < 0 {
+            if io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            eof.store(true, Ordering::Relaxed);
+            break;
+        }
+        if n == 0 {
+            eof.store(true, Ordering::Relaxed);
+            break;
+        }
+        buf.extend_from_slice(&scratch[..n as usize]);
+        if flush_lines(&mut buf, sender, pending).is_err() {
+            return PumpDone { leftover: buf, at_eof: false };
+        }
+    }
+    PumpDone { leftover: buf, at_eof: eof.load(Ordering::Relaxed) }
+}
+
+/// Frame every complete line in `buf` and send it, in order, leaving only
+/// a partial tail behind. The framing mirrors the old reader thread
+/// (cancellation swallowing, `PendingRequests::frame`, the 32-frame queue
+/// and its full-queue error) and the 1 MiB frame limit mirrors
+/// `read_frame`: a line longer than the limit, or a tail already longer
+/// than the limit with no newline in sight, is an error, reported on the
+/// channel the same way. Returns Err after reporting; the caller stops.
+#[cfg(unix)]
+fn flush_lines(
+    buf: &mut Vec<u8>,
+    sender: &std::sync::mpsc::SyncSender<io::Result<crate::requests::RequestFrame>>,
+    pending: &crate::requests::PendingRequests,
+) -> Result<(), ()> {
+    let mut start = 0;
+    while let Some(rel) = buf[start..].iter().position(|b| *b == b'\n') {
+        let line_end = start + rel + 1;
+        if line_end - start > MAX_FRAME_BYTES {
+            pending.cancel_all();
+            let _ = sender.send(Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "MCP frame exceeds 1 MiB",
+            )));
+            return Err(());
+        }
+        let line = match String::from_utf8(buf[start..line_end].to_vec()) {
+            Ok(line) => line,
+            Err(_) => {
+                pending.cancel_all();
+                let _ = sender.send(Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "MCP frame is not valid UTF-8",
+                )));
+                return Err(());
+            }
+        };
+        start = line_end;
+        if pending.cancel_notification(&line) {
+            continue;
+        }
+        let frame = match pending.frame(line) {
+            Ok(frame) => frame,
+            Err(error) => {
+                pending.cancel_all();
+                let _ = sender.send(Err(io::Error::new(io::ErrorKind::InvalidData, error)));
+                return Err(());
+            }
+        };
+        match sender.try_send(Ok(frame)) {
+            Ok(()) => {}
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => return Err(()),
+            Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                pending.cancel_all();
+                let _ = sender.send(Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "MCP request queue full; reconnect and retry",
+                )));
+                return Err(());
+            }
+        }
+    }
+    buf.drain(..start);
+    // No newline left: a tail already longer than the limit can never
+    // become a valid frame, however much more of it arrives.
+    if buf.len() > MAX_FRAME_BYTES {
+        pending.cancel_all();
+        let _ = sender.send(Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "MCP frame exceeds 1 MiB",
+        )));
+        return Err(());
+    }
+    Ok(())
+}
+
+/// Process one received frame and emit its responses. Returns Ok(true) when the
+/// session should end (the client went away, or the session is exiting).
+fn process_one_frame<W: Write>(
+    session: &mut Session,
+    writer: &mut W,
+    frame: crate::requests::RequestFrame,
+) -> io::Result<bool> {
+    if frame.line.trim().is_empty() {
+        return Ok(false);
+    }
+    for response in session.process_frame(&frame) {
+        if let Err(error) = emit(writer, &response) {
+            if client_gone(&error) {
+                return Ok(true);
+            }
+            return Err(error);
+        }
+    }
+    Ok(session.exiting)
+}
+
+/// The outcome of one exec attempt.
+enum ExecAttempt {
+    /// Aborted (the session is ending); keep serving.
+    Aborted,
+    /// A request arrived while preparing; the caller must answer it.
+    Frame(io::Result<crate::requests::RequestFrame>),
+    /// Aborted by a deterministic failure (the handoff could not be saved,
+    /// the pre-check failed, or the exec itself failed): the caller must
+    /// latch the replacement as rejected, so it is not retried every poll
+    /// for the rest of the session. Never returned for an arriving request:
+    /// that abort is transient and retries at the next idle moment.
+    Failed,
+}
+
+/// Attempt an exec self-restart into the replacement binary ExeWatch just accepted.
+/// Only called at an idle moment (no request in flight, channel empty). A request
+/// that arrives during the attempt aborts it and is returned for answering, so no
+/// request is ever lost to the swap.
+///
+/// The reader is stopped and drained before the handoff is saved, so bytes it
+/// consumed but never framed travel in the handoff's `pending_input` and the
+/// successor completes them. Bytes that arrive after the drain stay in the
+/// kernel pipe buffer (nobody is reading stdin any more) and the successor
+/// reads them from the same stdin fd. If the attempt aborts, the reader is
+/// restarted with the drained bytes as its prefix, so the bytes are never
+/// lost on the abort path either. One known narrowing: a `notifications/cancelled`
+/// the old reader already swallowed while its `tools/call` is still in flight
+/// across the exec is not carried over, so the successor runs that call
+/// instead of short-circuiting it; the call is still answered exactly once.
+fn try_exec_upgrade(
+    lines: &std::sync::mpsc::Receiver<io::Result<crate::requests::RequestFrame>>,
+    session: &Session,
+    exe: &Path,
+    pump: Option<&mut dyn PumpDrain>,
+) -> ExecAttempt {
+    // Grace double-check: the reader thread may have read a line just as the idle
+    // timeout fired. If a frame arrives here, answer it instead of execing.
+    match lines.recv_timeout(EXEC_GRACE) {
+        Ok(frame) => return ExecAttempt::Frame(frame),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return ExecAttempt::Aborted,
+    }
+    // Stop the reader and take its leftover bytes before saving: from here on
+    // nothing consumes stdin, so everything not yet framed is either in the
+    // handoff (drained) or still in the kernel pipe buffer (unread).
+    let mut pump = pump;
+    let leftover = pump.as_mut().map(|p| p.stop_and_drain()).unwrap_or_default();
+    let restart = |pump: &mut Option<&mut dyn PumpDrain>, leftover: Vec<u8>| {
+        if let Some(p) = pump.as_mut() {
+            p.restart(leftover);
+        }
+    };
+    let handoff = resume_handoff_path();
+    let mut state = ResumeState::from_session(session);
+    state.pending_input = leftover.clone();
+    if save_resume(&state, &handoff).is_err() {
+        restart(&mut pump, leftover);
+        return ExecAttempt::Failed;
+    }
+    // Pre-check the replacement: it must run and accept this handoff. A binary
+    // that predates --resume-check fails here and never takes over a session it
+    // cannot resume. `exe` is the watch's path from before the replace, not a
+    // fresh current_exe() (that points at the deleted inode after a rename).
+    if !resume_check_runs(exe, &handoff) {
+        let _ = std::fs::remove_file(&handoff);
+        restart(&mut pump, leftover);
+        return ExecAttempt::Failed;
+    }
+    // Final check: a request that arrived during save/pre-check aborts the exec.
+    match lines.try_recv() {
+        Ok(frame) => {
+            let _ = std::fs::remove_file(&handoff);
+            restart(&mut pump, leftover);
+            return ExecAttempt::Frame(frame);
+        }
+        Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+            let _ = std::fs::remove_file(&handoff);
+            return ExecAttempt::Aborted;
+        }
+    }
+    exec_into(exe, &handoff, &state);
+    // exec_into only returns on failure; keep serving on the old binary.
+    let _ = std::fs::remove_file(&handoff);
+    restart(&mut pump, leftover);
+    ExecAttempt::Failed
+}
+
+/// Whether `exe --resume-check <handoff>` exits 0: the replacement runs and
+/// accepts the handoff format. Timed out like every other probe: a hung
+/// replacement must not stall the serve loop while the request queue fills.
+fn resume_check_runs(exe: &Path, handoff: &Path) -> bool {
+    let mut cmd = std::process::Command::new(exe);
+    // --resume-check is a flag of the `serve` subcommand, not a top-level flag:
+    // without `serve` clap rejects it (exit 2) and no exec ever happens.
+    cmd.arg("serve").arg("--resume-check").arg(handoff)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    crate::handoff::probe_runs(cmd)
+}
+
+/// Replace this process with `exe serve --mcp --resume <handoff>` (Unix exec), or
+/// spawn it with inherited stdio and leave (Windows). Either way the successor
+/// inherits stdin/stdout, so the client's connection survives. Only returns on
+/// failure. The Windows path needs verification on a real Windows machine via CI:
+/// the local machine is Linux.
+fn exec_into(exe: &Path, handoff: &Path, state: &ResumeState) -> io::Error {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("serve").arg("--mcp");
+    if let Some(path) = &state.path {
+        cmd.arg("--path").arg(path);
+    }
+    if !state.watch {
+        cmd.arg("--no-watch");
+    }
+    cmd.arg("--resume").arg(handoff);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // exec replaces this process image; the PID and the stdio fds survive.
+        // On success this never returns.
+        return cmd.exec();
+    }
+    #[cfg(windows)]
+    {
+        // No exec on Windows: spawn the successor with the same stdio and leave
+        // at once. The successor holds the pipes open, so the client sees no EOF.
+        cmd.stdin(std::process::Stdio::inherit())
+            .stdout(std::process::Stdio::inherit())
+            .stderr(std::process::Stdio::inherit());
+        match cmd.spawn() {
+            Ok(_) => std::process::exit(0),
+            Err(error) => error,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -357,5 +1060,283 @@ mod frame_tests {
         std::env::set_var("CODEGRAPHV_NO_UPDATE_CHECK", "1");
         let request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"0\"}}}\n";
         assert!(serve(io::Cursor::new(request), Gone, None, false).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod resume_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sample_state() -> ResumeState {
+        ResumeState {
+            format: RESUME_FORMAT,
+            initialize_params: json!({"capabilities":{"roots":{}},"rootUri":"file:///tmp/proj","clientInfo":{"name":"test","version":"0"}}),
+            explicit_path: false,
+            path: Some("/tmp/proj".to_string()),
+            watch: false,
+            initialized: true,
+            roots_requested: false,
+            pending_input: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn resume_state_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("resume.json");
+        let state = sample_state();
+        save_resume(&state, &file).unwrap();
+        let loaded = load_resume(&file).unwrap();
+        assert_eq!(loaded, state);
+    }
+
+    #[test]
+    fn resume_state_rejects_corrupt_wrong_version_and_missing_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("resume.json");
+        std::fs::write(&file, b"not json at all").unwrap();
+        assert!(load_resume(&file).is_err(), "garbage must not load");
+        let mut wrong = sample_state();
+        wrong.format = RESUME_FORMAT + 1;
+        save_resume(&wrong, &file).unwrap();
+        assert!(load_resume(&file).is_err(), "a future format version must not load");
+        std::fs::write(&file, b"{}").unwrap();
+        assert!(load_resume(&file).is_err(), "missing fields must not load");
+        assert!(
+            load_resume(&dir.path().join("no-such-file.json")).is_err(),
+            "a missing file must not load"
+        );
+    }
+
+    #[test]
+    fn session_restore_answers_tools_without_reinitialize() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = sample_state();
+        state.path = Some(dir.path().to_string_lossy().into_owned());
+        state.initialize_params =
+            json!({"capabilities":{},"rootUri": format!("file://{}", dir.path().display())});
+        let mut session = Session::restore(&state);
+        // No initialize is sent: tools/list works, and a tools/call must not be
+        // refused as uninitialized.
+        let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}).to_string();
+        let replies = session.process(&list);
+        assert_eq!(replies.len(), 1);
+        assert!(replies[0]["result"]["tools"].is_array());
+        let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"codegraphV_status","arguments":{}}}).to_string();
+        let replies = session.process(&call);
+        assert_eq!(replies.len(), 1);
+        let text = replies[0].to_string();
+        assert!(
+            !text.contains("Server not initialized"),
+            "restored session must be initialized: {text}"
+        );
+    }
+
+    #[test]
+    fn session_restore_without_explicit_path_takes_default_project_from_root_uri() {
+        // No --path, no rootPath: the rootUri from initialize is what makes
+        // the restored session serve the same default project.
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = sample_state();
+        state.explicit_path = false;
+        state.path = None;
+        state.initialize_params =
+            json!({"capabilities":{},"rootUri": format!("file://{}", dir.path().display())});
+        let session = Session::restore(&state);
+        assert_eq!(
+            session.handler.default_path.as_deref(),
+            Some(dir.path().to_string_lossy().as_ref()),
+            "restored session without --path must take its default project from rootUri"
+        );
+    }
+
+    #[test]
+    fn resume_state_rejects_an_explicit_path_with_no_path() {
+        // from_session only ever sets explicit_path with a path beside it, so
+        // a handoff that claims one without the other is corrupt, not a
+        // session to restore.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("resume.json");
+        let mut state = sample_state();
+        state.explicit_path = true;
+        state.path = None;
+        save_resume(&state, &file).unwrap();
+        assert!(
+            load_resume(&file).is_err(),
+            "explicit_path without a path must not load"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn resume_handoff_file_is_created_mode_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("resume.json");
+        save_resume(&sample_state(), &file).unwrap();
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "handoff names project paths and must not be world-readable");
+    }
+
+    #[test]
+    fn resume_check_accepts_valid_and_rejects_invalid() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("resume.json");
+        save_resume(&sample_state(), &file).unwrap();
+        assert!(validate_resume(&file).is_ok());
+        std::fs::write(&file, b"garbage").unwrap();
+        assert!(validate_resume(&file).is_err());
+        assert!(validate_resume(&dir.path().join("missing.json")).is_err());
+    }
+
+    /// An open (never disconnected) empty frames channel: the grace check
+    /// must time out on it, not report a disconnect.
+    fn open_lines() -> (
+        std::sync::mpsc::SyncSender<io::Result<crate::requests::RequestFrame>>,
+        std::sync::mpsc::Receiver<io::Result<crate::requests::RequestFrame>>,
+    ) {
+        std::sync::mpsc::sync_channel(MAX_QUEUED_FRAMES)
+    }
+
+    #[test]
+    fn exec_attempt_is_a_deterministic_failure_when_the_pre_check_fails() {
+        // A replacement that cannot run --resume-check (here: no such
+        // binary at all) must report Failed, so the serve loop latches it
+        // as rejected instead of retrying it every poll.
+        let dir = tempfile::tempdir().unwrap();
+        let session = Session::new(None, false);
+        let (_sender, lines) = open_lines();
+        let attempt = try_exec_upgrade(
+            &lines,
+            &session,
+            &dir.path().join("no-such-binary"),
+            None,
+        );
+        assert!(
+            matches!(attempt, ExecAttempt::Failed),
+            "a failing pre-check is deterministic, not a transient abort"
+        );
+    }
+
+    #[test]
+    fn exec_attempt_returns_an_arriving_request_for_answering_not_a_failure() {
+        // A frame already queued when the attempt starts aborts it via the
+        // grace check, and must NOT be latched as a failure: the same
+        // replacement is tried again at the next idle moment.
+        let (sender, lines) = std::sync::mpsc::sync_channel(MAX_QUEUED_FRAMES);
+        let pending = crate::requests::PendingRequests::default();
+        let frame = pending
+            .frame("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}".to_string())
+            .unwrap();
+        sender.try_send(Ok(frame)).unwrap();
+        let session = Session::new(None, false);
+        let attempt = try_exec_upgrade(&lines, &session, Path::new("/nonexistent"), None);
+        assert!(
+            matches!(attempt, ExecAttempt::Frame(_)),
+            "an arriving request aborts the attempt as Frame, never as Failed"
+        );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod pump_tests {
+    use super::*;
+    use std::os::unix::io::{AsFd, AsRawFd};
+    use std::os::unix::net::UnixStream;
+
+    /// A pump reading one end of a socket pair, with the other end to write
+    /// to. The read end is returned so it stays alive (the pump borrows
+    /// only its fd number).
+    fn test_pump(
+        prefix: Vec<u8>,
+    ) -> (
+        LinePump,
+        UnixStream,
+        UnixStream,
+        std::sync::mpsc::Receiver<io::Result<crate::requests::RequestFrame>>,
+    ) {
+        let (read, write) = UnixStream::pair().unwrap();
+        let (sender, lines) =
+            std::sync::mpsc::sync_channel(MAX_QUEUED_FRAMES);
+        let mut pump = LinePump::new(
+            read.as_fd().as_raw_fd(),
+            sender,
+            crate::requests::PendingRequests::default(),
+        );
+        pump.start(prefix);
+        (pump, read, write, lines)
+    }
+
+    fn next_line(
+        lines: &std::sync::mpsc::Receiver<io::Result<crate::requests::RequestFrame>>,
+    ) -> String {
+        lines
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the pump must forward the line")
+            .expect("the pump must not error")
+            .line
+    }
+
+    #[test]
+    fn pump_forwards_complete_lines_and_drains_a_partial_tail() {
+        let (mut pump, _read, mut write, lines) = test_pump(Vec::new());
+        write
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"")
+            .unwrap();
+        // The two complete lines arrive on the channel; the third has no
+        // newline yet, so it can only be in the pump's buffer.
+        assert!(next_line(&lines).contains("\"id\":1"));
+        assert!(next_line(&lines).contains("\"id\":2"));
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            pump.stop_and_drain(),
+            b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"",
+            "the drain must return exactly the unframed tail"
+        );
+        assert!(
+            lines.try_recv().is_err(),
+            "nothing else was forwarded after the drain"
+        );
+    }
+
+    #[test]
+    fn pump_seed_prefix_lines_are_forwarded_before_new_input() {
+        let (mut pump, _read, mut write, lines) = test_pump(
+            b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}\n{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"ping\"}\ntail"
+                .to_vec(),
+        );
+        assert!(next_line(&lines).contains("\"id\":7"));
+        assert!(next_line(&lines).contains("\"id\":8"));
+        write
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\"}\n")
+            .unwrap();
+        assert!(next_line(&lines).contains("\"id\":9"));
+        assert_eq!(pump.stop_and_drain(), b"tail");
+    }
+
+    #[test]
+    fn pump_restart_keeps_a_drained_partial_tail_for_the_next_line() {
+        let (mut pump, _read, mut write, lines) = test_pump(Vec::new());
+        write
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ping\"")
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let tail = pump.stop_and_drain();
+        assert_eq!(tail, b"{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ping\"");
+        pump.restart(tail);
+        write.write_all(b"}\n").unwrap();
+        assert!(next_line(&lines).contains("\"id\":5"));
+    }
+
+    #[test]
+    fn pump_rejects_an_oversized_line_like_read_frame() {
+        let (mut pump, _read, _write, lines) = test_pump(vec![b'x'; MAX_FRAME_BYTES + 2]);
+        let err = lines
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the pump must report the oversized line")
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        let _ = pump.stop_and_drain();
     }
 }
