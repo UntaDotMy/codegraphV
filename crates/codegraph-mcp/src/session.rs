@@ -586,7 +586,10 @@ impl LinePump {
     /// (bytes a previous pump consumed but never framed, or a handoff's
     /// `pending_input`). Complete lines in the prefix are framed and sent
     /// at once, in order, before any newly read input; a trailing partial
-    /// line stays buffered until the client sends the rest.
+    /// line stays buffered until the client sends the rest of it. A later
+    /// complete line is framed on its own and does not swallow the tail:
+    /// the tail only glues to bytes that finish it into a whole JSON text
+    /// (see `pump_run`).
     pub(crate) fn start(&mut self, prefix: Vec<u8>) {
         use std::sync::atomic::Ordering;
         if self.running {
@@ -680,7 +683,11 @@ const PUMP_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 /// lines at once. Never blocks in a read while holding bytes: `poll` says
 /// data is ready before every `read`, and each chunk is fully framed
 /// before the next poll, so at any moment the only unforwarded bytes are
-/// the partial line tail in `buf`.
+/// the partial line tail in `buf`. A carried tail only glues to a new
+/// chunk when the bytes that finish it make a whole JSON text: a genuine
+/// continuation glues, but a fresh complete line that merely follows the
+/// tail is framed on its own, so a seeded tail is never swallowed into
+/// the next line and lost from the drain.
 #[cfg(unix)]
 fn pump_run(
     fd: std::os::unix::io::RawFd,
@@ -735,12 +742,61 @@ fn pump_run(
             eof.store(true, Ordering::Relaxed);
             break;
         }
-        buf.extend_from_slice(&scratch[..n as usize]);
+        let chunk = &scratch[..n as usize];
+        // A carried partial tail (seeded, or left by the previous read)
+        // is the start of the next line only when the bytes that finish
+        // it make a whole JSON text. A genuine continuation glues; a
+        // fresh complete line does not. Without this, a seeded tail such
+        // as `tail` would be swallowed into the next line read off the fd
+        // and the drain would come back empty although the tail was never
+        // a line of its own.
+        if !buf.is_empty()
+            && chunk.iter().position(|b| *b == b'\n').is_some_and(|rel| {
+                let mut glued = buf.clone();
+                glued.extend_from_slice(&chunk[..rel + 1]);
+                !glued_is_json(&glued)
+            })
+        {
+            // The chunk's first line is a new line, not the tail's
+            // continuation: frame the chunk's lines on their own and keep
+            // the tail carried.
+            let mut chunk_buf = chunk.to_vec();
+            if flush_lines(&mut chunk_buf, sender, pending).is_err() {
+                let mut leftover = std::mem::take(&mut buf);
+                leftover.extend_from_slice(&chunk_buf);
+                return PumpDone { leftover, at_eof: false };
+            }
+            // What is left of the chunk is its own partial tail, a new
+            // partial line: carry it after the seeded tail.
+            buf.extend_from_slice(&chunk_buf);
+            // The tail check flush_lines would have run on a merged
+            // buffer: a carried tail already longer than the limit can
+            // never become a valid frame.
+            if buf.len() > MAX_FRAME_BYTES {
+                pending.cancel_all();
+                let _ = sender.try_send(Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "MCP frame exceeds 1 MiB",
+                )));
+                return PumpDone { leftover: std::mem::take(&mut buf), at_eof: false };
+            }
+            continue;
+        }
+        buf.extend_from_slice(chunk);
         if flush_lines(&mut buf, sender, pending).is_err() {
             return PumpDone { leftover: buf, at_eof: false };
         }
     }
     PumpDone { leftover: buf, at_eof: eof.load(Ordering::Relaxed) }
+}
+
+/// True when `bytes` are one whole JSON text (a complete JSON-RPC line,
+/// trailing newline included). Tells a carried partial tail's genuine
+/// continuation from a fresh complete line that merely follows it.
+#[cfg(unix)]
+fn glued_is_json(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes)
+        .is_ok_and(|text| serde_json::from_str::<serde_json::Value>(text).is_ok())
 }
 
 /// Frame every complete line in `buf` and send it, in order, leaving only
