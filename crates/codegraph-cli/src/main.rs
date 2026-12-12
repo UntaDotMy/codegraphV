@@ -869,6 +869,13 @@ fn run() -> Result<()> {
             kind,
             json: as_json,
         } => {
+            // B-02: an empty query must error, not list the index. search_nodes
+            // with no text falls back to listing every node, so the guard has
+            // to live here, before any search runs. (A kind-only query such
+            // as "kind:function" is non-empty and still lists as before.)
+            if search.trim().is_empty() {
+                return Err("query must be a non-empty string.".into());
+            }
             let cg = open_read_only(&project, true)?;
             // One effective limit drives the query, the sentinel row, the warning and output.
             // The cap is a hard ceiling; a request above it must not look complete.

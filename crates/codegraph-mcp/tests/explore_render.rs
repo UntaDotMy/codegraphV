@@ -603,6 +603,23 @@ fn a_question_ranks_the_code_that_uses_its_words_and_shows_those_lines() {
     assert!(text[lines..].contains("mcp.rs:7 `if b.fail_fast && failed {` (fail_fast)"), "{text}");
 }
 
+/// A question that names code among prose ("how does parse_text reject trailing characters")
+/// also shows, with its source, the definition whose body answers the prose: on explore-eval,
+/// `serde_json::from_str`'s question listed test lines and never showed `end`.
+#[test]
+fn a_question_naming_code_shows_the_definition_that_answers_its_words() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("lib.rs"),
+        "pub enum ErrorCode {\n    TrailingCharacters,\n}\n\npub fn parse_text(s: &str) -> usize {\n    s.len()\n}\n\n\
+         pub fn end(rest: &str) -> Result<(), ErrorCode> {\n    if rest.trim().is_empty() { Ok(()) } else { Err(ErrorCode::TrailingCharacters) }\n}\n\n\
+         pub fn other_reader(s: &str) -> usize {\n    s.len() + 1\n}\n",
+    )
+    .unwrap();
+    let text = explore_text(dir.path(), "how does parse_text reject trailing characters");
+    assert!(text.contains("\tpub fn end(rest: &str) -> Result<(), ErrorCode> {"), "{text}");
+}
+
 /// Real-usage report 0.0.14, finding 13: `explore zzzxqqq_nonexistent_symbol` listed ten unrelated
 /// symbols that shared the word "symbol", with no sign that nothing was named that. A query whose
 /// names define nothing now says so first, and which of its words the listed results share.
@@ -623,4 +640,28 @@ fn a_query_naming_nothing_says_so_before_loose_matches() {
     assert!(text.contains("No indexed symbol is named `zzzxqqq_nonexistent_symbol`"), "{text}");
     let named = explore_text(present.path(), "hasToken");
     assert!(!named.contains("No indexed symbol is named"), "{named}");
+}
+
+/// B-02: an empty query is a caller error, not an answer. It must come back as
+/// an error (isError), name the problem, and carry no symbol with it.
+#[test]
+fn empty_query_is_an_error_not_an_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("lib.rs"), "pub fn target() -> u32 { 42 }\n").unwrap();
+    let cg = codegraph_core::CodeGraph::init_and_index(dir.path().to_str().unwrap(), None).unwrap();
+    for query in ["", "   "] {
+        let result = explore(&cg, &json!({"query": query}), &mut HashMap::new()).unwrap();
+        assert!(result.is_error, "empty query {query:?} must error: {}", result.message());
+        assert!(
+            result.message().contains("must be a non-empty string"),
+            "empty query {query:?} must name the problem: {}",
+            result.message()
+        );
+        assert!(
+            !result.message().contains("target"),
+            "empty query {query:?} returned a symbol: {}",
+            result.message()
+        );
+    }
+    cg.close();
 }
