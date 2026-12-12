@@ -927,6 +927,9 @@ struct QuestionWord {
     code: bool,
 }
 
+/// Definitions a question in words brings forward (explore/question.rs).
+const QUESTION_ANSWERS: usize = 8;
+
 /// Most lines the "Lines that use the question's words" section lists.
 const QUESTION_LINES_SHOWN: usize = 8;
 
@@ -940,7 +943,9 @@ fn question_words(tokens: &[String]) -> Vec<QuestionWord> {
         .filter(|t| seen.insert(t.to_lowercase()))
         .map(|t| {
             let lower = t.to_lowercase();
-            let code = t.contains(['_', '.', ':']) || t.chars().skip(1).any(char::is_uppercase);
+            // `parseToken`, `HashMap`: an inner capital in a word that also has lower case. An
+            // all-capitals word (`JSON`, `HTTP`) is prose.
+            let code = t.contains(['_', '.', ':']) || (t.chars().skip(1).any(char::is_uppercase) && t.chars().any(char::is_lowercase));
             let stem = if code {
                 lower.clone()
             } else {
@@ -1260,6 +1265,15 @@ pub fn explore(
         if words.len() >= 2 && words.iter().any(|w| w.code) {
             let (order, lines) = rank_by_question_words(cg, &relevant, &words);
             let pinned = &extracted.pinned_files;
+            // The definitions whose code answers the prose words (BM25F, as below) are shown with
+            // their source in the files they already lead: on explore-eval, the `from_str`
+            // question listed test lines and never showed the `end` that rejects trailing input.
+            let plain: Vec<String> = words.iter().map(|w| w.word.clone()).collect();
+            for (n, _) in crate::explore::question::answer(cg, &plain, QUESTION_ANSWERS) {
+                if relevant.contains_key(&n.file_path) && !demoted_ids.contains(&n.id) {
+                    add(&mut relevant, &n, true);
+                }
+            }
             let mut entries: Vec<(usize, (String, (Vec<Node>, Vec<Focus>)))> = relevant.into_iter().enumerate().collect();
             entries.sort_by_key(|(i, (file, _))| (!pinned.contains(file), std::cmp::Reverse(order.get(file).copied().unwrap_or(0)), *i));
             relevant = entries.into_iter().map(|(_, entry)| entry).collect();
@@ -1269,6 +1283,42 @@ pub fn explore(
                     out.push_str(&format!("- {file}:{line} `{}` ({})\n", metadata_preview(&text, 160), matched.join(", ")));
                 }
                 out.push('\n');
+            }
+        } else if words.len() >= 2 && extracted.pinned_files.is_empty() {
+            // A question in words alone: the definitions whose name, path, docs and body answer
+            // it (BM25F, explore/question.rs) lead, with their source. Definitions its words name
+            // compete on the same score rather than going first: in prose, "value", "string" or
+            // "sender" name a field as often as the code asked about (explore-eval on #200: such
+            // fields filled the file budget). A field or variable a plain word names is dropped.
+            let plain: Vec<String> = words.iter().map(|w| w.word.clone()).collect();
+            let answers = crate::explore::question::answer(cg, &plain, QUESTION_ANSWERS);
+            if !answers.is_empty() {
+                let answer_ids: HashSet<&str> = answers.iter().map(|(n, _)| n.id.as_str()).collect();
+                let plain_tokens: HashSet<&str> = tokens.iter().map(String::as_str).filter(|t| is_plain_word(t)).collect();
+                let noise = |n: &Node| {
+                    !answer_ids.contains(n.id.as_str())
+                        && plain_tokens.contains(n.name.as_str())
+                        && matches!(n.kind, NodeKind::Field | NodeKind::Property | NodeKind::Variable | NodeKind::EnumMember)
+                };
+                let mut answer_rank: HashMap<String, usize> = HashMap::new();
+                for (i, (n, _)) in answers.iter().enumerate() {
+                    answer_rank.entry(n.file_path.clone()).or_insert(i);
+                    if !demoted_ids.contains(&n.id) {
+                        add(&mut relevant, n, true);
+                    }
+                }
+                let mut entries: Vec<(usize, (String, (Vec<Node>, Vec<Focus>)))> = relevant
+                    .into_iter()
+                    .filter_map(|(file, (nodes, focus))| {
+                        let dropped: Vec<&Node> = nodes.iter().filter(|n| noise(n)).collect();
+                        let focus: Vec<Focus> = focus.into_iter().filter(|f| !dropped.iter().any(|n| n.start_line == f.start && n.end_line == f.end)).collect();
+                        let nodes: Vec<Node> = nodes.iter().filter(|n| !noise(n)).cloned().collect();
+                        (!nodes.is_empty() || !focus.is_empty()).then_some((file, (nodes, focus)))
+                    })
+                    .enumerate()
+                    .collect();
+                entries.sort_by_key(|(i, (file, _))| (answer_rank.get(file).copied().unwrap_or(usize::MAX), *i));
+                relevant = entries.into_iter().map(|(_, entry)| entry).collect();
             }
         }
     }
