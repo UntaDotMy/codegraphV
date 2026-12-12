@@ -48,6 +48,15 @@ impl McpSession {
 
     /// Starts `command` (a `serve --mcp` invocation) and completes the MCP handshake.
     pub fn start(command: &mut Command) -> McpSession {
+        let params = serde_json::json!({"protocolVersion": "2025-06-18", "capabilities": {},
+                                        "clientInfo": {"name": "cli-tests", "version": "0"}});
+        Self::start_with(command, params)
+    }
+
+    /// Starts `command` and completes the MCP handshake with the given
+    /// `initialize` params (for example a `rootUri` to test the default
+    /// project a session restores without an explicit `--path`).
+    pub fn start_with(command: &mut Command, params: serde_json::Value) -> McpSession {
         use std::io::BufRead;
         use std::process::Stdio;
         let mut child = command
@@ -71,8 +80,6 @@ impl McpSession {
             lines,
             next_id: 0,
         };
-        let params = serde_json::json!({"protocolVersion": "2025-06-18", "capabilities": {},
-                                        "clientInfo": {"name": "cli-tests", "version": "0"}});
         let init = session.request("initialize", params);
         assert!(init.get("result").is_some(), "initialize: {init}");
         session.send(&serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
@@ -84,6 +91,26 @@ impl McpSession {
         let stdin = self.stdin.as_mut().unwrap();
         writeln!(stdin, "{message}").unwrap();
         stdin.flush().unwrap();
+    }
+
+    /// Writes raw bytes to the server's stdin with no newline added, for
+    /// tests that pipeline a burst in one write or send a partial line.
+    pub fn send_raw(&mut self, text: &str) {
+        use std::io::Write;
+        let stdin = self.stdin.as_mut().unwrap();
+        stdin.write_all(text.as_bytes()).unwrap();
+        stdin.flush().unwrap();
+    }
+
+    /// Receives the next parsed stdout line, or None on timeout. Lines that
+    /// are not JSON are skipped.
+    pub fn recv_value(&mut self, timeout: Duration) -> Option<serde_json::Value> {
+        loop {
+            let line = self.lines.recv_timeout(timeout).ok()?;
+            if let Ok(value) = serde_json::from_str(&line) {
+                return Some(value);
+            }
+        }
     }
 
     /// Sends a request and returns its response.
@@ -109,6 +136,11 @@ impl McpSession {
                 self.send(&json!({"jsonrpc": "2.0", "id": message["id"], "result": {"roots": []}}));
             }
         }
+    }
+
+    /// The server process id (for /proc inspection in tests).
+    pub fn pid(&self) -> u32 {
+        self.child.id()
     }
 
     /// Calls a tool and returns the text of its answer, with whether it was an error.

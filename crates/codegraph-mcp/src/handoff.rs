@@ -14,7 +14,7 @@ use std::{
     cmp::Ordering,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 /// Beside the binary: the sha256 (lowercase hex) of the binary `install-rust.ps1` /
@@ -159,6 +159,11 @@ pub struct ExeWatch {
     candidate: Option<Stamp>,
     /// A replacement turned down, with the marker it was judged against.
     rejected: Option<(Stamp, Option<String>)>,
+    /// The (stamp, marker) `poll` last accepted. A caller that accepted the
+    /// binary and then found it cannot take over hands this back to
+    /// [`ExeWatch::reject_accepted`]; it is cleared on every poll that does
+    /// not accept, so it is only ever the binary just accepted.
+    accepted: Option<(Stamp, Option<String>)>,
 }
 
 impl ExeWatch {
@@ -166,7 +171,15 @@ impl ExeWatch {
         let baseline = stamp(&path);
         let marker = path.with_file_name(VERIFIED_MARKER);
         let marker_at_start = read_marker(&marker);
-        Self { path, marker, baseline, marker_at_start, candidate: None, rejected: None }
+        Self { path, marker, baseline, marker_at_start, candidate: None, rejected: None, accepted: None }
+    }
+
+    /// The binary path this watch was built from. Taken at start, before any
+    /// replacement, so it is the live path to spawn: a fresh `current_exe()`
+    /// after a replace-by-rename points at the deleted inode and returns a
+    /// path with " (deleted)" appended, which does not exist.
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     /// True once the binary differs from the one at start, has not changed since the previous
@@ -177,6 +190,7 @@ impl ExeWatch {
     /// to check it against. A binary turned down is not tried again until it or the marker
     /// changes.
     pub fn poll(&mut self, runs: impl FnOnce(&Path) -> bool) -> bool {
+        self.accepted = None;
         let Some(now) = stamp(&self.path) else {
             self.candidate = None;
             return false;
@@ -199,15 +213,78 @@ impl ExeWatch {
             _ => true,
         };
         if verified && runs(&self.path) {
+            self.accepted = Some((now, marker));
             return true;
         }
         self.rejected = Some((now, marker));
         self.candidate = None;
         false
     }
+
+    /// Mark the replacement `poll` last accepted as rejected, the same latch
+    /// `poll` itself uses: it is not tried again until the binary or the
+    /// marker changes. For a caller that accepted the binary and then found
+    /// it cannot take over (a handoff save failure, a failing
+    /// `--resume-check`, a failed exec): without this, `poll` keeps
+    /// returning true for the same stamp and the failure is retried every
+    /// poll for the rest of the session, each cycle saving a handoff and
+    /// spawning probes. A request that arrives mid-attempt must NOT call
+    /// this: that abort is transient, and the attempt retries at the next
+    /// idle moment.
+    pub fn reject_accepted(&mut self) {
+        if let Some(accepted) = self.accepted.take() {
+            self.rejected = Some(accepted);
+            self.candidate = None;
+        }
+    }
+}
+
+/// How long a probe of a replacement binary may run. `--version` and
+/// `--resume-check` answer in well under a second on a quiet machine; a
+/// hung replacement must not stall the serve loop (or the daemon's poll)
+/// while the request queue fills and breaks.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Run `command` to completion, killing it after `timeout`. False when it
+/// cannot start, times out, or exits non-zero. Implemented as a `try_wait`
+/// poll loop on purpose: `std::process::Child` has no `wait_timeout` method
+/// (that comes from the `wait-timeout` crate's `ChildExt`, which this crate
+/// does not depend on), so calling one would not compile.
+pub(crate) fn probe_runs_with_timeout(mut command: Command, timeout: Duration) -> bool {
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(_) => return false,
+    };
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // try_wait itself failed: reap the child rather than leaking a
+            // process that may still be running.
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
+/// Run `command` to completion, or kill it after [`PROBE_TIMEOUT`].
+pub(crate) fn probe_runs(command: Command) -> bool {
+    probe_runs_with_timeout(command, PROBE_TIMEOUT)
 }
 
 /// Whether `path --version` succeeds: the replacement is a working binary, not a torn copy.
+/// Timed out like every other probe: a hung replacement must not stall the caller.
 pub fn binary_runs(path: &Path) -> bool {
     let mut command = Command::new(path);
     command.arg("--version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -216,5 +293,28 @@ pub fn binary_runs(path: &Path) -> bool {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
-    command.status().is_ok_and(|s| s.success())
+    probe_runs(command)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn probe_times_out_on_a_hung_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("hang.sh");
+        std::fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut command = Command::new(&script);
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let start = std::time::Instant::now();
+        assert!(!probe_runs_with_timeout(command, Duration::from_secs(1)));
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "a hung probe must be killed, not waited out"
+        );
+    }
 }
