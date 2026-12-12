@@ -393,6 +393,7 @@ dependencies = [
  "getrandom 0.3.4",
  "globset",
  "indexmap",
+ "libc",
  "serde",
  "serde_json",
  "sha2",

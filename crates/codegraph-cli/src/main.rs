@@ -274,6 +274,14 @@ enum Command {
         /// Accepted for host compatibility; codegraphV has no telemetry to disable.
         #[arg(long)]
         no_telemetry: bool,
+        /// Resume a session from a handoff file written by a previous binary
+        /// before an exec self-restart (internal; Phase 2 seamless update).
+        #[arg(long, hide = true)]
+        resume: Option<String>,
+        /// Validate a resume handoff file and exit 0 when this binary can
+        /// resume from it, 1 when it cannot (internal pre-check).
+        #[arg(long, hide = true)]
+        resume_check: Option<String>,
     },
     #[command(name = "__daemon", hide = true)]
     DaemonServer {
@@ -1131,8 +1139,19 @@ fn run() -> Result<()> {
             mcp,
             no_watch,
             no_telemetry,
+            resume,
+            resume_check,
         } => {
             let _ = no_telemetry; // no telemetry is emitted by the native runtime
+            // Pre-check for an exec self-restart: validate the handoff and exit
+            // without serving. A binary that predates --resume-check fails here,
+            // so it never takes over a session it cannot resume.
+            if let Some(file) = resume_check {
+                return match codegraph_mcp::session::validate_resume(std::path::Path::new(&file)) {
+                    Ok(()) => Ok(()),
+                    Err(error) => Err(format!("Cannot resume from {file}: {error}").into()),
+                };
+            }
             if !mcp {
                 return Err(
                     "Pass --mcp to serve the MCP protocol over standard input/output.".into(),
@@ -1142,7 +1161,14 @@ fn run() -> Result<()> {
             codegraph_core::supervision::start();
             let path = project.path.map(|path| nodepath::resolve(&[&path]));
             let from = path.clone().unwrap_or_else(|| nodepath::resolve(&["."]));
-            let shared = directory::resolve_server_root(&from, true).root;
+            // A resumed session stays in-process: it IS the fallback session the
+            // old binary was serving, and the daemon proxy would have no record
+            // of the client's initialize to replay. New sessions use the daemon.
+            let shared = if resume.is_some() {
+                None
+            } else {
+                directory::resolve_server_root(&from, true).root
+            };
             let proxied = match shared {
                 Some(shared) if !no_watch && std::env::var("CODEGRAPHV_DAEMON").as_deref() != Ok("0") => {
                     codegraph_mcp::daemon::proxy(&shared, &std::env::current_exe()?)?
@@ -1150,12 +1176,45 @@ fn run() -> Result<()> {
                 _ => false,
             };
             if !proxied {
-                codegraph_mcp::session::serve(
-                    io::BufReader::new(io::stdin()),
-                    io::stdout().lock(),
-                    path,
-                    !no_watch,
-                )?;
+                if let Some(file) = resume {
+                    let state = codegraph_mcp::session::load_resume(std::path::Path::new(&file))
+                        .map_err(|error| format!("Cannot resume from {file}: {error}"))?;
+                    // The handoff is single-use: remove it once loaded, so a stale
+                    // file is never resumed twice.
+                    let _ = std::fs::remove_file(&file);
+                    let session = codegraph_mcp::session::Session::restore(&state);
+                    // The old reader may have consumed input it never framed:
+                    // seed the new reader with those bytes, so a line split
+                    // across the exec completes instead of dying. Unix only:
+                    // on Windows the generic reader has no drain, so the
+                    // successor starts with no pending input.
+                    #[cfg(unix)]
+                    codegraph_mcp::session::serve_stdio(
+                        io::stdout().lock(),
+                        session,
+                        state.pending_input,
+                    )?;
+                    #[cfg(not(unix))]
+                    codegraph_mcp::session::serve_with_session(
+                        io::BufReader::new(io::stdin()),
+                        io::stdout().lock(),
+                        session,
+                    )?;
+                } else {
+                    #[cfg(unix)]
+                    codegraph_mcp::session::serve_stdio(
+                        io::stdout().lock(),
+                        codegraph_mcp::session::Session::new(path, !no_watch),
+                        Vec::new(),
+                    )?;
+                    #[cfg(not(unix))]
+                    codegraph_mcp::session::serve(
+                        io::BufReader::new(io::stdin()),
+                        io::stdout().lock(),
+                        path,
+                        !no_watch,
+                    )?;
+                }
             }
         }
         Command::DaemonServer { path, idle_timeout } => {
