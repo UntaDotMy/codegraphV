@@ -687,7 +687,10 @@ const PUMP_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 /// chunk when the bytes that finish it make a whole JSON text: a genuine
 /// continuation glues, but a fresh complete line that merely follows the
 /// tail is framed on its own, so a seeded tail is never swallowed into
-/// the next line and lost from the drain.
+/// the next line and lost from the drain. Once a tail is proven orphaned
+/// by such a fresh line it is kept in a separate buffer from the live
+/// line, so a later chunk completing the live line is glue-probed against
+/// the live line only; the drain returns orphan then live, in stream order.
 #[cfg(unix)]
 fn pump_run(
     fd: std::os::unix::io::RawFd,
@@ -698,11 +701,19 @@ fn pump_run(
     eof: &std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> PumpDone {
     use std::sync::atomic::Ordering;
+    // A tail proven orphaned by a fresh complete line (it can never be
+    // finished by later bytes, which belong to later lines) is kept apart
+    // from the live line buffer: gluing them would corrupt a later split
+    // line, and the drain must return orphan then live, in stream order.
+    let mut orphan: Vec<u8> = Vec::new();
     let mut buf: Vec<u8> = prefix;
     // A handoff's pending_input (or a drained tail) may already hold
     // whole lines: frame them before reading anything new, in order.
     if flush_lines(&mut buf, sender, pending).is_err() {
-        return PumpDone { leftover: buf, at_eof: false };
+        return PumpDone {
+            leftover: join_leftover(orphan, &buf),
+            at_eof: false,
+        };
     }
     let mut scratch = vec![0u8; 16384];
     loop {
@@ -749,7 +760,9 @@ fn pump_run(
         // fresh complete line does not. Without this, a seeded tail such
         // as `tail` would be swallowed into the next line read off the fd
         // and the drain would come back empty although the tail was never
-        // a line of its own.
+        // a line of its own. The probe runs against the live buffer only:
+        // a tail already proven orphaned lives in `orphan` and is never
+        // glued to anything.
         if !buf.is_empty()
             && chunk.iter().position(|b| *b == b'\n').is_some_and(|rel| {
                 let mut glued = buf.clone();
@@ -758,36 +771,64 @@ fn pump_run(
             })
         {
             // The chunk's first line is a new line, not the tail's
-            // continuation: frame the chunk's lines on their own and keep
-            // the tail carried.
+            // continuation: the tail is orphaned, no later bytes can ever
+            // finish it. An orphaned tail that is not valid UTF-8 errors
+            // now, as the parent code errored when the merged line was
+            // validated, instead of lingering across restarts. This runs
+            // before the chunk's lines are framed, as the parent code
+            // forwarded nothing from that chunk either.
+            if std::str::from_utf8(&buf).is_err() {
+                pending.cancel_all();
+                let _ = sender.try_send(Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "MCP frame is not valid UTF-8",
+                )));
+                let mut leftover = join_leftover(orphan, &buf);
+                leftover.extend_from_slice(chunk);
+                return PumpDone { leftover, at_eof: false };
+            }
+            // Frame the chunk's lines on their own and keep the tail
+            // carried, in its own buffer.
             let mut chunk_buf = chunk.to_vec();
             if flush_lines(&mut chunk_buf, sender, pending).is_err() {
-                let mut leftover = std::mem::take(&mut buf);
+                let mut leftover = join_leftover(orphan, &buf);
                 leftover.extend_from_slice(&chunk_buf);
                 return PumpDone { leftover, at_eof: false };
             }
             // What is left of the chunk is its own partial tail, a new
-            // partial line: carry it after the seeded tail.
-            buf.extend_from_slice(&chunk_buf);
+            // partial line: it becomes the live buffer, and the orphaned
+            // tail stays separate, so a later chunk completing the live
+            // line is glue-probed against the live line only.
+            orphan.append(&mut buf);
+            buf = chunk_buf;
             // The tail check flush_lines would have run on a merged
-            // buffer: a carried tail already longer than the limit can
-            // never become a valid frame.
-            if buf.len() > MAX_FRAME_BYTES {
+            // buffer: orphaned plus live bytes already longer than the
+            // limit can never become a valid frame.
+            if orphan.len() + buf.len() > MAX_FRAME_BYTES {
                 pending.cancel_all();
                 let _ = sender.try_send(Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "MCP frame exceeds 1 MiB",
                 )));
-                return PumpDone { leftover: std::mem::take(&mut buf), at_eof: false };
+                return PumpDone {
+                    leftover: join_leftover(orphan, &buf),
+                    at_eof: false,
+                };
             }
             continue;
         }
         buf.extend_from_slice(chunk);
         if flush_lines(&mut buf, sender, pending).is_err() {
-            return PumpDone { leftover: buf, at_eof: false };
+            return PumpDone {
+                leftover: join_leftover(orphan, &buf),
+                at_eof: false,
+            };
         }
     }
-    PumpDone { leftover: buf, at_eof: eof.load(Ordering::Relaxed) }
+    PumpDone {
+        leftover: join_leftover(orphan, &buf),
+        at_eof: eof.load(Ordering::Relaxed),
+    }
 }
 
 /// True when `bytes` are one whole JSON text (a complete JSON-RPC line,
@@ -797,6 +838,14 @@ fn pump_run(
 fn glued_is_json(bytes: &[u8]) -> bool {
     std::str::from_utf8(bytes)
         .is_ok_and(|text| serde_json::from_str::<serde_json::Value>(text).is_ok())
+}
+
+/// Join an orphaned tail and the live line buffer in stream order for the
+/// drain: the orphan came first, the live line after it.
+#[cfg(unix)]
+fn join_leftover(mut orphan: Vec<u8>, live: &[u8]) -> Vec<u8> {
+    orphan.extend_from_slice(live);
+    orphan
 }
 
 /// Frame every complete line in `buf` and send it, in order, leaving only
@@ -1425,6 +1474,61 @@ mod pump_tests {
             .unwrap();
         assert!(next_line(&lines).contains("\"id\":9"));
         assert_eq!(pump.stop_and_drain(), b"tail");
+    }
+
+    #[test]
+    fn pump_orphaned_seed_tail_does_not_corrupt_a_later_split_line() {
+        // C1: seed `tail`, then a fresh complete line (id 9) orphans it,
+        // then a split line (id 10) across two writes. The orphan must
+        // stay separate from the live line: the second half must complete
+        // the live line into a whole forwarded frame, and the drain must
+        // return only the orphaned tail.
+        let (mut pump, _read, mut write, lines) = test_pump(
+            b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}\n{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"ping\"}\ntail"
+                .to_vec(),
+        );
+        assert!(next_line(&lines).contains("\"id\":7"));
+        assert!(next_line(&lines).contains("\"id\":8"));
+        write
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\"}\n")
+            .unwrap();
+        assert!(next_line(&lines).contains("\"id\":9"));
+        write
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"ping\"")
+            .unwrap();
+        // Let the pump consume the first half on its own, so the
+        // completion arrives as a separate chunk.
+        std::thread::sleep(Duration::from_millis(200));
+        write.write_all(b"}\n").unwrap();
+        assert!(next_line(&lines).contains("\"id\":10"));
+        assert_eq!(pump.stop_and_drain(), b"tail");
+        assert!(
+            lines.try_recv().is_err(),
+            "no garbage line was forwarded after the split line"
+        );
+    }
+
+    #[test]
+    fn pump_orphaned_non_utf8_seed_tail_errors_promptly() {
+        // A seeded tail that is not valid UTF-8 is orphaned the moment a
+        // fresh complete line follows it: it can never become a frame, so
+        // it must error now, as the parent code errored when the merged
+        // line was validated, instead of lingering across restarts.
+        let (mut pump, _read, mut write, lines) = test_pump(vec![0xff, 0xfe]);
+        write
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\"}\n")
+            .unwrap();
+        let err = lines
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the pump must report the non-UTF8 orphaned tail")
+            .err()
+            .expect("the pump must report an error, not a frame");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            pump.stop_and_drain(),
+            b"\xff\xfe{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\"}\n",
+            "the drain must return the orphaned bytes and the unframed chunk, nothing dropped"
+        );
     }
 
     #[test]
