@@ -171,6 +171,10 @@ pub struct Session {
     /// The client's `initialize` params, kept so an exec self-restart can resume
     /// the session without the client re-initializing.
     initialize_params: Option<Value>,
+    /// True when this session runs inside the daemon, which hands it to the new binary
+    /// after an upgrade; false for the in-process server, which keeps the old binary
+    /// until restart. Gates the seamless-upgrade claim and trigger (F3).
+    daemon_hosted: bool,
 }
 impl Session {
     pub(crate) fn process_frame(&mut self, frame: &crate::requests::RequestFrame) -> Vec<Value> {
@@ -190,6 +194,7 @@ impl Session {
             explicit_path,
             cli_path: path,
             initialize_params: None,
+            daemon_hosted: false,
         }
     }
     /// Rebuild a session from a resume handoff, so the new binary serves the same
@@ -222,6 +227,11 @@ impl Session {
                 break;
             }
         }
+    }
+    /// Mark this session as hosted by the daemon (see `daemon_hosted`).
+    pub fn hosted_by_daemon(mut self) -> Self {
+        self.daemon_hosted = true;
+        self
     }
     pub fn process(&mut self, line: &str) -> Vec<Value> {
         let request: Value = match serde_json::from_str(line) {
@@ -269,7 +279,19 @@ impl Session {
                 self.handler.reset_session();
                 self.initialize_params = Some(params.clone());
                 self.apply_initialize_params(&params);
-                let result = json!({"protocolVersion":PROTOCOL_VERSION,"capabilities":{"tools":{"listChanged":true}},"serverInfo":server_info(),"instructions":codegraph_installer::upgrade::initialize_instructions(if self.handler.default_root().is_some(){INSTRUCTIONS}else{NO_INDEX_INSTRUCTIONS},codegraph_installer::upgrade::get_update_notice(env!("CARGO_PKG_VERSION")).as_deref())});
+                // The seamless claim and trigger need a daemon that hands this session
+                // over: in-process serve has none, so it keeps the old binary until
+                // restart and must not claim otherwise.
+                let seamless_upgrade = codegraph_installer::upgrade::seamless_upgrade_available(
+                    &|name: &str| std::env::var(name).ok(),
+                    self.daemon_hosted,
+                );
+                let result = json!({"protocolVersion":PROTOCOL_VERSION,"capabilities":{"tools":{"listChanged":true}},"serverInfo":server_info(),"instructions":codegraph_installer::upgrade::initialize_instructions(if self.handler.default_root().is_some(){INSTRUCTIONS}else{NO_INDEX_INSTRUCTIONS},codegraph_installer::upgrade::get_update_notice(env!("CARGO_PKG_VERSION")).as_deref(),seamless_upgrade)});
+                if seamless_upgrade {
+                    // Initialize is an idle moment: a newer release the background check
+                    // already found upgrades now, and the daemon hands the session over.
+                    codegraph_installer::upgrade::maybe_auto_upgrade(env!("CARGO_PKG_VERSION"));
+                }
                 let mut messages = vec![response(id, result)];
                 if !self.explicit_path && params["capabilities"].get("roots").is_some() {
                     self.roots_requested = true;

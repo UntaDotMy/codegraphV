@@ -578,10 +578,13 @@ pub fn run(root: &str, stop: &AtomicBool, idle_timeout: Duration) -> Result<()> 
         }
         match receiver.recv_timeout(Duration::from_millis(25)) {
             Ok(Event::Connected(id, stream, write_lock)) => {
+                // Sessions hosted here are handed to the new binary after an upgrade, so
+                // the seamless upgrade may be claimed and triggered for them.
+                let session = Session::new(Some(root.clone()), true).hosted_by_daemon();
                 clients.insert(
                     id,
                     Client {
-                        session: Session::new(Some(root.clone()), true),
+                        session,
                         stream,
                         write_lock,
                     },

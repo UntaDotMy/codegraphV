@@ -202,6 +202,125 @@ pub fn run(version: Option<String>, check: bool, force: bool) -> i32 {
     }
 }
 
+/// The previous binary the installer keeps beside the installed one, with the version it
+/// reported and the marker naming its sha256.
+fn prev_names() -> (&'static str, &'static str, &'static str) {
+    if cfg!(windows) {
+        (
+            "codegraphV.exe.prev",
+            "codegraphV.exe.prev.version",
+            "codegraphV.exe.prev.sha256",
+        )
+    } else {
+        (
+            "codegraphV.prev",
+            "codegraphV.prev.version",
+            "codegraphV.prev.sha256",
+        )
+    }
+}
+
+/// The version a `.prev.version` file records: its last word, so both `0.0.14` and
+/// `codegraphV 0.0.14` read the same.
+fn recorded_version(dir: &Path, name: &str) -> Option<String> {
+    std::fs::read_to_string(dir.join(name))
+        .ok()?
+        .split_whitespace()
+        .last()
+        .map(normalize_version)
+}
+
+/// Swap the kept previous binary back into place and restore the marker naming its sha256
+/// (or drop the marker when no previous sha was recorded, so the daemon's marker check has
+/// nothing stale to judge the binary against). The current binary is moved aside first, to
+/// a name a later upgrade cleans up as a stale copy. The kept binary must run and report
+/// the recorded version before it goes back in place: a bad upgrade is exactly what
+/// rollback is for, and a broken previous binary must not take over either. Returns the
+/// version rolled back to.
+pub fn restore_previous(dir: &Path) -> Result<String, String> {
+    let (prev_name, version_name, sha_name) = prev_names();
+    let prev = dir.join(prev_name);
+    if !prev.is_file() {
+        return Err(format!(
+            "No previous version was kept in {} (nothing to roll back to).",
+            dir.display()
+        ));
+    }
+    let recorded = recorded_version(dir, version_name);
+    let reported = reported_version(&prev).ok_or_else(|| {
+        format!(
+            "The kept previous binary {} does not run; not rolling back.",
+            prev.display()
+        )
+    })?;
+    if let Some(recorded) = &recorded {
+        if &reported != recorded {
+            return Err(format!(
+                "The kept previous binary reports {reported} but {version_name} records {recorded}; not rolling back."
+            ));
+        }
+    }
+    let current = dir.join(binary_name());
+    let aside = dir.join(format!(
+        "{}.old-rollback-{}",
+        binary_name(),
+        std::process::id()
+    ));
+    if current.is_file() {
+        // Windows cannot delete a running exe but can rename it; this process is that exe.
+        std::fs::rename(&current, &aside)
+            .map_err(|error| format!("Could not move the current binary aside ({error})."))?;
+    }
+    // The marker names the binary the daemon may hand sessions to: it must name the previous
+    // binary before that binary goes in place.
+    let marker = dir.join("codegraphV.sha256");
+    let previous_marker = std::fs::read_to_string(&marker).ok();
+    match std::fs::read_to_string(dir.join(sha_name)) {
+        Ok(sha) => {
+            let _ = std::fs::write(&marker, sha);
+        }
+        Err(_) => {
+            let _ = std::fs::remove_file(&marker);
+        }
+    }
+    if let Err(error) = std::fs::rename(&prev, &current) {
+        let _ = std::fs::rename(&aside, &current);
+        match previous_marker {
+            Some(text) => {
+                let _ = std::fs::write(&marker, text);
+            }
+            None => {
+                let _ = std::fs::remove_file(&marker);
+            }
+        }
+        return Err(format!(
+            "Could not put the previous binary in place ({error})."
+        ));
+    }
+    // The moved-aside current binary is stale once this process exits.
+    crate::remove_cli::delete_now_or_after_exit(&[aside], &[]);
+    Ok(recorded.unwrap_or(reported))
+}
+
+/// `codegraphV upgrade --rollback`: revert to the previous version the installer kept.
+/// Returns the process exit code.
+pub fn rollback() -> i32 {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
+    match restore_previous(&dir) {
+        Ok(version) => {
+            println!("Rolled back to {version}.");
+            println!("The daemon hands sessions back to the previous binary on its own; an in-process server (no daemon) needs a restart.");
+            println!("{}", reindex_advisory());
+            0
+        }
+        Err(error) => {
+            eprintln!("Error: {error}");
+            1
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,5 +377,122 @@ mod tests {
         let cross = repo.path().join("target").join("x86_64-pc-windows-msvc").join("release").join("codegraphV.exe");
         assert_eq!(source_checkout(&cross).as_deref(), Some(repo.path()));
         assert_eq!(source_checkout(installed), None);
+    }
+
+    #[test]
+    fn rollback_needs_a_kept_previous_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(restore_previous(dir.path()).is_err());
+    }
+
+    /// A runnable stand-in for the kept binary: a shell script answering --version.
+    #[cfg(not(windows))]
+    fn kept_previous(dir: &Path, version_file: &str, with_sha: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let prev = dir.join("codegraphV.prev");
+        std::fs::write(
+            &prev,
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 0.0.14; fi\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&prev, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.join("codegraphV.prev.version"), version_file).unwrap();
+        if with_sha {
+            std::fs::write(dir.join("codegraphV.prev.sha256"), "abc123\n").unwrap();
+        }
+        std::fs::write(dir.join("codegraphV"), "current-bytes").unwrap();
+        std::fs::write(dir.join("codegraphV.sha256"), "bad-sha\n").unwrap();
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn rollback_restores_the_previous_binary_and_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        kept_previous(d, "0.0.14\n", true);
+        assert_eq!(restore_previous(d).unwrap(), "v0.0.14");
+        assert!(std::fs::read_to_string(d.join("codegraphV"))
+            .unwrap()
+            .starts_with("#!/bin/sh"));
+        assert!(!d.join("codegraphV.prev").exists());
+        assert_eq!(
+            std::fs::read_to_string(d.join("codegraphV.sha256")).unwrap(),
+            "abc123\n"
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn rollback_refuses_a_previous_binary_that_disagrees_with_its_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        kept_previous(d, "0.0.13\n", true);
+        assert!(restore_previous(d).is_err());
+        assert!(d.join("codegraphV.prev").exists());
+        assert_eq!(
+            std::fs::read_to_string(d.join("codegraphV")).unwrap(),
+            "current-bytes"
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn rollback_drops_the_marker_when_no_previous_sha_was_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        kept_previous(d, "0.0.14\n", false);
+        assert_eq!(restore_previous(d).unwrap(), "v0.0.14");
+        // No .prev.sha256 was recorded, so the daemon's marker check has nothing stale
+        // to judge the rolled-back binary against: the marker is dropped, not kept.
+        assert!(!d.join("codegraphV.sha256").exists());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn rollback_restores_the_marker_when_the_previous_binary_cannot_go_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        kept_previous(d, "0.0.14\n", true);
+        // The current name is taken by a directory, so renaming the previous binary
+        // into place fails after the marker was already swapped.
+        std::fs::remove_file(d.join("codegraphV")).unwrap();
+        std::fs::create_dir(d.join("codegraphV")).unwrap();
+        let error = restore_previous(d).unwrap_err();
+        assert!(
+            error.contains("Could not put the previous binary in place"),
+            "{error}"
+        );
+        assert!(d.join("codegraphV.prev").exists());
+        assert!(d.join("codegraphV").is_dir());
+        assert_eq!(
+            std::fs::read_to_string(d.join("codegraphV.sha256")).unwrap(),
+            "bad-sha\n"
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn rollback_fails_cleanly_when_the_current_binary_cannot_move_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        kept_previous(d, "0.0.14\n", true);
+        // The aside name is taken by a directory, so the first rename fails before
+        // anything else is touched.
+        std::fs::create_dir(d.join(format!("codegraphV.old-rollback-{}", std::process::id())))
+            .unwrap();
+        let error = restore_previous(d).unwrap_err();
+        assert!(
+            error.contains("Could not move the current binary aside"),
+            "{error}"
+        );
+        assert!(d.join("codegraphV.prev").exists());
+        assert_eq!(
+            std::fs::read_to_string(d.join("codegraphV")).unwrap(),
+            "current-bytes"
+        );
+        assert_eq!(
+            std::fs::read_to_string(d.join("codegraphV.sha256")).unwrap(),
+            "bad-sha\n"
+        );
     }
 }

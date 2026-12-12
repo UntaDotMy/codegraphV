@@ -117,6 +117,18 @@ printf '%s\n' "$(sha256_of "$stage")" > "$marker_stage"
 # mktemp makes it 600; every user who runs this binary's daemon must read it.
 chmod 644 "$marker_stage"
 mv -f "$marker_stage" "$marker"
+# Keep the previous binary for rollback, before the new one goes in place: a bad upgrade
+# can be reverted by renaming it back (`codegraphV upgrade --rollback`), and the daemon
+# hands its sessions back to it. The previous marker names the old binary's sha256, and
+# the version is recorded beside it.
+rm -f "$dir/codegraphV.prev" "$dir/codegraphV.prev.version" "$dir/codegraphV.prev.sha256" 2>/dev/null || true
+if [ -f "$dir/codegraphV" ]; then
+  cp -f "$dir/codegraphV" "$dir/codegraphV.prev" || true
+  # cp without -p leaves the mode to umask; the kept binary must stay executable.
+  chmod +x "$dir/codegraphV.prev" 2>/dev/null || true
+  "$dir/codegraphV" --version > "$dir/codegraphV.prev.version" 2>/dev/null || true
+  if [ "$had_marker" = 1 ]; then printf '%s\n' "$previous_marker" > "$dir/codegraphV.prev.sha256" || true; fi
+fi
 if ! mv -f "$stage" "$dir/codegraphV"; then
   # The binary did not go in place: the marker goes back to what it named before.
   if [ "$had_marker" = 1 ]; then printf '%s\n' "$previous_marker" > "$marker"; else rm -f "$marker"; fi

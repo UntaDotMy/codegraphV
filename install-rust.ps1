@@ -89,7 +89,26 @@ try {
         }
         throw
     }
-    Remove-Item -LiteralPath $aside -Force -ErrorAction SilentlyContinue
+    # Keep the previous binary for rollback: a bad upgrade can be reverted by renaming it back
+    # (`codegraphV upgrade --rollback`), and the daemon hands its sessions back to it. The
+    # previous marker names the old binary's sha256, and the version is recorded beside it.
+    # Clear the stale kept binary and its markers first (as install-rust.sh does): if
+    # keeping this upgrade's previous binary fails, no stale one survives for rollback
+    # to restore a superseded version.
+    Remove-Item -LiteralPath (Join-Path $dir 'codegraphV.exe.prev') -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $dir 'codegraphV.exe.prev.version') -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $dir 'codegraphV.exe.prev.sha256') -Force -ErrorAction SilentlyContinue
+    $prev = Join-Path $dir 'codegraphV.exe.prev'
+    if (Test-Path -LiteralPath $aside) {
+        Move-Item -LiteralPath $aside -Destination $prev -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $prev) {
+            try {
+                $prevVersion = (& $prev --version)
+                if ($prevVersion) { $prevVersion | Out-File -LiteralPath (Join-Path $dir 'codegraphV.exe.prev.version') -Encoding utf8NoBOM }
+            } catch {}
+            if ($null -ne $previousMarker) { [IO.File]::WriteAllText((Join-Path $dir 'codegraphV.exe.prev.sha256'), $previousMarker) }
+        }
+    }
 } finally {
     # The binary did not go in place: the marker goes back to what it named before.
     if ($markerWritten -and -not $swapped) {
