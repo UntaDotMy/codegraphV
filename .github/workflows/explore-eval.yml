@@ -20,6 +20,7 @@ on:
       - 'scripts/bench/questions_heldout.json'
       - 'scripts/bench/compare_explore.py'
       - 'scripts/bench/dump_explore.py'
+      - 'crates/codegraph-mcp/tests/question_probe.rs'
       - '.github/workflows/explore-eval.yml'
   workflow_dispatch:
     inputs:
@@ -107,6 +108,24 @@ jobs:
             python3 scripts/bench/dump_explore.py "$RUNNER_TEMP/bin/$build" "$RUNNER_TEMP/eval-$build" \
               scripts/bench/questions.json "$RUNNER_TEMP/answers/$build"
           done
+
+      # Where explore/question.rs ranks each tuning question's targets, on the head build's
+      # indexes. Tuning set only: the held-out set is never inspected.
+      - name: Rank the tuning questions
+        env:
+          QUESTION_PROBE_WORK: ${{ runner.temp }}/eval-head
+          QUESTION_PROBE_SET: ${{ github.workspace }}/scripts/bench/questions.json
+          QUESTION_PROBE_OUT: ${{ runner.temp }}/bm25-questions.jsonl
+        run: cargo test --locked -p codegraph-mcp --test question_probe -- --ignored --nocapture
+
+      # The held-out set's BM25F rankings, written but not printed.
+      - name: Rank the held-out questions (totals only)
+        env:
+          QUESTION_PROBE_WORK: ${{ runner.temp }}/eval-head
+          QUESTION_PROBE_SET: ${{ github.workspace }}/scripts/bench/questions_heldout.json
+          QUESTION_PROBE_OUT: ${{ runner.temp }}/bm25-heldout.jsonl
+          QUESTION_PROBE_QUIET: "1"
+        run: cargo test --locked -p codegraph-mcp --test question_probe -- --ignored --nocapture
 
       - uses: actions/upload-artifact@v7
         with:
