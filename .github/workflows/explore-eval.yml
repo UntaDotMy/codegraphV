@@ -20,7 +20,6 @@ on:
       - 'scripts/bench/questions_heldout.json'
       - 'scripts/bench/compare_explore.py'
       - 'scripts/bench/dump_explore.py'
-
       - 'crates/codegraph-mcp/tests/question_probe.rs'
       - '.github/workflows/explore-eval.yml'
   workflow_dispatch:
