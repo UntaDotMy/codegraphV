@@ -3,7 +3,9 @@
 //! keyword rankers that beat early neural code search (Zhang et al., NLP4Prog 2021) and
 //! Sourcegraph's field-weighted BM25 (2025):
 //!
-//! - the name, split at `_` and case changes (`format_escaped_str` is format, escaped, str);
+//! - the name, split at `_` and case changes, the whole identifier kept beside
+//!   its parts (`format_escaped_str` is format_escaped_str, format, escaped, str;
+//!   `XMLHttpRequest` is xmlhttprequest, xml, http, request);
 //! - the docstring;
 //! - the body, read from the file, its identifiers split the same way.
 //!
@@ -29,35 +31,57 @@ const B: f64 = 0.75;
 /// Body lines read per definition: a type's body is read through the definitions it holds.
 const BODY_LINES: u32 = 400;
 
-/// Lower-case parts of an identifier or word: `format_escaped_str` and `formatEscapedStr`
-/// both give format, escaped, str.
+/// Lower-case parts of an identifier or word, plus the whole identifier when it
+/// splits into more than one part: `format_escaped_str` is format_escaped_str,
+/// format, escaped, str; `XMLHttpRequest` is xmlhttprequest, xml, http, request.
+/// The whole compound is the rare term that tells one function from another
+/// (Radha & Goktas, arXiv 2605.18561: emit the whole identifier and its
+/// sub-tokens); the parts keep prose words matching. An acronym run splits
+/// before the capital that starts a word (`XMLHttp` is xml, http, not xmlhttp).
 pub fn split_identifier(text: &str) -> Vec<String> {
     let mut parts = Vec::new();
     for word in text.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
+        let mut subs: Vec<String> = Vec::new();
         for piece in word.split('_').filter(|p| !p.is_empty()) {
+            let chars: Vec<char> = piece.chars().collect();
             let mut current = String::new();
-            let mut prev_lower = false;
-            for c in piece.chars() {
-                if c.is_uppercase() && prev_lower && !current.is_empty() {
-                    parts.push(std::mem::take(&mut current).to_lowercase());
+            for (i, &c) in chars.iter().enumerate() {
+                if c.is_uppercase() && !current.is_empty() {
+                    let prev = chars[i - 1];
+                    let next_lower = chars.get(i + 1).is_some_and(|n| n.is_lowercase());
+                    if prev.is_lowercase()
+                        || prev.is_ascii_digit()
+                        || (prev.is_uppercase() && next_lower)
+                    {
+                        subs.push(std::mem::take(&mut current).to_lowercase());
+                    }
                 }
-                prev_lower = c.is_lowercase() || c.is_ascii_digit();
                 current.push(c);
             }
             if !current.is_empty() {
-                parts.push(current.to_lowercase());
+                subs.push(current.to_lowercase());
             }
         }
+        if subs.len() > 1 {
+            parts.push(word.to_lowercase());
+        }
+        parts.extend(subs);
     }
     parts
 }
 
 /// A light stem: `escaped`, `escapes`, `escaping` and `escape` meet at `escap`; `characters`
-/// and `character` at `charact`; `sender` and `send` at `send`. A plural ending goes first,
-/// then one of -ing, -ed, -er, -e.
+/// and `character` at `charact`; `sender` and `send` at `send`; `notifies` and `notify` at
+/// `notify`. A -ies ending goes to -y first, then a plural ending, then one of -ing, -ed, -er, -e.
 pub fn stem(word: &str) -> String {
     let mut w = word.to_lowercase();
     let long_enough = |rest: &str| rest.chars().count() >= 3;
+    // `notifies` and `notify` meet at `notify` (brutal finding B-05): -ies goes to -y
+    // before the plural strip would take -es and leave `notifi`. Only a stem of two or
+    // more letters takes it, so `dies` still meets `die` through the plural strip.
+    if let Some(rest) = w.strip_suffix("ies").filter(|r| r.chars().count() >= 2) {
+        return format!("{rest}y");
+    }
     if !w.ends_with("ss") {
         for suffix in ["es", "s"] {
             if let Some(rest) = w.strip_suffix(suffix).filter(|r| long_enough(r)) {
@@ -269,9 +293,32 @@ mod tests {
 
     #[test]
     fn identifiers_split_at_underscores_and_case_changes() {
-        assert_eq!(split_identifier("format_escaped_str"), ["format", "escaped", "str"]);
-        assert_eq!(split_identifier("formatEscapedStr"), ["format", "escaped", "str"]);
-        assert_eq!(split_identifier("b.fail_fast && failed"), ["b", "fail", "fast", "failed"]);
+        assert_eq!(
+            split_identifier("format_escaped_str"),
+            ["format_escaped_str", "format", "escaped", "str"]
+        );
+        assert_eq!(
+            split_identifier("formatEscapedStr"),
+            ["formatescapedstr", "format", "escaped", "str"]
+        );
+        assert_eq!(
+            split_identifier("b.fail_fast && failed"),
+            ["b", "fail_fast", "fail", "fast", "failed"]
+        );
+        assert_eq!(split_identifier("spawn"), ["spawn"]);
+    }
+
+    #[test]
+    fn acronym_runs_split_before_the_capital_that_starts_a_word() {
+        assert_eq!(
+            split_identifier("XMLHttpRequest"),
+            ["xmlhttprequest", "xml", "http", "request"]
+        );
+        assert_eq!(split_identifier("IOError"), ["ioerror", "io", "error"]);
+        assert_eq!(
+            split_identifier("EofWhileParsingValue"),
+            ["eofwhileparsingvalue", "eof", "while", "parsing", "value"]
+        );
     }
 
     #[test]
@@ -283,5 +330,8 @@ mod tests {
         assert_eq!(stem("sender"), stem("send"));
         assert_eq!(stem("indexes"), stem("index"));
         assert_eq!(stem("class"), "class");
+        assert_eq!(stem("notifies"), stem("notify"));
+        assert_eq!(stem("tries"), stem("try"));
+        assert_eq!(stem("applies"), stem("apply"));
     }
 }

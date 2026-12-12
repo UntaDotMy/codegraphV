@@ -40,3 +40,19 @@ fn the_code_a_leading_answer_calls_follows_it() {
     assert_eq!(at("lock_value"), 0, "{names:?}");
     assert_eq!(at("acquire_permit"), 1, "{names:?}");
 }
+
+#[test]
+fn a_body_calling_the_compound_name_outranks_matching_only_its_parts() {
+    // The question names one compound symbol. Its parts (`validate`, `user`) are
+    // everywhere, so on parts alone the caller loses to definitions named after
+    // one part each; the whole compound in its body is the rare term that puts
+    // it first (hand-computed BM25F: old 0.25 vs 0.42, new 1.15 vs 0.42).
+    let (_dir, cg) = indexed(
+        "pub fn run_check() -> u32 { validate_user() }\n\n\
+         pub fn validate() -> u32 { let user = 1; user }\n\n\
+         pub fn user() -> u32 { let validate = 1; validate }\n",
+    );
+    let ranked = answer(&cg, &words(&["validate_user"]), 10);
+    let names: Vec<&str> = ranked.iter().map(|(n, _)| n.name.as_str()).collect();
+    assert_eq!(names.first().copied(), Some("run_check"), "{names:?}");
+}
