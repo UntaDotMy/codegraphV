@@ -36,6 +36,15 @@
 //! behind the average) is kept, in `CorpusStats`; its `DefinitionStats` is dropped
 //! instead of retained across the admitted files. Every bonus definition is
 //! retained, however empty its fields, because the bonus alone scores it.
+//!
+//! Freed pages are handed back during accumulation, not after it: the allocator
+//! otherwise retains the transient churn (whole file texts, node lists, scan
+//! chunks) and the peak is set while accumulating, so a release after the loop
+//! would be too late to lower it. `answer_capped` therefore calls the binary's
+//! `release_memory` hook at file boundaries once enough admitted bytes have been
+//! read since the last release (see `RELEASE_EVERY_ADMITTED_BYTES`). Correctness
+//! never depends on the hook: it is unset in library and test processes, and
+//! where set it only returns memory no allocation still holds.
 
 use codegraph_core::CodeGraph;
 use codegraph_types::{Node, NodeKind};
@@ -54,6 +63,18 @@ const K1: f64 = 1.2;
 const B: f64 = 0.75;
 /// Body lines read per definition: a type's body is read through the definitions it holds.
 const BODY_LINES: u32 = 400;
+/// Admitted bytes read between allocator releases during accumulation. The
+/// sjq-01 profile (14 Dec 2026) read 41,162,158 admitted bytes and showed
+/// freed-page retention worth roughly 35-43 MB of peak RSS (a purge-delay-0
+/// diagnostic, same stdout and wall time) — retention the global allocator
+/// option must not be changed to chase. Releasing at file boundaries every
+/// 8 MiB of admitted read bounds that retention to one interval's churn with
+/// about five forced collects on that workload, and none at all on a question
+/// whose admitted read stays under the threshold. The threshold is a starting
+/// point for the A/B/C attribution duel, not a tuned constant: if the duel
+/// shows the hook immaterial after the allocation-light counter, this call
+/// site should be removed rather than kept on faith.
+const RELEASE_EVERY_ADMITTED_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Lower-case parts of an identifier or word: `format_escaped_str` and `formatEscapedStr`
 /// both give format, escaped, str.
@@ -1325,6 +1346,7 @@ pub fn answer_capped(
     let mut corpus = CorpusStats::new();
     let mut retained: Vec<DefinitionStats> = Vec::new();
     let mut read = 0u64;
+    let mut bytes_since_release = 0u64;
     for file in cg.get_files().unwrap_or_default() {
         if read > max_bytes {
             break;
@@ -1404,8 +1426,22 @@ pub fn answer_capped(
             "F1 admitted a file its R1 predicate rejects: {}",
             file.path
         );
-        read += text.len() as u64;
+        let text_len = text.len() as u64;
+        read += text_len;
         retained.extend(file_retained);
+        // The file's transient text is done: drop it before any release so
+        // its pages are the allocator's to hand back, then release at this
+        // file boundary once an interval of admitted read has accumulated.
+        // One call site, never per definition or per file: the threshold
+        // bounds the forced collect's cost, and a question under it never
+        // pays it. The hook is the binary's; unset, this is a no-op.
+        drop(lines);
+        drop(text);
+        bytes_since_release += text_len;
+        if bytes_since_release >= RELEASE_EVERY_ADMITTED_BYTES {
+            bytes_since_release = 0;
+            let _ = codegraph_types::memory::release_memory();
+        }
     }
     if corpus.n == 0 {
         return Vec::new();
