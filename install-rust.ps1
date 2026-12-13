@@ -47,6 +47,35 @@ try {
     $markerWritten = $false
     $swapped = $false
     $previousMarker = $null
+    $installLock = $null
+    $installLockStream = $null
+    # One installer at a time, as install-rust.sh's mkdir lock: the lock file is
+    # created with CreateNew, so exactly one installer wins it, and the stream is held
+    # open for the whole install. A crashed run leaves the file; take it over after
+    # ten minutes, so a failure never deadlocks later installs. The finally below
+    # releases only a lock this run actually took.
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $resolvedDir = (Resolve-Path -LiteralPath $dir).ProviderPath
+    $installLock = Join-Path $resolvedDir '.codegraphV.install.lock'
+    try {
+        $installLockStream = [IO.File]::Open($installLock, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    } catch [IO.IOException] {
+        $lockItem = Get-Item -LiteralPath $installLock -ErrorAction SilentlyContinue
+        if (-not $lockItem) { throw }
+        if ($lockItem.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddMinutes(-10)) {
+            Remove-Item -LiteralPath $installLock -Force -ErrorAction SilentlyContinue
+            try {
+                $installLockStream = [IO.File]::Open($installLock, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            } catch [IO.IOException] {
+                throw "Another codegraphV install is in progress ($installLock). Retry when it finishes."
+            }
+        } else {
+            throw "Another codegraphV install is in progress ($installLock). Retry when it finishes."
+        }
+    }
+    $lockBytes = [Text.Encoding]::UTF8.GetBytes("$PID`n")
+    $installLockStream.Write($lockBytes, 0, $lockBytes.Length)
+    $installLockStream.Flush()
     Write-Host "Downloading codegraphV $version..."
     Invoke-WebRequest "$base/$name.zip" -OutFile "$tmp\$name.zip"
     Invoke-WebRequest "$base/SHA256SUMS" -OutFile "$tmp\SHA256SUMS"
@@ -55,7 +84,6 @@ try {
     if (-not $expected -or $expected.ToLower() -ne $actual) { throw "Checksum mismatch for $name.zip; nothing was installed." }
     Expand-Archive -LiteralPath "$tmp\$name.zip" -DestinationPath $tmp
 
-    New-Item -ItemType Directory -Force $dir | Out-Null
     $target = Join-Path $dir 'codegraphV.exe'
     # Copies earlier upgrades moved aside, and stage files a failed run left behind.
     Get-ChildItem -LiteralPath $dir -Filter 'codegraphV.exe.old*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
@@ -69,7 +97,7 @@ try {
     # hands its sessions only to the binary whose sha256 this names (codegraphV.sha256).
     # [IO.File] resolves a relative path against the process directory, not $PWD: use the full one.
     # Its UTF-8 has no BOM, which the daemon's reader needs (Set-Content's utf8 in 5.1 adds one).
-    $markerDir = (Resolve-Path -LiteralPath $dir).ProviderPath
+    $markerDir = $resolvedDir
     $marker = Join-Path $markerDir 'codegraphV.sha256'
     if (Test-Path -LiteralPath $marker) { $previousMarker = [IO.File]::ReadAllText($marker) }
     $markerTemp = Join-Path $markerDir (".codegraphV-" + [guid]::NewGuid() + '.sha256')
@@ -90,8 +118,11 @@ try {
         throw
     }
     # Keep the previous binary for rollback: a bad upgrade can be reverted by renaming it back
-    # (`codegraphV upgrade --rollback`), and the daemon hands its sessions back to it. The
-    # previous marker names the old binary's sha256, and the version is recorded beside it.
+    # (`codegraphV upgrade --rollback`, which also stops auto-upgrade reinstalling the bad
+    # version). The previous marker names the old binary's sha256, and the version is recorded
+    # beside it: after a rollback those records, with the restored marker, prove the rolled-back
+    # state so running sessions can hand back to the previous binary when it supports that.
+    # Replacing them here is also what ends that exception after a successful upgrade.
     # Clear the stale kept binary and its markers first (as install-rust.sh does): if
     # keeping this upgrade's previous binary fails, no stale one survives for rollback
     # to restore a superseded version.
@@ -106,10 +137,15 @@ try {
                 $prevVersion = (& $prev --version)
                 if ($prevVersion) { [IO.File]::WriteAllText((Join-Path $markerDir 'codegraphV.exe.prev.version'), "$prevVersion`n") }
             } catch {}
-            if ($null -ne $previousMarker) { [IO.File]::WriteAllText((Join-Path $dir 'codegraphV.exe.prev.sha256'), $previousMarker) }
+            if ($null -ne $previousMarker) { [IO.File]::WriteAllText((Join-Path $markerDir 'codegraphV.exe.prev.sha256'), $previousMarker) }
         }
     }
 } finally {
+    # Release the install lock this run took, success or failure alike.
+    if ($installLockStream) {
+        $installLockStream.Dispose()
+        Remove-Item -LiteralPath $installLock -Force -ErrorAction SilentlyContinue
+    }
     # The binary did not go in place: the marker goes back to what it named before.
     if ($markerWritten -and -not $swapped) {
         if ($null -ne $previousMarker) { [IO.File]::WriteAllText($marker, $previousMarker) }

@@ -118,9 +118,12 @@ printf '%s\n' "$(sha256_of "$stage")" > "$marker_stage"
 chmod 644 "$marker_stage"
 mv -f "$marker_stage" "$marker"
 # Keep the previous binary for rollback, before the new one goes in place: a bad upgrade
-# can be reverted by renaming it back (`codegraphV upgrade --rollback`), and the daemon
-# hands its sessions back to it. The previous marker names the old binary's sha256, and
-# the version is recorded beside it.
+# can be reverted by renaming it back (`codegraphV upgrade --rollback`, which also stops
+# auto-upgrade reinstalling the bad version). The previous marker names the old binary's
+# sha256, and the version is recorded beside it: after a rollback those records, with the
+# restored marker, prove the rolled-back state so running sessions can hand back to the
+# previous binary when it supports that. Replacing them here is also what ends that
+# exception after a successful upgrade.
 rm -f "$dir/codegraphV.prev" "$dir/codegraphV.prev.version" "$dir/codegraphV.prev.sha256" 2>/dev/null || true
 if [ -f "$dir/codegraphV" ]; then
   cp -f "$dir/codegraphV" "$dir/codegraphV.prev" || true
