@@ -606,7 +606,10 @@ pub fn run(root: &str, stop: &AtomicBool, idle_timeout: Duration) -> Result<()> 
                 // when this daemon can see its binary being replaced, so only then may
                 // the seamless upgrade be claimed and triggered for them.
                 let session = Session::new(Some(root.clone()), true)
-                    .with_restart_available(binary.is_some());
+                    .with_restart_available(binary.is_some())
+                    // The watch's path is the live install path the session's
+                    // auto-upgrade trigger re-runs (never a fresh current_exe()).
+                    .with_exe_path(binary.as_ref().map(|b| b.path().to_path_buf()));
                 clients.insert(
                     id,
                     Client {
@@ -689,7 +692,10 @@ pub fn run(root: &str, stop: &AtomicBool, idle_timeout: Duration) -> Result<()> 
                     &|name: &str| std::env::var(name).ok(),
                     binary.is_some(),
                 ) {
-                    codegraph_installer::upgrade::maybe_auto_upgrade(env!("CARGO_PKG_VERSION"));
+                    codegraph_installer::upgrade::maybe_auto_upgrade(
+                        env!("CARGO_PKG_VERSION"),
+                        binary.as_ref().map(|b| b.path()).unwrap_or(Path::new("")),
+                    );
                 }
             }
         }

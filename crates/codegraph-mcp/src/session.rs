@@ -176,6 +176,12 @@ pub struct Session {
     /// exec-restarts it. False until the hosting loop proves that path exists, so the
     /// seamless-upgrade claim and trigger never promise a swap nobody performs.
     restart_available: bool,
+    /// The live install path of this binary, from the hosting loop's ExeWatch
+    /// (captured at start): what the auto-upgrade trigger re-runs as
+    /// `upgrade <tag>`. A fresh `current_exe()` at trigger time would point at the
+    /// deleted inode after a replace-by-rename. None until the hosting loop
+    /// supplies it; the trigger then claims nothing.
+    exe_path: Option<PathBuf>,
 }
 impl Session {
     pub(crate) fn process_frame(&mut self, frame: &crate::requests::RequestFrame) -> Vec<Value> {
@@ -196,6 +202,7 @@ impl Session {
             cli_path: path,
             initialize_params: None,
             restart_available: false,
+            exe_path: None,
         }
     }
     /// Rebuild a session from a resume handoff, so the new binary serves the same
@@ -240,6 +247,19 @@ impl Session {
     /// Whether this session can restart into a replacement binary.
     pub fn restart_available(&self) -> bool {
         self.restart_available
+    }
+
+    /// Record the live install path from the hosting loop's binary watch (see
+    /// `exe_path`): the daemon passes its watch's path, and the in-process serve
+    /// loop sets it from its own ExeWatch.
+    pub fn with_exe_path(mut self, exe_path: Option<PathBuf>) -> Self {
+        self.exe_path = exe_path;
+        self
+    }
+
+    /// The live install path the auto-upgrade trigger re-runs, when known.
+    pub fn exe_path(&self) -> Option<&Path> {
+        self.exe_path.as_deref()
     }
     pub fn process(&mut self, line: &str) -> Vec<Value> {
         let request: Value = match serde_json::from_str(line) {
@@ -308,7 +328,10 @@ impl Session {
                     // Initialize is an idle moment: a newer release the background check
                     // already found upgrades now, and the restart path hands the
                     // session to the new binary.
-                    codegraph_installer::upgrade::maybe_auto_upgrade(env!("CARGO_PKG_VERSION"));
+                    codegraph_installer::upgrade::maybe_auto_upgrade(
+                        env!("CARGO_PKG_VERSION"),
+                        self.exe_path.as_deref().unwrap_or(Path::new("")),
+                    );
                 }
                 let mut messages = vec![response(id, result)];
                 if !self.explicit_path && params["capabilities"].get("roots").is_some() {
@@ -500,6 +523,9 @@ fn serve_loop<W: Write>(
     // The exec self-restart below is this session's restart path: only with a watch
     // on the binary may it claim or trigger the seamless upgrade.
     session.restart_available = exe_watch.is_some();
+    // The watch's path, captured before any replacement, is the live install path
+    // the auto-upgrade trigger re-runs (never a fresh current_exe()).
+    session.exe_path = exe_watch.as_ref().map(|w| w.path().to_path_buf());
     let mut last_auto_upgrade_check: Option<std::time::Instant> = None;
     loop {
         // Bound the wait so the upgrade poll runs every UPGRADE_POLL even when no
@@ -541,7 +567,13 @@ fn serve_loop<W: Write>(
                         &|name: &str| std::env::var(name).ok(),
                         session.restart_available,
                     ) {
-                        codegraph_installer::upgrade::maybe_auto_upgrade(env!("CARGO_PKG_VERSION"));
+                        codegraph_installer::upgrade::maybe_auto_upgrade(
+                            env!("CARGO_PKG_VERSION"),
+                            exe_watch
+                                .as_ref()
+                                .map(|w| w.path())
+                                .unwrap_or(Path::new("")),
+                        );
                     }
                 }
                 if fired {
@@ -1317,6 +1349,16 @@ mod resume_tests {
             .with_restart_available(false)
             .restart_available());
         assert!(!Session::restore(&sample_state()).restart_available());
+        // The live install path likewise comes only from the hosting loop's watch:
+        // a bare or restored session has none, so its trigger claims nothing.
+        assert_eq!(Session::new(None, false).exe_path(), None);
+        assert_eq!(Session::restore(&sample_state()).exe_path(), None);
+        assert_eq!(
+            Session::new(None, false)
+                .with_exe_path(Some(PathBuf::from("/opt/codegraphV/bin/codegraphV")))
+                .exe_path(),
+            Some(Path::new("/opt/codegraphV/bin/codegraphV"))
+        );
     }
 
     #[test]

@@ -810,7 +810,9 @@ pub struct AutoUpgradeDeps<'a> {
     pub env: &'a dyn Fn(&str) -> Option<String>,
     /// `~/.codegraphV`, where the update cache, attempt claim and suppression list live.
     pub state_dir: Option<&'a Path>,
-    /// This binary, re-run as `upgrade <tag>`.
+    /// This binary's live install path, re-run as `upgrade <tag>`: the path the
+    /// caller's binary watch was built from at start, never a fresh `current_exe()`
+    /// (after a replace-by-rename that points at the deleted inode on Linux).
     pub exe: &'a Path,
     /// The clock, in milliseconds since the Unix epoch.
     pub now: f64,
@@ -870,6 +872,15 @@ pub fn maybe_auto_upgrade_with(current: &str, deps: AutoUpgradeDeps<'_>) -> bool
     ) {
         return false;
     }
+    // No usable binary to re-run — none was supplied, or the path is the deleted
+    // inode a fresh `current_exe()` reports on Linux after a replace-by-rename
+    // ("... (deleted)"): spawning it cannot work, so do not burn the day's claim
+    // or attempt record on it. A caller with the live install path can still win.
+    if deps.exe.as_os_str().is_empty()
+        || deps.exe.to_string_lossy().ends_with(" (deleted)")
+    {
+        return false;
+    }
     // Exactly one process wins the per-tag-per-day claim and may spawn; every loser
     // returns here without spawning, however many sessions trigger at once.
     if !claim_auto_upgrade_attempt(dir, &tag, deps.now) {
@@ -887,9 +898,6 @@ pub fn maybe_auto_upgrade_with(current: &str, deps: AutoUpgradeDeps<'_>) -> bool
     }
     // Record first: a failed spawn is retried tomorrow, not on the next request.
     record_auto_upgrade_attempt(dir, &tag, deps.now);
-    if deps.exe.as_os_str().is_empty() {
-        return false;
-    }
     eprintln!("[CodeGraphV] Auto-upgrading to {tag} (CODEGRAPHV_AUTO_UPGRADE is on).");
     (deps.spawn)(deps.exe, &["upgrade", tag.as_str()])
 }
@@ -897,13 +905,17 @@ pub fn maybe_auto_upgrade_with(current: &str, deps: AutoUpgradeDeps<'_>) -> bool
 /// The auto-upgrade trigger, called at idle moments (initialize and the periodic idle
 /// checks of the daemon and in-process serve loops). See
 /// [`maybe_auto_upgrade_with`] for the decision; this is only the real-world inputs.
-pub fn maybe_auto_upgrade(current: &str) -> bool {
+/// `exe` is the live install path from the caller's binary watch (captured at start,
+/// before any replacement): a fresh `current_exe()` here would point at the deleted
+/// inode after a replace-by-rename and burn the day's claim on a spawn that cannot
+/// run. An empty path means no live path is known and nothing is claimed.
+pub fn maybe_auto_upgrade(current: &str, exe: &Path) -> bool {
     maybe_auto_upgrade_with(
         current,
         AutoUpgradeDeps {
             env: &process_env,
             state_dir: default_state_dir().as_deref(),
-            exe: &std::env::current_exe().unwrap_or_default(),
+            exe,
             now: now_ms(),
             spawn: &spawn_program,
             kick_refresh: &|dir: &Path, current: &str| {
@@ -1423,7 +1435,7 @@ mod tests {
     }
 
     #[test]
-    fn maybe_auto_upgrade_with_no_exe_records_and_does_nothing() {
+    fn maybe_auto_upgrade_with_no_usable_exe_burns_no_claim() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         let t0 = 1_000_000_000_000.0;
@@ -1436,15 +1448,18 @@ mod tests {
                 .borrow_mut()
                 .push((dir.to_path_buf(), current.to_string()));
         };
-        let spawn = |_: &Path, _: &[&str]| panic!("must not spawn without an exe");
-        assert!(!maybe_auto_upgrade_with(
-            "0.0.1",
-            deps(&env, Some(d), Path::new(""), t0, &spawn, &kick_refresh)
-        ));
-        assert_eq!(
-            read_auto_upgrade_attempt(d),
-            Some(("v0.0.2".to_string(), t0))
-        );
+        let spawn = |_: &Path, _: &[&str]| panic!("must not spawn without a usable exe");
+        // No exe at all, and the deleted-inode path a fresh current_exe() reports
+        // on Linux after a replace-by-rename: neither may burn the day's claim or
+        // attempt record, so a caller holding the live install path can still win.
+        for exe in [Path::new(""), Path::new("/fake/bin/codegraphV (deleted)")] {
+            assert!(!maybe_auto_upgrade_with(
+                "0.0.1",
+                deps(&env, Some(d), exe, t0, &spawn, &kick_refresh)
+            ));
+            assert!(read_auto_upgrade_attempt(d).is_none());
+            assert!(!auto_upgrade_claim_path(d, "v0.0.2", t0).exists());
+        }
         assert!(kicked.borrow().is_empty());
     }
 
