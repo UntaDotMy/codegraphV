@@ -263,15 +263,19 @@ fn the_memo_verdict_follows_the_argument_text_not_the_macro_name() {
 #[test]
 fn the_memo_bound_clearing_changes_no_output() {
     // More distinct argument texts than the memo holds: it clears whole and
-    // recomputes, and every call is still read exactly once.
+    // recomputes, and every call is still read exactly once. The names are
+    // `call{i}`, never `f{i}`: `f32` and `f64` are primitive types, not
+    // identifiers, so the scan reads no call from `foo!(f32())` or
+    // `foo!(f64())` with or without the memo — naming them `f{i}` counts
+    // 4,098, and the two missing are the test's miscount, not lost output.
     let mut source = String::from("fn run() {\n");
     for i in 0..4100 {
-        source.push_str(&format!("    foo!(f{i}());\n"));
+        source.push_str(&format!("    foo!(call{i}());\n"));
     }
     source.push_str("}\n");
     let calls = calls_from(&source, "run");
     assert_eq!(calls.len(), 4100);
-    assert!(calls.contains(&"f0".to_string()) && calls.contains(&"f4099".to_string()));
+    assert!(calls.contains(&"call0".to_string()) && calls.contains(&"call4099".to_string()));
 }
 
 #[test]
