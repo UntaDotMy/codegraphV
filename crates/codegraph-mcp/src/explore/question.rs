@@ -16,6 +16,13 @@
 //! admitted definitions only, so a word most code uses ("string") counts for little
 //! and a rare one ("escaped") for much.
 //! Nothing here knows any query or repository: it is the same scoring for every question.
+//!
+//! Retention (F3): only compact per-definition statistics are kept across the admitted
+//! files — per-field total stem counts (folded into the length) and per-query-stem
+//! counts per field (for tf and df), plus the node, factor and bonus. The full stem
+//! maps are dropped after extraction, and the path stems are counted once per file,
+//! not cloned per definition. The file's text is still read whole per admitted file
+//! (transient); the saving is peak retention, not I/O volume.
 
 use codegraph_core::CodeGraph;
 use codegraph_types::{Node, NodeKind};
