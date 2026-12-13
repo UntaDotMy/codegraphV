@@ -20,9 +20,15 @@
 //! Retention (F3): only compact per-definition statistics are kept across the admitted
 //! files — per-field total stem counts (folded into the length) and per-query-stem
 //! counts per field (for tf and df), plus the node, factor and bonus. The full stem
-//! maps are dropped after extraction, and the path stems are counted once per file,
+//! maps are dropped after extraction, and the path counts are counted once per file,
 //! not cloned per definition. The file's text is still read whole per admitted file
 //! (transient); the saving is peak retention, not I/O volume.
+//!
+//! Counting is allocation-light: `StemCounter` streams each field through the same
+//! split/stem semantics as `stems()` into reusable scratch buffers, so building the
+//! statistics materialises no `Vec<String>` of stems per definition and no joined
+//! body text. The semantics are pinned by differential tests against `stems()` and
+//! `DefinitionStats::from_stems`.
 
 use codegraph_core::CodeGraph;
 use codegraph_types::{Node, NodeKind};
@@ -108,6 +114,229 @@ fn stems(text: &str) -> Vec<String> {
     split_identifier(text).iter().filter(|p| p.chars().count() >= 2).map(|p| stem(p)).collect()
 }
 
+/// Scratch capacity `StemCounter` retains between pieces. A single huge token may
+/// grow a buffer far past this; the buffer is dropped back to empty after such a
+/// piece instead of being retained for the rest of the question.
+const STEM_SCRATCH_CAP: usize = 4096;
+
+/// Where `stem(w)` lands inside `w`, without building it: the stem is always a
+/// prefix of the lower-cased word, optionally with a `y` appended (the -ies/-ie
+/// rules). Returns the prefix byte length and whether to append `y`.
+///
+/// This mirrors `stem` rule for rule on an already lower-cased `w` (`stem`
+/// lower-cases its input again, which changes nothing: lower-casing is
+/// idempotent, final sigma included — the differential tests pin this). Every
+/// suffix `stem` strips is ASCII, so a rest's character count is `w_chars`
+/// minus the suffix length, and slicing at `w.len() - suffix.len()` stays on a
+/// char boundary exactly as in `stem`.
+fn stem_bounds(w: &str, w_chars: usize) -> (usize, bool) {
+    if w.ends_with("ies") && w_chars > 4 {
+        return (w.len() - 3, true);
+    }
+    if w.ends_with("ie") && w_chars > 3 {
+        return (w.len() - 2, true);
+    }
+    let mut end = w.len();
+    let mut chars = w_chars;
+    if !w.ends_with("ss") {
+        for suffix in ["es", "s"] {
+            // `ends_with` first: a present ASCII suffix means `chars` covers it.
+            if w[..end].ends_with(suffix) && chars - suffix.len() >= 3 {
+                end -= suffix.len();
+                chars -= suffix.len();
+                break;
+            }
+        }
+    }
+    for suffix in ["ing", "ed", "er", "e"] {
+        if w[..end].ends_with(suffix) && chars - suffix.len() >= 3 {
+            end -= suffix.len();
+            break;
+        }
+    }
+    (end, false)
+}
+
+/// Streams text through exactly the token stream `stems()` builds — the same
+/// separators (anything not alphanumeric or `_`), the same `_` and camelCase
+/// splits (upper-case after lower-case or an ASCII digit), the same Unicode
+/// lower-casing, the same two-character floor and the same `stem` rules — but
+/// hands each stem to a sink as a borrowed slice of reusable scratch instead of
+/// allocating a `String` per occurrence. One counter is reused across every
+/// field of every definition of a question, so counting allocates only when a
+/// piece outgrows the scratch (and oversized scratch is dropped, see
+/// `STEM_SCRATCH_CAP`).
+///
+/// The sink returns whether to keep scanning: counting always does, the
+/// admission match check stops at the first hit. Stopping never changes the
+/// decision — it only skips tokenizing text whose stems cannot un-match it.
+struct StemCounter {
+    /// The identifier piece in progress, original case.
+    piece: String,
+    /// Whether `piece` is all ASCII, so it lower-cases in place exactly.
+    piece_ascii: bool,
+    /// `piece` lower-cased, as `split_identifier` lower-cases each part.
+    lowered: String,
+    /// The stemmed piece, only built when `stem` appends `y` (see
+    /// `stem_bounds`); otherwise the stem is a slice of `lowered`.
+    stemmed: String,
+    /// The previous character of the piece was lower-case or an ASCII digit
+    /// (the case-split state of `split_identifier`).
+    prev_lower: bool,
+}
+
+impl StemCounter {
+    fn new() -> Self {
+        StemCounter {
+            piece: String::new(),
+            piece_ascii: true,
+            lowered: String::new(),
+            stemmed: String::new(),
+            prev_lower: false,
+        }
+    }
+
+    /// Drop any scratch buffer a huge piece grew past the retained cap.
+    fn trim_scratch(&mut self) {
+        for buf in [&mut self.piece, &mut self.lowered, &mut self.stemmed] {
+            if buf.capacity() > STEM_SCRATCH_CAP {
+                *buf = String::new();
+            }
+        }
+    }
+
+    /// Finish the piece in progress, if any, handing its stem to `sink` when it
+    /// survives the two-character floor `stems()` applies to the lower-cased
+    /// part. Returns the sink's keep-scanning verdict (`true` when there was
+    /// nothing to hand over).
+    fn flush(&mut self, sink: &mut impl FnMut(&str) -> bool) -> bool {
+        self.prev_lower = false;
+        if self.piece.is_empty() {
+            return true;
+        }
+        if self.piece_ascii {
+            // ASCII lower-casing is A-Z to a-z, in place, exactly what
+            // `to_lowercase` does to an ASCII piece.
+            self.lowered.clear();
+            self.lowered.push_str(&self.piece);
+            self.lowered.make_ascii_lowercase();
+        } else {
+            // Full Unicode lower-casing, final sigma and expansions included:
+            // the allocating `to_lowercase` is kept for non-ASCII pieces, and
+            // its allocation becomes the scratch buffer.
+            self.lowered = self.piece.to_lowercase();
+        }
+        self.piece.clear();
+        self.piece_ascii = true;
+        let w_chars = if self.lowered.is_ascii() {
+            self.lowered.len()
+        } else {
+            self.lowered.chars().count()
+        };
+        if w_chars < 2 {
+            self.trim_scratch();
+            return true;
+        }
+        let (end, append_y) = stem_bounds(&self.lowered, w_chars);
+        let keep = if append_y {
+            self.stemmed.clear();
+            self.stemmed.push_str(&self.lowered[..end]);
+            self.stemmed.push('y');
+            sink(&self.stemmed)
+        } else {
+            sink(&self.lowered[..end])
+        };
+        self.trim_scratch();
+        keep
+    }
+
+    /// Scan one text, handing every stem `stems(text)` would build to `sink`,
+    /// in order. The end of the text ends the piece in progress, exactly as a
+    /// separator would — so scanning body lines one by one yields the stems of
+    /// the lines joined with `"\n"`, whose newline is itself a separator.
+    fn scan_text(&mut self, text: &str, sink: &mut impl FnMut(&str) -> bool) {
+        for c in text.chars() {
+            if !(c.is_alphanumeric() || c == '_') || c == '_' {
+                if !self.flush(sink) {
+                    self.discard_piece();
+                    return;
+                }
+                continue;
+            }
+            if c.is_uppercase() && self.prev_lower && !self.piece.is_empty() {
+                if !self.flush(sink) {
+                    self.discard_piece();
+                    return;
+                }
+            }
+            self.prev_lower = c.is_lowercase() || c.is_ascii_digit();
+            self.piece_ascii &= c.is_ascii();
+            self.piece.push(c);
+        }
+        let _ = self.flush(sink);
+    }
+
+    /// Abandon a partially scanned text (the sink stopped the scan): the next
+    /// text starts from a clean piece, as a fresh `stems()` call would.
+    fn discard_piece(&mut self) {
+        self.piece.clear();
+        self.piece_ascii = true;
+        self.prev_lower = false;
+        self.trim_scratch();
+    }
+
+    /// Count one field's stems into `totals[field]` (every stem) and
+    /// `tf[j][field]` (the occurrences of `query_index`'s stem `j`), exactly
+    /// the counts `DefinitionStats::from_stems` extracts from `stems(text)`.
+    fn count_text(
+        &mut self,
+        text: &str,
+        field: usize,
+        query_index: &HashMap<&str, usize>,
+        totals: &mut [usize; 4],
+        tf: &mut [[usize; 4]],
+    ) {
+        self.scan_text(text, &mut |s| {
+            totals[field] += 1;
+            if let Some(&j) = query_index.get(s) {
+                tf[j][field] += 1;
+            }
+            true
+        });
+    }
+
+    /// Count a body window line by line: the same stems as the joined body
+    /// text, without building it (see `scan_text`).
+    fn count_lines(
+        &mut self,
+        lines: &[&str],
+        field: usize,
+        query_index: &HashMap<&str, usize>,
+        totals: &mut [usize; 4],
+        tf: &mut [[usize; 4]],
+    ) {
+        for line in lines {
+            self.count_text(line, field, query_index, totals, tf);
+        }
+    }
+
+    /// Whether any stem of `text` is in `query` — the admission test
+    /// `stems(text).iter().any(|s| query.contains(s))`, stopping at the first
+    /// hit.
+    fn any_match(&mut self, text: &str, query: &HashSet<String>) -> bool {
+        let mut matched = false;
+        self.scan_text(text, &mut |s| {
+            if query.contains(s) {
+                matched = true;
+                false
+            } else {
+                true
+            }
+        });
+        matched
+    }
+}
+
 fn answers_questions(kind: NodeKind) -> bool {
     !matches!(
         kind,
@@ -150,12 +379,34 @@ struct DefinitionStats {
 }
 
 impl DefinitionStats {
+    /// Build from counts `StemCounter` extracted field by field: `tf` aligned
+    /// with the query order and the per-field stem totals the length folds in,
+    /// weighted exactly as `from_stems` weights them.
+    fn from_counts(
+        node: Node,
+        tf: Vec<[usize; 4]>,
+        totals: [usize; 4],
+        factor: f64,
+        bonus: bool,
+    ) -> Self {
+        let length = NAME_WEIGHT * totals[0] as f64
+            + PATH_WEIGHT * totals[1] as f64
+            + DOC_WEIGHT * totals[2] as f64
+            + BODY_WEIGHT * totals[3] as f64;
+        DefinitionStats { node, tf, length, factor, bonus }
+    }
+
     /// Build from the four fields' stem lists, already tokenized exactly as
     /// scoring tokenizes them, and the query-stem index (`query[i]` -> `i`).
     /// The stem lists are transient: only the counts above are retained.
     /// The path stems are computed once per file by the caller and shared by
     /// every definition in it — the same counts the old per-definition clone
     /// of the path map held.
+    ///
+    /// Test-only reference oracle: production counting goes through
+    /// `StemCounter`, and the differential tests pin the two to identical
+    /// `tf` and `length`.
+    #[cfg(test)]
     fn from_stems(
         node: Node,
         fields: [&[String]; 4],
@@ -916,25 +1167,29 @@ fn file_admitted_streamed(
     file_path: &str,
     nodes: &[&Node],
     query: &HashSet<String>,
+    counter: &mut StemCounter,
 ) -> bool {
     // The path is scored per definition from the index, so it is checked
     // without touching the file — the same stemmed path `answer_capped`
-    // puts in every candidate's stats.
-    let path_match = stems(file_path.rsplit_once('.').map_or(file_path, |(p, _)| p))
-        .iter()
-        .any(|s| query.contains(s));
+    // puts in every candidate's stats. The index-field checks run through
+    // the allocation-light counter; the decision is the same `any` over the
+    // same stems (stopping at the first hit cannot un-match a file, and the
+    // body intervals below are still built for every node).
+    let path_match =
+        counter.any_match(file_path.rsplit_once('.').map_or(file_path, |(p, _)| p), query);
     // Names and docstrings come from the index too; only the body needs the
-    // file. The body windows are the same line ranges `answer_capped` joins
-    // into each definition's body text.
+    // file. The body windows are the same line ranges `answer_capped` counts
+    // into each definition's body field.
     let mut name_or_doc_match = false;
     let mut intervals: Vec<(usize, usize)> = Vec::new();
     for node in nodes {
-        if stems(&node.name).iter().any(|s| query.contains(s)) {
-            name_or_doc_match = true;
-        }
-        if let Some(doc) = node.docstring.as_deref() {
-            if stems(doc).iter().any(|s| query.contains(s)) {
+        if !name_or_doc_match {
+            if counter.any_match(&node.name, query) {
                 name_or_doc_match = true;
+            } else if let Some(doc) = node.docstring.as_deref() {
+                if counter.any_match(doc, query) {
+                    name_or_doc_match = true;
+                }
             }
         }
         let start = node.start_line.max(1) as usize;
@@ -992,7 +1247,14 @@ pub fn answer_capped(
         query.iter().enumerate().map(|(i, t)| (t.as_str(), i)).collect();
     // F3: only the compact stats are retained across admitted files — the
     // file's text is still read whole per admitted file (transient), but the
-    // full stem maps are dropped after extraction.
+    // full stem maps are dropped after extraction. Counting streams through
+    // one reusable `StemCounter`: no stem list per definition, no joined
+    // body text.
+    let mut counter = StemCounter::new();
+    // The path counts template, refilled per admitted file and cloned into
+    // each of its definitions (field 1), so the path is counted once per
+    // file, not once per definition.
+    let mut path_tf = vec![[0usize; 4]; query.len()];
     let mut stats: Vec<DefinitionStats> = Vec::new();
     let mut read = 0u64;
     for file in cg.get_files().unwrap_or_default() {
@@ -1011,7 +1273,7 @@ pub fn answer_capped(
             let answerable: Vec<&Node> =
                 nodes.iter().filter(|n| answers_questions(n.kind)).collect();
             !answerable.is_empty()
-                && file_admitted_streamed(root, &file.path, &answerable, &query_set)
+                && file_admitted_streamed(root, &file.path, &answerable, &query_set, &mut counter)
         };
         if !admitted {
             continue;
@@ -1019,10 +1281,20 @@ pub fn answer_capped(
         let Ok(text) = std::fs::read_to_string(root.join(&file.path)) else { continue };
         let lines: Vec<&str> = text.lines().collect();
         let in_tests = is_non_production(&file.path);
-        // The path stems are computed once per file and shared by every
-        // definition in it — the same counts the old per-definition clone of
-        // the path map held, without the clone.
-        let path_stems = stems(file.path.rsplit_once('.').map_or(file.path.as_str(), |(p, _)| p));
+        // The path is counted once per file into the template every
+        // definition in it clones — the same counts the old per-definition
+        // clone of the path map held, without the clone.
+        let mut path_totals = [0usize; 4];
+        for counts in &mut path_tf {
+            *counts = [0; 4];
+        }
+        counter.count_text(
+            file.path.rsplit_once('.').map_or(file.path.as_str(), |(p, _)| p),
+            1,
+            &query_index,
+            &mut path_totals,
+            &mut path_tf,
+        );
         // Candidates are built exactly as R1 built them; only admitted files
         // reach this point, and only admitted files consume the read budget
         // (the M2 fix R1 made — a dropped file never reaches `read +=`).
@@ -1035,19 +1307,21 @@ pub fn answer_capped(
             }
             let start = node.start_line.max(1) as usize;
             let end = (node.end_line.min(node.start_line.saturating_add(BODY_LINES)) as usize).min(lines.len());
-            let body_text = if start <= end { lines[start - 1..end].join("\n") } else { String::new() };
-            let name_stems = stems(&node.name);
-            let doc_stems = node.docstring.as_deref().map(stems).unwrap_or_default();
-            let body_stems = stems(&body_text);
+            let mut totals = [0, path_totals[1], 0, 0];
+            let mut tf = path_tf.clone();
+            counter.count_text(&node.name, 0, &query_index, &mut totals, &mut tf);
+            if let Some(doc) = node.docstring.as_deref() {
+                counter.count_text(doc, 2, &query_index, &mut totals, &mut tf);
+            }
+            if start <= end {
+                // Line by line, the stems of the joined body text without
+                // building it: the joining newline is a separator, and each
+                // line scan ends its piece the same way.
+                counter.count_lines(&lines[start - 1..end], 3, &query_index, &mut totals, &mut tf);
+            }
             let factor = if in_tests && !tests_asked { TEST_FACTOR } else { 1.0 };
             let bonus = named.contains(&node.name.to_lowercase());
-            file_stats.push(DefinitionStats::from_stems(
-                node,
-                [&name_stems, &path_stems, &doc_stems, &body_stems],
-                &query_index,
-                factor,
-                bonus,
-            ));
+            file_stats.push(DefinitionStats::from_counts(node, tf, totals, factor, bonus));
         }
         // The staged scan admitted this file, so the R1 predicate over the
         // built candidates must agree: this cross-checks the scan against
@@ -1428,6 +1702,7 @@ mod tests {
     fn f1_file_admitted_streamed_checks_index_fields_and_validity() {
         let dir = tempfile::tempdir().unwrap();
         let (_, query_set) = query_stems(&["movies", "quantum"]);
+        let mut counter = StemCounter::new();
         let node = |name: &str, doc: Option<&str>, start: u32, end: u32| {
             let mut node = Node::new(
                 "test",
@@ -1450,13 +1725,13 @@ mod tests {
         std::fs::create_dir_all(&path_dir).unwrap();
         std::fs::write(path_dir.join("notes.rs"), "pub fn notes() -> u32 {\n    1\n}\n").unwrap();
         let notes = node("notes", None, 1, 3);
-        assert!(file_admitted_streamed(dir.path(), "movie/notes.rs", &[&notes], &query_set));
+        assert!(file_admitted_streamed(dir.path(), "movie/notes.rs", &[&notes], &query_set, &mut counter));
         // The same path match is vetoed when the file is not valid UTF-8:
         // `answer()` drops it before any field is looked at.
         std::fs::write(path_dir.join("notes.rs"), b"pub fn notes() -> u32 {\n    1\n}\n\xff\n").unwrap();
-        assert!(!file_admitted_streamed(dir.path(), "movie/notes.rs", &[&notes], &query_set));
+        assert!(!file_admitted_streamed(dir.path(), "movie/notes.rs", &[&notes], &query_set, &mut counter));
         // ... and when the file cannot be read at all.
-        assert!(!file_admitted_streamed(dir.path(), "movie/gone.rs", &[&notes], &query_set));
+        assert!(!file_admitted_streamed(dir.path(), "movie/gone.rs", &[&notes], &query_set, &mut counter));
         // Name-only and doc-only matches, with a body that holds no stem.
         std::fs::write(
             dir.path().join("plain.rs"),
@@ -1464,12 +1739,12 @@ mod tests {
         )
         .unwrap();
         let player = node("movie_player", None, 1, 4);
-        assert!(file_admitted_streamed(dir.path(), "plain.rs", &[&player], &query_set));
+        assert!(file_admitted_streamed(dir.path(), "plain.rs", &[&player], &query_set, &mut counter));
         let play = node("play", Some("movie night, every Friday."), 1, 4);
-        assert!(file_admitted_streamed(dir.path(), "plain.rs", &[&play], &query_set));
+        assert!(file_admitted_streamed(dir.path(), "plain.rs", &[&play], &query_set, &mut counter));
         // Nothing anywhere: not admitted.
         let plain = node("play", None, 1, 4);
-        assert!(!file_admitted_streamed(dir.path(), "plain.rs", &[&plain], &query_set));
+        assert!(!file_admitted_streamed(dir.path(), "plain.rs", &[&plain], &query_set, &mut counter));
     }
 
     // --- GATE: staged missing-words scan -----------------------------------
@@ -1745,5 +2020,237 @@ mod tests {
         assert_eq!(stats.length, 3.0 * 1.0 + 2.0 * 1.0 + 2.0 * 0.0 + 1.0 * 4.0);
         assert_eq!(stats.tf, vec![[0, 0, 0, 0], [0, 0, 0, 0]]);
         assert!(!file_matches_query(&[stats]));
+    }
+    // --- A: allocation-light exact counter -------------------------------
+    //
+    // `StemCounter` must reproduce `stems()` / `from_stems` exactly — same
+    // totals, same tf at the same query positions, same length, zero
+    // tolerance — on every shape of input the old allocating path saw. The
+    // reference below is the old path itself, kept as a test oracle.
+
+    /// Count one field's text with the counter; returns (total, per-query tf).
+    fn counted_field(
+        counter: &mut StemCounter,
+        text: &str,
+        query: &[String],
+    ) -> (usize, Vec<usize>) {
+        let query_index: HashMap<&str, usize> =
+            query.iter().enumerate().map(|(i, t)| (t.as_str(), i)).collect();
+        let mut totals = [0usize; 4];
+        let mut tf = vec![[0usize; 4]; query.len()];
+        counter.count_text(text, 2, &query_index, &mut totals, &mut tf);
+        (totals[2], tf.iter().map(|counts| counts[2]).collect())
+    }
+
+    /// The same counts from the allocating reference.
+    fn reference_field(text: &str, query: &[String]) -> (usize, Vec<usize>) {
+        let reference = stems(text);
+        let tf = query
+            .iter()
+            .map(|q| reference.iter().filter(|s| *s == q).count())
+            .collect();
+        (reference.len(), tf)
+    }
+
+    #[test]
+    fn a_counter_matches_stems_reference_exactly() {
+        // Query positions matter: tf is aligned with this order, and the
+        // counter must not reorder, deduplicate or drop a position.
+        let query: Vec<String> =
+            ["quantum", "movy", "cooky", "abc", "escap", "the", "café"]
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect();
+        let long_token = "x".repeat(100_000);
+        let cases: Vec<String> = vec![
+            "".to_owned(),
+            " ".to_owned(),
+            "\n\n\t\r\n".to_owned(),
+            "---___...///\\\\".to_owned(),
+            "a b c 1 2".to_owned(),
+            "format_escaped_str formatEscapedStr".to_owned(),
+            "snake_case__double__underscore _leading trailing_".to_owned(),
+            "camelCase PascalCase ABCDef ABc aBc".to_owned(),
+            "abc1Def a1B2c3 x9Y version2Point0 utf8Encoder".to_owned(),
+            "foo-bar foo.bar foo/bar foo::bar (movie) [quantum]".to_owned(),
+            "movie movie movies Movie MOVIES movy".to_owned(),
+            "cookie cookies cooky zombie zombies".to_owned(),
+            "abcinges quantuminges escapes escaping escaped escape".to_owned(),
+            "classes class indexes sender send characters character".to_owned(),
+            "okies okie dies die ties tie notifies notify tries try".to_owned(),
+            "the The THE theatre them".to_owned(),
+            "café CAFÉ caféBar naïve façade".to_owned(),
+            "cafe\u{301} cafe\u{301}Bar e\u{301}lan".to_owned(),
+            "ΟΣ οσ ΟΣΑ ΣΣ σς İ i\u{307} İstanbul ß ﬁle".to_owned(),
+            "€ movie 😀 quantum movi€e".to_owned(),
+            "abcingesing abceses es s ing ed er e ies ie".to_owned(),
+            format!("{long_token} movie {long_token}Movie"),
+            format!("movie{}quantum", " ".repeat(10_000)),
+        ];
+        // One counter reused across every case, as production reuses it
+        // across definitions: state must never leak between texts.
+        let mut counter = StemCounter::new();
+        for text in &cases {
+            assert_eq!(
+                counted_field(&mut counter, text, &query),
+                reference_field(text, &query),
+                "counter disagrees with stems(): {text:?}"
+            );
+        }
+        // An empty query still counts every stem in the total.
+        assert_eq!(counted_field(&mut counter, "movie quantum", &[]), (2, Vec::new()));
+        assert_eq!(counted_field(&mut counter, "", &query), (0, vec![0; query.len()]));
+    }
+
+    #[test]
+    fn a_counter_scratch_does_not_retain_a_huge_token() {
+        let (query, _) = query_stems(&["movies", "quantum"]);
+        let mut counter = StemCounter::new();
+        let huge = format!("{} movie", "x".repeat(200_000));
+        assert_eq!(counted_field(&mut counter, &huge, &query), reference_field(&huge, &query));
+        // After the huge piece the scratch is back under the retained cap,
+        // and a following small text still counts exactly.
+        assert!(counter.piece.capacity() <= STEM_SCRATCH_CAP);
+        assert!(counter.lowered.capacity() <= STEM_SCRATCH_CAP);
+        assert!(counter.stemmed.capacity() <= STEM_SCRATCH_CAP);
+        assert_eq!(
+            counted_field(&mut counter, "movie quantum", &query),
+            reference_field("movie quantum", &query)
+        );
+    }
+
+    #[test]
+    fn a_counted_stats_match_from_stems_including_body_boundaries() {
+        // Whole-definition differential: counter + path template + line-wise
+        // body against `from_stems` over `stems()` of the joined body text.
+        let (query, _) = query_stems(&["movies", "quantum", "cookies"]);
+        let query_index: HashMap<&str, usize> =
+            query.iter().enumerate().map(|(i, t)| (t.as_str(), i)).collect();
+        let node = |name: &str, path: &str| {
+            Node::new(
+                "test",
+                NodeKind::Function,
+                name,
+                name,
+                path,
+                codegraph_types::Language::Rust,
+                1,
+                1,
+                0,
+                0,
+                0,
+            )
+        };
+        // (name, path, doc, body lines)
+        let cases: Vec<(&str, &str, Option<&str>, Vec<&str>)> = vec![
+            ("movie_player", "src/movie/quantum.rs", Some("Plays movies."), vec!["let movie = quantum();", "cookie()"]),
+            ("plain", "plain.rs", None, vec![]),
+            ("plain", "plain.rs", Some(""), vec![""]),
+            ("plain", "plain.rs", None, vec!["mov", "ie"]),
+            ("plain", "plain.rs", None, vec!["movie", "", "quantum", ""]),
+            ("camelCase", "a/b.rs", Some("café CAFÉ"), vec!["foo-", "bar_baz", "viewerSeesMovie"]),
+            ("plain", "movie.rs", None, vec!["movie\r", "quantum"]),
+            ("okies", "okies.rs", Some("okies okie"), vec!["abcinges quantuminges"]),
+        ];
+        let mut counter = StemCounter::new();
+        for (name, path, doc, body_lines) in cases {
+            // Production shape: path counted once into a template, cloned.
+            let mut path_totals = [0usize; 4];
+            let mut path_tf = vec![[0usize; 4]; query.len()];
+            counter.count_text(path, 1, &query_index, &mut path_totals, &mut path_tf);
+            let mut totals = [0, path_totals[1], 0, 0];
+            let mut tf = path_tf.clone();
+            counter.count_text(name, 0, &query_index, &mut totals, &mut tf);
+            if let Some(doc) = doc {
+                counter.count_text(doc, 2, &query_index, &mut totals, &mut tf);
+            }
+            counter.count_lines(&body_lines, 3, &query_index, &mut totals, &mut tf);
+            let counted =
+                DefinitionStats::from_counts(node(name, path), tf, totals, 1.0, false);
+
+            let name_stems = stems(name);
+            let path_stems = stems(path);
+            let doc_stems = doc.map(stems).unwrap_or_default();
+            let body_stems = stems(&body_lines.join("\n"));
+            // Totals are pinned directly, not only through the weighted
+            // length: a compensating error across fields must fail here.
+            assert_eq!(
+                totals,
+                [name_stems.len(), path_stems.len(), doc_stems.len(), body_stems.len()],
+                "totals disagree for {name:?} {path:?} {body_lines:?}"
+            );
+            let reference = DefinitionStats::from_stems(
+                node(name, path),
+                [&name_stems, &path_stems, &doc_stems, &body_stems],
+                &query_index,
+                1.0,
+                false,
+            );
+            assert_eq!(counted.tf, reference.tf, "tf disagrees for {name:?}");
+            assert_eq!(counted.length, reference.length, "length disagrees for {name:?}");
+        }
+    }
+
+    #[test]
+    fn a_path_template_serves_every_definition_in_the_file() {
+        // The path is counted once; every definition clones the same counts,
+        // and refilling the template for the next file leaves no residue.
+        let (query, _) = query_stems(&["movies", "quantum"]);
+        let query_index: HashMap<&str, usize> =
+            query.iter().enumerate().map(|(i, t)| (t.as_str(), i)).collect();
+        let mut counter = StemCounter::new();
+        let mut path_tf = vec![[0usize; 4]; query.len()];
+        for path in ["src/movie/quantum.rs", "plain.rs", "movie/movie.rs"] {
+            let mut path_totals = [0usize; 4];
+            for counts in &mut path_tf {
+                *counts = [0; 4];
+            }
+            counter.count_text(path, 1, &query_index, &mut path_totals, &mut path_tf);
+            let (total, tf) = reference_field(path, &query);
+            assert_eq!(path_totals[1], total, "path total disagrees for {path:?}");
+            for _ in 0..3 {
+                let cloned = path_tf.clone();
+                assert_eq!(
+                    cloned.iter().map(|counts| counts[1]).collect::<Vec<_>>(),
+                    tf,
+                    "path tf disagrees for {path:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_any_match_matches_stems_any_and_reuses_cleanly() {
+        let (_, query_set) = query_stems(&["movies", "quantum"]);
+        let mut counter = StemCounter::new();
+        for text in [
+            "",
+            "plain words only",
+            "movie",
+            "a movie here",
+            "viewerSeesMovie",
+            "mov ie",
+            "quantum!",
+            "café",
+            "movies movies movies",
+        ] {
+            let expected = stems(text).iter().any(|s| query_set.contains(s));
+            assert_eq!(counter.any_match(text, &query_set), expected, "any_match: {text:?}");
+            // A stopped scan must leave the counter clean for the next text.
+            assert_eq!(counter.any_match("plain", &query_set), false);
+        }
+    }
+
+    #[test]
+    fn a_repeated_query_words_keep_first_position_and_multiplicity_counts() {
+        // Production deduplicates query stems keeping the first position;
+        // repeated occurrences in the text still count with multiplicity.
+        let (query, _) = query_stems(&["movies", "movie", "quantum", "movies"]);
+        assert_eq!(query, ["movy", "quantum"]);
+        let mut counter = StemCounter::new();
+        assert_eq!(
+            counted_field(&mut counter, "movie movies movie quantum quantum", &query),
+            (5, vec![3, 2])
+        );
     }
 }
