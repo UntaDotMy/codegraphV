@@ -580,3 +580,254 @@ fn f1_big_dropped_file_does_not_consume_the_read_budget() {
     assert!(names.contains(&"movie"), "dropped big noise must not eat the budget: {names:?}");
     assert!(names.contains(&"quantum"), "dropped big noise must not eat the budget: {names:?}");
 }
+
+// --- GATE: staged (chunked) missing-words scan (RSS fix) --------------------
+//
+// The gate (`missing_words_capped`) replaces the whole-file `read_to_string`
+// with a staged scan of the file's bytes in fixed-size chunks, keeping the
+// B-01 predicate exactly: the same tokenizer/stemmer/fields, the same
+// missing/not-missing decision for every query, the same cap and early-stop
+// semantics. These tests are PINs: they pass on the pre-gate code too, and
+// fail if the staged scan loses a stem (chunk edge, line edge, long token),
+// reports a stem the old gate would have found, or charges the read budget
+// differently (cap, invalid files). The staged scan itself is pinned directly
+// by unit tests in `question.rs`, which need the implementation to compile —
+// like the R1 budget tests needed the `answer_capped` seam.
+
+// GATE, PIN: a stem near the end of a big file — past the first 64 KiB chunk,
+// inside the body's 400-line window — is still found, so the word is not
+// missing. A scan that only reads a prefix, or that stops at a chunk edge,
+// would report it missing.
+#[test]
+fn gate_big_file_with_a_stem_at_the_end_is_found() {
+    let mut src = String::from("pub fn play() -> String {\n");
+    for _ in 0..350 {
+        src.push_str("// ");
+        src.push_str(&"x".repeat(197));
+        src.push('\n');
+    }
+    src.push_str("    let label = \"movie\";\n    label.to_string()\n}\n");
+    assert!(src.len() > 64 * 1024, "fixture must span chunks: {}", src.len());
+    let files: Vec<(&str, &str)> = vec![("big.rs", &src), ("quantum.rs", QUANTUM_SRC)];
+    let (_dir, cg) = indexed_many(&files);
+    assert!(missing_words(&cg, &words(&["movies", "quantum"])).is_empty());
+}
+
+// GATE, PIN: the `movies` token straddles the 64 KiB chunk edge (`mov` in the
+// first chunk, `ies` in the next). A staged scan without carry-over across the
+// edge sees `mov` and `ies`, neither of which stems to `movy`, and reports
+// `movies` missing. The byte offset is asserted so the fixture really
+// straddles the edge.
+#[test]
+fn gate_stem_split_across_a_chunk_boundary_is_found() {
+    let head = "pub fn play() -> String {\n    let label = \"";
+    let mut src = String::from(head);
+    src.push_str(&"x".repeat(65_532 - head.len()));
+    src.push_str(" movies\";\n    label.to_string()\n}\n");
+    assert_eq!(src.find("movies").unwrap(), 65_533, "fixture must straddle the chunk edge");
+    assert!(src.len() > 64 * 1024, "fixture must span chunks: {}", src.len());
+    let files: Vec<(&str, &str)> = vec![("big.rs", &src), ("quantum.rs", QUANTUM_SRC)];
+    let (_dir, cg) = indexed_many(&files);
+    assert!(missing_words(&cg, &words(&["movies", "quantum"])).is_empty());
+}
+
+// GATE, PIN: the `café` token straddles the chunk edge in the middle of its
+// two-byte `é` (0xC3 in the first chunk, 0xA9 in the next). A scan that
+// decodes each chunk on its own either rejects the file as invalid UTF-8 or
+// loses the token; the staged scan must carry the incomplete character over.
+#[test]
+fn gate_unicode_stem_split_across_a_chunk_boundary_is_found() {
+    let head = "pub fn play() -> String {\n    let label = \"";
+    let mut src = String::from(head);
+    src.push_str(&"x".repeat(65_531 - head.len()));
+    src.push_str(" café\";\n    label.to_string()\n}\n");
+    assert_eq!(src.find("café").unwrap(), 65_532, "fixture must straddle the chunk edge");
+    assert_eq!(src.as_bytes()[65_535], 0xC3, "é must split across the chunk edge");
+    assert_eq!(src.as_bytes()[65_536], 0xA9, "é must split across the chunk edge");
+    let files: Vec<(&str, &str)> = vec![("big.rs", &src), ("quantum.rs", QUANTUM_SRC)];
+    let (_dir, cg) = indexed_many(&files);
+    assert!(missing_words(&cg, &words(&["café", "quantum"])).is_empty());
+}
+
+// GATE, PIN: a token split across a line is two tokens, not one. The body says
+// `mov` at the end of one line and `ie` at the start of the next, so no
+// `movie` token exists — the staged scan must not merge tokens across lines
+// (the join in the old gate puts a newline between lines, which is a separator).
+// `quantum` is found in its own file, so only `movies` is reported.
+#[test]
+fn gate_token_split_across_a_line_is_still_missing() {
+    let (_dir, cg) = indexed_many(&[
+        ("quantum.rs", QUANTUM_SRC),
+        (
+            "split.rs",
+            "pub fn check() -> String {\n    let a = \"mov\";\n    let b = \"ie\";\n    format!(\"{a}{b}\")\n}\n",
+        ),
+    ]);
+    assert_eq!(missing_words(&cg, &words(&["movies", "quantum"])), ["movies"]);
+}
+
+// GATE, PIN: a big file that cannot be read as UTF-8 charges nothing to the
+// read budget. The old gate's `read_to_string` fails on it, so `read` does not
+// grow — with room for exactly the two matching files, the scan still
+// completes and reports the nonsense word instead of abstaining. The file is
+// indexed valid and then overwritten with invalid bytes, so the index still
+// lists it and its (stem-free) name; only its on-disk bytes are unreadable.
+#[test]
+fn gate_big_unreadable_file_does_not_consume_the_read_budget() {
+    let files: Vec<(&str, &str)> = vec![
+        ("0_invalid.rs", "pub fn unrelated() -> u32 {\n    1\n}\n"),
+        ("a_movie.rs", MOVIE_SRC),
+        ("b_quantum.rs", QUANTUM_SRC),
+    ];
+    let (dir, cg) = indexed_many(&files);
+    // Same length class as the duel's `parser.c`: far larger than the cap.
+    let mut invalid = vec![b'x'; 70_000];
+    invalid.push(0xff);
+    std::fs::write(dir.path().join("0_invalid.rs"), &invalid).unwrap();
+    let cap = (MOVIE_SRC.len() + QUANTUM_SRC.len()) as u64;
+    assert!(invalid.len() as u64 > cap);
+    assert_eq!(missing_words_capped(&cg, &words(&["zzzxqqq"]), cap), ["zzzxqqq"]);
+}
+
+// GATE, PIN: the read cap is consulted at file boundaries, and the file that
+// crosses it is still fully scanned and charged. `0_big.rs` holds `movie` in
+// its body and is one byte over the cap; the old gate reads it whole (its stem
+// counts) and only abstains at the next file, so the scan reports nothing. A
+// scan that skipped the crossing file, or that did not charge it, would read
+// `a_quantum.rs`, find `quantum`, and report `movies` instead.
+#[test]
+fn gate_cap_is_checked_at_file_boundaries_after_a_full_scan() {
+    let mut src = String::from("pub fn play() -> String {\n");
+    for _ in 0..10 {
+        src.push_str("// ");
+        src.push_str(&"x".repeat(197));
+        src.push('\n');
+    }
+    src.push_str("    let label = \"movie\";\n    label.to_string()\n}\n");
+    let files: Vec<(&str, &str)> = vec![("0_big.rs", &src), ("a_quantum.rs", QUANTUM_SRC)];
+    let (_dir, cg) = indexed_many(&files);
+    let cap = (src.len() - 1) as u64;
+    assert!(missing_words_capped(&cg, &words(&["movies", "quantum"]), cap).is_empty());
+    // Control: with room for both files the same query completes.
+    assert!(missing_words(&cg, &words(&["movies", "quantum"])).is_empty());
+}
+
+// GATE, PIN: a file that crosses the cap mid-read is still read whole — the cap
+// is consulted only at file boundaries, never inside a file. The `movie` stem
+// sits near the end of `0_big.rs`, far past the tiny cap; the old gate reads
+// the file whole anyway (its stem counts). A scan that stopped reading at the
+// cap would never reach the stem and would report `movies` instead.
+#[test]
+fn gate_file_crossing_the_cap_is_still_read_whole() {
+    let mut src = String::from("pub fn play() -> String {\n");
+    for _ in 0..10 {
+        src.push_str("// ");
+        src.push_str(&"x".repeat(197));
+        src.push('\n');
+    }
+    src.push_str("    let label = \"movie\";\n    label.to_string()\n}\n");
+    assert!(src.len() > 100, "fixture must cross the tiny cap: {}", src.len());
+    let files: Vec<(&str, &str)> = vec![("0_big.rs", &src)];
+    let (_dir, cg) = indexed_many(&files);
+    assert!(missing_words_capped(&cg, &words(&["movies"]), 100).is_empty());
+}
+
+// GATE, PIN: a file whose tail is not valid UTF-8 contributes no body stem at
+// all — not even one in its head. The old gate's `read_to_string` fails on the
+// whole file, so `movie` in the head is lost with the invalid tail. A staged
+// scan that stopped reading once `movie` was found would report nothing
+// instead. The file is indexed valid and then given an invalid tail, so the
+// index still lists it and its body window.
+#[test]
+fn gate_invalid_tail_discards_a_body_stem_found_in_the_head() {
+    let src = "pub fn show() -> String {\n    let label = \"movie\";\n    label.to_string()\n}\n";
+    let files: Vec<(&str, &str)> = vec![("body.rs", src)];
+    let (dir, cg) = indexed_many(&files);
+    // Control: the valid file answers the word.
+    assert!(missing_words(&cg, &words(&["movies"])).is_empty());
+    let mut bytes = src.as_bytes().to_vec();
+    bytes.extend_from_slice(b"\xff\n");
+    std::fs::write(dir.path().join("body.rs"), &bytes).unwrap();
+    assert_eq!(missing_words(&cg, &words(&["movies"])), ["movies"]);
+}
+
+// GATE, PIN: a file that cannot be read as UTF-8 loses only its body — its
+// path, names and docstrings come from the index and still count. Each case is
+// indexed valid (control: the word is found) and then given an invalid tail;
+// the word must stay found through its index field alone.
+#[test]
+fn gate_invalid_file_keeps_its_index_fields() {
+    // Name-only: the stem lives in the definition's name.
+    let name_src = "pub fn movie_player() -> String {\n    let label = \"track\";\n    label.to_string()\n}\n";
+    let (dir, cg) = indexed_many(&[("plain.rs", name_src)]);
+    assert!(missing_words(&cg, &words(&["movies"])).is_empty());
+    let mut bytes = name_src.as_bytes().to_vec();
+    bytes.extend_from_slice(b"\xff\n");
+    std::fs::write(dir.path().join("plain.rs"), &bytes).unwrap();
+    assert!(missing_words(&cg, &words(&["movies"])).is_empty());
+    // Doc-only: the stem lives in the definition's docstring.
+    let doc_src = "/// movie night, every Friday.\npub fn play() -> String {\n    let label = \"track\";\n    label.to_string()\n}\n";
+    let (dir, cg) = indexed_many(&[("plain.rs", doc_src)]);
+    assert!(missing_words(&cg, &words(&["movies"])).is_empty());
+    let mut bytes = doc_src.as_bytes().to_vec();
+    bytes.extend_from_slice(b"\xff\n");
+    std::fs::write(dir.path().join("plain.rs"), &bytes).unwrap();
+    assert!(missing_words(&cg, &words(&["movies"])).is_empty());
+    // Path-only: the stem lives in the file's path.
+    let path_src = "pub fn notes() -> u32 {\n    1\n}\n";
+    let (dir, cg) = indexed_many(&[("movie/notes.rs", path_src)]);
+    assert!(missing_words(&cg, &words(&["movies"])).is_empty());
+    let mut bytes = path_src.as_bytes().to_vec();
+    bytes.extend_from_slice(b"\xff\n");
+    std::fs::write(dir.path().join("movie/notes.rs"), &bytes).unwrap();
+    assert!(missing_words(&cg, &words(&["movies"])).is_empty());
+}
+
+// GATE, PIN: a stem that occurs only as unscored text in a big file — a comment
+// after the definition, past the first 64 KiB chunk — does not clear the word.
+// A staged scan that greps the whole file for stems would find `movie` in the
+// comment and report nothing; the scan may only tokenize body lines.
+// `quantum` is found in its own file, so only `movies` is reported.
+#[test]
+fn gate_big_unscored_text_does_not_clear_the_word() {
+    let mut src = String::from("pub fn unrelated() -> u32 {\n    1\n}\n");
+    for _ in 0..700 {
+        src.push_str("// movie night, nothing to score here. ");
+        src.push_str(&"x".repeat(60));
+        src.push('\n');
+    }
+    assert!(src.len() > 64 * 1024, "fixture must span chunks: {}", src.len());
+    let files: Vec<(&str, &str)> = vec![("comment.rs", &src), ("quantum.rs", QUANTUM_SRC)];
+    let (_dir, cg) = indexed_many(&files);
+    assert_eq!(missing_words(&cg, &words(&["movies", "quantum"])), ["movies"]);
+}
+
+// GATE, PIN: a file whose only match is in a definition's name (or docstring)
+// is found even when its (big, multi-chunk) body holds no query stem. The name
+// and docstring come from the index, so the staged scan must check them without
+// needing a body match.
+#[test]
+fn gate_name_only_and_doc_only_matches_in_big_files_are_found() {
+    let mut name_src = String::from("/// Plays a track.\npub fn movie_player() -> String {\n");
+    for _ in 0..350 {
+        name_src.push_str("// ");
+        name_src.push_str(&"x".repeat(197));
+        name_src.push('\n');
+    }
+    name_src.push_str("    let label = \"track\";\n    label.to_string()\n}\n");
+    assert!(name_src.len() > 64 * 1024, "fixture must span chunks: {}", name_src.len());
+    let files: Vec<(&str, &str)> = vec![("big.rs", &name_src), ("quantum.rs", QUANTUM_SRC)];
+    let (_dir, cg) = indexed_many(&files);
+    assert!(missing_words(&cg, &words(&["movies", "quantum"])).is_empty());
+    let mut doc_src = String::from("/// movie night, every Friday.\npub fn play() -> String {\n");
+    for _ in 0..350 {
+        doc_src.push_str("// ");
+        doc_src.push_str(&"x".repeat(197));
+        doc_src.push('\n');
+    }
+    doc_src.push_str("    let label = \"track\";\n    label.to_string()\n}\n");
+    assert!(doc_src.len() > 64 * 1024, "fixture must span chunks: {}", doc_src.len());
+    let files: Vec<(&str, &str)> = vec![("big.rs", &doc_src), ("quantum.rs", QUANTUM_SRC)];
+    let (_dir, cg) = indexed_many(&files);
+    assert!(missing_words(&cg, &words(&["movies", "quantum"])).is_empty());
+}
