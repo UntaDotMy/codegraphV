@@ -7,9 +7,10 @@
 //! - the docstring;
 //! - the body, read from the file, its identifiers split the same way.
 //!
-//! Candidates are the definitions of every file that holds one of the words. Inverse document
-//! frequency is taken over them, so a word most code uses ("string") counts for little and a
-//! rare one ("escaped") for much.
+//! Candidates are the definitions of every indexed file: no pre-filter drops a file
+//! before scoring, so a stem that never occurs literally (`movy` for `movie`) still
+//! meets the code that uses it. Inverse document frequency is taken over them, so a
+//! word most code uses ("string") counts for little and a rare one ("escaped") for much.
 //! Nothing here knows any query or repository: it is the same scoring for every question.
 
 use codegraph_core::CodeGraph;
@@ -133,13 +134,113 @@ fn counts(stems: Vec<String>) -> HashMap<String, usize> {
     map
 }
 
+/// The query words (as written, split at identifier boundaries) whose stem has no
+/// posting anywhere `answer()` can score: no definition's name, path, docstring or
+/// body stems to it (B-01). A word with no posting names nothing in the index, so
+/// explore must say so instead of answering with whatever shares another word.
+/// Query order, one entry per stem.
+///
+/// The explore gate passes this identifier-shaped words always, and plain prose words too
+/// when the query names nothing at all (Pilihan C, see render::explore): a prose question
+/// anchored on a symbol or file legitimately describes code it never names, so e.g.
+/// "decides" is gated only beside an anchorless query. This helper itself just reports
+/// the words it is given.
+///
+/// The check runs in the same stem space `answer()` scores, not the FTS index: the
+/// FTS terms are raw words, so `movies` has no raw posting when the code says
+/// `movie` (its stem variant `movy` matches nothing there either), and bodies are
+/// not in the FTS index at all — a lookup there would veto the very queries B-05-R1
+/// fixes, including a word that lives only in a docstring or a body. The scan stops
+/// as soon as every stem is found and reads at most `MAX_BYTES_READ`, like `answer()`.
+///
+/// A scan cut short by the cap proves nothing about the files it never reached, so
+/// it reports nothing: an authoritative not-found needs the whole index behind it.
+/// Likewise a file that cannot be read only loses its body — its path, names and
+/// docstrings come from the index and are still checked, so an exact-name lookup is
+/// never vetoed for an unreadable source file.
+///
+/// No score threshold: a threshold would be corpus-dependent and fragile (Astra Q3).
+pub fn missing_words(cg: &CodeGraph, words: &[String]) -> Vec<String> {
+    missing_words_capped(cg, words, MAX_BYTES_READ)
+}
+
+/// The B-01 posting check with an explicit read cap (tests force a small one to
+/// prove the cut-short scan abstains instead of reporting).
+pub fn missing_words_capped(cg: &CodeGraph, words: &[String], max_bytes: u64) -> Vec<String> {
+    // (part as written, stem), one entry per stem — the same construction `answer()`
+    // uses, without its two-word floor: a one-word question still has to name something.
+    let mut parts: Vec<(String, String)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for w in words {
+        for part in split_identifier(w) {
+            let s = stem(&part);
+            if s.chars().count() >= 3 && seen.insert(s.clone()) {
+                parts.push((part, s));
+            }
+        }
+    }
+    if parts.is_empty() {
+        return Vec::new();
+    }
+    let mut missing: HashSet<String> = parts.iter().map(|(_, s)| s.clone()).collect();
+    let root = std::path::Path::new(cg.project_root());
+    let mut read = 0u64;
+    let mut complete = true;
+    for file in cg.get_files().unwrap_or_default() {
+        if missing.is_empty() {
+            break;
+        }
+        if read > max_bytes {
+            complete = false;
+            break;
+        }
+        // The file's path, as `answer()` scores it per definition: from the index,
+        // so it is checked even when the file itself cannot be read.
+        for s in stems(file.path.rsplit_once('.').map_or(file.path.as_str(), |(p, _)| p)) {
+            missing.remove(&s);
+        }
+        if missing.is_empty() {
+            break;
+        }
+        // Names and docstrings come from the index too; only the body needs the file.
+        let text = std::fs::read_to_string(root.join(&file.path)).ok();
+        if let Some(t) = &text {
+            read += t.len() as u64;
+        }
+        let lines: Vec<&str> = text.as_deref().map(|t| t.lines().collect()).unwrap_or_default();
+        for node in cg.get_nodes_by_file(&file.path).unwrap_or_default() {
+            if missing.is_empty() {
+                break;
+            }
+            if !answers_questions(node.kind) {
+                continue;
+            }
+            let start = node.start_line.max(1) as usize;
+            let end = (node.end_line.min(node.start_line.saturating_add(BODY_LINES)) as usize).min(lines.len());
+            let body_text = if start <= end { lines[start - 1..end].join("\n") } else { String::new() };
+            for s in stems(&node.name)
+                .into_iter()
+                .chain(node.docstring.as_deref().map(stems).unwrap_or_default())
+                .chain(stems(&body_text))
+            {
+                missing.remove(&s);
+            }
+        }
+    }
+    if !complete {
+        // Cut short by the cap: the unscanned files may hold the stem.
+        return Vec::new();
+    }
+    parts.into_iter().filter(|(_, s)| missing.contains(s)).map(|(p, _)| p).collect()
+}
+
 /// The definitions that best answer `words` (the question's words, stop words removed), best
 /// first, each with its score; at most `limit`. Empty when fewer than two words remain.
 ///
-/// Every indexed file that holds one of the words is read, and each definition in it is a
-/// candidate: the code that answers a question often says so only in its body (`end` rejects
-/// trailing characters with `ErrorCode::TrailingCharacters`). Inverse document frequency is
-/// over those definitions. A definition whose name is one of the words gets its score again
+/// Every indexed file is read, and each definition in it is a candidate: the code that
+/// answers a question often says so only in its body (`end` rejects trailing characters
+/// with `ErrorCode::TrailingCharacters`). Inverse document frequency is over those
+/// definitions. A definition whose name is one of the words gets its score again
 /// (the question named it); one in a test, bench or example file keeps a fifth of it, unless
 /// the question asks about tests.
 pub fn answer(cg: &CodeGraph, words: &[String], limit: usize) -> Vec<(Node, f64)> {
@@ -160,10 +261,11 @@ pub fn answer(cg: &CodeGraph, words: &[String], limit: usize) -> Vec<(Node, f64)
             break;
         }
         let Ok(text) = std::fs::read_to_string(root.join(&file.path)) else { continue };
-        let lower = text.to_lowercase();
-        if !query.iter().any(|t| lower.contains(t.as_str())) {
-            continue;
-        }
+        // B-05-R1: no raw-substring pre-filter here. The query stems are stemmed
+        // (`movies` -> `movy`) and a stem never occurs literally in a file that says
+        // `movie`, so `lower.contains(t)` dropped the file before scoring. The BM25F
+        // score alone decides; the cost is stemming every file up to MAX_BYTES_READ,
+        // which Part 2 re-measures (latency/RAM) before merge.
         read += text.len() as u64;
         let lines: Vec<&str> = text.lines().collect();
         let in_tests = is_non_production(&file.path);

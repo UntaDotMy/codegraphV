@@ -1132,6 +1132,47 @@ pub fn explore(
     }
     let go_reader = GoPackageReader::new(cg.project_root());
     let go = |p: &str| go_reader.package_of(p);
+    // B-01 Pilihan C: a question word with no posting (in the stem space `answer()` scores)
+    // names nothing, so the call is a miss, not an answer with whatever shares another word
+    // (`explore "zzzxqqq_format"` used to return `format_escaped_str`, exit 0). An
+    // identifier-shaped word is always gated. A plain prose word is gated ONLY when the
+    // query names nothing at all — no token names an indexed symbol or path, and no file
+    // is pinned. A prose question that anchors on at least one name ("Cache answer plan,
+    // which function decides a command is cacheable" — pinned by
+    // explore_low_confidence) legitimately describes code with words the code never uses,
+    // so its prose is not gated; an unanchored one ("zzzxqqq format") is a miss. The
+    // anchor is the same `named`/`undefined` the rest of explore uses, so a token the
+    // "No indexed symbol is named" label calls undefined is unanchored here too. `not_found`,
+    // not an error: over MCP this stays success-shaped guidance, and the CLI exits 1.
+    // A source-fragment lookup returns above, and a pure path query strips to no words,
+    // so neither is gated.
+    let tokens = query_tokens(&extracted.stripped_query);
+    let (named, undefined) = named_definitions(cg, &tokens, &paths, &extracted.pinned_files)?;
+    {
+        let words = question_words(&tokens);
+        // A token anchors the query when it has a definition (`named`), when it is a bare
+        // path word (`named_definitions` leaves such a scope out of `undefined`), or when
+        // the query pins a file.
+        let anchored = !named.is_empty()
+            || !extracted.pinned_files.is_empty()
+            || undefined.len() < tokens.len();
+        let mut gated: Vec<String> = words
+            .iter()
+            .filter(|w| w.code)
+            .map(|w| w.word.clone())
+            .collect();
+        if !anchored {
+            gated.extend(words.iter().filter(|w| !w.code).map(|w| w.word.clone()));
+        }
+        let missing = crate::explore::question::missing_words(cg, &gated);
+        if !missing.is_empty() {
+            let words =
+                missing.iter().map(|w| format!("`{w}`")).collect::<Vec<_>>().join(", ");
+            return Ok(ToolResult::not_found(format!(
+                "No indexed definition uses the word(s): {words}. Every word in an explore query must name something in the index; check the spelling, or use an exact symbol name or an indexed path."
+            )));
+        }
+    }
     let flow = resolve_named_symbol_flow(
         cg.store().as_ref(),
         cg.store().as_ref(),
@@ -1142,8 +1183,6 @@ pub fn explore(
         },
         Some(&go),
     )?;
-    let tokens = query_tokens(&extracted.stripped_query);
-    let (named, undefined) = named_definitions(cg, &tokens, &paths, &extracted.pinned_files)?;
     // Relevance search widens a query whose words are not all symbol names; when every token
     // names a definition it would only add listed neighbours, for most of the call's time.
     let graph = if !extracted.stripped_query.trim().is_empty() && (named.is_empty() || !undefined.is_empty()) {

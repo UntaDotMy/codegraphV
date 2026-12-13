@@ -623,6 +623,9 @@ fn a_question_naming_code_shows_the_definition_that_answers_its_words() {
 /// Real-usage report 0.0.14, finding 13: `explore zzzxqqq_nonexistent_symbol` listed ten unrelated
 /// symbols that shared the word "symbol", with no sign that nothing was named that. A query whose
 /// names define nothing now says so first, and which of its words the listed results share.
+/// B-01: a code-shaped query whose words have no posting is a miss outright — the diagnostic
+/// names the missing words (`zzzxqqq`, `nonexistent`; `symbol` does have a posting) and no
+/// loose match is returned at all.
 #[test]
 fn a_query_naming_nothing_says_so_before_loose_matches() {
     // explore_text initializes the project, so each query gets its own copy of it.
@@ -637,9 +640,10 @@ fn a_query_naming_nothing_says_so_before_loose_matches() {
     };
     let (missing, present) = (project(), project());
     let text = explore_text(missing.path(), "zzzxqqq_nonexistent_symbol");
-    assert!(text.contains("No indexed symbol is named `zzzxqqq_nonexistent_symbol`"), "{text}");
+    assert!(text.contains("No indexed definition uses the word(s): `zzzxqqq`, `nonexistent`"), "{text}");
+    assert!(!text.contains("SnapshotProtocol") && !text.contains("hasToken"), "no loose matches: {text}");
     let named = explore_text(present.path(), "hasToken");
-    assert!(!named.contains("No indexed symbol is named"), "{named}");
+    assert!(!named.contains("No indexed definition uses the word(s)") && !named.contains("No indexed symbol is named"), "{named}");
 }
 
 /// B-02: an empty query is a caller error, not an answer. It must come back as
