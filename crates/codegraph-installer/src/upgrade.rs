@@ -9,10 +9,11 @@
 use serde::{Deserialize, Serialize};
 use std::{
     cmp::Ordering,
+    io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        atomic::{AtomicBool, Ordering as AtomicOrdering},
+        atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering},
         Mutex,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -423,17 +424,18 @@ pub fn check_for_update_in_background(current: &str) {
 }
 
 /// The notice appended to the MCP initialize instructions. `seamless_upgrade` is true
-/// only when the session is hosted by a daemon that will hand it to the new binary (see
-/// [`seamless_upgrade_available`]): only then may the instructions claim the engine
-/// swaps over without reconnecting. An in-process server keeps the old binary until
-/// restart, so it gets the plain notice.
+/// only when auto-upgrade is opted in, this session can actually restart into the new
+/// binary (a daemon hand-off or the in-process exec self-restart), and the known newer
+/// release is not one a rollback suppressed (see [`seamless_upgrade_claim`]): only then
+/// may the instructions claim the engine swaps over without reconnecting. Otherwise the
+/// server keeps the old binary until the user upgrades, so it gets the plain notice.
 pub fn initialize_instructions(base: &str, notice: Option<&str>, seamless_upgrade: bool) -> String {
     match notice {
         None => base.to_string(),
         Some(notice) => {
             if seamless_upgrade {
                 format!(
-                    "{base}\n\n---\n{notice} This server upgrades itself to the new version when it is idle, and the engine swaps over without reconnecting — no action is needed."
+                    "{base}\n\n---\n{notice} Auto-upgrade is on, so this server installs the new version itself at an idle moment and the engine swaps over without reconnecting — no action is needed."
                 )
             } else {
                 format!(
@@ -455,15 +457,124 @@ pub fn auto_upgrade_enabled(env: &dyn Fn(&str) -> Option<String>) -> bool {
     env_truthy(env("CODEGRAPHV_AUTO_UPGRADE")) && !update_check_disabled(env)
 }
 
-/// Whether the seamless upgrade may be claimed and triggered: auto-upgrade opted in AND
-/// this session is hosted by a daemon that will hand it to the new binary. An in-process
-/// server has no daemon, so it keeps the old binary until restart — claiming a swap
-/// there would be false, and triggering there would swap a binary nobody hands over to.
+/// Whether the seamless upgrade may be triggered for a session: auto-upgrade opted in
+/// AND the session can actually restart into the new binary. That restart is the
+/// daemon hand-off for a daemon-hosted session, or the ExeWatch exec self-restart for
+/// an in-process session; the caller passes whichever capability it really has, so a
+/// session with no restart path neither claims a swap nor triggers one nobody would
+/// hand over to.
 pub fn seamless_upgrade_available(
     env: &dyn Fn(&str) -> Option<String>,
-    daemon_hosted: bool,
+    restart_available: bool,
 ) -> bool {
-    daemon_hosted && auto_upgrade_enabled(env)
+    restart_available && auto_upgrade_enabled(env)
+}
+
+/// Whether the initialize instructions may claim the seamless upgrade for `current`:
+/// [`seamless_upgrade_available`] and the newer release the background check already
+/// found is not suppressed by a rollback. A suppressed tag is never auto-installed, so
+/// claiming an automatic swap for it would be false; it gets the plain notice instead.
+/// No state directory or no known newer release means no claim either: the trigger
+/// could not run.
+pub fn seamless_upgrade_claim(
+    env: &dyn Fn(&str) -> Option<String>,
+    restart_available: bool,
+    current: &str,
+    state_dir: Option<&Path>,
+) -> bool {
+    if !seamless_upgrade_available(env, restart_available) {
+        return false;
+    }
+    let Some(dir) = state_dir else {
+        return false;
+    };
+    let Some(tag) = latest_update_available(dir, current) else {
+        return false;
+    };
+    matches!(auto_upgrade_tag_suppressed(dir, &tag), Ok(false))
+}
+
+/// The tags a rollback suppressed: one canonical tag per line, appended by
+/// `codegraphV upgrade --rollback` for the version it rolled back from. Suppression is
+/// persistent and has no expiry — unlike the one-attempt-per-tag-per-day cooldown, a
+/// suppressed tag is never auto-installed again, however much time passes; only a
+/// different, newer tag (or a manual `codegraphV upgrade <tag>`) moves past it. It
+/// lives in its own file so recording an attempt for another tag cannot erase it.
+pub fn auto_upgrade_suppressed_path(dir: &Path) -> PathBuf {
+    dir.join("auto-upgrade-suppressed.txt")
+}
+
+/// The suppressed tags. A missing file is an empty list; a file that cannot be read or
+/// holds a line that is not a version is an error, and callers fail closed (no
+/// auto-upgrade, no seamless claim) rather than risk reinstalling a rolled-back
+/// release because its record was damaged.
+pub fn read_suppressed_auto_upgrade_tags(dir: &Path) -> Result<Vec<String>, String> {
+    let raw = match std::fs::read_to_string(auto_upgrade_suppressed_path(dir)) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(format!(
+                "could not read {} ({error})",
+                auto_upgrade_suppressed_path(dir).display()
+            ))
+        }
+    };
+    let mut tags: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let tag = canonical_version_tag(line).ok_or_else(|| {
+            format!(
+                "{} is corrupt (\"{line}\" is not a version tag)",
+                auto_upgrade_suppressed_path(dir).display()
+            )
+        })?;
+        if !tags.contains(&tag) {
+            tags.push(tag);
+        }
+    }
+    Ok(tags)
+}
+
+/// Record `tag` as suppressed by a rollback, returning its canonical form. Append-only,
+/// so concurrent rollbacks of different tags cannot lose each other's record, and
+/// recording the same tag twice is a no-op.
+pub fn record_suppressed_auto_upgrade_tag(dir: &Path, tag: &str) -> Result<String, String> {
+    let canonical = canonical_version_tag(tag)
+        .ok_or_else(|| format!("\"{tag}\" is not a version tag"))?;
+    std::fs::create_dir_all(dir)
+        .map_err(|error| format!("could not create {} ({error})", dir.display()))?;
+    if read_suppressed_auto_upgrade_tags(dir)?.contains(&canonical) {
+        return Ok(canonical);
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(auto_upgrade_suppressed_path(dir))
+        .map_err(|error| {
+            format!(
+                "could not open {} ({error})",
+                auto_upgrade_suppressed_path(dir).display()
+            )
+        })?;
+    writeln!(file, "{canonical}").and_then(|()| file.sync_all()).map_err(|error| {
+        format!(
+            "could not write {} ({error})",
+            auto_upgrade_suppressed_path(dir).display()
+        )
+    })?;
+    Ok(canonical)
+}
+
+/// Whether `tag` is suppressed by an earlier rollback. See
+/// [`read_suppressed_auto_upgrade_tags`] for the fail-closed error case.
+pub fn auto_upgrade_tag_suppressed(dir: &Path, tag: &str) -> Result<bool, String> {
+    let Some(canonical) = canonical_version_tag(tag) else {
+        return Ok(false);
+    };
+    Ok(read_suppressed_auto_upgrade_tags(dir)?.contains(&canonical))
 }
 
 /// The record of the last auto-upgrade attempt: the tag it tried and when.
@@ -477,11 +588,25 @@ pub fn read_auto_upgrade_attempt(dir: &Path) -> Option<(String, f64)> {
     Some((value["tag"].as_str()?.to_string(), value["at"].as_f64()?))
 }
 
+static ATTEMPT_RECORD_COUNTER: AtomicU64 = AtomicU64::new(0);
+
 pub fn record_auto_upgrade_attempt(dir: &Path, tag: &str, now_ms: f64) {
-    // Fail silent: a read-only home must not break the server.
+    // Fail silent: a read-only home must not break the server. Written to a unique
+    // temp file and renamed, so a concurrent reader never sees a torn record and
+    // mistakes it for "no attempt yet".
     let _ = std::fs::create_dir_all(dir);
     let text = serde_json::json!({"tag": tag, "at": now_ms}).to_string();
-    let _ = std::fs::write(auto_upgrade_attempt_path(dir), text);
+    let unique = ATTEMPT_RECORD_COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
+    let tmp = dir.join(format!(
+        ".auto-upgrade-attempt-{}-{unique}.tmp",
+        std::process::id()
+    ));
+    if std::fs::write(&tmp, &text).is_ok() {
+        if std::fs::rename(&tmp, auto_upgrade_attempt_path(dir)).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            let _ = std::fs::write(auto_upgrade_attempt_path(dir), text);
+        }
+    }
 }
 
 /// One attempt per tag per day: a new tag is always due; the same tag is due again only
@@ -491,6 +616,110 @@ pub fn auto_upgrade_due(last: Option<(&str, f64)>, tag: &str, now_ms: f64) -> bo
         None => true,
         Some((last_tag, at)) => last_tag != tag || now_ms - at >= UPDATE_CHECK_TTL_MS,
     }
+}
+
+fn claim_tag_name(tag: &str) -> String {
+    tag.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+fn claim_day(now_ms: f64) -> i64 {
+    (now_ms / UPDATE_CHECK_TTL_MS).floor() as i64
+}
+
+fn auto_upgrade_claim_path_for_day(dir: &Path, tag: &str, day: i64) -> PathBuf {
+    dir.join(format!(
+        "auto-upgrade-claim-{}-{day}.json",
+        claim_tag_name(tag)
+    ))
+}
+
+/// The atomic claim file for one tag on one day: exactly one process creates it, and
+/// only that process may spawn the upgrade for that tag that day.
+pub fn auto_upgrade_claim_path(dir: &Path, tag: &str, now_ms: f64) -> PathBuf {
+    auto_upgrade_claim_path_for_day(dir, tag, claim_day(now_ms))
+}
+
+/// Whether a neighbouring day's claim is recent enough to yield to: a claim whose
+/// timestamp is within a day of `now_ms` (either way, for clocks straddling midnight),
+/// or one that cannot be read at all — yielding is bounded, because tomorrow it is no
+/// longer a neighbour.
+fn claim_is_recent(path: &Path, now_ms: f64) -> bool {
+    let at = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|value| value["at"].as_f64());
+    match at {
+        Some(at) => (now_ms - at).abs() < UPDATE_CHECK_TTL_MS,
+        None => true,
+    }
+}
+
+/// Claim the one auto-upgrade attempt for `tag` today, atomically: `create_new` on the
+/// per-tag-per-day claim file, so concurrent sessions and processes produce exactly
+/// one winner and every loser returns false without spawning. The rolling
+/// one-per-day cooldown is [`auto_upgrade_due`] on the attempt record; the claim is
+/// what makes that decision race-free, and the neighbouring-day check covers two
+/// processes whose clocks straddle midnight into different day buckets (the later
+/// claim yields and removes itself, so the next idle moment can retry — no permanent
+/// deadlock). A winner that crashes after claiming blocks only that tag for that day:
+/// tomorrow's bucket is a fresh claim. False also when the state directory cannot be
+/// written: without a claim there is no safe spawn.
+pub fn claim_auto_upgrade_attempt(dir: &Path, tag: &str, now_ms: f64) -> bool {
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let day = claim_day(now_ms);
+    let path = auto_upgrade_claim_path_for_day(dir, tag, day);
+    let mut file = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(_) => return false,
+    };
+    let text = serde_json::json!({"tag": tag, "at": now_ms, "pid": std::process::id()}).to_string();
+    if file.write_all(text.as_bytes()).and_then(|()| file.sync_all()).is_err() {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return false;
+    }
+    drop(file);
+    for neighbour in [day - 1, day + 1] {
+        let other = auto_upgrade_claim_path_for_day(dir, tag, neighbour);
+        if other.exists() && claim_is_recent(&other, now_ms) {
+            let _ = std::fs::remove_file(&path);
+            return false;
+        }
+    }
+    // Bound the claim files: this tag's claims from before yesterday can no longer
+    // be yielded to, so they are dead weight.
+    let prefix = format!("auto-upgrade-claim-{}-", claim_tag_name(tag));
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Some(claim_day) = name
+                .strip_prefix(&prefix)
+                .and_then(|rest| rest.strip_suffix(".json"))
+                .and_then(|day| day.parse::<i64>().ok())
+            else {
+                continue;
+            };
+            if claim_day < day - 1 {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    true
 }
 
 /// The newer release the background check already found, from the on-disk cache. Never
@@ -536,7 +765,7 @@ pub fn spawn_program(program: &Path, args: &[&str]) -> bool {
 pub struct AutoUpgradeDeps<'a> {
     /// `std::env::var`-style lookup; decides the opt-in and the off switches.
     pub env: &'a dyn Fn(&str) -> Option<String>,
-    /// `~/.codegraphV`, where the update cache and the attempt record live.
+    /// `~/.codegraphV`, where the update cache, attempt claim and suppression list live.
     pub state_dir: Option<&'a Path>,
     /// This binary, re-run as `upgrade <tag>`.
     pub exe: &'a Path,
@@ -551,10 +780,18 @@ pub struct AutoUpgradeDeps<'a> {
 
 /// The auto-upgrade decision, with every outside input injected (see [`AutoUpgradeDeps`]):
 /// when the opt-in is on and the background check has already found a newer release, run
-/// `codegraphV upgrade <tag>` detached, once per tag per day. The installer replaces the
+/// `codegraphV upgrade <tag>` detached, once per tag per day. A tag a rollback
+/// suppressed is skipped outright — immediately, after a restart and after the daily
+/// cooldown alike — while a different newer tag remains due. The installer replaces the
 /// binary by rename; the daemon notices within 2–4 s — two 2 s polls must agree the
 /// stamp is stable, then a sync in flight drains — and hands the sessions to the new
-/// binary. Never blocks, never fails the server. True when an upgrade was started.
+/// binary, and an in-process server exec-restarts into it on the same poll. Never
+/// blocks, never fails the server. True when an upgrade was started.
+///
+/// Known limit: the tag comes from the background check's cache. A stale cache waits
+/// for a refresh (below), but a fresh cache can still name a release a newer one has
+/// since superseded; that tag is installed first and the next check and idle moment
+/// then move to the newer one.
 pub fn maybe_auto_upgrade_with(current: &str, deps: AutoUpgradeDeps<'_>) -> bool {
     if !auto_upgrade_enabled(deps.env) {
         return false;
@@ -575,12 +812,34 @@ pub fn maybe_auto_upgrade_with(current: &str, deps: AutoUpgradeDeps<'_>) -> bool
     else {
         return false;
     };
+    // A rolled-back tag is suppressed for good, not merely cooled down for a day:
+    // skip it without recording an attempt or taking a claim, so the suppression is
+    // the only reason it does not run and a newer tag is unaffected. A corrupt
+    // suppression record fails closed the same way.
+    if !matches!(auto_upgrade_tag_suppressed(dir, &tag), Ok(false)) {
+        return false;
+    }
     let last = read_auto_upgrade_attempt(dir);
     if !auto_upgrade_due(
         last.as_ref().map(|(tag, at)| (tag.as_str(), *at)),
         &tag,
         deps.now,
     ) {
+        return false;
+    }
+    // Exactly one process wins the per-tag-per-day claim and may spawn; every loser
+    // returns here without spawning, however many sessions trigger at once.
+    if !claim_auto_upgrade_attempt(dir, &tag, deps.now) {
+        return false;
+    }
+    // A winner in a neighbouring day bucket may have recorded its attempt after the
+    // cooldown check above: yield to that recent attempt instead of spawning twice.
+    let last = read_auto_upgrade_attempt(dir);
+    if last
+        .as_ref()
+        .is_some_and(|(last_tag, at)| last_tag == &tag && deps.now - at < UPDATE_CHECK_TTL_MS)
+    {
+        let _ = std::fs::remove_file(auto_upgrade_claim_path(dir, &tag, deps.now));
         return false;
     }
     // Record first: a failed spawn is retried tomorrow, not on the next request.
@@ -592,7 +851,8 @@ pub fn maybe_auto_upgrade_with(current: &str, deps: AutoUpgradeDeps<'_>) -> bool
     (deps.spawn)(deps.exe, &["upgrade", tag.as_str()])
 }
 
-/// The auto-upgrade trigger, called at idle moments (server start, initialize). See
+/// The auto-upgrade trigger, called at idle moments (initialize and the periodic idle
+/// checks of the daemon and in-process serve loops). See
 /// [`maybe_auto_upgrade_with`] for the decision; this is only the real-world inputs.
 pub fn maybe_auto_upgrade(current: &str) -> bool {
     maybe_auto_upgrade_with(
@@ -808,16 +1068,17 @@ mod tests {
             "{off}"
         );
         assert!(off.contains("do not run the upgrade yourself"), "{off}");
-        // `true` is the seamless case: a daemon-hosted session the daemon hands over.
+        // `true` is the seamless case: opted in, restart available, tag not suppressed.
         let on = initialize_instructions(base, Some(notice), true);
-        assert!(on.contains("upgrades itself"), "{on}");
+        assert!(on.contains("Auto-upgrade is on"), "{on}");
+        assert!(on.contains("installs the new version itself"), "{on}");
         assert!(on.contains("without reconnecting"), "{on}");
         assert!(!on.contains("do not run the upgrade yourself"), "{on}");
         assert_eq!(initialize_instructions(base, None, true), "base");
     }
 
     #[test]
-    fn seamless_upgrade_needs_a_daemon_as_well_as_the_opt_in() {
+    fn seamless_upgrade_needs_a_restart_path_as_well_as_the_opt_in() {
         let env = |pairs: &'static [(&'static str, &'static str)]| {
             move |name: &str| {
                 pairs
@@ -827,13 +1088,15 @@ mod tests {
             }
         };
         let on = env(&[("CODEGRAPHV_AUTO_UPGRADE", "1")]);
+        // Restart available is the daemon hand-off or the in-process exec self-restart:
+        // either path may claim and trigger when opted in.
         assert!(seamless_upgrade_available(&on, true));
-        // Opted in but in-process: no daemon hands the session over, so no claim, no trigger.
+        // Opted in but no restart path: no claim, no trigger, on either hosting.
         assert!(!seamless_upgrade_available(&on, false));
         let off = env(&[]);
         assert!(!seamless_upgrade_available(&off, true));
         assert!(!seamless_upgrade_available(&off, false));
-        // The update check's off switches turn it off even with a daemon.
+        // The update check's off switches turn it off even with a restart path.
         let blocked = env(&[("CODEGRAPHV_AUTO_UPGRADE", "1"), ("DO_NOT_TRACK", "1")]);
         assert!(!seamless_upgrade_available(&blocked, true));
     }
@@ -1186,5 +1449,273 @@ mod tests {
             deps(&env, Some(d), exe, stale, &spawn, &kick_refresh)
         ));
         assert_eq!(spawned.borrow().len(), 1);
+    }
+
+    #[test]
+    fn seamless_claim_needs_an_unsuppressed_known_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let t0 = 1_000_000_000_000.0;
+        seed_update_cache(d, t0, "v0.0.2");
+        let on = env_of(&[("CODEGRAPHV_AUTO_UPGRADE", "1")]);
+        assert!(seamless_upgrade_claim(&on, true, "0.0.1", Some(d)));
+        // No restart path, no opt-in, no state directory, or already current: no claim.
+        assert!(!seamless_upgrade_claim(&on, false, "0.0.1", Some(d)));
+        assert!(!seamless_upgrade_claim(&env_of(&[]), true, "0.0.1", Some(d)));
+        assert!(!seamless_upgrade_claim(&on, true, "0.0.1", None));
+        assert!(!seamless_upgrade_claim(&on, true, "0.0.2", Some(d)));
+        // A rollback suppressed the known release: it will not auto-install, so the
+        // instructions must not claim it will.
+        record_suppressed_auto_upgrade_tag(d, "0.0.2").unwrap();
+        assert!(!seamless_upgrade_claim(&on, true, "0.0.1", Some(d)));
+        // A different newer release is claimable again.
+        write_update_check_cache(
+            d,
+            &UpdateCheckCache {
+                last_attempt_at: t0,
+                last_success_at: Some(t0),
+                latest: Some("v0.0.3".into()),
+            },
+        );
+        assert!(seamless_upgrade_claim(&on, true, "0.0.1", Some(d)));
+    }
+
+    #[test]
+    fn suppressed_tag_is_never_auto_installed_but_a_newer_tag_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let t0 = 1_000_000_000_000.0;
+        seed_update_cache(d, t0, "v0.0.2");
+        // The rollback of v0.0.2 records it, in canonical form, exactly once.
+        assert_eq!(
+            record_suppressed_auto_upgrade_tag(d, "0.0.2").unwrap(),
+            "v0.0.2"
+        );
+        assert_eq!(
+            record_suppressed_auto_upgrade_tag(d, "v0.0.2").unwrap(),
+            "v0.0.2"
+        );
+        assert_eq!(
+            read_suppressed_auto_upgrade_tags(d).unwrap(),
+            vec!["v0.0.2".to_string()]
+        );
+        let spawned: std::cell::RefCell<Vec<Vec<String>>> = std::cell::RefCell::new(Vec::new());
+        let spawn = |_: &Path, args: &[&str]| {
+            spawned
+                .borrow_mut()
+                .push(args.iter().map(|a| a.to_string()).collect());
+            true
+        };
+        let kick_refresh = |_: &Path, _: &str| {};
+        let env = env_of(&[("CODEGRAPHV_AUTO_UPGRADE", "1")]);
+        let exe = Path::new("/fake/bin/codegraphV");
+        // Immediately after the rollback: skipped, and no attempt or claim is taken,
+        // so suppression — not the daily cooldown — is what stops it.
+        assert!(!maybe_auto_upgrade_with(
+            "0.0.1",
+            deps(&env, Some(d), exe, t0, &spawn, &kick_refresh)
+        ));
+        assert!(spawned.borrow().is_empty());
+        assert!(read_auto_upgrade_attempt(d).is_none());
+        assert!(!auto_upgrade_claim_path(d, "v0.0.2", t0).exists());
+        // After a restart (a fresh decision over the same state) and after 24 hours
+        // with a fresh cache naming the same tag: still skipped. Suppression has no
+        // expiry, unlike the attempt cooldown.
+        let later = t0 + UPDATE_CHECK_TTL_MS + 1.0;
+        seed_update_cache(d, later, "v0.0.2");
+        assert!(!maybe_auto_upgrade_with(
+            "0.0.1",
+            deps(&env, Some(d), exe, later, &spawn, &kick_refresh)
+        ));
+        assert!(spawned.borrow().is_empty());
+        // A different newer tag is due at once, and attempting it does not erase the
+        // suppression.
+        write_update_check_cache(
+            d,
+            &UpdateCheckCache {
+                last_attempt_at: later,
+                last_success_at: Some(later),
+                latest: Some("v0.0.3".into()),
+            },
+        );
+        assert!(maybe_auto_upgrade_with(
+            "0.0.1",
+            deps(&env, Some(d), exe, later, &spawn, &kick_refresh)
+        ));
+        assert_eq!(
+            spawned.borrow().as_slice(),
+            &[vec!["upgrade".to_string(), "v0.0.3".to_string()]]
+        );
+        assert_eq!(
+            read_suppressed_auto_upgrade_tags(d).unwrap(),
+            vec!["v0.0.2".to_string()]
+        );
+        // The suppressed tag stays suppressed even with the v0.0.3 attempt on record.
+        write_update_check_cache(
+            d,
+            &UpdateCheckCache {
+                last_attempt_at: later,
+                last_success_at: Some(later),
+                latest: Some("v0.0.2".into()),
+            },
+        );
+        assert!(!maybe_auto_upgrade_with(
+            "0.0.1",
+            deps(&env, Some(d), exe, later + 1000.0, &spawn, &kick_refresh)
+        ));
+        assert_eq!(spawned.borrow().len(), 1);
+    }
+
+    #[test]
+    fn corrupt_suppression_record_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let t0 = 1_000_000_000_000.0;
+        seed_update_cache(d, t0, "v0.0.2");
+        std::fs::write(auto_upgrade_suppressed_path(d), "not-a-version\n").unwrap();
+        assert!(read_suppressed_auto_upgrade_tags(d).is_err());
+        assert!(record_suppressed_auto_upgrade_tag(d, "v0.0.2").is_err());
+        let spawn = |_: &Path, _: &[&str]| panic!("must not spawn with a corrupt suppression record");
+        let kick_refresh = |_: &Path, _: &str| {};
+        let env = env_of(&[("CODEGRAPHV_AUTO_UPGRADE", "1")]);
+        assert!(!maybe_auto_upgrade_with(
+            "0.0.1",
+            deps(
+                &env,
+                Some(d),
+                Path::new("/fake/bin/codegraphV"),
+                t0,
+                &spawn,
+                &kick_refresh
+            )
+        ));
+        assert!(!seamless_upgrade_claim(&env, true, "0.0.1", Some(d)));
+    }
+
+    #[test]
+    fn auto_upgrade_claim_is_one_winner_per_tag_per_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let day_start = (1_000_000_000_000.0 / UPDATE_CHECK_TTL_MS).floor() * UPDATE_CHECK_TTL_MS;
+        let t0 = day_start + 1000.0;
+        assert!(claim_auto_upgrade_attempt(d, "v0.0.2", t0));
+        // The same tag the same day: every later claim loses.
+        assert!(!claim_auto_upgrade_attempt(d, "v0.0.2", t0 + 1000.0));
+        // A different tag claims independently.
+        assert!(claim_auto_upgrade_attempt(d, "v0.0.3", t0 + 1000.0));
+        // Still inside the rolling day, a claim in the next day bucket yields to the
+        // recent neighbouring claim and removes itself, so nothing is left blocking.
+        assert!(!claim_auto_upgrade_attempt(
+            d,
+            "v0.0.2",
+            t0 + UPDATE_CHECK_TTL_MS - 1000.0
+        ));
+        assert!(!auto_upgrade_claim_path(d, "v0.0.2", t0 + UPDATE_CHECK_TTL_MS - 1000.0).exists());
+        // A full day after the winning claim, the tag can be claimed again: a failed
+        // or crashed winner never deadlocks the tag.
+        assert!(claim_auto_upgrade_attempt(
+            d,
+            "v0.0.2",
+            t0 + UPDATE_CHECK_TTL_MS
+        ));
+    }
+
+    #[test]
+    fn maybe_auto_upgrade_loser_of_the_claim_does_not_spawn() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let t0 = 1_000_000_000_000.0;
+        seed_update_cache(d, t0, "v0.0.2");
+        // Another process already won today's claim for this tag.
+        assert!(claim_auto_upgrade_attempt(d, "v0.0.2", t0));
+        let spawn = |_: &Path, _: &[&str]| panic!("the claim loser must not spawn");
+        let kick_refresh = |_: &Path, _: &str| {};
+        let env = env_of(&[("CODEGRAPHV_AUTO_UPGRADE", "1")]);
+        assert!(!maybe_auto_upgrade_with(
+            "0.0.1",
+            deps(
+                &env,
+                Some(d),
+                Path::new("/fake/bin/codegraphV"),
+                t0 + 1000.0,
+                &spawn,
+                &kick_refresh
+            )
+        ));
+        // The loser records no attempt of its own.
+        assert!(read_auto_upgrade_attempt(d).is_none());
+    }
+
+    /// Child-process half of the multi-process claim test: with the environment the
+    /// parent sets, wait for the go file, claim once, and report won/lost. Without
+    /// that environment (a normal test run) it does nothing.
+    #[test]
+    fn auto_upgrade_claim_child_process() {
+        let Ok(dir) = std::env::var("CODEGRAPHV_TEST_CLAIM_DIR") else {
+            return;
+        };
+        let go = std::env::var("CODEGRAPHV_TEST_CLAIM_GO").unwrap();
+        let result = std::env::var("CODEGRAPHV_TEST_CLAIM_RESULT").unwrap();
+        let now: f64 = std::env::var("CODEGRAPHV_TEST_CLAIM_NOW")
+            .unwrap()
+            .parse()
+            .unwrap();
+        for _ in 0..1000 {
+            if Path::new(&go).exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let won = claim_auto_upgrade_attempt(Path::new(&dir), "v0.0.2", now);
+        std::fs::write(result, if won { "won" } else { "lost" }).unwrap();
+    }
+
+    #[test]
+    fn auto_upgrade_claim_has_one_winner_across_processes() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let go = d.join("go");
+        let now = 1_000_000_000_000.0;
+        let exe = std::env::current_exe().unwrap();
+        let mut children = Vec::new();
+        for i in 0..8 {
+            let child = std::process::Command::new(&exe)
+                .arg("auto_upgrade_claim_child_process")
+                .env("CODEGRAPHV_TEST_CLAIM_DIR", d)
+                .env("CODEGRAPHV_TEST_CLAIM_GO", &go)
+                .env(
+                    "CODEGRAPHV_TEST_CLAIM_RESULT",
+                    d.join(format!("result-{i}")),
+                )
+                .env("CODEGRAPHV_TEST_CLAIM_NOW", now.to_string())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            children.push(child);
+        }
+        // Release every child at once so the claims genuinely race.
+        std::fs::write(&go, "go").unwrap();
+        for child in children {
+            let output = child.wait_with_output().unwrap();
+            assert!(
+                output.status.success(),
+                "claim child failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        let results: Vec<String> = (0..8)
+            .map(|i| std::fs::read_to_string(d.join(format!("result-{i}"))).unwrap())
+            .collect();
+        assert_eq!(
+            results.iter().filter(|r| r.as_str() == "won").count(),
+            1,
+            "{results:?}"
+        );
+        assert_eq!(
+            results.iter().filter(|r| r.as_str() == "lost").count(),
+            7,
+            "{results:?}"
+        );
     }
 }
