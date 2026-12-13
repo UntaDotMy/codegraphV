@@ -139,6 +139,283 @@ fn counts(stems: Vec<String>) -> HashMap<String, usize> {
     map
 }
 
+/// The gate scanner: decides, over a file's bytes in fixed-size chunks,
+/// which of the still-missing query stems occur in the stemmed tokens of one
+/// file's scored body windows — the same tokens `missing_words_capped` used
+/// to find by joining those windows and calling `stems()`, without ever
+/// holding the file's text.
+///
+/// The scanner only tokenizes the lines of a definition's body window (see
+/// `missing_words_capped`); every other line is skipped, so a stem in
+/// unscored text cannot clear a word. Tokens are carried across chunk
+/// boundaries and split at line boundaries exactly as `stems()` tokenizes
+/// the joined body text, so the token stream is the same one the old gate saw.
+///
+/// What it does NOT do: it decides nothing on its own. The stems it finds
+/// are provisional until the whole file is validated — the old gate read the
+/// file with `read_to_string`, so a file whose tail is not valid UTF-8
+/// contributes no body stem at all, not even one in its head. The scanner
+/// therefore keeps reading after every stem is found, in validate-only mode,
+/// and the caller merges `found()` only when `scan()` reports the file valid
+/// to the end. A file the scan rejects charges nothing and loses only its
+/// body: its path, names and docstrings were already checked from the index.
+/// The tokenizing mirrors `AdmissionScanner` (F1) character for character;
+/// only the match is per-stem (`found`) instead of boolean (`matched`).
+struct MissingWordsScanner {
+    /// The stems still missing when this file's scan starts (owned: the
+    /// caller merges the found stems into its own set afterwards).
+    sought: HashSet<String>,
+    /// The sought stems found in this file's body so far (provisional until
+    /// the scan reports the file valid to the end).
+    found: HashSet<String>,
+    /// Merged, sorted [start, end] body-line intervals (1-based, inclusive).
+    intervals: Vec<(usize, usize)>,
+    interval_idx: usize,
+    /// The 1-based line of the character being fed.
+    line: usize,
+    /// The identifier piece in progress (original case), carried across
+    /// chunk boundaries; empty while between pieces.
+    current: String,
+    /// The piece's length in characters, counted as pushed (counting once
+    /// per push, not by re-scanning the piece, so a long piece stays linear).
+    current_len: usize,
+    /// The previous character of the piece was lower-case or an ASCII digit
+    /// (the case-split state of `split_identifier`).
+    prev_lower: bool,
+    /// The piece in progress already exceeds every matchable length: its
+    /// characters are discarded and only the case-split state is kept, so a
+    /// later piece after a camelCase split can still match.
+    overflow: bool,
+    /// The longest a piece may be and still stem to a sought stem: the
+    /// longest sought stem plus the longest suffix `stem` can strip in total
+    /// (a plural `es` followed by a verbal `ing`: 5 characters).
+    max_piece_len: usize,
+    /// Bytes of an incomplete UTF-8 sequence carried from the previous chunk
+    /// (at most three).
+    pending: Vec<u8>,
+    /// Bytes read from the file so far (charged to the read budget only when
+    /// the scan reports the file valid to the end).
+    read: u64,
+}
+
+impl MissingWordsScanner {
+    /// `intervals` are the merged, sorted [start, end] body-line intervals
+    /// (1-based, inclusive) over the file's answerable definitions, each
+    /// already capped at `start_line + BODY_LINES` exactly as
+    /// `missing_words_capped` caps a body.
+    fn new(sought: HashSet<String>, intervals: Vec<(usize, usize)>) -> Self {
+        let max_piece_len = sought.iter().map(|s| s.chars().count()).max().unwrap_or(0) + 5;
+        MissingWordsScanner {
+            sought,
+            found: HashSet::new(),
+            intervals,
+            interval_idx: 0,
+            line: 1,
+            current: String::new(),
+            current_len: 0,
+            prev_lower: false,
+            overflow: false,
+            max_piece_len,
+            pending: Vec::new(),
+            read: 0,
+        }
+    }
+
+    /// The sought stems found in this file's body so far. Provisional until
+    /// `scan()` reports the file valid to the end: merge them only then.
+    fn found(&self) -> &HashSet<String> {
+        &self.found
+    }
+
+    /// Bytes read from the file so far. Charged to the read budget only when
+    /// the scan reports the file valid to the end.
+    fn bytes_read(&self) -> u64 {
+        self.read
+    }
+
+    /// Every sought stem has been found in the body: tokenizing may stop, but
+    /// the scan must keep reading to the end — a bad byte in the tail still
+    /// invalidates the file (see the struct docs). This is a tokenizing stop,
+    /// not a read stop.
+    fn can_stop(&self) -> bool {
+        self.found.len() == self.sought.len()
+    }
+
+    /// Whether the current line is inside a body window.
+    fn on_body_line(&self) -> bool {
+        self.interval_idx < self.intervals.len()
+            && self.intervals[self.interval_idx].0 <= self.line
+            && self.line <= self.intervals[self.interval_idx].1
+    }
+
+    /// Feed one decoded string slice, tokenizing its body-line characters.
+    /// A newline ends the piece in progress: tokens never span lines, as in
+    /// the joined body text the old gate tokenized.
+    fn feed_str(&mut self, text: &str) {
+        for c in text.chars() {
+            if c == '\n' {
+                self.flush_piece();
+                self.line += 1;
+                while self.interval_idx < self.intervals.len()
+                    && self.line > self.intervals[self.interval_idx].1
+                {
+                    self.interval_idx += 1;
+                }
+                continue;
+            }
+            if !self.on_body_line() {
+                continue;
+            }
+            self.feed_char(c);
+        }
+    }
+
+    /// Feed one character of a body line, replicating `split_identifier`:
+    /// separators and `_` end a piece, an upper-case letter after a
+    /// lower-case letter or digit ends one too, everything else extends it.
+    fn feed_char(&mut self, c: char) {
+        if !(c.is_alphanumeric() || c == '_') {
+            self.flush_piece();
+            return;
+        }
+        if c == '_' {
+            self.flush_piece();
+            return;
+        }
+        if c.is_uppercase() && self.prev_lower && (self.overflow || !self.current.is_empty()) {
+            self.flush_piece();
+            self.current.push(c);
+            self.current_len = 1;
+            self.prev_lower = c.is_lowercase() || c.is_ascii_digit();
+            return;
+        }
+        self.prev_lower = c.is_lowercase() || c.is_ascii_digit();
+        if self.overflow {
+            return;
+        }
+        self.current.push(c);
+        self.current_len += 1;
+        if self.current_len > self.max_piece_len {
+            self.overflow = true;
+            self.current.clear();
+            self.current_len = 0;
+        }
+    }
+
+    /// Finish the piece in progress, if any: lower-case it like
+    /// `split_identifier` does, drop it when it is shorter than two
+    /// characters like `stems()` does, and otherwise stem it and record it
+    /// when it is one of the sought stems. Lower-casing never shrinks a piece
+    /// in characters, so the length bound in `new` still holds for the stem.
+    fn flush_piece(&mut self) {
+        if self.overflow {
+            self.overflow = false;
+            self.prev_lower = false;
+            return;
+        }
+        if self.current.is_empty() {
+            self.prev_lower = false;
+            return;
+        }
+        let lowered = std::mem::take(&mut self.current).to_lowercase();
+        self.current_len = 0;
+        self.prev_lower = false;
+        if lowered.chars().count() < 2 {
+            return;
+        }
+        let stemmed = stem(&lowered);
+        if self.sought.contains(&stemmed) {
+            self.found.insert(stemmed);
+        }
+    }
+
+    /// Feed one byte chunk; returns false when the bytes are not valid UTF-8.
+    /// A trailing incomplete sequence is carried in `pending` for the next
+    /// chunk. Once every stem is found only validity is checked, never tokens.
+    fn feed_bytes(&mut self, bytes: &[u8]) -> bool {
+        let mut start = 0;
+        loop {
+            match std::str::from_utf8(&bytes[start..]) {
+                Ok(text) => {
+                    if !self.can_stop() {
+                        self.feed_str(text);
+                    }
+                    return true;
+                }
+                Err(e) => {
+                    let valid_up_to = e.valid_up_to();
+                    if valid_up_to > 0 {
+                        if !self.can_stop() {
+                            // `valid_up_to` is a char boundary, so this
+                            // prefix is valid UTF-8.
+                            let text = std::str::from_utf8(&bytes[start..start + valid_up_to])
+                                .unwrap_or("");
+                            self.feed_str(text);
+                        }
+                        start += valid_up_to;
+                    }
+                    match e.error_len() {
+                        Some(_) => return false,
+                        None => {
+                            // The input ends in the middle of a character:
+                            // carry those bytes to the next chunk.
+                            self.pending.extend_from_slice(&bytes[start..]);
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Scan `reader` to the end in fixed-size chunks. Returns false when the
+    /// bytes are not valid UTF-8 (or cannot be read) — the old gate's
+    /// `read_to_string` fails on such a file, so none of its body stems
+    /// count — and true when the whole file is valid UTF-8, in which case
+    /// `found()` holds the sought stems its body windows contain. The scan
+    /// always reads to the end: finding every stem early only stops the
+    /// tokenizing, not the validity check, because a file whose tail is not
+    /// valid UTF-8 contributes no body stem even when its head matches.
+    fn scan(&mut self, reader: &mut impl Read) -> bool {
+        let mut chunk = vec![0u8; ADMISSION_CHUNK_BYTES];
+        // Only allocated when a chunk actually ends mid-character.
+        let mut combined = Vec::new();
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    self.read += n as u64;
+                    if self.pending.is_empty() {
+                        if !self.feed_bytes(&chunk[..n]) {
+                            return false;
+                        }
+                    } else {
+                        combined.clear();
+                        combined.extend_from_slice(&self.pending);
+                        self.pending.clear();
+                        combined.extend_from_slice(&chunk[..n]);
+                        if !self.feed_bytes(&combined) {
+                            return false;
+                        }
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return false,
+            }
+        }
+        self.finish()
+    }
+
+    /// Call after the last chunk: flushes the trailing piece and reports
+    /// whether the file is complete valid UTF-8. A carried incomplete
+    /// sequence means the file ends mid-character, so it is not valid UTF-8.
+    /// `found()` is meaningful only when this returns true.
+    fn finish(&mut self) -> bool {
+        self.flush_piece();
+        self.pending.is_empty()
+    }
+}
+
 /// The query words (as written, split at identifier boundaries) whose stem has no
 /// posting anywhere `answer()` can score: no definition's name, path, docstring or
 /// body stems to it (B-01). A word with no posting names nothing in the index, so
@@ -155,8 +432,13 @@ fn counts(stems: Vec<String>) -> HashMap<String, usize> {
 /// FTS terms are raw words, so `movies` has no raw posting when the code says
 /// `movie` (its stem variant `movy` matches nothing there either), and bodies are
 /// not in the FTS index at all — a lookup there would veto the very queries B-05-R1
-/// fixes, including a word that lives only in a docstring or a body. The scan stops
-/// as soon as every stem is found and reads at most `MAX_BYTES_READ`, like `answer()`.
+/// fixes, including a word that lives only in a docstring or a body. Tokenizing stops
+/// as soon as every stem is found, but each opened file is still read to the end
+/// (validate-only), and the scan reads at most `MAX_BYTES_READ`, like `answer()`.
+/// Each file is scanned in fixed-size chunks (`MissingWordsScanner`), never held whole:
+/// the scan stops tokenizing once every stem is found but keeps reading to the end,
+/// because a file whose tail is not valid UTF-8 contributes no body stem at all
+/// (see `missing_words_capped`).
 ///
 /// A scan cut short by the cap proves nothing about the files it never reached, so
 /// it reports nothing: an authoritative not-found needs the whole index behind it.
@@ -171,6 +453,15 @@ pub fn missing_words(cg: &CodeGraph, words: &[String]) -> Vec<String> {
 
 /// The B-01 posting check with an explicit read cap (tests force a small one to
 /// prove the cut-short scan abstains instead of reporting).
+///
+/// Each file's body is scanned in fixed-size chunks by `MissingWordsScanner`,
+/// never held whole: the path, names and docstrings are checked from the index
+/// without touching the file, and only the body windows are tokenized, in the
+/// same token stream the whole-file read produced. The read budget is charged
+/// exactly as before — the full length of every file read as valid UTF-8 to the
+/// end, nothing for a file that cannot be read or is not valid UTF-8 — and the
+/// cap is consulted at file boundaries, so a file that crosses it is still
+/// fully scanned.
 pub fn missing_words_capped(cg: &CodeGraph, words: &[String], max_bytes: u64) -> Vec<String> {
     // (part as written, stem), one entry per stem — the same construction `answer()`
     // uses, without its two-word floor: a one-word question still has to name something.
@@ -208,27 +499,57 @@ pub fn missing_words_capped(cg: &CodeGraph, words: &[String], max_bytes: u64) ->
             break;
         }
         // Names and docstrings come from the index too; only the body needs the file.
-        let text = std::fs::read_to_string(root.join(&file.path)).ok();
-        if let Some(t) = &text {
-            read += t.len() as u64;
-        }
-        let lines: Vec<&str> = text.as_deref().map(|t| t.lines().collect()).unwrap_or_default();
-        for node in cg.get_nodes_by_file(&file.path).unwrap_or_default() {
-            if missing.is_empty() {
-                break;
-            }
+        // The body windows are the same line ranges the whole-file read joined
+        // into each definition's body text, merged here so the scan tokenizes
+        // each line once. (The old code also capped each window at the file's
+        // line count; the scan needs no such cap — lines past the end of file
+        // simply never occur.)
+        let nodes = cg.get_nodes_by_file(&file.path).unwrap_or_default();
+        let mut intervals: Vec<(usize, usize)> = Vec::new();
+        for node in &nodes {
             if !answers_questions(node.kind) {
                 continue;
             }
-            let start = node.start_line.max(1) as usize;
-            let end = (node.end_line.min(node.start_line.saturating_add(BODY_LINES)) as usize).min(lines.len());
-            let body_text = if start <= end { lines[start - 1..end].join("\n") } else { String::new() };
             for s in stems(&node.name)
                 .into_iter()
                 .chain(node.docstring.as_deref().map(stems).unwrap_or_default())
-                .chain(stems(&body_text))
             {
                 missing.remove(&s);
+            }
+            let start = node.start_line.max(1) as usize;
+            let end = node.end_line.min(node.start_line.saturating_add(BODY_LINES)) as usize;
+            if start <= end {
+                intervals.push((start, end));
+            }
+        }
+        if missing.is_empty() {
+            break;
+        }
+        intervals.sort_unstable();
+        let mut merged: Vec<(usize, usize)> = Vec::new();
+        for interval in intervals {
+            if let Some(last) = merged.last_mut() {
+                if interval.0 <= last.1 + 1 {
+                    last.1 = last.1.max(interval.1);
+                    continue;
+                }
+            }
+            merged.push(interval);
+        }
+        // The body, scanned in fixed-size chunks: the scan never holds the
+        // file's text. Its stems are provisional until the whole file is
+        // validated — a file whose tail is not valid UTF-8 contributes no
+        // body stem at all, exactly as the whole-file `read_to_string`
+        // failed on it — so they are merged only when the scan reports the
+        // file valid to the end. A file that cannot be opened loses only its
+        // body, as before, and charges nothing.
+        let mut scanner = MissingWordsScanner::new(missing.clone(), merged);
+        if let Ok(mut f) = std::fs::File::open(root.join(&file.path)) {
+            if scanner.scan(&mut f) {
+                read += scanner.bytes_read();
+                for s in scanner.found() {
+                    missing.remove(s);
+                }
             }
         }
     }
@@ -1090,5 +1411,184 @@ mod tests {
         // Nothing anywhere: not admitted.
         let plain = node("play", None, 1, 4);
         assert!(!file_admitted_streamed(dir.path(), "plain.rs", &[&plain], &query_set));
+    }
+
+    // --- GATE: staged missing-words scan -----------------------------------
+    //
+    // The scanner must report, for one file's body windows, exactly the stems
+    // `stems()` finds in the joined window text — the same token stream the
+    // old gate's `read_to_string` + `lines().join("\n")` + `stems()` sees —
+    // at every read size, including one byte per read. The oracle below
+    // tokenizes the joined text in one batch; the scan must agree with it,
+    // and must report the whole file invalid when any byte is not valid
+    // UTF-8, even after every stem was found (the old gate's `read_to_string`
+    // fails on the whole file then, so no body stem counts).
+
+    /// The batch oracle: the sought stems `stems()` finds in the joined
+    /// body-window text.
+    fn reference_body_found(body_text: &str, sought: &HashSet<String>) -> HashSet<String> {
+        stems(body_text).into_iter().filter(|s| sought.contains(s)).collect()
+    }
+
+    /// Run the staged gate scan over `bytes`, with each `read` returning at
+    /// most `cap` bytes. Returns whether the bytes are valid UTF-8 to the end
+    /// and the stems found in the body windows.
+    fn scan_gate_bytes(
+        bytes: &[u8],
+        intervals: Vec<(usize, usize)>,
+        sought: &HashSet<String>,
+        cap: usize,
+    ) -> (bool, HashSet<String>) {
+        let mut scanner = MissingWordsScanner::new(sought.clone(), intervals);
+        let mut reader = CappedReader { inner: std::io::Cursor::new(bytes), cap };
+        let valid = scanner.scan(&mut reader);
+        (valid, scanner.found().clone())
+    }
+
+    #[test]
+    fn gate_streamed_scan_agrees_with_the_batch_oracle() {
+        // (body text, query words, expected found): the staged scan and the
+        // batch `stems()` oracle over the same joined text must agree, at
+        // every read size — including one byte per read, which puts a chunk
+        // boundary inside every token and every multi-byte character.
+        let long_token = "x".repeat(5000);
+        let cases: Vec<(String, Vec<&str>, Vec<&str>)> = vec![
+            ("let viewer_sees_movie = true;".to_owned(), vec!["movies", "quantum"], vec!["movy"]),
+            ("let label = \"movie\";".to_owned(), vec!["movies", "quantum"], vec!["movy"]),
+            ("let label = \"awaken\";".to_owned(), vec!["wake", "quantum"], vec![]),
+            ("let label = \"awakes\";".to_owned(), vec!["wake", "quantum"], vec![]),
+            ("let label = \"wake\";".to_owned(), vec!["wake", "quantum"], vec!["wak"]),
+            ("foo-bar foo.bar".to_owned(), vec!["foo", "quantum"], vec!["foo"]),
+            ("café".to_owned(), vec!["café", "quantum"], vec!["café"]),
+            ("CAFÉ".to_owned(), vec!["café", "quantum"], vec!["café"]),
+            ("caféBar".to_owned(), vec!["café", "quantum"], vec!["café"]),
+            ("viewerSeesMovie".to_owned(), vec!["movies", "quantum"], vec!["movy"]),
+            ("format_escaped_str".to_owned(), vec!["escaped", "quantum"], vec!["escap"]),
+            ("hello world".to_owned(), vec!["movies", "quantum"], vec![]),
+            ("".to_owned(), vec!["movies", "quantum"], vec![]),
+            ("a b".to_owned(), vec!["movies", "quantum"], vec![]),
+            ("mov\nie".to_owned(), vec!["movies", "quantum"], vec![]),
+            ("abcinges".to_owned(), vec!["abc", "quantum"], vec!["abc"]),
+            ("quantuminges".to_owned(), vec!["quantum", "movies"], vec!["quantum"]),
+            (format!("{long_token}movie"), vec!["movies", "quantum"], vec![]),
+            (format!("{long_token}Movie"), vec!["movies", "quantum"], vec!["movy"]),
+            (format!("{long_token} movie"), vec!["movies", "quantum"], vec!["movy"]),
+            // Only one of two sought stems is present: the scan reports the
+            // partial set, not just a boolean.
+            ("movie".to_owned(), vec!["movies", "quantum"], vec!["movy"]),
+            ("quantum".to_owned(), vec!["movies", "quantum"], vec!["quantum"]),
+            ("movie quantum".to_owned(), vec!["movies", "quantum"], vec!["movy", "quantum"]),
+            // CRLF line endings: `lines()` strips the `\r`, and the scanner
+            // treats it as a separator — the same tokens either way.
+            ("movie\r\nquantum\r\n".to_owned(), vec!["movies", "quantum"], vec!["movy", "quantum"]),
+            ("mov\r\nie".to_owned(), vec!["movies", "quantum"], vec![]),
+            ("foo\rbar".to_owned(), vec!["foo", "quantum"], vec!["foo"]),
+            // Three- and four-byte characters, split across reads at cap 1:
+            // they decode cleanly and never corrupt the token stream.
+            ("€ movie 😀 quantum".to_owned(), vec!["movies", "quantum"], vec!["movy", "quantum"]),
+            ("movi€e".to_owned(), vec!["movies", "quantum"], vec![]),
+        ];
+        for (text, words, expected) in cases {
+            let (_, query_set) = query_stems(&words);
+            let intervals = if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![(1, text.lines().count())]
+            };
+            let expected_set: HashSet<String> =
+                expected.iter().map(|s| (*s).to_owned()).collect();
+            assert_eq!(
+                reference_body_found(&text, &query_set),
+                expected_set,
+                "oracle disagrees with the case: {text:?} for {words:?}"
+            );
+            for cap in [1usize, 7, 64, 65_536] {
+                let (valid, found) =
+                    scan_gate_bytes(text.as_bytes(), intervals.clone(), &query_set, cap);
+                assert!(valid, "scan rejects valid UTF-8 at cap {cap}: {text:?}");
+                assert_eq!(
+                    found, expected_set,
+                    "scan disagrees at cap {cap}: {text:?} for {words:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn gate_streamed_scan_rejects_invalid_utf8_even_after_a_match() {
+        // The old gate's `read_to_string` fails on the whole file when any
+        // byte is not valid UTF-8, so no body stem counts — including one
+        // found before the bad byte, and one on a line the scan never
+        // tokenizes. The caller merges the found stems only when the scan
+        // reports the file valid, so the scan must report invalid here.
+        let (_, query_set) = query_stems(&["movies", "quantum"]);
+        let intervals = vec![(1, 1)];
+        for cap in [1usize, 7, 64] {
+            assert!(!scan_gate_bytes(b"movie \xff garbage", intervals.clone(), &query_set, cap).0);
+            assert!(!scan_gate_bytes(b"\xff movie", intervals.clone(), &query_set, cap).0);
+            assert!(!scan_gate_bytes(b"movie \xc3", intervals.clone(), &query_set, cap).0);
+            assert!(!scan_gate_bytes(b"movie\n\xff\n", intervals.clone(), &query_set, cap).0);
+            assert!(scan_gate_bytes(b"movie", intervals.clone(), &query_set, cap).0);
+        }
+    }
+
+    #[test]
+    fn gate_streamed_scan_only_tokenizes_body_lines() {
+        // The token sits on line 4 in every case; only the interval covering
+        // line 4 may see it. The oracle is the batch `stems()` over the
+        // joined window lines.
+        let text = "pub fn unrelated() -> u32 {\n    1\n}\n// movie night.\n";
+        let (_, query_set) = query_stems(&["movies", "quantum"]);
+        let window_1_3 = "pub fn unrelated() -> u32 {\n    1\n}";
+        assert!(reference_body_found(window_1_3, &query_set).is_empty());
+        let (valid, found) = scan_gate_bytes(text.as_bytes(), vec![(1, 3)], &query_set, 7);
+        assert!(valid);
+        assert!(found.is_empty());
+        let window_4 = "// movie night.";
+        let expected: HashSet<String> = HashSet::from(["movy".to_owned()]);
+        assert_eq!(reference_body_found(window_4, &query_set), expected);
+        let (valid, found) = scan_gate_bytes(text.as_bytes(), vec![(4, 4)], &query_set, 7);
+        assert!(valid);
+        assert_eq!(found, expected);
+        let (valid, found) = scan_gate_bytes(text.as_bytes(), Vec::new(), &query_set, 7);
+        assert!(valid);
+        assert!(found.is_empty());
+    }
+
+    #[test]
+    fn gate_scanner_stops_tokenizing_but_still_validates_after_all_stems_found() {
+        // Once every sought stem is found the scan stops tokenizing — but it
+        // must keep reading to the end, because the old gate's `read_to_string`
+        // fails on a file whose tail is not valid UTF-8, and then no body stem
+        // from that file counts. `can_stop` is the tokenizing stop, not a
+        // read stop: a bad byte after completion still invalidates the file.
+        let (_, query_set) = query_stems(&["movies", "quantum"]);
+        let intervals = vec![(1, 1)];
+        // All stems found, valid tail: the scan is valid and complete.
+        let bytes: &[u8] = b"movie quantum";
+        let mut scanner = MissingWordsScanner::new(query_set.clone(), intervals.clone());
+        let mut reader = CappedReader { inner: std::io::Cursor::new(bytes), cap: 7 };
+        assert!(scanner.scan(&mut reader));
+        assert!(scanner.can_stop());
+        assert_eq!(
+            scanner.found(),
+            &HashSet::from(["movy".to_owned(), "quantum".to_owned()])
+        );
+        // All stems found, invalid tail: the scan is invalid — so the caller
+        // discards the found stems, exactly as the old gate discards the whole
+        // body when `read_to_string` fails. The found set itself is
+        // provisional and still holds what was tokenized before the bad byte;
+        // only the validity verdict gates the merge.
+        let bytes: &[u8] = b"movie quantum \xff garbage";
+        let mut scanner = MissingWordsScanner::new(query_set.clone(), intervals.clone());
+        let mut reader = CappedReader { inner: std::io::Cursor::new(bytes), cap: 7 };
+        assert!(!scanner.scan(&mut reader));
+        assert!(scanner.found().contains("movy"));
+        // A valid tail that only repeats the stems: still valid and complete.
+        let bytes: &[u8] = b"movie quantum movie quantum";
+        let mut scanner = MissingWordsScanner::new(query_set, intervals);
+        let mut reader = CappedReader { inner: std::io::Cursor::new(bytes), cap: 1 };
+        assert!(scanner.scan(&mut reader));
+        assert!(scanner.can_stop());
     }
 }
