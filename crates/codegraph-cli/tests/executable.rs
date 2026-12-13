@@ -510,3 +510,38 @@ fn explore_movies_format_is_not_vetoed_when_movie_is_body_only() {
         "explore \"movies_format\" must not be vetoed: {out}"
     );
 }
+
+/// `install -t pi` through the built binary writes the MCP entry and the hooks extension
+/// into a throwaway home; `--print-config pi` stays MCP-only and never mentions the
+/// extension. Unix-only: the binary reads its home from $HOME there.
+#[test]
+#[cfg(unix)]
+fn install_pi_writes_mcp_entry_and_hooks_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let out = binary()
+        .args(["install", "-t", "pi", "--yes"])
+        .env("HOME", &home)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let mcp_path = home.join(".pi/agent/mcp.json");
+    let mcp: Value = serde_json::from_str(&std::fs::read_to_string(mcp_path).unwrap()).unwrap();
+    assert_eq!(mcp["mcpServers"]["codegraphV"]["exposure"], "direct");
+    let ext_path = home.join(".pi/agent/extensions/codegraphv-hooks.ts");
+    let ext = std::fs::read_to_string(ext_path).unwrap();
+    assert!(ext.contains(env!("CARGO_BIN_EXE_codegraphV")));
+    assert!(!ext.contains("__CODEGRAPHV_BIN__"));
+    let printed = binary()
+        .args(["install", "--print-config", "pi"])
+        .env("HOME", &home)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(printed.status.success(), "{}", String::from_utf8_lossy(&printed.stderr));
+    let printed = String::from_utf8(printed.stdout).unwrap();
+    assert!(printed.contains("mcpServers"));
+    assert!(!printed.contains("extensions"));
+}

@@ -637,3 +637,32 @@ fn auto_finds_the_clients_that_are_there() {
     fs::create_dir_all(env.home.join(".claude")).unwrap();
     assert_eq!(env.resolve_targets("auto", Location::Global).unwrap(), vec!["claude".to_string()]);
 }
+
+/// Pi's hooks live beside the MCP entry, in `extensions/`: a sibling extension there is the
+/// user's and survives install and uninstall, while the managed one round-trips — including
+/// with this file's Windows executable path, whose backslashes must survive the TypeScript
+/// string escaping and come back byte-identical on the second install.
+#[test]
+fn pi_sibling_extension_survives_install_and_uninstall() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = env(&dir);
+    let ext = env.home.join(".pi/agent/extensions/codegraphv-hooks.ts");
+    let sibling = env.home.join(".pi/agent/extensions/other-extension.ts");
+    fs::create_dir_all(sibling.parent().unwrap()).unwrap();
+    let user = "// the user's own extension\nexport default function (pi) {}\n";
+    fs::write(&sibling, user).unwrap();
+    env.apply("pi", Location::Global, InstallOptions::default(), false).unwrap();
+    let text = fs::read_to_string(&ext).unwrap();
+    assert!(text.contains(r"C:\\codegraphV native\\codegraphV.exe"), "{text}");
+    assert!(!text.contains("__CODEGRAPHV_BIN__"));
+    let again = env.apply("pi", Location::Global, InstallOptions::default(), false).unwrap();
+    assert!(
+        again.files.iter().all(|f| f.action == "unchanged" || f.action == "not-found"),
+        "{again:?}"
+    );
+    assert_eq!(fs::read_to_string(&ext).unwrap(), text);
+    assert_eq!(fs::read_to_string(&sibling).unwrap(), user);
+    env.apply("pi", Location::Global, InstallOptions::default(), true).unwrap();
+    assert!(!ext.exists());
+    assert_eq!(fs::read_to_string(&sibling).unwrap(), user);
+}
