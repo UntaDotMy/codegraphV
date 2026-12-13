@@ -20,6 +20,7 @@
 use codegraph_core::CodeGraph;
 use codegraph_types::{Node, NodeKind};
 use std::collections::{HashMap, HashSet};
+use std::io::Read;
 
 /// Field weights: a word in the name says more than one in the docs, which says more than one
 /// somewhere in the body.
@@ -248,12 +249,14 @@ pub fn missing_words_capped(cg: &CodeGraph, words: &[String], max_bytes: u64) ->
 /// stem-variant match in a body (`movie` for query stem `movy`) is admitted and a file
 /// with no query stem at all is dropped before `n`, `df` and the average length are
 /// computed. A dropped file also spends none of the read budget, so only matching
-/// files consume it. Files are visited in deterministic path order (`get_files()` is
-/// `ORDER BY path`), and the budget is cumulative over the admitted files: the scan
-/// stops at the first file past the cap, so which files are scored depends only on
-/// path order, not on how many files were skipped. With fewer than two usable stems
-/// the question has nothing to match on, so the answer is empty before any file is
-/// read (unchanged by R1).
+/// files consume it. The decision is made by a staged scan of the file in
+/// fixed-size chunks (F1), which never holds the file's text: only an admitted
+/// file is read whole, to build its candidates. Files are visited in deterministic
+/// path order (`get_files()` is `ORDER BY path`), and the budget is cumulative over
+/// the admitted files: the scan stops at the first file past the cap, so which files
+/// are scored depends only on path order, not on how many files were skipped.
+/// With fewer than two usable stems the question has nothing to match on, so the
+/// answer is empty before any file is read (unchanged by R1).
 ///
 /// A definition whose name is one of the words gets its score again
 /// (the question named it); one in a test, bench or example file keeps a fifth of it, unless
@@ -276,6 +279,335 @@ fn file_matches_query(query: &[String], documents: &[Document]) -> bool {
     })
 }
 
+/// Fixed-size chunk for the F1 staged admission scan: the scan's live buffers
+/// stay O(chunk) however large the file under it is — one chunk being read,
+/// plus a second chunk-sized buffer only while a chunk ends mid-character
+/// (the carried bytes are re-fed with the next chunk), a carried identifier
+/// piece, and at most three bytes of an incomplete UTF-8 sequence.
+const ADMISSION_CHUNK_BYTES: usize = 64 * 1024;
+
+/// The F1 admission scanner: decides, over a file's bytes in fixed-size chunks,
+/// whether any query stem occurs in the stemmed tokens of the scored fields of
+/// one file — the same decision `file_matches_query` makes over built
+/// `Document`s, without ever holding the file's text.
+///
+/// The scanner only tokenizes the lines of a definition's body window (see
+/// `file_admitted_streamed`); every other line is skipped, so a stem in
+/// unscored text cannot admit the file. Tokens are carried across chunk
+/// boundaries and split at line boundaries exactly as `stems()` tokenizes the
+/// joined body text, so the token stream is the same one scoring sees.
+///
+/// What it does NOT do: it builds no `Document`s. An admitted file is read a
+/// second time by `answer_capped` to build them, so an admitted file's bytes
+/// cross the reader twice (no claim is made here about how cheap that second read is); a
+/// dropped file is read once, in chunks, and never materialised. It also does
+/// not change what is scored: the second read builds the very same
+/// `Document`s R1 built, and a debug assertion there cross-checks the
+/// admission against the R1 predicate.
+struct AdmissionScanner<'q> {
+    query: &'q HashSet<String>,
+    /// Merged, sorted [start, end] body-line intervals (1-based, inclusive).
+    intervals: Vec<(usize, usize)>,
+    interval_idx: usize,
+    /// The 1-based line of the character being fed.
+    line: usize,
+    /// The identifier piece in progress (original case), carried across
+    /// chunk boundaries; empty while between pieces.
+    current: String,
+    /// The piece's length in characters, counted as pushed (counting once
+    /// per push, not by re-scanning the piece, so a long piece stays linear).
+    current_len: usize,
+    /// The previous character of the piece was lower-case or an ASCII digit
+    /// (the case-split state of `split_identifier`).
+    prev_lower: bool,
+    /// The piece in progress already exceeds every matchable length: its
+    /// characters are discarded and only the case-split state is kept, so a
+    /// later piece after a camelCase split can still match.
+    overflow: bool,
+    /// The longest a piece may be and still stem to a query stem: the
+    /// longest query stem plus the longest suffix `stem` can strip in total
+    /// (a plural `es` followed by a verbal `ing`: 5 characters).
+    max_piece_len: usize,
+    /// A match was found; tokenizing stops, but the scan continues in
+    /// validate-only mode — `answer()` drops a file whose bytes are not
+    /// valid UTF-8 even when a scored field matches, so the tail must still
+    /// be checked before the file may be admitted.
+    matched: bool,
+    /// Bytes of an incomplete UTF-8 sequence carried from the previous chunk
+    /// (at most three).
+    pending: Vec<u8>,
+}
+
+impl<'q> AdmissionScanner<'q> {
+    /// `intervals` are the merged, sorted [start, end] body-line intervals
+    /// (1-based, inclusive) over the file's answerable definitions, each
+    /// already capped at `start_line + BODY_LINES` exactly as
+    /// `answer_capped` caps a body.
+    fn new(query: &'q HashSet<String>, intervals: Vec<(usize, usize)>) -> Self {
+        let max_piece_len = query.iter().map(|s| s.chars().count()).max().unwrap_or(0) + 5;
+        AdmissionScanner {
+            query,
+            intervals,
+            interval_idx: 0,
+            line: 1,
+            current: String::new(),
+            current_len: 0,
+            prev_lower: false,
+            overflow: false,
+            max_piece_len,
+            matched: false,
+            pending: Vec::new(),
+        }
+    }
+
+    /// Record a match found outside the body (path, name, docstring): the
+    /// body scan then only has to check the file is valid UTF-8, because
+    /// `answer()` drops an unreadable file even when its path matches.
+    fn set_matched(&mut self) {
+        self.matched = true;
+    }
+
+    /// Whether the current line is inside a body window.
+    fn on_body_line(&self) -> bool {
+        self.interval_idx < self.intervals.len()
+            && self.intervals[self.interval_idx].0 <= self.line
+            && self.line <= self.intervals[self.interval_idx].1
+    }
+
+    /// Feed one decoded string slice, tokenizing its body-line characters.
+    /// A newline ends the piece in progress: tokens never span lines, as in
+    /// the joined body text scoring tokenizes.
+    fn feed_str(&mut self, text: &str) {
+        for c in text.chars() {
+            if c == '\n' {
+                self.flush_piece();
+                self.line += 1;
+                while self.interval_idx < self.intervals.len()
+                    && self.line > self.intervals[self.interval_idx].1
+                {
+                    self.interval_idx += 1;
+                }
+                continue;
+            }
+            if !self.on_body_line() {
+                continue;
+            }
+            self.feed_char(c);
+        }
+    }
+
+    /// Feed one character of a body line, replicating `split_identifier`:
+    /// separators and `_` end a piece, an upper-case letter after a
+    /// lower-case letter or digit ends one too, everything else extends it.
+    fn feed_char(&mut self, c: char) {
+        if !(c.is_alphanumeric() || c == '_') {
+            self.flush_piece();
+            return;
+        }
+        if c == '_' {
+            self.flush_piece();
+            return;
+        }
+        if c.is_uppercase() && self.prev_lower && (self.overflow || !self.current.is_empty()) {
+            self.flush_piece();
+            self.current.push(c);
+            self.current_len = 1;
+            self.prev_lower = c.is_lowercase() || c.is_ascii_digit();
+            return;
+        }
+        self.prev_lower = c.is_lowercase() || c.is_ascii_digit();
+        if self.overflow {
+            return;
+        }
+        self.current.push(c);
+        self.current_len += 1;
+        if self.current_len > self.max_piece_len {
+            self.overflow = true;
+            self.current.clear();
+            self.current_len = 0;
+        }
+    }
+
+    /// Finish the piece in progress, if any: lower-case it like
+    /// `split_identifier` does, drop it when it is shorter than two
+    /// characters like `stems()` does, and otherwise stem it and record a
+    /// match. Lower-casing never shrinks a piece in characters, so the
+    /// length bound in `new` still holds for the stem.
+    fn flush_piece(&mut self) {
+        if self.overflow {
+            self.overflow = false;
+            self.prev_lower = false;
+            return;
+        }
+        if self.current.is_empty() {
+            self.prev_lower = false;
+            return;
+        }
+        let lowered = std::mem::take(&mut self.current).to_lowercase();
+        self.current_len = 0;
+        self.prev_lower = false;
+        if lowered.chars().count() < 2 {
+            return;
+        }
+        if self.query.contains(&stem(&lowered)) {
+            self.matched = true;
+        }
+    }
+
+    /// Feed one byte chunk; returns false when the bytes are not valid UTF-8.
+    /// A trailing incomplete sequence is carried in `pending` for the next
+    /// chunk. Once a match is found only validity is checked, never tokens.
+    fn feed_bytes(&mut self, bytes: &[u8]) -> bool {
+        let mut start = 0;
+        loop {
+            match std::str::from_utf8(&bytes[start..]) {
+                Ok(text) => {
+                    if !self.matched {
+                        self.feed_str(text);
+                    }
+                    return true;
+                }
+                Err(e) => {
+                    let valid_up_to = e.valid_up_to();
+                    if valid_up_to > 0 {
+                        if !self.matched {
+                            // `valid_up_to` is a char boundary, so this
+                            // prefix is valid UTF-8.
+                            let text = std::str::from_utf8(&bytes[start..start + valid_up_to])
+                                .unwrap_or("");
+                            self.feed_str(text);
+                        }
+                        start += valid_up_to;
+                    }
+                    match e.error_len() {
+                        Some(_) => return false,
+                        None => {
+                            // The input ends in the middle of a character:
+                            // carry those bytes to the next chunk.
+                            self.pending.extend_from_slice(&bytes[start..]);
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Scan `reader` to the end in fixed-size chunks. Returns false when the
+    /// bytes are not valid UTF-8 (or cannot be read) — `answer()` drops such
+    /// a file — and true when a query stem was found in a scored field of a
+    /// valid file. The scan always reads to the end: a match found early only
+    /// stops the tokenizing, not the validity check, because a file whose
+    /// tail is not valid UTF-8 is dropped by `answer()` even when its head
+    /// matches.
+    fn scan(&mut self, reader: &mut impl Read) -> bool {
+        let mut chunk = vec![0u8; ADMISSION_CHUNK_BYTES];
+        // Only allocated when a chunk actually ends mid-character.
+        let mut combined = Vec::new();
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if self.pending.is_empty() {
+                        if !self.feed_bytes(&chunk[..n]) {
+                            return false;
+                        }
+                    } else {
+                        combined.clear();
+                        combined.extend_from_slice(&self.pending);
+                        self.pending.clear();
+                        combined.extend_from_slice(&chunk[..n]);
+                        if !self.feed_bytes(&combined) {
+                            return false;
+                        }
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return false,
+            }
+        }
+        self.finish()
+    }
+
+    /// Call after the last chunk: flushes the trailing piece and reports
+    /// whether the file is admitted — a match in a scored field, in a file
+    /// that is complete valid UTF-8. A carried incomplete sequence means the
+    /// file ends mid-character, so it is not valid UTF-8 and is not admitted.
+    fn finish(&mut self) -> bool {
+        self.flush_piece();
+        self.pending.is_empty() && self.matched
+    }
+}
+
+/// Whether one file is admitted by the R1 stem-space predicate, decided by a
+/// staged scan of its bytes (F1) instead of by building its `Document`s.
+///
+/// Admission needs three things, exactly as `answer_capped` needs them: the
+/// file reads as UTF-8 (otherwise R1's `read_to_string` drops it before any
+/// field is looked at), it holds at least one answerable definition (the
+/// caller only passes those — with none there is no `Document` for the
+/// predicate to see), and a query stem occurs in the stemmed tokens of its
+/// path, a name, a docstring, or a body window. The path, names and
+/// docstrings come from the index, so they are checked without touching the
+/// file; the body is scanned in fixed-size chunks, and once a match is found
+/// the scan only validates the remaining bytes.
+fn file_admitted_streamed(
+    root: &std::path::Path,
+    file_path: &str,
+    nodes: &[&Node],
+    query: &HashSet<String>,
+) -> bool {
+    // The path is scored per definition from the index, so it is checked
+    // without touching the file — the same stemmed path `answer_capped`
+    // puts in every `Document`.
+    let path_match = stems(file_path.rsplit_once('.').map_or(file_path, |(p, _)| p))
+        .iter()
+        .any(|s| query.contains(s));
+    // Names and docstrings come from the index too; only the body needs the
+    // file. The body windows are the same line ranges `answer_capped` joins
+    // into each definition's body text.
+    let mut name_or_doc_match = false;
+    let mut intervals: Vec<(usize, usize)> = Vec::new();
+    for node in nodes {
+        if stems(&node.name).iter().any(|s| query.contains(s)) {
+            name_or_doc_match = true;
+        }
+        if let Some(doc) = node.docstring.as_deref() {
+            if stems(doc).iter().any(|s| query.contains(s)) {
+                name_or_doc_match = true;
+            }
+        }
+        let start = node.start_line.max(1) as usize;
+        let end = node.end_line.min(node.start_line.saturating_add(BODY_LINES)) as usize;
+        if start <= end {
+            intervals.push((start, end));
+        }
+    }
+    intervals.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for interval in intervals {
+        if let Some(last) = merged.last_mut() {
+            if interval.0 <= last.1 + 1 {
+                last.1 = last.1.max(interval.1);
+                continue;
+            }
+        }
+        merged.push(interval);
+    }
+    let mut scanner = AdmissionScanner::new(query, merged);
+    if path_match || name_or_doc_match {
+        scanner.set_matched();
+    }
+    // The file still has to be read: `answer()` drops a file whose text is
+    // not valid UTF-8 (or cannot be read) even when its path matches, so the
+    // scan must run to the end and validate every byte before admitting.
+    let mut file = match std::fs::File::open(root.join(file_path)) {
+        Ok(file) => file,
+        Err(_) => return false,
+    };
+    scanner.scan(&mut file)
+}
+
 /// The question answerer with an explicit read cap (tests force a small one to prove
 /// the pre-filter and the cap boundary; `answer()` uses `MAX_BYTES_READ`).
 pub fn answer_capped(
@@ -294,26 +626,40 @@ pub fn answer_capped(
     let named: HashSet<String> = words.iter().map(|w| w.to_lowercase()).collect();
     let tests_asked = named.iter().any(|w| TEST_WORDS.contains(&w.as_str()));
     let root = std::path::Path::new(cg.project_root());
+    let query_set: HashSet<String> = query.iter().cloned().collect();
     let mut documents: Vec<Document> = Vec::new();
     let mut read = 0u64;
     for file in cg.get_files().unwrap_or_default() {
         if read > max_bytes {
             break;
         }
+        let nodes = cg.get_nodes_by_file(&file.path).unwrap_or_default();
+        // F1: decide admission with the staged scan, which never holds the
+        // file's text — the whole-file read below runs only for admitted
+        // files, so a dropped file costs one chunked pass and no `Document`s.
+        // A file with no answerable definition has no candidate for the R1
+        // predicate to see, so it is dropped here, as before, and (as
+        // before) it spends none of the read budget.
+        let admitted = {
+            let answerable: Vec<&Node> =
+                nodes.iter().filter(|n| answers_questions(n.kind)).collect();
+            !answerable.is_empty()
+                && file_admitted_streamed(root, &file.path, &answerable, &query_set)
+        };
+        if !admitted {
+            continue;
+        }
         let Ok(text) = std::fs::read_to_string(root.join(&file.path)) else { continue };
         let lines: Vec<&str> = text.lines().collect();
         let in_tests = is_non_production(&file.path);
         let path = counts(stems(file.path.rsplit_once('.').map_or(file.path.as_str(), |(p, _)| p)));
-        // R1: build this file's candidates first, then admit or drop the whole file
-        // on the stem space the score itself uses. A dropped file never reaches
-        // `n`/`df`/scoring and spends none of the read budget — only admitted files
-        // consume it, as the raw-substring pre-filter did before B-05-R1 removed it
-        // (and the simulation's R1, which charged every file read, is the one place
-        // this implementation deliberately differs: charging dropped files is the M2
-        // budget exhaustion itself). A file whose text cannot be read contributes no
-        // candidates and is dropped the same way.
+        // Candidates are built exactly as R1 built them; only admitted files
+        // reach this point, and only admitted files consume the read budget
+        // (the M2 fix R1 made — a dropped file never reaches `read +=`).
+        // A file whose text cannot be read contributes no candidates and is
+        // dropped the same way.
         let mut file_documents: Vec<Document> = Vec::new();
-        for node in cg.get_nodes_by_file(&file.path).unwrap_or_default() {
+        for node in nodes {
             if !answers_questions(node.kind) {
                 continue;
             }
@@ -331,10 +677,16 @@ pub fn answer_capped(
             let bonus = named.contains(&node.name.to_lowercase());
             file_documents.push(Document { node, name, path: path.clone(), doc, body, length, factor, bonus });
         }
-        if file_matches_query(&query, &file_documents) {
-            read += text.len() as u64;
-            documents.extend(file_documents);
-        }
+        // The staged scan admitted this file, so the R1 predicate over the
+        // built candidates must agree: this cross-checks the scan against
+        // `file_matches_query` on every admitted file in debug builds.
+        debug_assert!(
+            file_matches_query(&query, &file_documents),
+            "F1 admitted a file its R1 predicate rejects: {}",
+            file.path
+        );
+        read += text.len() as u64;
+        documents.extend(file_documents);
     }
     if documents.is_empty() {
         return Vec::new();
@@ -514,5 +866,229 @@ mod tests {
         assert_eq!(split_identifier("caféBar"), ["café", "bar"]);
         assert_eq!(stem("CAFÉ"), "café");
         assert_eq!(stem("café"), "café");
+    }
+
+    // --- F1: staged admission scan -----------------------------------------
+    //
+    // The scanner must agree with the R1 predicate over built `Document`s on
+    // every input: the same token stream, the same stems, the same fields.
+    // The oracle below builds one `Document` from the same text and asks
+    // `file_matches_query`; the scan must give the same answer at every read
+    // size, including one byte per read.
+
+    /// A reader that returns at most `cap` bytes per `read`, however large its
+    /// input is: chunk boundaries fall at arbitrary positions, so a scan that
+    /// mishandles carry-over fails here whatever the chunk size is.
+    struct CappedReader<'a> {
+        inner: std::io::Cursor<&'a [u8]>,
+        cap: usize,
+    }
+
+    impl<'a> Read for CappedReader<'a> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = buf.len().min(self.cap);
+            self.inner.read(&mut buf[..n])
+        }
+    }
+
+    /// The query stems `answer_capped` builds from words, as both the list
+    /// the R1 predicate takes and the set the staged scan takes.
+    fn query_stems(words: &[&str]) -> (Vec<String>, HashSet<String>) {
+        let mut seen = HashSet::new();
+        let query: Vec<String> = words
+            .iter()
+            .flat_map(|w| stems(w))
+            .filter(|s| s.chars().count() >= 3 && seen.insert(s.clone()))
+            .collect();
+        let set: HashSet<String> = query.iter().cloned().collect();
+        (query, set)
+    }
+
+    /// The R1 predicate over a `Document` built from the same text: the oracle
+    /// the staged scan must agree with. `body_text` is the joined body-window
+    /// lines, as `answer_capped` builds them.
+    fn reference_matches(
+        body_text: &str,
+        name: &str,
+        path: &str,
+        doc: Option<&str>,
+        query: &[String],
+    ) -> bool {
+        let document = Document {
+            node: Node::new(
+                "test",
+                NodeKind::Function,
+                name,
+                name,
+                path,
+                codegraph_types::Language::Rust,
+                1,
+                1,
+                0,
+                0,
+                0,
+            ),
+            name: counts(stems(name)),
+            path: counts(stems(path)),
+            doc: counts(doc.map(stems).unwrap_or_default()),
+            body: counts(stems(body_text)),
+            length: 0.0,
+            factor: 1.0,
+            bonus: false,
+        };
+        file_matches_query(query, &[document])
+    }
+
+    /// Run the staged scan over `bytes`, with each `read` returning at most
+    /// `cap` bytes.
+    fn scan_bytes(
+        bytes: &[u8],
+        intervals: Vec<(usize, usize)>,
+        query: &HashSet<String>,
+        cap: usize,
+    ) -> bool {
+        let mut scanner = AdmissionScanner::new(query, intervals);
+        let mut reader = CappedReader { inner: std::io::Cursor::new(bytes), cap };
+        scanner.scan(&mut reader)
+    }
+
+    #[test]
+    fn f1_streamed_scan_agrees_with_the_r1_predicate() {
+        // (body text, query words, expected): the staged scan and the R1
+        // predicate over built `Document`s must give the same answer, at
+        // every read size — including one byte per read, which puts a chunk
+        // boundary inside every token and every multi-byte character.
+        let long_token = "x".repeat(5000);
+        let cases: Vec<(String, Vec<&str>, bool)> = vec![
+            ("let viewer_sees_movie = true;".to_owned(), vec!["movies", "quantum"], true),
+            ("let label = \"movie\";".to_owned(), vec!["movies", "quantum"], true),
+            ("let label = \"awaken\";".to_owned(), vec!["wake", "quantum"], false),
+            ("let label = \"awakes\";".to_owned(), vec!["wake", "quantum"], false),
+            ("let label = \"wake\";".to_owned(), vec!["wake", "quantum"], true),
+            ("foo-bar foo.bar".to_owned(), vec!["foo", "quantum"], true),
+            ("café".to_owned(), vec!["café", "quantum"], true),
+            ("CAFÉ".to_owned(), vec!["café", "quantum"], true),
+            ("caféBar".to_owned(), vec!["café", "quantum"], true),
+            ("viewerSeesMovie".to_owned(), vec!["movies", "quantum"], true),
+            ("format_escaped_str".to_owned(), vec!["escaped", "quantum"], true),
+            ("hello world".to_owned(), vec!["movies", "quantum"], false),
+            ("".to_owned(), vec!["movies", "quantum"], false),
+            ("a b".to_owned(), vec!["movies", "quantum"], false),
+            ("mov\nie".to_owned(), vec!["movies", "quantum"], false),
+            // A double strip must still meet its stem: `abcinges` stems to
+            // `abc` (plural `es`, then verbal `ing`).
+            ("abcinges".to_owned(), vec!["abc", "quantum"], true),
+            // The overflow bound, pinned exactly: `quantuminges` is 12
+            // characters — the longest query stem (`quantum`, 7) plus the
+            // longest combined strip (5) — and still stems to `quantum`.
+            ("quantuminges".to_owned(), vec!["quantum", "movies"], true),
+            // One giant token that merely contains the stem is no match, and
+            // a camelCase split after it still is: the overflow discard must
+            // keep the case-split state.
+            (format!("{long_token}movie"), vec!["movies", "quantum"], false),
+            (format!("{long_token}Movie"), vec!["movies", "quantum"], true),
+            (format!("{long_token} movie"), vec!["movies", "quantum"], true),
+        ];
+        for (text, words, expected) in cases {
+            let (query, query_set) = query_stems(&words);
+            let intervals = if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![(1, text.lines().count())]
+            };
+            assert_eq!(
+                reference_matches(&text, "plain", "plain.rs", None, &query),
+                expected,
+                "oracle disagrees with the case: {text:?} for {words:?}"
+            );
+            for cap in [1usize, 7, 64, 65_536] {
+                assert_eq!(
+                    scan_bytes(text.as_bytes(), intervals.clone(), &query_set, cap),
+                    expected,
+                    "scan disagrees at cap {cap}: {text:?} for {words:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn f1_streamed_scan_rejects_invalid_utf8_even_after_a_match() {
+        // `answer()` drops a file its `read_to_string` cannot read, even when
+        // a scored field matches — so an invalid byte anywhere in the file
+        // vetoes admission, including after a match and on a line the scan
+        // never tokenizes.
+        let (_, query_set) = query_stems(&["movies", "quantum"]);
+        let intervals = vec![(1, 1)];
+        for cap in [1usize, 7, 64] {
+            assert!(!scan_bytes(b"movie \xff garbage", intervals.clone(), &query_set, cap));
+            assert!(!scan_bytes(b"\xff movie", intervals.clone(), &query_set, cap));
+            assert!(!scan_bytes(b"movie \xc3", intervals.clone(), &query_set, cap));
+            assert!(!scan_bytes(b"movie\n\xff\n", vec![(1, 1)], &query_set, cap));
+            assert!(scan_bytes(b"movie", intervals.clone(), &query_set, cap));
+        }
+    }
+
+    #[test]
+    fn f1_streamed_scan_only_tokenizes_body_lines() {
+        // The token sits on line 4 in every case; only the interval covering
+        // line 4 may see it. The oracle is the R1 predicate over the joined
+        // window lines.
+        let text = "pub fn unrelated() -> u32 {\n    1\n}\n// movie night.\n";
+        let (query, query_set) = query_stems(&["movies", "quantum"]);
+        let window_1_3 = "pub fn unrelated() -> u32 {\n    1\n}";
+        assert!(!reference_matches(window_1_3, "unrelated", "plain.rs", None, &query));
+        assert!(!scan_bytes(text.as_bytes(), vec![(1, 3)], &query_set, 7));
+        let window_4 = "// movie night.";
+        assert!(reference_matches(window_4, "unrelated", "plain.rs", None, &query));
+        assert!(scan_bytes(text.as_bytes(), vec![(4, 4)], &query_set, 7));
+        assert!(!scan_bytes(text.as_bytes(), Vec::new(), &query_set, 7));
+    }
+
+    #[test]
+    fn f1_file_admitted_streamed_checks_index_fields_and_validity() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, query_set) = query_stems(&["movies", "quantum"]);
+        let node = |name: &str, doc: Option<&str>, start: u32, end: u32| {
+            let mut node = Node::new(
+                "test",
+                NodeKind::Function,
+                name,
+                name,
+                "plain.rs",
+                codegraph_types::Language::Rust,
+                start,
+                end,
+                0,
+                0,
+                0,
+            );
+            node.docstring = doc.map(|d| d.to_owned());
+            node
+        };
+        // Path-only match: the body holds no stem, but the path does.
+        let path_dir = dir.path().join("movie");
+        std::fs::create_dir_all(&path_dir).unwrap();
+        std::fs::write(path_dir.join("notes.rs"), "pub fn notes() -> u32 {\n    1\n}\n").unwrap();
+        let notes = node("notes", None, 1, 3);
+        assert!(file_admitted_streamed(dir.path(), "movie/notes.rs", &[&notes], &query_set));
+        // The same path match is vetoed when the file is not valid UTF-8:
+        // `answer()` drops it before any field is looked at.
+        std::fs::write(path_dir.join("notes.rs"), b"pub fn notes() -> u32 {\n    1\n}\n\xff\n").unwrap();
+        assert!(!file_admitted_streamed(dir.path(), "movie/notes.rs", &[&notes], &query_set));
+        // ... and when the file cannot be read at all.
+        assert!(!file_admitted_streamed(dir.path(), "movie/gone.rs", &[&notes], &query_set));
+        // Name-only and doc-only matches, with a body that holds no stem.
+        std::fs::write(
+            dir.path().join("plain.rs"),
+            "pub fn play() -> String {\n    let label = \"track\";\n    label.to_string()\n}\n",
+        )
+        .unwrap();
+        let player = node("movie_player", None, 1, 4);
+        assert!(file_admitted_streamed(dir.path(), "plain.rs", &[&player], &query_set));
+        let play = node("play", Some("movie night, every Friday."), 1, 4);
+        assert!(file_admitted_streamed(dir.path(), "plain.rs", &[&play], &query_set));
+        // Nothing anywhere: not admitted.
+        let plain = node("play", None, 1, 4);
+        assert!(!file_admitted_streamed(dir.path(), "plain.rs", &[&plain], &query_set));
     }
 }
