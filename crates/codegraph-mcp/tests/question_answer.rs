@@ -401,3 +401,182 @@ fn r1_unicode_words_match_after_the_same_lowercasing_as_scoring() {
     let names: Vec<&str> = ranked.iter().map(|(n, _)| n.name.as_str()).collect();
     assert!(names.contains(&"order"), "unicode `café` must admit the file: {names:?}");
 }
+
+// --- F1: staged (chunked) admission scan (RSS fix) ---------------------------
+//
+// F1 replaces the whole-file read in the admission decision with a staged
+// scan of the file's bytes in fixed-size chunks, keeping the R1 stem-space
+// predicate exactly: the same tokenizer/stemmer/fields, the same admit/drop
+// decision for every file. These tests are PINs: they pass on the pre-F1 (R1)
+// code too, and fail if the staged scan loses a match (chunk edge, line edge,
+// long token) or admits a file R1 drops (unscored text, budget). The staged
+// scan itself is pinned directly by unit tests in `question.rs`, which need
+// the implementation to compile — like the R1 budget tests needed the
+// `answer_capped` seam.
+
+// F1, PIN: a stem near the end of a big file — past the first 64 KiB chunk,
+// inside the body's 400-line window — is still admitted. A scan that only
+// reads a prefix, or that stops at a chunk edge, would drop the file.
+#[test]
+fn f1_big_file_with_a_stem_at_the_end_is_admitted() {
+    let mut src = String::from("pub fn play() -> String {\n");
+    for _ in 0..350 {
+        src.push_str("// ");
+        src.push_str(&"x".repeat(197));
+        src.push('\n');
+    }
+    src.push_str("    let label = \"movie\";\n    label.to_string()\n}\n");
+    assert!(src.len() > 64 * 1024, "fixture must span chunks: {}", src.len());
+    let files: Vec<(&str, &str)> = vec![("big.rs", &src), ("quantum.rs", QUANTUM_SRC)];
+    let (_dir, cg) = indexed_many(&files);
+    let ranked = answer(&cg, &words(&["movies", "quantum"]), 10);
+    let names: Vec<&str> = ranked.iter().map(|(n, _)| n.name.as_str()).collect();
+    assert!(names.contains(&"play"), "stem at the end of a big file must admit it: {names:?}");
+}
+
+// F1, PIN: the `movies` token straddles the 64 KiB chunk edge (`mov` in the
+// first chunk, `ies` in the next). A staged scan without carry-over across the
+// edge sees `mov` and `ies`, neither of which stems to `movy`, and drops the
+// file. The byte offset is asserted so the fixture really straddles the edge.
+#[test]
+fn f1_stem_split_across_a_chunk_boundary_is_admitted() {
+    let head = "pub fn play() -> String {\n    let label = \"";
+    let mut src = String::from(head);
+    src.push_str(&"x".repeat(65_532 - head.len()));
+    src.push_str(" movies\";\n    label.to_string()\n}\n");
+    assert_eq!(src.find("movies").unwrap(), 65_533, "fixture must straddle the chunk edge");
+    assert!(src.len() > 64 * 1024, "fixture must span chunks: {}", src.len());
+    let files: Vec<(&str, &str)> = vec![("big.rs", &src), ("quantum.rs", QUANTUM_SRC)];
+    let (_dir, cg) = indexed_many(&files);
+    let ranked = answer(&cg, &words(&["movies", "quantum"]), 10);
+    let names: Vec<&str> = ranked.iter().map(|(n, _)| n.name.as_str()).collect();
+    assert!(names.contains(&"play"), "token split across the chunk edge must admit the file: {names:?}");
+}
+
+// F1, PIN: the `café` token straddles the chunk edge in the middle of its
+// two-byte `é` (0xC3 in the first chunk, 0xA9 in the next). A scan that
+// decodes each chunk on its own either rejects the file as invalid UTF-8 or
+// loses the token; the staged scan must carry the incomplete character over.
+#[test]
+fn f1_unicode_stem_split_across_a_chunk_boundary_is_admitted() {
+    let head = "pub fn play() -> String {\n    let label = \"";
+    let mut src = String::from(head);
+    src.push_str(&"x".repeat(65_531 - head.len()));
+    src.push_str(" café\";\n    label.to_string()\n}\n");
+    assert_eq!(src.find("café").unwrap(), 65_532, "fixture must straddle the chunk edge");
+    assert_eq!(src.as_bytes()[65_535], 0xC3, "é must split across the chunk edge");
+    assert_eq!(src.as_bytes()[65_536], 0xA9, "é must split across the chunk edge");
+    let files: Vec<(&str, &str)> = vec![("big.rs", &src), ("quantum.rs", QUANTUM_SRC)];
+    let (_dir, cg) = indexed_many(&files);
+    let ranked = answer(&cg, &words(&["café", "quantum"]), 10);
+    let names: Vec<&str> = ranked.iter().map(|(n, _)| n.name.as_str()).collect();
+    assert!(names.contains(&"play"), "unicode token split across the chunk edge must admit the file: {names:?}");
+}
+
+// F1, PIN: a token split across a line is two tokens, not one. The body says
+// `mov` at the end of one line and `ie` at the start of the next, so no
+// `movie` token exists — the staged scan must not merge tokens across lines
+// (the join in scoring puts a newline between lines, which is a separator).
+#[test]
+fn f1_token_split_across_a_line_is_not_a_match() {
+    let (_dir_a, cg_a) = indexed_many(&[("movie.rs", MOVIE_SRC), ("quantum.rs", QUANTUM_SRC)]);
+    let ranked_a = answer(&cg_a, &words(&["movies", "quantum"]), 10);
+    let (_dir_b, cg_b) = indexed_many(&[
+        ("movie.rs", MOVIE_SRC),
+        ("quantum.rs", QUANTUM_SRC),
+        (
+            "split.rs",
+            "pub fn check() -> String {\n    let a = \"mov\";\n    let b = \"ie\";\n    format!(\"{a}{b}\")\n}\n",
+        ),
+    ]);
+    let ranked_b = answer(&cg_b, &words(&["movies", "quantum"]), 10);
+    assert_eq!(scores_by_name(&ranked_a), scores_by_name(&ranked_b));
+}
+
+// F1, PIN: a stem that occurs only as unscored text in a big file — a comment
+// after the definition, past the first 64 KiB chunk — must not admit the
+// file. A staged scan that greps the whole file for stems would admit it and
+// move every score; the scan may only tokenize body lines.
+#[test]
+fn f1_big_unscored_text_does_not_admit_the_file() {
+    let (_dir_a, cg_a) = indexed_many(&[("movie.rs", MOVIE_SRC), ("quantum.rs", QUANTUM_SRC)]);
+    let ranked_a = answer(&cg_a, &words(&["movies", "quantum"]), 10);
+    let mut src = String::from("pub fn unrelated() -> u32 {\n    1\n}\n");
+    for _ in 0..700 {
+        src.push_str("// movie night, nothing to score here. ");
+        src.push_str(&"x".repeat(60));
+        src.push('\n');
+    }
+    assert!(src.len() > 64 * 1024, "fixture must span chunks: {}", src.len());
+    let files: Vec<(&str, &str)> = vec![
+        ("movie.rs", MOVIE_SRC),
+        ("quantum.rs", QUANTUM_SRC),
+        ("comment.rs", &src),
+    ];
+    let (_dir_b, cg_b) = indexed_many(&files);
+    let ranked_b = answer(&cg_b, &words(&["movies", "quantum"]), 10);
+    assert_eq!(scores_by_name(&ranked_a), scores_by_name(&ranked_b));
+}
+
+// F1, PIN: a file whose only match is in a definition's name is admitted even
+// when its (big, multi-chunk) body holds no query stem. The name comes from
+// the index, so the staged scan must check it without needing a body match.
+#[test]
+fn f1_name_only_match_in_a_big_file_is_admitted() {
+    let mut src = String::from("/// Plays a track.\npub fn movie_player() -> String {\n");
+    for _ in 0..350 {
+        src.push_str("// ");
+        src.push_str(&"x".repeat(197));
+        src.push('\n');
+    }
+    src.push_str("    let label = \"track\";\n    label.to_string()\n}\n");
+    assert!(src.len() > 64 * 1024, "fixture must span chunks: {}", src.len());
+    let files: Vec<(&str, &str)> = vec![("big.rs", &src), ("quantum.rs", QUANTUM_SRC)];
+    let (_dir, cg) = indexed_many(&files);
+    let ranked = answer(&cg, &words(&["movies", "quantum"]), 10);
+    let names: Vec<&str> = ranked.iter().map(|(n, _)| n.name.as_str()).collect();
+    assert!(names.contains(&"movie_player"), "name-only `movie` must admit the big file: {names:?}");
+}
+
+// F1, PIN: a file whose only match is in a definition's docstring is admitted
+// even when its (big, multi-chunk) body holds no query stem.
+#[test]
+fn f1_doc_only_match_in_a_big_file_is_admitted() {
+    let mut src = String::from("/// movie night, every Friday.\npub fn play() -> String {\n");
+    for _ in 0..350 {
+        src.push_str("// ");
+        src.push_str(&"x".repeat(197));
+        src.push('\n');
+    }
+    src.push_str("    let label = \"track\";\n    label.to_string()\n}\n");
+    assert!(src.len() > 64 * 1024, "fixture must span chunks: {}", src.len());
+    let files: Vec<(&str, &str)> = vec![("big.rs", &src), ("quantum.rs", QUANTUM_SRC)];
+    let (_dir, cg) = indexed_many(&files);
+    let ranked = answer(&cg, &words(&["movies", "quantum"]), 10);
+    let names: Vec<&str> = ranked.iter().map(|(n, _)| n.name.as_str()).collect();
+    assert!(names.contains(&"play"), "doc-only `movie` must admit the big file: {names:?}");
+}
+
+// F1 + M2, PIN: a dropped file spends none of the read budget, however big it
+// is. The noise file sorts first by path and spans several chunks; with room
+// for exactly the two matching files, both matching definitions still rank.
+#[test]
+fn f1_big_dropped_file_does_not_consume_the_read_budget() {
+    let mut noise_src = String::new();
+    for i in 0..3000 {
+        noise_src.push_str(&format!("pub fn zebra_{i}() -> u32 {{ {i} }}\n"));
+    }
+    assert!(noise_src.len() > 64 * 1024, "fixture must span chunks: {}", noise_src.len());
+    let files: Vec<(&str, &str)> = vec![
+        ("0_noise.rs", &noise_src),
+        ("a_movie.rs", MOVIE_SRC),
+        ("b_quantum.rs", QUANTUM_SRC),
+    ];
+    let (_dir, cg) = indexed_many(&files);
+    let cap = (MOVIE_SRC.len() + QUANTUM_SRC.len() - 1) as u64;
+    assert!(noise_src.len() as u64 > cap);
+    let ranked = answer_capped(&cg, &words(&["movies", "quantum"]), 10, cap);
+    let names: Vec<&str> = ranked.iter().map(|(n, _)| n.name.as_str()).collect();
+    assert!(names.contains(&"movie"), "dropped big noise must not eat the budget: {names:?}");
+    assert!(names.contains(&"quantum"), "dropped big noise must not eat the budget: {names:?}");
+}
