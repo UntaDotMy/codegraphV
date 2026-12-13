@@ -1,6 +1,6 @@
 //! `explore::question::answer` on small real indexes: what a question in words brings forward.
 
-use codegraph_mcp::explore::question::{answer, missing_words, missing_words_capped};
+use codegraph_mcp::explore::question::{answer, answer_capped, missing_words, missing_words_capped};
 
 fn indexed(source: &str) -> (tempfile::TempDir, codegraph_core::CodeGraph) {
     let dir = tempfile::tempdir().unwrap();
@@ -27,6 +27,20 @@ fn indexed_many(files: &[(&str, &str)]) -> (tempfile::TempDir, codegraph_core::C
 fn words(list: &[&str]) -> Vec<String> {
     list.iter().map(|w| (*w).to_owned()).collect()
 }
+
+/// Scores keyed by definition name, so two runs compare independent of order.
+fn scores_by_name(ranked: &[(codegraph_types::Node, f64)]) -> Vec<(String, f64)> {
+    let mut out: Vec<(String, f64)> = ranked.iter().map(|(n, s)| (n.name.clone(), *s)).collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+const MOVIE_SRC: &str = "/// movie plays a video track for the viewer.\n\
+     pub fn movie(title: &str) -> bool {\n    let viewer_sees_movie = true;\n    let _ = title;\n    viewer_sees_movie\n}\n";
+const QUANTUM_SRC: &str = "/// quantum state.\n\
+     pub fn quantum() -> u32 {\n    1\n}\n";
+const WAKE_SRC: &str = "/// wake plays a chime for the sleeper.\n\
+     pub fn wake() -> bool {\n    true\n}\n";
 
 #[test]
 fn one_file_s_implementations_of_one_name_take_one_place() {
@@ -169,4 +183,221 @@ fn movies_format_passes_when_movie_is_body_only_and_format_is_present() {
     assert!(missing_words(&cg, &words(&["movies_format"])).is_empty());
     assert_eq!(missing_words(&cg, &words(&["zzzxqqq_format"])), ["zzzxqqq"]);
     assert_eq!(missing_words(&cg, &words(&["movie_zzzxqqq"])), ["zzzxqqq"]);
+}
+
+// --- R1: stem-space pre-filter (held-out drop fix) ---------------------------------
+//
+// R1 admits a file iff a query stem occurs in the stemmed tokens of a definition's
+// name, path, docstring or body — the same tokenizer/stemmer/fields the BM25F score
+// uses. A dropped file never joins the `n`/`df`/average population and spends none
+// of the read budget. Tests marked FAIL-BEFORE fail on the pre-R1 code (no filter);
+// tests marked PIN pass before and after and guard the semantics R1 must keep.
+
+// R1, FAIL-BEFORE: a file with no query stem anywhere in its scored fields must
+// leave every score exactly as if it were not there. Before R1 its definitions
+// inflated the IDF population (`n`, average length) and moved every score —
+// the M1 rescoring that dropped the held-out question.
+#[test]
+fn r1_files_without_a_query_stem_do_not_move_scores() {
+    let (_dir_a, cg_a) = indexed_many(&[("movie.rs", MOVIE_SRC), ("quantum.rs", QUANTUM_SRC)]);
+    let ranked_a = answer(&cg_a, &words(&["movies", "quantum"]), 10);
+    let mut noise_src = String::new();
+    for i in 0..24 {
+        noise_src.push_str(&format!("pub fn zebra_{i}() -> u32 {{ {i} }}\n"));
+    }
+    let files: Vec<(&str, &str)> = vec![
+        ("movie.rs", MOVIE_SRC),
+        ("quantum.rs", QUANTUM_SRC),
+        ("noise.rs", &noise_src),
+    ];
+    let (_dir_b, cg_b) = indexed_many(&files);
+    let ranked_b = answer(&cg_b, &words(&["movies", "quantum"]), 10);
+    assert_eq!(scores_by_name(&ranked_a), scores_by_name(&ranked_b));
+}
+
+// R1, FAIL-BEFORE: a stem that occurs only as unscored text — a plain comment after
+// a definition, never in its name/path/docstring/body — must not admit the file.
+// This is what separates R1 (stem space, scored fields) from a raw-substring filter:
+// the comment literally contains `movie`, yet the file must not move any score.
+// (The comment trails the definition on purpose: a comment *above* a definition is
+// that definition's docstring in this codebase, hence a scored field.)
+#[test]
+fn r1_a_stem_in_unscored_text_does_not_admit_the_file() {
+    let (_dir_a, cg_a) = indexed_many(&[("movie.rs", MOVIE_SRC), ("quantum.rs", QUANTUM_SRC)]);
+    let ranked_a = answer(&cg_a, &words(&["movies", "quantum"]), 10);
+    let (_dir_b, cg_b) = indexed_many(&[
+        ("movie.rs", MOVIE_SRC),
+        ("quantum.rs", QUANTUM_SRC),
+        (
+            "comment.rs",
+            "pub fn unrelated() -> u32 {\n    1\n}\n// movie night, nothing to score here.\n",
+        ),
+    ]);
+    let ranked_b = answer(&cg_b, &words(&["movies", "quantum"]), 10);
+    assert_eq!(scores_by_name(&ranked_a), scores_by_name(&ranked_b));
+}
+
+// R1, FAIL-BEFORE: a raw substring that is not a token stem must not admit the
+// file — even inside a scored field. The body token `awaken` literally contains
+// `wake`, and `awakes` too, but neither stems to the query stem `wak`
+// (`stem("wake") = "wak"`, `stem("awaken") = "awaken"`, `stem("awakes") = "awak"`),
+// so under R1 the file is dropped and no score moves. Under the loose
+// raw-substring reading the file would be admitted, its definitions would join
+// `n` and the average length, and every score would move — this is the one case
+// that separates official R1 from that reading (audit G1 / S2).
+#[test]
+fn r1_raw_substring_that_is_not_a_token_stem_does_not_admit_the_file() {
+    let (_dir_a, cg_a) = indexed_many(&[("wake.rs", WAKE_SRC), ("quantum.rs", QUANTUM_SRC)]);
+    let ranked_a = answer(&cg_a, &words(&["wake", "quantum"]), 10);
+    let mut noise_src = String::new();
+    for i in 0..8 {
+        let token = if i % 2 == 0 { "awaken" } else { "awakes" };
+        noise_src.push_str(&format!(
+            "pub fn sleeper_{i}() -> String {{\n    let label = \"{token}\";\n    label.to_string()\n}}\n"
+        ));
+    }
+    let files: Vec<(&str, &str)> = vec![
+        ("wake.rs", WAKE_SRC),
+        ("quantum.rs", QUANTUM_SRC),
+        ("noise.rs", &noise_src),
+    ];
+    let (_dir_b, cg_b) = indexed_many(&files);
+    let ranked_b = answer(&cg_b, &words(&["wake", "quantum"]), 10);
+    // The parity assertion is the discriminator: under the loose reading the
+    // admitted noise definitions move `wake`/`quantum` scores via `n`/average.
+    assert_eq!(scores_by_name(&ranked_a), scores_by_name(&ranked_b));
+    let names_b: Vec<&str> = ranked_b.iter().map(|(n, _)| n.name.as_str()).collect();
+    assert!(
+        !names_b.iter().any(|n| n.starts_with("sleeper_")),
+        "raw-substring file must not rank: {names_b:?}"
+    );
+}
+
+// R1, parity PIN: a stem-variant match that lives only in a body (`movie` for query
+// stem `movy`, name and docstring silent) is admitted — the B-05-R1 fix R1 keeps.
+#[test]
+fn r1_body_only_stem_variant_is_admitted() {
+    let (_dir, cg) = indexed_many(&[
+        (
+            "show.rs",
+            "pub fn play(path: &str) -> String {\n    let label = \"movie\";\n    let _ = path;\n    label.to_string()\n}\n",
+        ),
+        ("quantum.rs", QUANTUM_SRC),
+    ]);
+    let ranked = answer(&cg, &words(&["movies", "quantum"]), 10);
+    let names: Vec<&str> = ranked.iter().map(|(n, _)| n.name.as_str()).collect();
+    assert!(names.contains(&"play"), "body-only `movie` must admit the file: {names:?}");
+}
+
+// R1, PIN: a file that matches only through its path is admitted (path is a scored
+// field, so a path-only match can score). This pins R1 against the R1b variant,
+// where a path-only match would never admit a file.
+#[test]
+fn r1_path_only_match_is_admitted() {
+    let (_dir, cg) = indexed_many(&[
+        ("movie/notes.rs", "pub fn notes() -> u32 {\n    1\n}\n"),
+        ("quantum.rs", QUANTUM_SRC),
+    ]);
+    let ranked = answer(&cg, &words(&["movies", "quantum"]), 10);
+    let names: Vec<&str> = ranked.iter().map(|(n, _)| n.name.as_str()).collect();
+    assert!(names.contains(&"notes"), "path-only `movie` must admit the file: {names:?}");
+}
+
+// R1, PIN: a query with no usable stem is answered with nothing, without panicking.
+// `answer()` needs at least two stems of 3+ chars before any file is read, so a
+// stem-less query has nothing to match on and nothing to filter — R1 does not
+// change this floor, it is documented here so the behaviour stays deliberate.
+#[test]
+fn r1_a_query_with_no_usable_stem_returns_nothing() {
+    let (_dir, cg) = indexed_many(&[("movie.rs", MOVIE_SRC), ("quantum.rs", QUANTUM_SRC)]);
+    assert!(answer(&cg, &words(&["the", "a"]), 10).is_empty());
+    assert!(answer(&cg, &words(&["is", "an"]), 10).is_empty());
+    assert!(answer(&cg, &words(&["movies"]), 10).is_empty());
+    assert!(answer(&cg, &Vec::<String>::new(), 10).is_empty());
+}
+
+// R1 + M2, FAIL-BEFORE: a dropped file spends none of the read budget. The noise
+// file sorts first by path and is far larger than the cap, so if it consumed budget
+// the scan would stop before the matching files; with R1 both matching definitions
+// still rank. Uses the `answer_capped` seam (same pattern as `missing_words_capped`).
+#[test]
+fn r1_dropped_files_do_not_consume_the_read_budget() {
+    let mut noise_src = String::new();
+    for i in 0..150 {
+        noise_src.push_str(&format!("pub fn zebra_{i}() -> u32 {{ {i} }}\n"));
+    }
+    let files: Vec<(&str, &str)> = vec![
+        ("0_noise.rs", &noise_src),
+        ("a_movie.rs", MOVIE_SRC),
+        ("b_quantum.rs", QUANTUM_SRC),
+    ];
+    let (_dir, cg) = indexed_many(&files);
+    // Room for exactly the two matching files, far less than the noise file.
+    let cap = (MOVIE_SRC.len() + QUANTUM_SRC.len() - 1) as u64;
+    assert!(noise_src.len() as u64 > cap);
+    let ranked = answer_capped(&cg, &words(&["movies", "quantum"]), 10, cap);
+    let names: Vec<&str> = ranked.iter().map(|(n, _)| n.name.as_str()).collect();
+    assert!(names.contains(&"movie"), "dropped noise must not eat the budget: {names:?}");
+    assert!(names.contains(&"quantum"), "dropped noise must not eat the budget: {names:?}");
+}
+
+// R1 + M2, PIN: the cap is cumulative over admitted files, not per file, and the
+// scan visits files in deterministic path order (`ORDER BY path`). With room for
+// exactly the first two matching files, the third — later by path — is never read,
+// even though each file alone fits the cap.
+#[test]
+fn r1_read_budget_stops_at_the_deterministic_path_boundary() {
+    let a_src = "/// quantum state.\n\
+         pub fn alpha_answer() -> u32 {\n    let quantum = 1;\n    quantum\n}\n";
+    let b_src = "/// quantum state.\n\
+         pub fn beta_answer() -> u32 {\n    let quantum = 1;\n    quantum\n}\n";
+    let c_src = "/// quantum state.\n\
+         pub fn gamma_answer() -> u32 {\n    let quantum = 1;\n    quantum\n}\n";
+    let files: Vec<(&str, &str)> = vec![
+        ("a_first.rs", a_src),
+        ("b_second.rs", b_src),
+        ("c_third.rs", c_src),
+    ];
+    let (_dir, cg) = indexed_many(&files);
+    let cap = (a_src.len() + b_src.len() - 1) as u64;
+    let ranked = answer_capped(&cg, &words(&["movies", "quantum"]), 10, cap);
+    let names: Vec<&str> = ranked.iter().map(|(n, _)| n.name.as_str()).collect();
+    assert!(names.contains(&"alpha_answer"), "first by path must be read: {names:?}");
+    assert!(names.contains(&"beta_answer"), "second by path must be read: {names:?}");
+    assert!(!names.contains(&"gamma_answer"), "third by path is past the cap: {names:?}");
+    // Same order, same cap, same answers: the boundary is deterministic.
+    let again = answer_capped(&cg, &words(&["movies", "quantum"]), 10, cap);
+    assert_eq!(scores_by_name(&ranked), scores_by_name(&again));
+}
+
+// R1, PIN: punctuation splits tokens exactly as scoring tokenizes them, so a body
+// that says `foo-bar` / `foo.bar` admits the file for query stem `foo`.
+#[test]
+fn r1_punctuation_splits_tokens_like_scoring_does() {
+    let (_dir, cg) = indexed_many(&[
+        (
+            "punct.rs",
+            "pub fn dash() -> String {\n    let label = \"foo-bar foo.bar\";\n    label.to_string()\n}\n",
+        ),
+        ("quantum.rs", QUANTUM_SRC),
+    ]);
+    let ranked = answer(&cg, &words(&["foo", "quantum"]), 10);
+    let names: Vec<&str> = ranked.iter().map(|(n, _)| n.name.as_str()).collect();
+    assert!(names.contains(&"dash"), "punctuation-split `foo` must admit the file: {names:?}");
+}
+
+// R1, PIN: non-ASCII words match after the same lower-casing scoring uses, so a
+// body that says `café` admits the file for the query word `café`.
+#[test]
+fn r1_unicode_words_match_after_the_same_lowercasing_as_scoring() {
+    let (_dir, cg) = indexed_many(&[
+        (
+            "cafe.rs",
+            "pub fn order() -> String {\n    let label = \"café\";\n    label.to_string()\n}\n",
+        ),
+        ("quantum.rs", QUANTUM_SRC),
+    ]);
+    let ranked = answer(&cg, &words(&["café", "quantum"]), 10);
+    let names: Vec<&str> = ranked.iter().map(|(n, _)| n.name.as_str()).collect();
+    assert!(names.contains(&"order"), "unicode `café` must admit the file: {names:?}");
 }

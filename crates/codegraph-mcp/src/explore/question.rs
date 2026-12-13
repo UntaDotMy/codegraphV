@@ -7,10 +7,14 @@
 //! - the docstring;
 //! - the body, read from the file, its identifiers split the same way.
 //!
-//! Candidates are the definitions of every indexed file: no pre-filter drops a file
-//! before scoring, so a stem that never occurs literally (`movy` for `movie`) still
-//! meets the code that uses it. Inverse document frequency is taken over them, so a
-//! word most code uses ("string") counts for little and a rare one ("escaped") for much.
+//! Candidates are the definitions of the indexed files that share a stem with the
+//! question (R1): a file is admitted when any query stem occurs in the stemmed tokens
+//! of a definition's name, path, docstring or body — the same tokenizer, stemmer and
+//! fields the BM25F score uses, so a stem that never occurs literally (`movy` for
+//! `movie`) still meets the code that uses it, while a file with no query stem at all
+//! never joins the IDF population. Inverse document frequency is taken over the
+//! admitted definitions only, so a word most code uses ("string") counts for little
+//! and a rare one ("escaped") for much.
 //! Nothing here knows any query or repository: it is the same scoring for every question.
 
 use codegraph_core::CodeGraph;
@@ -237,13 +241,49 @@ pub fn missing_words_capped(cg: &CodeGraph, words: &[String], max_bytes: u64) ->
 /// The definitions that best answer `words` (the question's words, stop words removed), best
 /// first, each with its score; at most `limit`. Empty when fewer than two words remain.
 ///
-/// Every indexed file is read, and each definition in it is a candidate: the code that
-/// answers a question often says so only in its body (`end` rejects trailing characters
-/// with `ErrorCode::TrailingCharacters`). Inverse document frequency is over those
-/// definitions. A definition whose name is one of the words gets its score again
+/// A file joins the scoring population only when it shares a stem with the question
+/// (R1, the stem-space pre-filter): at least one query stem must occur in the stemmed
+/// tokens of a definition's name, path, docstring or body — the same tokenizer
+/// (`split_identifier`), stemmer (`stem`) and fields the score itself uses, so a
+/// stem-variant match in a body (`movie` for query stem `movy`) is admitted and a file
+/// with no query stem at all is dropped before `n`, `df` and the average length are
+/// computed. A dropped file also spends none of the read budget, so only matching
+/// files consume it. Files are visited in deterministic path order (`get_files()` is
+/// `ORDER BY path`), and the budget is cumulative over the admitted files: the scan
+/// stops at the first file past the cap, so which files are scored depends only on
+/// path order, not on how many files were skipped. With fewer than two usable stems
+/// the question has nothing to match on, so the answer is empty before any file is
+/// read (unchanged by R1).
+///
+/// A definition whose name is one of the words gets its score again
 /// (the question named it); one in a test, bench or example file keeps a fifth of it, unless
 /// the question asks about tests.
 pub fn answer(cg: &CodeGraph, words: &[String], limit: usize) -> Vec<(Node, f64)> {
+    answer_capped(cg, words, limit, MAX_BYTES_READ)
+}
+
+/// Whether any query stem occurs in any scored field of any candidate from one file
+/// — the R1 admission test. This is the same predicate the `df` count below uses per
+/// definition (`name`/`path`/`doc`/`body` contain the stem), lifted to the file, so
+/// admission and scoring agree on what a match is: every definition that can score
+/// comes from an admitted file. (One way only: a stem-less definition in an admitted
+/// file still joins `n` and the average length, scoring 0.)
+fn file_matches_query(query: &[String], documents: &[Document]) -> bool {
+    documents.iter().any(|d| {
+        query
+            .iter()
+            .any(|t| d.name.contains_key(t) || d.path.contains_key(t) || d.doc.contains_key(t) || d.body.contains_key(t))
+    })
+}
+
+/// The question answerer with an explicit read cap (tests force a small one to prove
+/// the pre-filter and the cap boundary; `answer()` uses `MAX_BYTES_READ`).
+pub fn answer_capped(
+    cg: &CodeGraph,
+    words: &[String],
+    limit: usize,
+    max_bytes: u64,
+) -> Vec<(Node, f64)> {
     let query: Vec<String> = {
         let mut seen = HashSet::new();
         words.iter().flat_map(|w| stems(w)).filter(|s| s.chars().count() >= 3 && seen.insert(s.clone())).collect()
@@ -257,19 +297,22 @@ pub fn answer(cg: &CodeGraph, words: &[String], limit: usize) -> Vec<(Node, f64)
     let mut documents: Vec<Document> = Vec::new();
     let mut read = 0u64;
     for file in cg.get_files().unwrap_or_default() {
-        if read > MAX_BYTES_READ {
+        if read > max_bytes {
             break;
         }
         let Ok(text) = std::fs::read_to_string(root.join(&file.path)) else { continue };
-        // B-05-R1: no raw-substring pre-filter here. The query stems are stemmed
-        // (`movies` -> `movy`) and a stem never occurs literally in a file that says
-        // `movie`, so `lower.contains(t)` dropped the file before scoring. The BM25F
-        // score alone decides; the cost is stemming every file up to MAX_BYTES_READ,
-        // which Part 2 re-measures (latency/RAM) before merge.
-        read += text.len() as u64;
         let lines: Vec<&str> = text.lines().collect();
         let in_tests = is_non_production(&file.path);
         let path = counts(stems(file.path.rsplit_once('.').map_or(file.path.as_str(), |(p, _)| p)));
+        // R1: build this file's candidates first, then admit or drop the whole file
+        // on the stem space the score itself uses. A dropped file never reaches
+        // `n`/`df`/scoring and spends none of the read budget — only admitted files
+        // consume it, as the raw-substring pre-filter did before B-05-R1 removed it
+        // (and the simulation's R1, which charged every file read, is the one place
+        // this implementation deliberately differs: charging dropped files is the M2
+        // budget exhaustion itself). A file whose text cannot be read contributes no
+        // candidates and is dropped the same way.
+        let mut file_documents: Vec<Document> = Vec::new();
         for node in cg.get_nodes_by_file(&file.path).unwrap_or_default() {
             if !answers_questions(node.kind) {
                 continue;
@@ -286,7 +329,11 @@ pub fn answer(cg: &CodeGraph, words: &[String], limit: usize) -> Vec<(Node, f64)
                 + body.values().sum::<usize>() as f64 * BODY_WEIGHT;
             let factor = if in_tests && !tests_asked { TEST_FACTOR } else { 1.0 };
             let bonus = named.contains(&node.name.to_lowercase());
-            documents.push(Document { node, name, path: path.clone(), doc, body, length, factor, bonus });
+            file_documents.push(Document { node, name, path: path.clone(), doc, body, length, factor, bonus });
+        }
+        if file_matches_query(&query, &file_documents) {
+            read += text.len() as u64;
+            documents.extend(file_documents);
         }
     }
     if documents.is_empty() {
@@ -446,5 +493,26 @@ mod tests {
         assert_eq!(stem("lies"), stem("lie"));
         assert_eq!(stem("pies"), stem("pie"));
         assert_eq!(stem("vies"), stem("vie"));
+    }
+
+    #[test]
+    fn punctuation_splits_tokens() {
+        // R1: the pre-filter tokenizes with the same splitter scoring uses, so
+        // a hyphen or dot is a boundary, not part of a word.
+        assert_eq!(split_identifier("foo-bar"), ["foo", "bar"]);
+        assert_eq!(split_identifier("foo.bar"), ["foo", "bar"]);
+        assert_eq!(split_identifier("foo-bar.baz_qux"), ["foo", "bar", "baz", "qux"]);
+        assert_eq!(split_identifier("a--b..c"), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn unicode_words_lowercase_like_ascii() {
+        // R1: the same lower-casing scoring uses, so a non-ASCII word meets its
+        // own case variants and splits at Unicode case changes like ASCII does.
+        assert_eq!(split_identifier("café"), ["café"]);
+        assert_eq!(split_identifier("CAFÉ"), ["café"]);
+        assert_eq!(split_identifier("caféBar"), ["café", "bar"]);
+        assert_eq!(stem("CAFÉ"), "café");
+        assert_eq!(stem("café"), "café");
     }
 }
