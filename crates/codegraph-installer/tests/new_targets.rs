@@ -298,6 +298,33 @@ fn pi_install_keeps_an_existing_unowned_extension_and_reports_the_conflict() {
     assert!(!e.configured("pi", Location::Global));
 }
 
+/// Ownership is the marker on the first line only: a user's file that merely quotes the
+/// marker further down is not the installer's — install leaves it alone with a conflict
+/// note, and uninstall never removes it.
+#[test]
+fn pi_marker_not_on_the_first_line_is_not_the_installers_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = env(&dir);
+    let ext = pi_extension_path(&e, Location::Global);
+    fs::create_dir_all(ext.parent().unwrap()).unwrap();
+    let user = format!(
+        "// my own hooks\n{}\nexport default function (pi) {{}}\n",
+        codegraph_installer::PI_HOOKS_MARKER
+    );
+    fs::write(&ext, &user).unwrap();
+    let result = install(&e, "pi", Location::Global);
+    let conflict = result
+        .notes
+        .iter()
+        .any(|n| n.contains("left it untouched") && n.contains("codegraphv-hooks.ts"));
+    assert!(conflict, "{result:?}");
+    assert_eq!(fs::read_to_string(&ext).unwrap(), user);
+    assert!(e.configured("pi", Location::Global));
+    uninstall(&e, "pi", Location::Global);
+    assert_eq!(fs::read_to_string(&ext).unwrap(), user);
+    assert!(!e.configured("pi", Location::Global));
+}
+
 /// A managed extension is refreshed in place: only its binary line moves to the installing
 /// binary, and a user's own tweak elsewhere in the file survives.
 #[test]
@@ -319,6 +346,56 @@ fn pi_install_refreshes_only_the_binary_line_of_its_own_extension() {
     let again = install(&e, "pi", Location::Global);
     assert!(again.files.iter().all(|f| f.action == "unchanged"), "{again:?}");
     assert_eq!(fs::read_to_string(&ext).unwrap(), refreshed);
+}
+
+/// A managed CRLF extension is refreshed in place: only its binary line moves, the
+/// `\r\n` endings (and a user's tweak) survive, and a second install is a no-op.
+#[test]
+fn pi_install_refreshes_a_crlf_managed_extension_and_keeps_crlf() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = env(&dir);
+    let ext = pi_extension_path(&e, Location::Global);
+    install(&e, "pi", Location::Global);
+    let text = fs::read_to_string(&ext).unwrap();
+    let old_bin = "const BIN = process.env.CODEGRAPHV_BIN ?? \"/opt/cg/codegraphV\";";
+    let stale_bin = "const BIN = process.env.CODEGRAPHV_BIN ?? \"/opt/cg/codegraphV-old\";";
+    let crlf = text.replace('\n', "\r\n").replace(old_bin, stale_bin);
+    let crlf = format!("{crlf}// my tweak\r\n");
+    fs::write(&ext, &crlf).unwrap();
+    e.executable = "/opt/cg/codegraphV-2".into();
+    install(&e, "pi", Location::Global);
+    let refreshed = fs::read_to_string(&ext).unwrap();
+    let bin = refreshed.lines().find(|l| l.starts_with("const BIN = ")).unwrap();
+    assert_eq!(bin, "const BIN = process.env.CODEGRAPHV_BIN ?? \"/opt/cg/codegraphV-2\";");
+    assert!(refreshed.contains("// my tweak\r\n"), "{refreshed}");
+    assert!(refreshed.contains("\r\n"), "{refreshed}");
+    assert!(!refreshed.replace("\r\n", "").contains('\n'), "bare LF in: {refreshed}");
+    assert_eq!(refreshed.lines().next(), Some(codegraph_installer::PI_HOOKS_MARKER));
+    let again = install(&e, "pi", Location::Global);
+    assert!(again.files.iter().all(|f| f.action == "unchanged"), "{again:?}");
+    assert_eq!(fs::read_to_string(&ext).unwrap(), refreshed);
+}
+
+/// A managed extension with no binary line is left exactly as it is (only a note is
+/// reported): the installer never invents a `const BIN` line for it.
+#[test]
+fn pi_install_leaves_a_managed_extension_without_a_binary_line_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = env(&dir);
+    let ext = pi_extension_path(&e, Location::Global);
+    install(&e, "pi", Location::Global);
+    let text = fs::read_to_string(&ext).unwrap();
+    let kept: Vec<_> = text.lines().filter(|l| !l.starts_with("const BIN = ")).collect();
+    let without_bin = format!("{}\n", kept.join("\n"));
+    fs::write(&ext, &without_bin).unwrap();
+    e.executable = "/opt/cg/codegraphV-2".into();
+    let result = install(&e, "pi", Location::Global);
+    assert!(
+        result.notes.iter().any(|n| n.contains("no binary line to refresh")),
+        "{result:?}"
+    );
+    assert_eq!(fs::read_to_string(&ext).unwrap(), without_bin);
+    assert!(e.configured("pi", Location::Global));
 }
 
 /// A managed extension is a managed file: uninstall removes it even with a user's tweak in

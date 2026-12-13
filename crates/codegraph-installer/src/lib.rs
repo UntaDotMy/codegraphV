@@ -707,13 +707,13 @@ impl Environment {
                 if remove {
                     // Only a file this installer wrote is removed; a user's own extension
                     // with this name stays exactly as it was.
-                    if existed && before.contains(PI_HOOKS_MARKER) {
+                    if existed && Self::pi_hooks_owned(&before) {
                         planned.push(planned_file(path, existed, before, None));
                     }
                 } else if !existed {
                     let content = self.pi_hooks_content();
                     planned.push(planned_file(path, existed, before, Some(content)));
-                } else if before.contains(PI_HOOKS_MARKER) {
+                } else if Self::pi_hooks_owned(&before) {
                     // Ours: refresh only the binary line, so a user's tweak elsewhere in
                     // the file survives a reinstall or a move of the binary.
                     let line = self.pi_hooks_bin_line();
@@ -872,6 +872,11 @@ impl Environment {
             primary.into_iter().collect()
         }
     }
+    /// Ownership is the marker on the first line only: a user's file that merely quotes
+    /// the marker further down stays the user's, never refreshed or removed.
+    fn pi_hooks_owned(before: &str) -> bool {
+        before.lines().next() == Some(PI_HOOKS_MARKER)
+    }
     /// Where Pi auto-discovers extensions (`~/.pi/agent/extensions/` globally,
     /// `.pi/extensions/` in a trusted project): docs.pi.dev/latest/extensions.
     fn pi_hooks_path(&self, loc: Location) -> Option<PathBuf> {
@@ -880,7 +885,7 @@ impl Environment {
     /// The bundled extension with the installing binary in place of its token, escaped
     /// for the TypeScript string literal that holds it.
     fn pi_hooks_content(&self) -> String {
-        PI_HOOKS_EXTENSION.replacen(PI_HOOKS_BIN_TOKEN, &ts_string_escape(&self.executable), 1)
+        PI_HOOKS_EXTENSION.replace(PI_HOOKS_BIN_TOKEN, &ts_string_escape(&self.executable))
     }
     /// The `const BIN = ...` line [`Self::pi_hooks_content`] writes, for refreshing a
     /// managed extension in place without touching anything else in it.
