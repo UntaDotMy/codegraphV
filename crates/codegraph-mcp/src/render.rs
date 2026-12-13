@@ -1102,6 +1102,17 @@ fn line_fragment(cg: &CodeGraph, file: &FileRecord, line_no: u32, args: &Value, 
     ToolResult::text(out)
 }
 
+/// The changed-since-last-sync hint, as one sentence: "1 file changed since
+/// the last sync; `codegraphV sync` indexes it." (plural for n files).
+/// Shared by the B-01 stale-veto path and the empty-result path so the two
+/// never drift apart.
+fn changed_since_sync_hint(changes: usize) -> String {
+    match changes {
+        1 => "1 file changed since the last sync; `codegraphV sync` indexes it.".to_owned(),
+        n => format!("{n} files changed since the last sync; `codegraphV sync` indexes them."),
+    }
+}
+
 pub fn explore(
     cg: &CodeGraph,
     args: &Value,
@@ -1168,9 +1179,31 @@ pub fn explore(
         if !missing.is_empty() {
             let words =
                 missing.iter().map(|w| format!("`{w}`")).collect::<Vec<_>>().join(", ");
-            return Ok(ToolResult::not_found(format!(
+            let veto = format!(
                 "No indexed definition uses the word(s): {words}. Every word in an explore query must name something in the index; check the spelling, or use an exact symbol name or an indexed path."
-            )));
+            );
+            // B-01 Pilihan A (Brian, 13 Dis 2026): a stale index makes a
+            // missing posting inconclusive about the working tree, so the
+            // staleness hint takes precedence over the veto diagnostic — but
+            // not over the veto's safety property: still no retrieval, still
+            // exit 1 (`not_found`). The veto diagnostic stays as secondary
+            // information after the actionable hint. The check runs only on
+            // the would-veto branch, so no staleness scan happens for queries
+            // that pass the gate; no staleness information is computed
+            // earlier in `explore()`, so the existing `get_changed_files()`
+            // mechanism is consulted here directly. A lookup failure reads as
+            // fresh (0), exactly as the empty-result path below does.
+            let changes = cg
+                .get_changed_files()
+                .map(|c| c.added.len() + c.modified.len() + c.removed.len())
+                .unwrap_or(0);
+            if changes > 0 {
+                return Ok(ToolResult::not_found(format!(
+                    "{} {veto}",
+                    changed_since_sync_hint(changes)
+                )));
+            }
+            return Ok(ToolResult::not_found(veto));
         }
     }
     let flow = resolve_named_symbol_flow(
@@ -1370,10 +1403,10 @@ pub fn explore(
         }
         // An edit since the last sync is the likeliest reason a real name is missing.
         let changes = cg.get_changed_files().map(|c| c.added.len() + c.modified.len() + c.removed.len()).unwrap_or(0);
-        let unsynced = match changes {
-            0 => String::new(),
-            1 => " 1 file changed since the last sync; `codegraphV sync` indexes it.".to_owned(),
-            n => format!(" {n} files changed since the last sync; `codegraphV sync` indexes them."),
+        let unsynced = if changes == 0 {
+            String::new()
+        } else {
+            format!(" {}", changed_since_sync_hint(changes))
         };
         return Ok(ToolResult::text(format!("No indexed symbols or files match \"{}\". Try exact symbol names or indexed paths.{unsynced}", metadata_preview(query, 240))));
     }
