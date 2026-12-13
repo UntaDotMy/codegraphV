@@ -1,8 +1,8 @@
 # Sync equivalence: a one-file sync on the PR's base build and on its head build must leave the
 # same graph (nodes, edges, unresolved refs, synthesis inputs) on the pinned bench corpora
 # (scripts/bench/queries.json), and every sync must rerun synthesis. Runs on pull requests that
-# touch the paths below (the synthesizer, the resolver's sync refresh, `CodeGraph::sync`, the
-# check itself). A change that means to alter the graph lists each row it adds or drops in
+# touch the paths below (extraction, the synthesizer, the resolver's sync refresh,
+# `CodeGraph::sync`, the check itself). A change that means to alter the graph lists each row it adds or drops in
 # scripts/bench/sync-equivalence-expected.txt; the gate then passes only on exactly those rows, and
 # only while the change edits that file (a copy identical to the base's declares nothing). Wall time
 # and sampled peak RSS land in the step summary as information, not a gate: a shared runner is
@@ -13,6 +13,7 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'crates/codegraph-extract/src/**'
       - 'crates/codegraph-resolve/src/callback_synthesizer.rs'
       - 'crates/codegraph-resolve/src/callback_synthesizer/**'
       - 'crates/codegraph-resolve/src/resolver/sync.rs'

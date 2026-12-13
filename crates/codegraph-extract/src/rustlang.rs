@@ -1638,8 +1638,9 @@ impl<'t> Walker<'t> {
         if cands.is_empty() || util::is_generated_file(self.file_path) {
             return;
         }
-        let mut seen: HashSet<(String, String)> = HashSet::new();
-        for c in cands {
+        // Borrowed dedup keys: the candidates and the node ids outlive the loop.
+        let mut seen: HashSet<(&str, &str)> = HashSet::new();
+        for c in &cands {
             if !c.name.starts_with("this.")
                 && !c.name.contains("::")
                 && !self.defined_fn_names.contains(&c.name)
@@ -1647,7 +1648,7 @@ impl<'t> Walker<'t> {
             {
                 continue;
             }
-            if !seen.insert((self.node_ids[c.from as usize].clone(), c.name.clone())) {
+            if !seen.insert((self.node_ids[c.from as usize].as_str(), c.name.as_str())) {
                 continue;
             }
             let column = util::col16(self.src, &self.line_starts, c.row, c.column_byte);
@@ -2016,15 +2017,16 @@ struct MacroRef<'t> {
     at: Node<'t>,
 }
 
-/// The expression shapes the scan tells apart (Expr).
-enum MExpr {
+/// The expression shapes the scan tells apart (Expr). Names and members borrow
+/// the source; only a joined path owns its text.
+enum MExpr<'t> {
     Lit,
-    Name(String),
+    Name(&'t str),
     SelfE,
     Path(String),
-    Call(Box<MExpr>),
-    Field(Box<MExpr>, String),
-    Method(Box<MExpr>, String),
+    Call(Box<MExpr<'t>>),
+    Field(Box<MExpr<'t>>, &'t str),
+    Method(Box<MExpr<'t>>, &'t str),
     Other,
 }
 
@@ -2051,7 +2053,7 @@ fn macro_receiver_chain(e: &MExpr) -> Option<String> {
         match cur {
             MExpr::SelfE | MExpr::Name(_) => {
                 let root = match cur {
-                    MExpr::Name(n) => n.as_str(),
+                    MExpr::Name(n) => *n,
                     _ => "self",
                 };
                 if links.is_empty() || !is_rust_ident(root) {
@@ -2076,7 +2078,7 @@ fn macro_receiver_chain(e: &MExpr) -> Option<String> {
                 if !is_field_text(n) {
                     return None;
                 }
-                links.push(n.clone());
+                links.push((*n).to_string());
                 cur = &**b;
             }
             _ => return None,
@@ -2090,6 +2092,7 @@ fn macro_method_call_name(base: &MExpr, method: &str) -> Option<String> {
     match base {
         MExpr::Lit => return None,
         MExpr::Name(n) => {
+            let n = *n;
             return Some(if n == "this" || n == "cls" || n == "super" { method.to_string() } else { format!("{n}.{method}") });
         }
         MExpr::SelfE => return Some(format!("self.{method}")),
@@ -2118,9 +2121,18 @@ fn rust_macro_arg_refs<'t>(mac: Node<'t>, src: &'t str, declared: &MacroDecls) -
     let name_node = mac.named_child(0);
     let tree = (0..mac.named_child_count()).filter_map(|i| mac.named_child(i)).find(|c| c.kind() == "token_tree");
     let (Some(name_node), Some(tree)) = (name_node, tree) else { return out };
-    let segments: Vec<&str> = macro_tok_text(name_node, src).split("::").map(|s| s.trim()).collect();
-    let name = segments[segments.len() - 1];
-    if macro_reads_code(name, macro_is_own_path(&segments), tree, src, declared) {
+    // The path's segments, without collecting them: its last is the name, and
+    // it is this crate's own when it is bare or through `crate::`/`self::`.
+    let mut segments = macro_tok_text(name_node, src).split("::").map(|s| s.trim());
+    let first = segments.next().unwrap_or("");
+    let mut count = 1usize;
+    let mut name = first;
+    for segment in segments {
+        count += 1;
+        name = segment;
+    }
+    let own = count == 1 || (count == 2 && (first == "crate" || first == "self"));
+    if macro_reads_code(name, own, tree, src, declared) {
         macro_scan_macro(tree, name, src, declared, &mut out);
     }
     out
@@ -2160,34 +2172,159 @@ fn macro_reads_code(name: &str, own: bool, tree: Node, src: &str, declared: &Mac
 }
 
 /// Whether a `(..)`/`[..]` token tree, as written, parses error-free as a Rust expression:
-/// a parenthesized or tuple expression, an array or a repeat array.
+/// a parenthesized or tuple expression, an array or a repeat array. Three exact
+/// shortcuts keep that parse off the index's hot path, none of which changes a
+/// verdict or a reference: a token tree that cannot yield a reference is not
+/// parsed at all (`macro_args_could_yield_ref`), a verdict is memoized on the
+/// token tree's exact text, and the parse reuses this thread's parser, fed the
+/// wrapper and the arguments as slices instead of a copied string.
 fn macro_args_parse_as_expressions(tree: Node, src: &str) -> bool {
     let delim = macro_group_delim(tree);
     if delim != "(" && delim != "[" {
         return false;
     }
+    if !macro_args_could_yield_ref(tree) {
+        return false;
+    }
+    let text = macro_tok_text(tree, src);
+    if let Some(verdict) = MACRO_PARSE_MEMO.with(|memo| memo.borrow().verdicts.get(text).copied()) {
+        return verdict;
+    }
     let Some(grammar) = crate::langs::grammar_for("rust") else { return false };
-    let wrapped = format!("fn f() {{ let _ = {}; }}", macro_tok_text(tree, src));
-    // The parser directly, not `ts::parse`: a body that fails here must not mark the file's own
-    // tree as holding errors. The same budget bounds tree-sitter's error recovery (#3274).
-    let deadline = codegraph_types::limits::parse_budget(wrapped.len()).map(|b| std::time::Instant::now() + b);
-    let bytes = wrapped.as_bytes();
-    crate::ts::with_parser(&grammar, "rust", |parser| {
-        let mut out_of_time = |_: &tree_sitter::ParseState| deadline.is_some_and(|d| std::time::Instant::now() >= d);
-        parser
-            .parse_with_options(
-                &mut |i, _| bytes.get(i..).unwrap_or_default(),
-                None,
-                Some(tree_sitter::ParseOptions::new().progress_callback(&mut out_of_time)),
-            )
-            .is_some_and(|t| !t.root_node().has_error())
-    })
-    .unwrap_or(false)
+    // No verdict (the budget ran out, or the parser could not be set up) is not
+    // memoized: a later call gets its own parse, as it did before the memo.
+    let Some(verdict) = macro_parse_wrapped(&grammar, text) else { return false };
+    MACRO_PARSE_MEMO.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        if memo.verdicts.len() >= MACRO_PARSE_MEMO_MAX_ENTRIES
+            || memo.key_bytes + text.len() > MACRO_PARSE_MEMO_MAX_KEY_BYTES
+        {
+            memo.verdicts.clear();
+            memo.key_bytes = 0;
+        }
+        if text.len() <= MACRO_PARSE_MEMO_MAX_KEY_BYTES {
+            memo.key_bytes += text.len();
+            memo.verdicts.insert(text.to_string(), verdict);
+        }
+    });
+    verdict
 }
 
-/// isOwnMacroPath: `wrap`, `crate::wrap`, `self::wrap`.
-fn macro_is_own_path(segments: &[&str]) -> bool {
-    segments.len() == 1 || (segments.len() == 2 && (segments[0] == "crate" || segments[0] == "self"))
+/// Whether scanning `tree` could yield any reference, so the parse verdict is
+/// worth having. The scan emits a call only before a `(..)` group, a variant
+/// reference only from a path (a `::`), and a function value only from a
+/// call's arguments, a struct literal's fields or an array's elements — so a
+/// nested `(..)` or `{..}` group, a `::`, or a nested `[..]` group holding a
+/// name is necessary for any of them. The tree's own delimiters do not count:
+/// `params![handler]` and `pin!(fut)` scan to nothing. A superset of the
+/// emitting shapes, so skipping the parse (and the scan) here loses nothing.
+fn macro_args_could_yield_ref(tree: Node) -> bool {
+    let mut cursor = tree.walk();
+    tree.children(&mut cursor).any(|token| macro_token_could_yield_ref(token, false))
+}
+
+fn macro_token_could_yield_ref(token: Node, in_brackets: bool) -> bool {
+    if crate::stack::exhausted() {
+        // Too deep to tell: parse and scan as before rather than guess.
+        return true;
+    }
+    match token.kind() {
+        "::" => true,
+        "identifier" => in_brackets,
+        "token_tree" => {
+            let delim = macro_group_delim(token);
+            if delim == "(" || delim == "{" {
+                return true;
+            }
+            let in_brackets = in_brackets || delim == "[";
+            let mut cursor = token.walk();
+            token.children(&mut cursor).any(|child| macro_token_could_yield_ref(child, in_brackets))
+        }
+        kind => {
+            if in_brackets && MACRO_ARG_CONTEXTUAL.contains(&kind) {
+                return true;
+            }
+            let mut cursor = token.walk();
+            token.children(&mut cursor).any(|child| macro_token_could_yield_ref(child, in_brackets))
+        }
+    }
+}
+
+/// Verdicts of `macro_parse_wrapped` by exact token-tree text, this thread's.
+/// The verdict is a pure function of that text under a fixed grammar, so it
+/// holds across files and macro names; it is never keyed by name, since one
+/// macro's calls may parse as code and another's be a DSL. Bounded, clearing
+/// whole rather than evicting: a verdict is cheap to recompute.
+struct MacroParseMemo {
+    verdicts: HashMap<String, bool>,
+    key_bytes: usize,
+}
+
+const MACRO_PARSE_MEMO_MAX_ENTRIES: usize = 4096;
+const MACRO_PARSE_MEMO_MAX_KEY_BYTES: usize = 4 * 1024 * 1024;
+
+thread_local! {
+    static MACRO_PARSE_MEMO: std::cell::RefCell<MacroParseMemo> =
+        std::cell::RefCell::new(MacroParseMemo { verdicts: HashMap::new(), key_bytes: 0 });
+    /// This thread's parser for the wrapped-argument parse, its language set
+    /// once. The Rust grammar is native, so no wasm store rides along.
+    static MACRO_ARG_PARSER: std::cell::RefCell<Option<tree_sitter::Parser>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Whether `text` (a `(..)`/`[..]` token tree as written) parses error-free
+/// wrapped as `fn f() { let _ = <text>; }`, or `None` when no verdict was
+/// reached. The wrapper and the text are fed as three slices, so the
+/// arguments are never copied. The parser directly, not `ts::parse`: a body
+/// that fails here must not mark the file's own tree as holding errors. The
+/// same budget bounds tree-sitter's error recovery (#3274), over the wrapped
+/// length as before.
+fn macro_parse_wrapped(grammar: &tree_sitter::Language, text: &str) -> Option<bool> {
+    const PREFIX: &[u8] = b"fn f() { let _ = ";
+    const SUFFIX: &[u8] = b"; }";
+    let body = text.as_bytes();
+    let total = PREFIX.len() + body.len() + SUFFIX.len();
+    let deadline = codegraph_types::limits::parse_budget(total).map(|b| std::time::Instant::now() + b);
+    let parse = |parser: &mut tree_sitter::Parser| -> Option<bool> {
+        // A parser left mid-parse by a halted or panicking earlier call starts
+        // clean, as a fresh one would.
+        parser.reset();
+        let mut out_of_time = |_: &tree_sitter::ParseState| deadline.is_some_and(|d| std::time::Instant::now() >= d);
+        let parsed = parser.parse_with_options(
+            &mut |i, _| {
+                if i < PREFIX.len() {
+                    &PREFIX[i..]
+                } else if i < PREFIX.len() + body.len() {
+                    &body[i - PREFIX.len()..]
+                } else if i < total {
+                    &SUFFIX[i - PREFIX.len() - body.len()..]
+                } else {
+                    b""
+                }
+            },
+            None,
+            Some(tree_sitter::ParseOptions::new().progress_callback(&mut out_of_time)),
+        );
+        match parsed {
+            Some(tree) => Some(!tree.root_node().has_error()),
+            None => {
+                parser.reset();
+                None
+            }
+        }
+    };
+    if grammar.is_wasm() {
+        return crate::ts::with_parser(grammar, "rust", parse).ok().flatten();
+    }
+    MACRO_ARG_PARSER.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            let mut parser = tree_sitter::Parser::new();
+            parser.set_language(grammar).ok()?;
+            *slot = Some(parser);
+        }
+        parse(slot.as_mut().expect("parser just set"))
+    })
 }
 
 /// scanMacro: `vec!`'s arguments are a list of values, `matches!`'s a value and a pattern.
@@ -2439,7 +2576,7 @@ fn macro_uses_any(node: Node, tts: &HashSet<&str>, src: &str, depth: u32) -> boo
 /// groupTokens: a group's tokens, its delimiters left out.
 fn macro_group_tokens<'t>(group: Node<'t>) -> Vec<Node<'t>> {
     let n = group.child_count();
-    let mut tokens = Vec::new();
+    let mut tokens = Vec::with_capacity(n.saturating_sub(2));
     let mut i = 1;
     while i + 1 < n {
         if let Some(t) = group.child(i) {
@@ -2528,7 +2665,7 @@ fn macro_parse_chain<'t>(tokens: &[Node<'t>], mut i: usize, in_pattern: bool, sr
         return i;
     }
     let start = tokens[i];
-    let mut expr: MExpr;
+    let mut expr: MExpr<'t>;
     let mut segs: Vec<(&'t str, Node<'t>)> = Vec::new();
     if MACRO_ARG_LITERALS.contains(&start.kind()) {
         expr = MExpr::Lit;
@@ -2571,10 +2708,8 @@ fn macro_parse_chain<'t>(tokens: &[Node<'t>], mut i: usize, in_pattern: bool, sr
         }
         if tokens.get(i).map(|t| t.kind()) == Some("!") && tokens.get(i + 1).map(|t| t.kind()) == Some("token_tree") {
             let name = segs[segs.len() - 1].0;
-            let own = !leading && {
-                let texts: Vec<&str> = segs.iter().map(|s| s.0).collect();
-                macro_is_own_path(&texts)
-            };
+            let own = !leading
+                && (segs.len() == 1 || (segs.len() == 2 && (segs[0].0 == "crate" || segs[0].0 == "self")));
             if macro_reads_code(name, own, tokens[i + 1], src, declared) {
                 macro_scan_macro(tokens[i + 1], name, src, declared, out);
             }
@@ -2585,7 +2720,7 @@ fn macro_parse_chain<'t>(tokens: &[Node<'t>], mut i: usize, in_pattern: bool, sr
             expr = if only == "self" {
                 MExpr::SelfE
             } else if macro_is_name(Some(&start), src) {
-                MExpr::Name(only.to_string())
+                MExpr::Name(only)
             } else {
                 MExpr::Other
             };
@@ -2615,7 +2750,7 @@ fn macro_parse_chain<'t>(tokens: &[Node<'t>], mut i: usize, in_pattern: bool, sr
         if t.kind() == "token_tree" && macro_group_delim(t) == "(" {
             if !in_pattern {
                 match &expr {
-                    MExpr::Name(n) => out.push(MacroRef { name: n.clone(), kind: "calls", at: start }),
+                    MExpr::Name(n) => out.push(MacroRef { name: (*n).to_string(), kind: "calls", at: start }),
                     MExpr::Path(p) => out.push(MacroRef { name: p.clone(), kind: "calls", at: start }),
                     _ => {}
                 }
@@ -2656,7 +2791,7 @@ fn macro_parse_chain<'t>(tokens: &[Node<'t>], mut i: usize, in_pattern: bool, sr
             continue;
         }
         if n.kind() == "integer_literal" {
-            let name = macro_tok_text(n, src).to_string();
+            let name = macro_tok_text(n, src);
             expr = MExpr::Field(Box::new(std::mem::replace(&mut expr, MExpr::Other)), name);
             i += 2;
             continue;
@@ -2679,12 +2814,12 @@ fn macro_parse_chain<'t>(tokens: &[Node<'t>], mut i: usize, in_pattern: bool, sr
                     macro_capture_values(&macro_group_tokens(args), false, src, out);
                 }
                 macro_scan_group(args, false, false, src, declared, out);
-                expr = MExpr::Method(Box::new(std::mem::replace(&mut expr, MExpr::Other)), member.to_string());
+                expr = MExpr::Method(Box::new(std::mem::replace(&mut expr, MExpr::Other)), member);
                 i = j + 1;
                 continue;
             }
         }
-        expr = MExpr::Field(Box::new(std::mem::replace(&mut expr, MExpr::Other)), member.to_string());
+        expr = MExpr::Field(Box::new(std::mem::replace(&mut expr, MExpr::Other)), member);
         i = j;
     }
     i
