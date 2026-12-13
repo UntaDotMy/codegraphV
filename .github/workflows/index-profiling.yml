@@ -1,0 +1,85 @@
+# Index profiling: paired fresh-index wall time of the PR's base build vs its head build on the
+# pinned public corpora serde_json-1.0.145 + tokio-1.53.1 (the G6 index-time protocol, widened
+# to 9 alternating pairs). Aggregate output only: medians, ratio of medians, per-pair ratio
+# spread. The 1.05 ratio gate fails the job; 1.02 is the internal target. No artifacts.
+name: Index profiling
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'crates/codegraph-extract/src/**'
+      - 'crates/codegraph-resolve/src/callback_synthesizer.rs'
+      - 'crates/codegraph-resolve/src/callback_synthesizer/**'
+      - 'crates/codegraph-resolve/src/resolver/sync.rs'
+      - 'crates/codegraph-core/src/codegraph.rs'
+      - '.github/workflows/index-profiling.yml'
+      - 'scripts/bench/index_profiling.py'
+      - 'scripts/bench/test_index_profiling.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: index-profiling-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  profiling:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      # Full history: the base build checks out the PR's base revision.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Unit-test the profiling aggregation
+        run: python3 scripts/bench/test_index_profiling.py
+
+      - name: Fetch the pinned crate corpora and verify checksums
+        run: |
+          dir="$RUNNER_TEMP/corpora"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/serde_json-1.0.145.crate" \
+            https://static.crates.io/crates/serde_json/serde_json-1.0.145.crate
+          echo "402a6f66d8c709116cf22f558eab210f5a50187f702eb4d7e5ef38d9a7f1c79c  $dir/serde_json-1.0.145.crate" \
+            | sha256sum -c -
+          curl -fsSL -o "$dir/tokio-1.53.1.crate" \
+            https://static.crates.io/crates/tokio/tokio-1.53.1.crate
+          echo "202caea871b69668250d242070849eb495be178ed697a3e98aebce5bc81a0bed  $dir/tokio-1.53.1.crate" \
+            | sha256sum -c -
+          for crate in serde_json-1.0.145 tokio-1.53.1; do
+            tar -xzf "$dir/$crate.crate" -C "$dir"
+            test -d "$dir/$crate"
+          done
+
+      - name: Build head
+        run: |
+          cargo build --release --locked -p codegraph-cli
+          mkdir -p "$RUNNER_TEMP/bin"
+          cp target/release/codegraphV "$RUNNER_TEMP/bin/head"
+
+      - name: Build base
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base-src" "$BASE"
+          git -C "$RUNNER_TEMP/base-src" log -1 --format='base %h %s'
+          # The head's target dir: only the crates that differ rebuild.
+          cargo build --release --locked -p codegraph-cli \
+            --manifest-path "$RUNNER_TEMP/base-src/Cargo.toml" --target-dir "$PWD/target"
+          cp target/release/codegraphV "$RUNNER_TEMP/bin/base"
+
+      - name: Profile paired fresh-index time (9 alternating pairs)
+        run: >-
+          python3 scripts/bench/index_profiling.py
+          --base-bin "$RUNNER_TEMP/bin/base" --head-bin "$RUNNER_TEMP/bin/head"
+          --corpus "serde_json=$RUNNER_TEMP/corpora/serde_json-1.0.145"
+          --corpus "tokio=$RUNNER_TEMP/corpora/tokio-1.53.1"
+          --pairs 9 --summary "$GITHUB_STEP_SUMMARY"
