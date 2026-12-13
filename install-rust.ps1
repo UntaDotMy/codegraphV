@@ -104,7 +104,7 @@ try {
         if (Test-Path -LiteralPath $prev) {
             try {
                 $prevVersion = (& $prev --version)
-                if ($prevVersion) { $prevVersion | Out-File -LiteralPath (Join-Path $dir 'codegraphV.exe.prev.version') -Encoding utf8NoBOM }
+                if ($prevVersion) { [IO.File]::WriteAllText((Join-Path $markerDir 'codegraphV.exe.prev.version'), "$prevVersion`n") }
             } catch {}
             if ($null -ne $previousMarker) { [IO.File]::WriteAllText((Join-Path $dir 'codegraphV.exe.prev.sha256'), $previousMarker) }
         }
