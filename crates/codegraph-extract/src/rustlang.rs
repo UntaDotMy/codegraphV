@@ -2220,7 +2220,8 @@ fn macro_args_parse_as_expressions(tree: Node, src: &str) -> bool {
 /// emitting shapes, so skipping the parse (and the scan) here loses nothing.
 fn macro_args_could_yield_ref(tree: Node) -> bool {
     let mut cursor = tree.walk();
-    tree.children(&mut cursor).any(|token| macro_token_could_yield_ref(token, false))
+    let could_yield = tree.children(&mut cursor).any(|token| macro_token_could_yield_ref(token, false));
+    could_yield
 }
 
 fn macro_token_could_yield_ref(token: Node, in_brackets: bool) -> bool {
@@ -2238,14 +2239,16 @@ fn macro_token_could_yield_ref(token: Node, in_brackets: bool) -> bool {
             }
             let in_brackets = in_brackets || delim == "[";
             let mut cursor = token.walk();
-            token.children(&mut cursor).any(|child| macro_token_could_yield_ref(child, in_brackets))
+            let could_yield = token.children(&mut cursor).any(|child| macro_token_could_yield_ref(child, in_brackets));
+            could_yield
         }
         kind => {
             if in_brackets && MACRO_ARG_CONTEXTUAL.contains(&kind) {
                 return true;
             }
             let mut cursor = token.walk();
-            token.children(&mut cursor).any(|child| macro_token_could_yield_ref(child, in_brackets))
+            let could_yield = token.children(&mut cursor).any(|child| macro_token_could_yield_ref(child, in_brackets));
+            could_yield
         }
     }
 }
