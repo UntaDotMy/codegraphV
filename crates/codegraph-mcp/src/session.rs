@@ -301,6 +301,7 @@ impl Session {
                     self.restart_available,
                     env!("CARGO_PKG_VERSION"),
                     codegraph_installer::upgrade::default_state_dir().as_deref(),
+                    codegraph_installer::upgrade::now_ms(),
                 );
                 let result = json!({"protocolVersion":PROTOCOL_VERSION,"capabilities":{"tools":{"listChanged":true}},"serverInfo":server_info(),"instructions":codegraph_installer::upgrade::initialize_instructions(if self.handler.default_root().is_some(){INSTRUCTIONS}else{NO_INDEX_INSTRUCTIONS},codegraph_installer::upgrade::get_update_notice(env!("CARGO_PKG_VERSION")).as_deref(),seamless_claim)});
                 if seamless_trigger {

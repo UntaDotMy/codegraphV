@@ -353,7 +353,9 @@ pub fn refresh_update_check(
     notice_from(Some(&next), current)
 }
 
-fn now_ms() -> f64 {
+/// The clock the update check and auto-upgrade decisions read, in milliseconds
+/// since the Unix epoch.
+pub fn now_ms() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as f64)
@@ -475,17 +477,22 @@ pub fn seamless_upgrade_available(
     restart_available && auto_upgrade_enabled(env)
 }
 
-/// Whether the initialize instructions may claim the seamless upgrade for `current`:
-/// [`seamless_upgrade_available`] and the newer release the background check already
-/// found is not suppressed by a rollback. A suppressed tag is never auto-installed, so
-/// claiming an automatic swap for it would be false; it gets the plain notice instead.
-/// No state directory or no known newer release means no claim either: the trigger
-/// could not run.
+/// Whether the initialize instructions may claim the seamless upgrade for `current`
+/// at `now` (milliseconds since the Unix epoch): [`seamless_upgrade_available`] and
+/// the trigger ([`maybe_auto_upgrade_with`]) would actually run for the newer
+/// release the background check already found. That means the cache naming it is
+/// still fresh (a stale cache waits for a refresh instead of upgrading), the tag is
+/// not suppressed by a rollback, its one-attempt-per-day cooldown is due, and no
+/// process has already taken today's attempt claim for it. Anything else gets the
+/// plain notice instead of a claim of an automatic swap that will not happen. This
+/// only reads: it never takes the claim itself, so checking cannot burn the day's
+/// attempt.
 pub fn seamless_upgrade_claim(
     env: &dyn Fn(&str) -> Option<String>,
     restart_available: bool,
     current: &str,
     state_dir: Option<&Path>,
+    now: f64,
 ) -> bool {
     if !seamless_upgrade_available(env, restart_available) {
         return false;
@@ -493,10 +500,38 @@ pub fn seamless_upgrade_claim(
     let Some(dir) = state_dir else {
         return false;
     };
-    let Some(tag) = latest_update_available(dir, current) else {
+    let cached = read_update_check_cache(dir);
+    if !cache_is_fresh(cached.as_ref(), now) {
+        return false;
+    }
+    let Some(tag) = cached
+        .as_ref()
+        .and_then(|cache| latest_update_available_in(cache, current))
+    else {
         return false;
     };
-    matches!(auto_upgrade_tag_suppressed(dir, &tag), Ok(false))
+    if !matches!(auto_upgrade_tag_suppressed(dir, &tag), Ok(false)) {
+        return false;
+    }
+    let last = read_auto_upgrade_attempt(dir);
+    if !auto_upgrade_due(
+        last.as_ref().map(|(tag, at)| (tag.as_str(), *at)),
+        &tag,
+        now,
+    ) {
+        return false;
+    }
+    // A claim already taken for this tag (today's bucket, or a neighbouring one
+    // still recent enough for the trigger to yield to) means another process owns
+    // today's attempt: this session's trigger would lose and spawn nothing.
+    let day = claim_day(now);
+    for neighbour in [day - 1, day, day + 1] {
+        let path = auto_upgrade_claim_path_for_day(dir, &tag, neighbour);
+        if path.exists() && claim_is_recent(&path, now) {
+            return false;
+        }
+    }
+    true
 }
 
 /// The tags a rollback suppressed: one canonical tag per line, appended by
@@ -564,12 +599,15 @@ pub fn record_suppressed_auto_upgrade_tag(dir: &Path, tag: &str) -> Result<Strin
                 auto_upgrade_suppressed_path(dir).display()
             )
         })?;
-    writeln!(file, "{canonical}").and_then(|()| file.sync_all()).map_err(|error| {
-        format!(
-            "could not write {} ({error})",
-            auto_upgrade_suppressed_path(dir).display()
-        )
-    })?;
+    // One write for the whole line, so a concurrent reader never sees a torn tag.
+    file.write_all(format!("{canonical}\n").as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|error| {
+            format!(
+                "could not write {} ({error})",
+                auto_upgrade_suppressed_path(dir).display()
+            )
+        })?;
     Ok(canonical)
 }
 
@@ -1463,16 +1501,16 @@ mod tests {
         let t0 = 1_000_000_000_000.0;
         seed_update_cache(d, t0, "v0.0.2");
         let on = env_of(&[("CODEGRAPHV_AUTO_UPGRADE", "1")]);
-        assert!(seamless_upgrade_claim(&on, true, "0.0.1", Some(d)));
+        assert!(seamless_upgrade_claim(&on, true, "0.0.1", Some(d), t0));
         // No restart path, no opt-in, no state directory, or already current: no claim.
-        assert!(!seamless_upgrade_claim(&on, false, "0.0.1", Some(d)));
-        assert!(!seamless_upgrade_claim(&env_of(&[]), true, "0.0.1", Some(d)));
-        assert!(!seamless_upgrade_claim(&on, true, "0.0.1", None));
-        assert!(!seamless_upgrade_claim(&on, true, "0.0.2", Some(d)));
+        assert!(!seamless_upgrade_claim(&on, false, "0.0.1", Some(d), t0));
+        assert!(!seamless_upgrade_claim(&env_of(&[]), true, "0.0.1", Some(d), t0));
+        assert!(!seamless_upgrade_claim(&on, true, "0.0.1", None, t0));
+        assert!(!seamless_upgrade_claim(&on, true, "0.0.2", Some(d), t0));
         // A rollback suppressed the known release: it will not auto-install, so the
         // instructions must not claim it will.
         record_suppressed_auto_upgrade_tag(d, "0.0.2").unwrap();
-        assert!(!seamless_upgrade_claim(&on, true, "0.0.1", Some(d)));
+        assert!(!seamless_upgrade_claim(&on, true, "0.0.1", Some(d), t0));
         // A different newer release is claimable again.
         write_update_check_cache(
             d,
@@ -1482,7 +1520,54 @@ mod tests {
                 latest: Some("v0.0.3".into()),
             },
         );
-        assert!(seamless_upgrade_claim(&on, true, "0.0.1", Some(d)));
+        assert!(seamless_upgrade_claim(&on, true, "0.0.1", Some(d), t0));
+        // The same cache a day later is stale: the trigger waits for a refresh
+        // instead of upgrading to a possibly superseded tag, so no claim either.
+        assert!(!seamless_upgrade_claim(
+            &on,
+            true,
+            "0.0.1",
+            Some(d),
+            t0 + UPDATE_CHECK_TTL_MS + 1.0
+        ));
+    }
+
+    #[test]
+    fn seamless_claim_waits_out_the_cooldown_and_an_existing_claim() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let t0 = 1_000_000_000_000.0;
+        seed_update_cache(d, t0, "v0.0.2");
+        let on = env_of(&[("CODEGRAPHV_AUTO_UPGRADE", "1")]);
+        assert!(seamless_upgrade_claim(&on, true, "0.0.1", Some(d), t0));
+        // Checking the claim does not take it: the trigger can still claim after.
+        assert!(!auto_upgrade_claim_path(d, "v0.0.2", t0).exists());
+        // Another process took today's attempt claim: this session's trigger would
+        // lose and spawn nothing, so the instructions must not claim a swap.
+        assert!(claim_auto_upgrade_attempt(d, "v0.0.2", t0));
+        assert!(!seamless_upgrade_claim(
+            &on,
+            true,
+            "0.0.1",
+            Some(d),
+            t0 + 1000.0
+        ));
+        // The attempt itself was recorded: inside the one-per-day cooldown there
+        // is no claim even once the claim file is gone.
+        std::fs::remove_file(auto_upgrade_claim_path(d, "v0.0.2", t0)).unwrap();
+        record_auto_upgrade_attempt(d, "v0.0.2", t0);
+        assert!(!seamless_upgrade_claim(
+            &on,
+            true,
+            "0.0.1",
+            Some(d),
+            t0 + 1000.0
+        ));
+        // A day later, with a fresh cache naming the same tag, the cooldown is due
+        // and the claim is available again.
+        let later = t0 + UPDATE_CHECK_TTL_MS + 1.0;
+        seed_update_cache(d, later, "v0.0.2");
+        assert!(seamless_upgrade_claim(&on, true, "0.0.1", Some(d), later));
     }
 
     #[test]
@@ -1503,6 +1588,11 @@ mod tests {
         assert_eq!(
             read_suppressed_auto_upgrade_tags(d).unwrap(),
             vec!["v0.0.2".to_string()]
+        );
+        // One whole line on disk, written in a single write.
+        assert_eq!(
+            std::fs::read_to_string(auto_upgrade_suppressed_path(d)).unwrap(),
+            "v0.0.2\n"
         );
         let spawned: std::cell::RefCell<Vec<Vec<String>>> = std::cell::RefCell::new(Vec::new());
         let spawn = |_: &Path, args: &[&str]| {
@@ -1594,7 +1684,7 @@ mod tests {
                 &kick_refresh
             )
         ));
-        assert!(!seamless_upgrade_claim(&env, true, "0.0.1", Some(d)));
+        assert!(!seamless_upgrade_claim(&env, true, "0.0.1", Some(d), t0));
     }
 
     #[test]
