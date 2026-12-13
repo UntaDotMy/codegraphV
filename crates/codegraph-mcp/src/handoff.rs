@@ -21,6 +21,22 @@ use std::{
 /// `install-rust.sh` checked against the release's SHA256SUMS, written before they put it in place.
 pub const VERIFIED_MARKER: &str = "codegraphV.sha256";
 
+/// Beside the binary: the sha256 the previous binary had, kept by the installer when
+/// it replaced that binary, and the version that binary reported. A rollback restores
+/// the previous binary and its marker but leaves these records, which is how a proxy
+/// and daemon prove the install is in a rolled-back state (see
+/// [`rollback_install_state`]).
+pub const PREV_SHA256: &str = if cfg!(windows) {
+    "codegraphV.exe.prev.sha256"
+} else {
+    "codegraphV.prev.sha256"
+};
+pub const PREV_VERSION: &str = if cfg!(windows) {
+    "codegraphV.exe.prev.version"
+} else {
+    "codegraphV.prev.version"
+};
+
 /// The sha256 of a file as lowercase hex, or None when it can't be read.
 pub fn file_sha256(path: &Path) -> Option<String> {
     use sha2::{Digest, Sha256};
@@ -139,6 +155,68 @@ pub fn daemon_accepts_client(daemon: &str, client: &str) -> bool {
 /// A proxy uses a daemon of its own version or newer, never an older engine.
 pub fn proxy_uses_daemon(proxy: &str, daemon: &str) -> bool {
     matches!(order(daemon, proxy), Some(Ordering::Greater | Ordering::Equal))
+}
+
+/// Whether the install in `dir` is provably in a rolled-back state serving
+/// `daemon_version`: the verified-install marker names exactly the sha256 recorded
+/// for the previous binary, and the recorded previous version — when one was kept —
+/// is the daemon's version. A missing or corrupt marker or previous-sha record never
+/// proves it, and neither does a previous-version record that is present but does
+/// not name the daemon. A successful later upgrade ends the state on its own: the
+/// installer replaces the previous-binary records and the marker then names the new
+/// binary, so the two no longer match.
+pub fn rollback_install_state(dir: &Path, daemon_version: &str) -> bool {
+    let Some(marker) = read_marker(&dir.join(VERIFIED_MARKER)) else {
+        return false;
+    };
+    if read_marker(&dir.join(PREV_SHA256)).as_ref() != Some(&marker) {
+        return false;
+    }
+    match std::fs::read_to_string(dir.join(PREV_VERSION)) {
+        Ok(recorded) => {
+            let recorded = recorded.trim_start_matches('\u{feff}');
+            recorded
+                .split_whitespace()
+                .last()
+                .and_then(codegraph_installer::upgrade::canonical_version_tag)
+                .is_some_and(|recorded| {
+                    codegraph_installer::upgrade::canonical_version_tag(daemon_version)
+                        .as_ref()
+                        == Some(&recorded)
+                })
+        }
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// A proxy uses an older daemon only in a provable rollback state (see
+/// [`rollback_install_state`]): after `codegraphV upgrade --rollback` the daemon that
+/// takes over is the previous, older binary, and the still-running newer proxy must
+/// hand its session back to it instead of demanding a reconnect. In every ordinary
+/// state an older daemon is still refused.
+pub fn proxy_uses_daemon_in_install(
+    proxy: &str,
+    daemon: &str,
+    install_dir: Option<&Path>,
+) -> bool {
+    proxy_uses_daemon(proxy, daemon)
+        || (order(daemon, proxy) == Some(Ordering::Less)
+            && install_dir.is_some_and(|dir| rollback_install_state(dir, daemon)))
+}
+
+/// The daemon side of the rollback exception: an older daemon accepts a newer proxy
+/// only in a provable rollback state, mirroring [`proxy_uses_daemon_in_install`], so
+/// the hand-back the proxy attempts is not refused at authentication. (A previous
+/// binary that predates this exception still refuses, and the proxy then falls back
+/// to serving in-process or asking for a reconnect.)
+pub fn daemon_accepts_client_in_install(
+    daemon: &str,
+    client: &str,
+    install_dir: Option<&Path>,
+) -> bool {
+    daemon_accepts_client(daemon, client)
+        || (order(client, daemon) == Some(Ordering::Greater)
+            && install_dir.is_some_and(|dir| rollback_install_state(dir, daemon)))
 }
 
 type Stamp = (u64, SystemTime);

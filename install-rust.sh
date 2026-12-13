@@ -117,6 +117,25 @@ printf '%s\n' "$(sha256_of "$stage")" > "$marker_stage"
 # mktemp makes it 600; every user who runs this binary's daemon must read it.
 chmod 644 "$marker_stage"
 mv -f "$marker_stage" "$marker"
+# Keep the previous binary for rollback, before the new one goes in place: a bad upgrade
+# can be reverted by renaming it back (`codegraphV upgrade --rollback`, which also stops
+# auto-upgrade reinstalling the bad version). The previous marker names the old binary's
+# sha256, and the version is recorded beside it: after a rollback those records, with the
+# restored marker, prove the rolled-back state so running sessions can hand back to the
+# previous binary when it supports that. Replacing them here is also what ends that
+# exception after a successful upgrade.
+rm -f "$dir/codegraphV.prev" "$dir/codegraphV.prev.version" "$dir/codegraphV.prev.sha256" 2>/dev/null || true
+if [ -f "$dir/codegraphV" ] && cp -f "$dir/codegraphV" "$dir/codegraphV.prev"; then
+  # cp without -p leaves the mode to umask; the kept binary must stay executable.
+  chmod +x "$dir/codegraphV.prev" 2>/dev/null || true
+  # Record the version only when the previous binary actually reports one: a
+  # redirect would create an empty .prev.version for a binary that cannot run,
+  # and an empty record proves nothing (install-rust.ps1 records nothing either).
+  if previous_version=$("$dir/codegraphV" --version 2>/dev/null) && [ -n "$previous_version" ]; then
+    printf '%s\n' "$previous_version" > "$dir/codegraphV.prev.version" || true
+  fi
+  if [ "$had_marker" = 1 ]; then printf '%s\n' "$previous_marker" > "$dir/codegraphV.prev.sha256" || true; fi
+fi
 if ! mv -f "$stage" "$dir/codegraphV"; then
   # The binary did not go in place: the marker goes back to what it named before.
   if [ "$had_marker" = 1 ]; then printf '%s\n' "$previous_marker" > "$marker"; else rm -f "$marker"; fi

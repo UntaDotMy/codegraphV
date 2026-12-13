@@ -209,18 +209,30 @@ fn spawn_daemon(root: &str, executable: &Path) -> io::Result<Child> {
 /// Connect to the daemon that serves the project, starting `executable`'s when none is usable.
 /// A daemon that leaves for an upgrade removes its endpoint before closing its clients, so the
 /// endpoint found here is a live daemon or a crashed one's leftover. `Ok(None)`: a live daemon of
-/// an older version holds the project; it predates hand-offs and keeps its lock, so the caller
-/// serves in-process.
+/// an older version holds the project outside a provable rollback state; it predates hand-offs
+/// and keeps its lock, so the caller serves in-process. In a rollback state the older daemon is
+/// the previous binary a rollback restored, and this proxy hands its session back to it.
 fn open_daemon(root: &str, executable: &Path) -> Result<Option<TcpStream>> {
     let own = env!("CARGO_PKG_VERSION");
+    let install_dir = executable.parent();
     let deadline = Instant::now() + DAEMON_READY_TIMEOUT;
     let mut child: Option<Child> = None;
     let mut spawned_at: Option<Instant> = None;
     let opened = loop {
         if let Some(endpoint) = read_endpoint(root) {
-            if handoff::proxy_uses_daemon(own, &endpoint.version) {
-                if let Ok(stream) = connect(&endpoint) {
-                    break Some(stream);
+            if handoff::proxy_uses_daemon_in_install(own, &endpoint.version, install_dir) {
+                match connect(&endpoint) {
+                    Ok(stream) => break Some(stream),
+                    // An older rollback daemon that refuses authentication predates
+                    // the rollback exception: spawning successors cannot change that,
+                    // so stop instead of looping until the ready timeout.
+                    Err(error)
+                        if !handoff::proxy_uses_daemon(own, &endpoint.version)
+                            && error.kind() == io::ErrorKind::PermissionDenied =>
+                    {
+                        break None;
+                    }
+                    Err(_) => {}
                 }
             } else if codegraph_core::utils::is_process_alive(endpoint.pid) {
                 break None;
@@ -260,7 +272,8 @@ struct Link {
 /// responses before returning. When the daemon connection drops while the client is still
 /// connected (the daemon left for an upgrade, or the link broke), the session is replayed on
 /// whichever daemon now serves the project, on the same stdio connection.
-/// Returns false, having read nothing, when an older daemon holds the project (serve in-process).
+/// Returns false, having read nothing, when an older daemon holds the project outside a
+/// provable rollback state (serve in-process).
 pub fn proxy(root: &str, executable: &Path) -> Result<bool> {
     let Some(stream) = open_daemon(root, executable)? else {
         return Ok(false);
@@ -466,7 +479,13 @@ pub fn run(root: &str, stop: &AtomicBool, idle_timeout: Duration) -> Result<()> 
     let mut pool = ToolHandler::new(Some(root.clone()), true);
     let mut idle = Instant::now();
     let mut binary = std::env::current_exe().ok().map(ExeWatch::new);
+    // Beside this binary, where the installer keeps the verified marker and the
+    // previous-binary records the rollback exception is judged against.
+    let install_dir = binary
+        .as_ref()
+        .and_then(|watch| watch.path().parent().map(Path::to_path_buf));
     let mut next_upgrade_poll = Instant::now() + UPGRADE_POLL;
+    let mut last_auto_upgrade_check: Option<Instant> = None;
     // Full syncs answered from threads of their own, and since when one has held up a hand-off.
     let syncs_in_flight = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut handoff_held_since: Option<Instant> = None;
@@ -483,6 +502,7 @@ pub fn run(root: &str, stop: &AtomicBool, idle_timeout: Duration) -> Result<()> 
             let root = root.clone();
             let sender = sender.clone();
             let token = token.clone();
+            let install_dir = install_dir.clone();
             std::thread::spawn(move || {
                 struct ConnectionGuard(Arc<std::sync::atomic::AtomicUsize>);
                 impl Drop for ConnectionGuard {
@@ -502,7 +522,11 @@ pub fn run(root: &str, stop: &AtomicBool, idle_timeout: Duration) -> Result<()> 
                 }
                 let valid = serde_json::from_str::<Value>(&auth).ok().is_some_and(|v| {
                     v["token"] == token
-                        && handoff::daemon_accepts_client(env!("CARGO_PKG_VERSION"), v["version"].as_str().unwrap_or_default())
+                        && handoff::daemon_accepts_client_in_install(
+                            env!("CARGO_PKG_VERSION"),
+                            v["version"].as_str().unwrap_or_default(),
+                            install_dir.as_deref(),
+                        )
                 });
                 if !valid {
                     return;
@@ -578,10 +602,18 @@ pub fn run(root: &str, stop: &AtomicBool, idle_timeout: Duration) -> Result<()> 
         }
         match receiver.recv_timeout(Duration::from_millis(25)) {
             Ok(Event::Connected(id, stream, write_lock)) => {
+                // Sessions hosted here are handed to the new binary after an upgrade
+                // when this daemon can see its binary being replaced, so only then may
+                // the seamless upgrade be claimed and triggered for them.
+                let session = Session::new(Some(root.clone()), true)
+                    .with_restart_available(binary.is_some())
+                    // The watch's path is the live install path the session's
+                    // auto-upgrade trigger re-runs (never a fresh current_exe()).
+                    .with_exe_path(binary.as_ref().map(|b| b.path().to_path_buf()));
                 clients.insert(
                     id,
                     Client {
-                        session: Session::new(Some(root.clone()), true),
+                        session,
                         stream,
                         write_lock,
                     },
@@ -646,6 +678,25 @@ pub fn run(root: &str, stop: &AtomicBool, idle_timeout: Duration) -> Result<()> 
             handoff_held_since = held_since;
             if drained && binary.as_mut().is_some_and(|b| b.poll(handoff::binary_runs)) {
                 break;
+            }
+            // Idle moment: re-check the auto-upgrade trigger on its interval, so a
+            // refreshed update cache is acted on without waiting for a new session's
+            // initialize. The atomic attempt claim keeps this and every other
+            // session's trigger to one spawn per tag per day.
+            if last_auto_upgrade_check.is_none_or(|at| {
+                at.elapsed()
+                    >= codegraph_installer::upgrade::AUTO_UPGRADE_IDLE_CHECK_INTERVAL
+            }) {
+                last_auto_upgrade_check = Some(Instant::now());
+                if codegraph_installer::upgrade::seamless_upgrade_available(
+                    &|name: &str| std::env::var(name).ok(),
+                    binary.is_some(),
+                ) {
+                    codegraph_installer::upgrade::maybe_auto_upgrade(
+                        env!("CARGO_PKG_VERSION"),
+                        binary.as_ref().map(|b| b.path()).unwrap_or(Path::new("")),
+                    );
+                }
             }
         }
     }

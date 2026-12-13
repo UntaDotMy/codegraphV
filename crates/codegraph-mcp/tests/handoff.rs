@@ -1,4 +1,4 @@
-use codegraph_mcp::handoff::{daemon_accepts_client, file_sha256, proxy_uses_daemon, ExeWatch, Relay, TOOLS_CHANGED, VERIFIED_MARKER};
+use codegraph_mcp::handoff::{daemon_accepts_client, daemon_accepts_client_in_install, file_sha256, proxy_uses_daemon, proxy_uses_daemon_in_install, rollback_install_state, ExeWatch, Relay, PREV_SHA256, PREV_VERSION, TOOLS_CHANGED, VERIFIED_MARKER};
 use serde_json::{json, Value};
 use std::{path::Path, time::{Duration, SystemTime}};
 
@@ -228,4 +228,97 @@ fn exe_watch_rejects_an_accepted_binary_until_the_marker_changes() {
     write_marker(&exe, &file_sha256(&exe).unwrap());
     assert!(!watch.poll(|_| panic!("the marker changed: a fresh look, stable first")));
     assert!(watch.poll(|_| true), "now the marker names it");
+}
+
+fn write_install_state(
+    dir: &Path,
+    marker: Option<&str>,
+    prev_sha: Option<&str>,
+    prev_version: Option<&str>,
+) {
+    if let Some(marker) = marker {
+        std::fs::write(dir.join(VERIFIED_MARKER), format!("{marker}\n")).unwrap();
+    }
+    if let Some(prev_sha) = prev_sha {
+        std::fs::write(dir.join(PREV_SHA256), format!("{prev_sha}\n")).unwrap();
+    }
+    if let Some(prev_version) = prev_version {
+        std::fs::write(dir.join(PREV_VERSION), prev_version).unwrap();
+    }
+}
+
+#[test]
+fn rollback_state_lets_a_newer_proxy_hand_back_to_the_older_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let prev_sha = "ab".repeat(32);
+    // Rolled back from v0.0.15 to v0.0.14: the marker names the previous binary
+    // again, and the previous-version record names the daemon that takes over.
+    write_install_state(d, Some(&prev_sha), Some(&prev_sha), Some("codegraphV 0.0.14\n"));
+    assert!(rollback_install_state(d, "0.0.14"));
+    assert!(proxy_uses_daemon_in_install("0.0.15", "0.0.14", Some(d)));
+    assert!(daemon_accepts_client_in_install("0.0.14", "0.0.15", Some(d)));
+    // The ordinary rules still hold around the exception.
+    assert!(proxy_uses_daemon_in_install("0.0.15", "0.0.15", Some(d)));
+    assert!(daemon_accepts_client_in_install("0.0.14", "0.0.14", Some(d)));
+    assert!(!proxy_uses_daemon_in_install("0.0.15", "0.0.13", Some(d)));
+    assert!(!daemon_accepts_client_in_install("0.0.14", "0.0.15", None));
+    assert!(!proxy_uses_daemon_in_install("0.0.15", "0.0.14", None));
+}
+
+#[test]
+fn rollback_exception_ends_after_a_successful_upgrade() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let prev_sha = "ab".repeat(32);
+    let new_sha = "cd".repeat(32);
+    // After a successful upgrade the marker names the new binary while the
+    // previous-binary records describe the one it replaced: no exception, and an
+    // older daemon is refused again in the ordinary way.
+    write_install_state(d, Some(&new_sha), Some(&prev_sha), Some("0.0.14\n"));
+    assert!(!rollback_install_state(d, "0.0.14"));
+    assert!(!proxy_uses_daemon_in_install("0.0.16", "0.0.14", Some(d)));
+    assert!(!daemon_accepts_client_in_install("0.0.14", "0.0.16", Some(d)));
+}
+
+#[test]
+fn rollback_exception_needs_a_consistent_marker_and_version_record() {
+    let prev_sha = "ab".repeat(32);
+    // Missing or corrupt marker / previous-sha records never activate it.
+    for (marker, prev) in [
+        (None, Some(prev_sha.as_str())),
+        (Some(prev_sha.as_str()), None),
+        (Some("not-a-sha"), Some("not-a-sha")),
+        (Some(prev_sha.as_str()), Some("not-a-sha")),
+        (None, None),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        write_install_state(dir.path(), marker, prev, Some("0.0.14\n"));
+        assert!(
+            !proxy_uses_daemon_in_install("0.0.15", "0.0.14", Some(dir.path())),
+            "marker {marker:?} prev {prev:?} must not activate the exception"
+        );
+        assert!(!daemon_accepts_client_in_install(
+            "0.0.14",
+            "0.0.15",
+            Some(dir.path())
+        ));
+    }
+    // A previous-version record that names another version, or is present but
+    // unreadable as a version, does not prove the daemon is the rolled-back one.
+    for recorded in ["0.0.13\n", "garbage\n", "\n"] {
+        let dir = tempfile::tempdir().unwrap();
+        write_install_state(dir.path(), Some(&prev_sha), Some(&prev_sha), Some(recorded));
+        assert!(
+            !proxy_uses_daemon_in_install("0.0.15", "0.0.14", Some(dir.path())),
+            "recorded {recorded:?} must not activate the exception"
+        );
+    }
+    // No previous-version record at all: the matching markers alone prove it.
+    let dir = tempfile::tempdir().unwrap();
+    write_install_state(dir.path(), Some(&prev_sha), Some(&prev_sha), None);
+    assert!(proxy_uses_daemon_in_install("0.0.15", "0.0.14", Some(dir.path())));
+    assert!(daemon_accepts_client_in_install("0.0.14", "0.0.15", Some(dir.path())));
+    // A daemon version that is not a version never rides the exception.
+    assert!(!proxy_uses_daemon_in_install("0.0.15", "dev", Some(dir.path())));
 }

@@ -9,6 +9,35 @@ if ($parseErrors.Count) { throw "Installer parse errors: $parseErrors" }
 $block = $ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.TryStatementAst] } | Select-Object -First 1
 if (-not $block) { throw 'Installer copy/swap block not found' }
 $installBlock = [scriptblock]::Create($block.Extent.Text)
+# The install lock is released last in the finally: the marker restore and the
+# staging cleanup happen under it, so a second installer cannot start mid-restore.
+$finallyText = $block.Finally.Extent.Text
+$lockReleaseAt = $finallyText.IndexOf('$installLockStream.Dispose()')
+if ($lockReleaseAt -lt 0 -or $lockReleaseAt -lt $finallyText.IndexOf('[IO.File]::WriteAllText($marker') -or
+    $lockReleaseAt -lt $finallyText.IndexOf('Remove-Item -LiteralPath $tmp')) {
+    throw 'Install lock is not released last in the finally'
+}
+Write-Output 'lock-released-last: passed'
+# ...but last must not mean "only if the restore succeeds": the restore and
+# cleanup sit in a nested try whose finally releases the lock, so a throwing
+# marker restore cannot leave the lock file behind to block later installs.
+$nestedFinallyAt = $finallyText.IndexOf('} finally {')
+if ($nestedFinallyAt -lt 0 -or $nestedFinallyAt -lt $finallyText.IndexOf('[IO.File]::WriteAllText($marker') -or
+    $lockReleaseAt -lt $nestedFinallyAt) {
+    throw 'Install lock release is not guaranteed by a nested finally'
+}
+Write-Output 'lock-release-guaranteed: passed'
+# The previous version is captured from codegraphV.exe before it is moved aside:
+# PowerShell cannot run the kept codegraphV.exe.prev (`.prev` is not in PATHEXT),
+# so asking it afterwards would never write .prev.version on a real Windows box.
+$blockText = $block.Extent.Text
+if ($blockText.Contains('& $prev --version')) { throw 'Previous version is asked of the .prev file, which PowerShell cannot run' }
+$captureAt = $blockText.IndexOf('& $target --version')
+$moveAsideAt = $blockText.IndexOf('Move-Item -LiteralPath $target -Destination $aside')
+if ($captureAt -lt 0 -or $moveAsideAt -lt 0 -or $captureAt -gt $moveAsideAt) {
+    throw 'Previous version is not captured before the target is moved aside'
+}
+Write-Output 'prev-version-captured-before-rename: passed'
 $testTempBase = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $testRoot = Join-Path $testTempBase ('codegraphV-install-test-[literal]-' + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $testRoot | Out-Null
@@ -42,7 +71,7 @@ function Move-Item {
     Microsoft.PowerShell.Management\Move-Item @PSBoundParameters
 }
 try {
-    foreach ($scenario in @('copy-fails', 'rename-fails', 'swap-fails', 'swap-fails-keeps-marker', 'success')) {
+    foreach ($scenario in @('copy-fails', 'rename-fails', 'swap-fails', 'swap-fails-keeps-marker', 'lock-held', 'stale-lock', 'prev-version', 'success')) {
         $dir = Join-Path $testRoot $scenario
         $tmp = Join-Path $dir 'download'
         if (-not [IO.Path]::GetFullPath($tmp).StartsWith(
@@ -52,16 +81,36 @@ try {
         $target = Join-Path $dir 'codegraphV.exe'
         [IO.File]::WriteAllText($target, 'working original')
         $markerPath = Join-Path $dir 'codegraphV.sha256'
-        if ($scenario -eq 'swap-fails-keeps-marker') { [IO.File]::WriteAllText($markerPath, "previous marker`n") }
+        if ($scenario -eq 'swap-fails-keeps-marker' -or $scenario -eq 'prev-version') { [IO.File]::WriteAllText($markerPath, "previous marker`n") }
+        $lockPath = Join-Path $dir '.codegraphV.install.lock'
+        if ($scenario -eq 'lock-held' -or $scenario -eq 'stale-lock') {
+            [IO.File]::WriteAllText($lockPath, "other installer`n")
+            if ($scenario -eq 'stale-lock') {
+                (Get-Item -LiteralPath $lockPath).LastWriteTimeUtc = [DateTime]::UtcNow.AddMinutes(-11)
+            }
+        }
+        # A real executable that answers --version, so the kept previous binary's
+        # recorded version can be checked for content, not just existence.
+        $usedCurl = $false
+        if ($scenario -eq 'prev-version') {
+            $curlExe = Join-Path $env:SystemRoot 'System32\curl.exe'
+            if (Test-Path -LiteralPath $curlExe) {
+                Copy-Item -LiteralPath $curlExe -Destination $target
+                $usedCurl = $true
+            }
+        }
         $staged = $null
         $version = 'v9.8.7'
         $name = "codegraphV-$version-windows-x64"
         $base = 'https://example.invalid/local-only'
         $caught = $null
         try { . $installBlock } catch { $caught = $_ }
-        if ($scenario -eq 'success') {
+        if ($scenario -in @('success', 'stale-lock', 'prev-version')) {
             if ($caught) { throw $caught }
             $expected = 'replacement binary'
+        } elseif ($scenario -eq 'lock-held') {
+            if (-not $caught -or "$caught" -notlike '*Another codegraphV install is in progress*') { throw "Wrong failure for ${scenario}: $caught" }
+            $expected = 'working original'
         } else {
             if (-not $caught -or "$caught" -notlike '*injected*failure*') { throw "Wrong failure for ${scenario}: $caught" }
             $expected = 'working original'
@@ -70,13 +119,44 @@ try {
         if (Test-Path -LiteralPath $tmp) { throw "Download staging leaked for $scenario" }
         # The marker names the binary in place after a success, and is what it was before a failure.
         $expectedMarker = switch ($scenario) {
-            'success' { (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLower() + "`n" }
+            { $_ -in @('success', 'stale-lock', 'prev-version') } { (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLower() + "`n" }
             'swap-fails-keeps-marker' { "previous marker`n" }
             default { $null }
         }
         $actualMarker = if (Test-Path -LiteralPath $markerPath) { [IO.File]::ReadAllText($markerPath) } else { $null }
         if ($actualMarker -ne $expectedMarker) { throw "Verified-install marker wrong for ${scenario}: $actualMarker" }
-        if (Get-ChildItem -LiteralPath $dir -Force | Where-Object { $_.Name -ne 'codegraphV.exe' -and $_.Name -ne 'codegraphV.sha256' }) {
+        # The install lock is released on success and on failure; a fresh lock held by
+        # another installer is left exactly as it was, and a stale one is taken over
+        # and then released, so no failure deadlocks later installs.
+        if ($scenario -eq 'lock-held') {
+            if (-not (Test-Path -LiteralPath $lockPath)) { throw "Another installer's lock was removed for $scenario" }
+            Remove-Item -LiteralPath $lockPath -Force
+        } elseif (Test-Path -LiteralPath $lockPath) {
+            throw "Install lock leaked for $scenario"
+        }
+        # The kept previous binary and its records: content, not just names.
+        $prevPath = Join-Path $dir 'codegraphV.exe.prev'
+        $prevVersionPath = Join-Path $dir 'codegraphV.exe.prev.version'
+        $prevShaPath = Join-Path $dir 'codegraphV.exe.prev.sha256'
+        if ($scenario -in @('success', 'stale-lock')) {
+            if ([IO.File]::ReadAllText($prevPath) -ne 'working original') { throw "Previous binary not kept for $scenario" }
+            # The text stand-in cannot run, so no version is recorded for it, and with
+            # no previous marker there is no previous sha record either.
+            if (Test-Path -LiteralPath $prevVersionPath) { throw "Previous version recorded for a binary that cannot run ($scenario)" }
+            if (Test-Path -LiteralPath $prevShaPath) { throw "Previous sha recorded without a previous marker ($scenario)" }
+        }
+        if ($scenario -eq 'prev-version') {
+            if (-not (Test-Path -LiteralPath $prevPath)) { throw 'Previous binary not kept for prev-version' }
+            if ([IO.File]::ReadAllText($prevShaPath) -ne "previous marker`n") { throw 'Previous sha record wrong for prev-version' }
+            if ($usedCurl) {
+                $prevVersionBytes = [IO.File]::ReadAllBytes($prevVersionPath)
+                $prevVersionText = [IO.File]::ReadAllText($prevVersionPath)
+                if (-not $prevVersionText.StartsWith('curl ')) { throw "Previous version content wrong: $prevVersionText" }
+                if ($prevVersionBytes.Length -ge 3 -and $prevVersionBytes[0] -eq 0xEF -and $prevVersionBytes[1] -eq 0xBB -and $prevVersionBytes[2] -eq 0xBF) { throw 'Previous version has a BOM' }
+                if (-not $prevVersionText.EndsWith("`n")) { throw 'Previous version has no trailing newline' }
+            }
+        }
+        if (Get-ChildItem -LiteralPath $dir -Force | Where-Object { $_.Name -ne 'codegraphV.exe' -and $_.Name -ne 'codegraphV.sha256' -and $_.Name -ne 'codegraphV.exe.prev' -and $_.Name -ne 'codegraphV.exe.prev.version' -and $_.Name -ne 'codegraphV.exe.prev.sha256' }) {
             throw "Swap staging or backup leaked for $scenario"
         }
         Write-Output "${scenario}: passed"

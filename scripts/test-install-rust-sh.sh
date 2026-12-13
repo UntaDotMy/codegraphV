@@ -66,6 +66,78 @@ else
   failures=$((failures + 1))
 fi
 
+# A second install over the first keeps the previous binary and its records with
+# their content: the version it reported and the marker that named it. Those records
+# are what a later rollback restores and proves its state from.
+set +e
+out=$(STUB_OS=Linux STUB_ARCH=x86_64 RELEASE="$work/release" PATH="$work/serve:$PATH" TMPDIR="$work" \
+  CODEGRAPHV_VERSION=v0.0.13 CODEGRAPHV_INSTALL_DIR="$work/local" sh "$installer" 2>&1)
+status=$?
+set -e
+prev_version=$(cat "$work/local/codegraphV.prev.version" 2>/dev/null || true)
+prev_sha=$(cat "$work/local/codegraphV.prev.sha256" 2>/dev/null || true)
+marker=$(cat "$work/local/codegraphV.sha256" 2>/dev/null || true)
+left=$(ls -A "$work/local" | grep -v '^codegraphV$' | grep -v '^codegraphV.sha256$' \
+  | grep -v '^codegraphV.prev$' | grep -v '^codegraphV.prev.version$' \
+  | grep -v '^codegraphV.prev.sha256$' || true)
+if [ "$status" -eq 0 ] && [ -x "$work/local/codegraphV.prev" ] \
+  && [ "$prev_version" = "codegraphV 0.0.13" ] && [ "$prev_sha" = "$marker" ] \
+  && [ "$prev_sha" = "$(sha "$work/local/codegraphV.prev")" ] && [ -z "$left" ]; then
+  echo "ok   a second install keeps the previous binary, its version and its marker"
+else
+  echo "FAIL second install: exit $status, prev_version '$prev_version', prev_sha '$prev_sha', marker '$marker', left '$left', output: $out"
+  failures=$((failures + 1))
+fi
+
+# Installing over a previous binary that cannot report a version keeps the binary
+# and its sha record but writes no .prev.version at all — never an empty one.
+mkdir -p "$work/broken-prev"
+printf '#!/bin/sh\nexit 1\n' > "$work/broken-prev/codegraphV"
+chmod +x "$work/broken-prev/codegraphV"
+printf 'previous marker\n' > "$work/broken-prev/codegraphV.sha256"
+set +e
+out=$(STUB_OS=Linux STUB_ARCH=x86_64 RELEASE="$work/release" PATH="$work/serve:$PATH" TMPDIR="$work" \
+  CODEGRAPHV_VERSION=v0.0.13 CODEGRAPHV_INSTALL_DIR="$work/broken-prev" sh "$installer" 2>&1)
+status=$?
+set -e
+if [ "$status" -eq 0 ] && [ -x "$work/broken-prev/codegraphV.prev" ] \
+  && [ ! -e "$work/broken-prev/codegraphV.prev.version" ] \
+  && [ "$(cat "$work/broken-prev/codegraphV.prev.sha256" 2>/dev/null || true)" = "previous marker" ]; then
+  echo "ok   a previous binary that cannot run leaves no empty .prev.version"
+else
+  echo "FAIL broken previous binary: exit $status, left '$(ls -A "$work/broken-prev")', output: $out"
+  failures=$((failures + 1))
+fi
+
+# The install lock: a fresh lock refuses a second installer and is left alone; a
+# stale lock is taken over and released, so a crashed install cannot deadlock later
+# ones.
+mkdir "$work/local/.codegraphV.install.lock"
+set +e
+out=$(STUB_OS=Linux STUB_ARCH=x86_64 RELEASE="$work/release" PATH="$work/serve:$PATH" TMPDIR="$work" \
+  CODEGRAPHV_VERSION=v0.0.13 CODEGRAPHV_INSTALL_DIR="$work/local" sh "$installer" 2>&1)
+status=$?
+set -e
+if [ "$status" -eq 1 ] && printf '%s' "$out" | grep -q "Another codegraphV install is in progress" \
+  && [ -d "$work/local/.codegraphV.install.lock" ]; then
+  echo "ok   a fresh install lock refuses a second installer"
+else
+  echo "FAIL fresh lock: exit $status, output: $out"
+  failures=$((failures + 1))
+fi
+touch -t 202001010000 "$work/local/.codegraphV.install.lock"
+set +e
+out=$(STUB_OS=Linux STUB_ARCH=x86_64 RELEASE="$work/release" PATH="$work/serve:$PATH" TMPDIR="$work" \
+  CODEGRAPHV_VERSION=v0.0.13 CODEGRAPHV_INSTALL_DIR="$work/local" sh "$installer" 2>&1)
+status=$?
+set -e
+if [ "$status" -eq 0 ] && [ ! -e "$work/local/.codegraphV.install.lock" ]; then
+  echo "ok   a stale install lock is taken over and released"
+else
+  echo "FAIL stale lock: exit $status, output: $out"
+  failures=$((failures + 1))
+fi
+
 if [ "$failures" -ne 0 ]; then
   echo "$failures check(s) failed"
   exit 1

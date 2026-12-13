@@ -3,7 +3,8 @@
 //! the running binary lives in, proves the new version is the one on PATH, then refreshes the
 //! agent configuration earlier versions wrote.
 use codegraph_installer::upgrade::{
-    installer_url, is_update_available, normalize_version, reindex_advisory, resolve_latest_version,
+    default_state_dir, installer_url, is_update_available, normalize_version,
+    record_suppressed_auto_upgrade_tag, reindex_advisory, resolve_latest_version,
 };
 use std::{
     path::{Path, PathBuf},
@@ -202,6 +203,245 @@ pub fn run(version: Option<String>, check: bool, force: bool) -> i32 {
     }
 }
 
+/// The previous binary the installer keeps beside the installed one, with the version it
+/// reported and the marker naming its sha256.
+fn prev_names() -> (&'static str, &'static str, &'static str) {
+    if cfg!(windows) {
+        (
+            "codegraphV.exe.prev",
+            "codegraphV.exe.prev.version",
+            "codegraphV.exe.prev.sha256",
+        )
+    } else {
+        (
+            "codegraphV.prev",
+            "codegraphV.prev.version",
+            "codegraphV.prev.sha256",
+        )
+    }
+}
+
+/// The version a `.prev.version` file records: its last word, so both `0.0.14` and
+/// `codegraphV 0.0.14` read the same.
+fn recorded_version(dir: &Path, name: &str) -> Option<String> {
+    std::fs::read_to_string(dir.join(name))
+        .ok()?
+        .trim_start_matches('\u{feff}')
+        .split_whitespace()
+        .last()
+        .map(normalize_version)
+}
+
+/// What a rollback did, for the CLI to report exactly.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RollbackOutcome {
+    /// The version rolled back to.
+    pub version: String,
+    /// The version rolled back from, recorded as suppressed so auto-upgrade never
+    /// reinstalls it. `None` when there was no state directory or version to record.
+    pub suppressed_version: Option<String>,
+    /// Whether a valid verified marker for the previous binary was restored, which is
+    /// what lets running sessions prove the rollback state and hand back on their own.
+    pub seamless_handback: bool,
+}
+
+/// The sha256 a marker file names: its first word, when that is 64 hex digits.
+fn recorded_sha256(dir: &Path, name: &str) -> Option<String> {
+    let word = std::fs::read_to_string(dir.join(name))
+        .ok()?
+        .split_whitespace()
+        .next()?
+        .to_ascii_lowercase();
+    (word.len() == 64 && word.bytes().all(|b| b.is_ascii_hexdigit())).then_some(word)
+}
+
+/// Put the verified-install marker back to `previous` (or drop it when there was
+/// none; an already-absent marker counts as dropped).
+fn restore_marker(marker: &Path, previous: Option<&str>) -> std::io::Result<()> {
+    match previous {
+        Some(text) => std::fs::write(marker, text),
+        None => match std::fs::remove_file(marker) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        },
+    }
+}
+
+/// Swap the kept previous binary back into place and restore the marker naming its sha256
+/// (or drop the marker when no previous sha was recorded that the kept binary itself
+/// matches, so the daemon's marker check has nothing stale to judge the binary against
+/// and no rollback hand-back is claimed). The current binary is moved aside first, to a
+/// name a later upgrade cleans up as a stale copy. The kept binary must run and report
+/// the recorded version before it goes back in place: a bad upgrade is exactly what
+/// rollback is for, and a broken previous binary must not take over either. The
+/// `.prev.version` / `.prev.sha256` records stay: together with the restored marker they
+/// are the proof of the rollback state a newer proxy and the older daemon check before
+/// handing sessions back, and a successful later upgrade replaces them, ending that
+/// exception. `bad_version` (the version being rolled back from) is recorded in
+/// `state_dir` as suppressed BEFORE anything is swapped, once the previous binary is
+/// verified, so auto-upgrade never reinstalls it; a manual upgrade to it still can. If
+/// that record cannot be written the rollback does not happen at all (fail closed:
+/// rolling back first and recording afterwards could leave auto-upgrade free to
+/// reinstall the bad version). If the swap then fails, the version still installed
+/// stays suppressed from auto-upgrade — safe, since a manual upgrade to it still works
+/// — and the error says so.
+pub fn restore_previous(
+    dir: &Path,
+    state_dir: Option<&Path>,
+    bad_version: Option<&str>,
+) -> Result<RollbackOutcome, String> {
+    let (prev_name, version_name, sha_name) = prev_names();
+    let prev = dir.join(prev_name);
+    if !prev.is_file() {
+        return Err(format!(
+            "No previous version was kept in {} (nothing to roll back to).",
+            dir.display()
+        ));
+    }
+    let recorded = recorded_version(dir, version_name);
+    let reported = reported_version(&prev).ok_or_else(|| {
+        format!(
+            "The kept previous binary {} does not run; not rolling back.",
+            prev.display()
+        )
+    })?;
+    if let Some(recorded) = &recorded {
+        if &reported != recorded {
+            return Err(format!(
+                "The kept previous binary reports {reported} but {version_name} records {recorded}; not rolling back."
+            ));
+        }
+    }
+    let version = recorded.unwrap_or(reported);
+    // A hand-back is claimed only for a recorded sha the kept binary itself matches:
+    // the format alone proves nothing about the bytes that would go in place. A
+    // missing, corrupt or mismatched record drops the marker instead (below).
+    let verified_sha = recorded_sha256(dir, sha_name)
+        .filter(|sha| codegraph_mcp::handoff::file_sha256(&prev).as_ref() == Some(sha));
+    // Record the suppression before the swap, now the previous binary is verified:
+    // if it cannot be recorded, do not roll back into a state auto-upgrade could
+    // immediately undo by reinstalling the bad version.
+    let suppressed_version = match (state_dir, bad_version) {
+        (Some(state_dir), Some(bad_version)) => {
+            match record_suppressed_auto_upgrade_tag(state_dir, bad_version) {
+                Ok(canonical) => Some(canonical),
+                Err(error) => {
+                    return Err(format!(
+                        "Could not record auto-upgrade suppression for {} ({error}); not rolling back, so auto-upgrade cannot reinstall it after a rollback.",
+                        normalize_version(bad_version)
+                    ))
+                }
+            }
+        }
+        _ => None,
+    };
+    // From here a failure leaves the still-installed version suppressed (see above).
+    let suppression_note = match &suppressed_version {
+        Some(suppressed) => format!(
+            " Auto-upgrade suppression for {suppressed} was already recorded, so it will not auto-install while it remains installed; a manual `codegraphV upgrade {suppressed}` still can."
+        ),
+        None => String::new(),
+    };
+    let current = dir.join(binary_name());
+    let aside = dir.join(format!(
+        "{}.old-rollback-{}",
+        binary_name(),
+        std::process::id()
+    ));
+    let mut moved_aside = false;
+    if current.is_file() {
+        // Windows cannot delete a running exe but can rename it; this process is that exe.
+        std::fs::rename(&current, &aside).map_err(|error| {
+            format!("Could not move the current binary aside ({error}).{suppression_note}")
+        })?;
+        moved_aside = true;
+    }
+    // The marker names the binary the daemon may hand sessions to: it must name the
+    // previous binary before that binary goes in place. The write (or the drop, when
+    // no sha verified) is checked: a marker that could not be put right aborts the
+    // rollback rather than claiming a hand-back the marker does not prove.
+    let marker = dir.join("codegraphV.sha256");
+    let previous_marker = std::fs::read_to_string(&marker).ok();
+    let marker_result = match &verified_sha {
+        Some(sha) => std::fs::write(&marker, format!("{sha}\n")),
+        None => restore_marker(&marker, None),
+    };
+    // Undo the swap so far, reporting whatever could not be put back.
+    let undo = |moved_aside: bool| -> String {
+        let mut note = String::new();
+        if moved_aside {
+            if let Err(error) = std::fs::rename(&aside, &current) {
+                note.push_str(&format!(
+                    " The current binary could not be put back either ({error})."
+                ));
+            }
+        }
+        if let Err(error) = restore_marker(&marker, previous_marker.as_deref()) {
+            note.push_str(&format!(
+                " The previous verified-install marker could not be restored either ({error})."
+            ));
+        }
+        note
+    };
+    if let Err(error) = marker_result {
+        let verb = if verified_sha.is_some() { "restore" } else { "drop" };
+        return Err(format!(
+            "Could not {verb} the verified-install marker ({error}); not rolling back.{}{suppression_note}",
+            undo(moved_aside)
+        ));
+    }
+    if let Err(error) = std::fs::rename(&prev, &current) {
+        return Err(format!(
+            "Could not put the previous binary in place ({error}).{}{suppression_note}",
+            undo(moved_aside)
+        ));
+    }
+    // The moved-aside current binary is stale once this process exits.
+    if moved_aside {
+        crate::remove_cli::delete_now_or_after_exit(&[aside], &[]);
+    }
+    Ok(RollbackOutcome {
+        version,
+        suppressed_version,
+        // The marker write above was checked and the sha matches the binary now in
+        // place, so the rollback state really is provable to running sessions.
+        seamless_handback: verified_sha.is_some(),
+    })
+}
+
+/// `codegraphV upgrade --rollback`: revert to the previous version the installer kept.
+/// Returns the process exit code.
+pub fn rollback() -> i32 {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
+    let bad_version = normalize_version(env!("CARGO_PKG_VERSION"));
+    let state_dir = default_state_dir();
+    match restore_previous(&dir, state_dir.as_deref(), Some(&bad_version)) {
+        Ok(outcome) => {
+            println!("Rolled back to {}.", outcome.version);
+            if outcome.seamless_handback {
+                println!("Running sessions hand back to the previous binary on their own when that binary supports seamless hand-off; if a session does not, restart or reconnect the MCP server.");
+            } else {
+                println!("No verified marker was recorded for the previous binary, so running sessions may not hand back on their own; restart or reconnect the MCP server.");
+            }
+            match &outcome.suppressed_version {
+                Some(suppressed) => {
+                    println!("Auto-upgrade will not reinstall {suppressed}; a manual `codegraphV upgrade {suppressed}` still can.");
+                }
+                None => {
+                    println!("Warning: auto-upgrade suppression for {bad_version} was not recorded (no state directory), so auto-upgrade may reinstall it.");
+                }
+            }
+            println!("{}", reindex_advisory());
+            0
+        }
+        Err(error) => {
+            eprintln!("Error: {error}");
+            1
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,5 +498,266 @@ mod tests {
         let cross = repo.path().join("target").join("x86_64-pc-windows-msvc").join("release").join("codegraphV.exe");
         assert_eq!(source_checkout(&cross).as_deref(), Some(repo.path()));
         assert_eq!(source_checkout(installed), None);
+    }
+
+    #[test]
+    fn rollback_needs_a_kept_previous_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(restore_previous(dir.path(), None, None).is_err());
+    }
+
+    /// A runnable stand-in for the kept binary: a shell script answering --version.
+    #[cfg(not(windows))]
+    fn kept_previous(dir: &Path, version_file: &str, with_sha: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let prev = dir.join("codegraphV.prev");
+        std::fs::write(
+            &prev,
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 0.0.14; fi\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&prev, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.join("codegraphV.prev.version"), version_file).unwrap();
+        if with_sha {
+            // The record names the kept binary's real sha256, as the installer writes it.
+            let sha = codegraph_mcp::handoff::file_sha256(&prev).unwrap();
+            std::fs::write(dir.join("codegraphV.prev.sha256"), format!("{sha}\n")).unwrap();
+        }
+        std::fs::write(dir.join("codegraphV"), "current-bytes").unwrap();
+        std::fs::write(dir.join("codegraphV.sha256"), "bad-sha\n").unwrap();
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn rollback_restores_the_previous_binary_and_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let state = tempfile::tempdir().unwrap();
+        kept_previous(d, "0.0.14\n", true);
+        let prev_sha = codegraph_mcp::handoff::file_sha256(&d.join("codegraphV.prev")).unwrap();
+        let outcome = restore_previous(d, Some(state.path()), Some("v0.0.15")).unwrap();
+        assert_eq!(outcome.version, "v0.0.14");
+        assert!(outcome.seamless_handback);
+        assert_eq!(outcome.suppressed_version.as_deref(), Some("v0.0.15"));
+        assert!(std::fs::read_to_string(d.join("codegraphV"))
+            .unwrap()
+            .starts_with("#!/bin/sh"));
+        assert!(!d.join("codegraphV.prev").exists());
+        assert_eq!(
+            std::fs::read_to_string(d.join("codegraphV.sha256")).unwrap(),
+            format!("{prev_sha}\n")
+        );
+        // The previous-binary records stay: with the restored marker they prove the
+        // rollback state to a newer proxy and the older daemon.
+        assert!(d.join("codegraphV.prev.version").exists());
+        assert!(d.join("codegraphV.prev.sha256").exists());
+        // The bad version is suppressed persistently, so auto-upgrade cannot
+        // reinstall it.
+        assert_eq!(
+            codegraph_installer::upgrade::read_suppressed_auto_upgrade_tags(state.path())
+                .unwrap(),
+            vec!["v0.0.15".to_string()]
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn rollback_refuses_a_previous_binary_that_disagrees_with_its_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        kept_previous(d, "0.0.13\n", true);
+        let state = tempfile::tempdir().unwrap();
+        assert!(restore_previous(d, Some(state.path()), Some("v0.0.15")).is_err());
+        // A refused rollback records no suppression.
+        assert!(
+            codegraph_installer::upgrade::read_suppressed_auto_upgrade_tags(state.path())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(d.join("codegraphV.prev").exists());
+        assert_eq!(
+            std::fs::read_to_string(d.join("codegraphV")).unwrap(),
+            "current-bytes"
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn rollback_drops_the_marker_when_no_previous_sha_was_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        kept_previous(d, "0.0.14\n", false);
+        let state = tempfile::tempdir().unwrap();
+        let outcome = restore_previous(d, Some(state.path()), Some("v0.0.15")).unwrap();
+        assert_eq!(outcome.version, "v0.0.14");
+        // No .prev.sha256 was recorded, so the daemon's marker check has nothing stale
+        // to judge the rolled-back binary against: the marker is dropped, not kept, and
+        // no seamless hand-back is claimed.
+        assert!(!outcome.seamless_handback);
+        assert!(!d.join("codegraphV.sha256").exists());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn rollback_restores_the_marker_when_the_previous_binary_cannot_go_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        kept_previous(d, "0.0.14\n", true);
+        // The current name is taken by a directory, so renaming the previous binary
+        // into place fails after the marker was already swapped.
+        std::fs::remove_file(d.join("codegraphV")).unwrap();
+        std::fs::create_dir(d.join("codegraphV")).unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let error = restore_previous(d, Some(state.path()), Some("v0.0.15")).unwrap_err();
+        assert!(
+            error.contains("Could not put the previous binary in place"),
+            "{error}"
+        );
+        assert!(d.join("codegraphV.prev").exists());
+        assert!(d.join("codegraphV").is_dir());
+        assert_eq!(
+            std::fs::read_to_string(d.join("codegraphV.sha256")).unwrap(),
+            "bad-sha\n"
+        );
+        // The suppression was recorded before the swap, so the version still
+        // installed will not auto-install over itself; the error says so, and a
+        // manual upgrade to it remains possible.
+        assert!(error.contains("already recorded"), "{error}");
+        assert_eq!(
+            codegraph_installer::upgrade::read_suppressed_auto_upgrade_tags(state.path())
+                .unwrap(),
+            vec!["v0.0.15".to_string()]
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn rollback_fails_cleanly_when_the_current_binary_cannot_move_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        kept_previous(d, "0.0.14\n", true);
+        // The aside name is taken by a directory, so the first rename fails. The
+        // suppression is already recorded by then (it precedes the swap), but the
+        // binary and marker are untouched.
+        std::fs::create_dir(d.join(format!("codegraphV.old-rollback-{}", std::process::id())))
+            .unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let error = restore_previous(d, Some(state.path()), Some("v0.0.15")).unwrap_err();
+        assert!(
+            error.contains("Could not move the current binary aside"),
+            "{error}"
+        );
+        assert!(d.join("codegraphV.prev").exists());
+        assert_eq!(
+            std::fs::read_to_string(d.join("codegraphV")).unwrap(),
+            "current-bytes"
+        );
+        assert_eq!(
+            std::fs::read_to_string(d.join("codegraphV.sha256")).unwrap(),
+            "bad-sha\n"
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn rollback_drops_the_marker_when_the_previous_sha_is_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let state = tempfile::tempdir().unwrap();
+        kept_previous(d, "0.0.14\n", true);
+        std::fs::write(d.join("codegraphV.prev.sha256"), "not-a-sha\n").unwrap();
+        let outcome = restore_previous(d, Some(state.path()), Some("v0.0.15")).unwrap();
+        assert_eq!(outcome.version, "v0.0.14");
+        // A corrupt record proves nothing: the marker is dropped and no seamless
+        // hand-back is claimed, though the suppression is still recorded.
+        assert!(!outcome.seamless_handback);
+        assert!(!d.join("codegraphV.sha256").exists());
+        assert_eq!(outcome.suppressed_version.as_deref(), Some("v0.0.15"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn rollback_claims_no_handback_when_the_recorded_sha_is_not_the_previous_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let state = tempfile::tempdir().unwrap();
+        kept_previous(d, "0.0.14\n", true);
+        // Well-formed hex, but not this binary's sha256: format alone proves nothing.
+        std::fs::write(d.join("codegraphV.prev.sha256"), format!("{}\n", "ab".repeat(32))).unwrap();
+        let outcome = restore_previous(d, Some(state.path()), Some("v0.0.15")).unwrap();
+        assert_eq!(outcome.version, "v0.0.14");
+        assert!(!outcome.seamless_handback);
+        // The marker is dropped, so the rollback exception (marker == .prev.sha256)
+        // cannot fire for a binary the record does not name.
+        assert!(!d.join("codegraphV.sha256").exists());
+        assert_eq!(outcome.suppressed_version.as_deref(), Some("v0.0.15"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn rollback_aborts_when_the_marker_cannot_be_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let state = tempfile::tempdir().unwrap();
+        kept_previous(d, "0.0.14\n", true);
+        // The marker name is taken by a directory, so writing the verified sha fails.
+        std::fs::remove_file(d.join("codegraphV.sha256")).unwrap();
+        std::fs::create_dir(d.join("codegraphV.sha256")).unwrap();
+        let error = restore_previous(d, Some(state.path()), Some("v0.0.15")).unwrap_err();
+        assert!(error.contains("Could not restore the verified-install marker"), "{error}");
+        assert!(error.contains("not rolling back"), "{error}");
+        // Nothing was swapped: the current binary was put back and the previous kept.
+        assert!(d.join("codegraphV.prev").exists());
+        assert_eq!(
+            std::fs::read_to_string(d.join("codegraphV")).unwrap(),
+            "current-bytes"
+        );
+        assert!(d.join("codegraphV.sha256").is_dir());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn rollback_aborts_when_the_marker_cannot_be_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let state = tempfile::tempdir().unwrap();
+        kept_previous(d, "0.0.14\n", false);
+        // No sha verified, so the marker must be dropped; a directory in its place
+        // cannot be removed as a file.
+        std::fs::remove_file(d.join("codegraphV.sha256")).unwrap();
+        std::fs::create_dir(d.join("codegraphV.sha256")).unwrap();
+        let error = restore_previous(d, Some(state.path()), Some("v0.0.15")).unwrap_err();
+        assert!(error.contains("Could not drop the verified-install marker"), "{error}");
+        assert!(error.contains("not rolling back"), "{error}");
+        assert!(d.join("codegraphV.prev").exists());
+        assert_eq!(
+            std::fs::read_to_string(d.join("codegraphV")).unwrap(),
+            "current-bytes"
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn rollback_does_not_happen_when_suppression_cannot_be_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        kept_previous(d, "0.0.14\n", true);
+        // The state path is a file, so the suppression record cannot be created.
+        let state_file = d.join("state-is-a-file");
+        std::fs::write(&state_file, "x").unwrap();
+        let error = restore_previous(d, Some(&state_file), Some("v0.0.15")).unwrap_err();
+        assert!(error.contains("suppression"), "{error}");
+        assert!(error.contains("not rolling back"), "{error}");
+        // Fail closed: nothing was swapped, so there is no rolled-back state for
+        // auto-upgrade to undo by reinstalling the bad version.
+        assert!(d.join("codegraphV.prev").exists());
+        assert_eq!(
+            std::fs::read_to_string(d.join("codegraphV")).unwrap(),
+            "current-bytes"
+        );
+        assert_eq!(
+            std::fs::read_to_string(d.join("codegraphV.sha256")).unwrap(),
+            "bad-sha\n"
+        );
     }
 }

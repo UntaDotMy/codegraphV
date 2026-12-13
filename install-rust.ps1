@@ -47,6 +47,35 @@ try {
     $markerWritten = $false
     $swapped = $false
     $previousMarker = $null
+    $installLock = $null
+    $installLockStream = $null
+    # One installer at a time, as install-rust.sh's mkdir lock: the lock file is
+    # created with CreateNew, so exactly one installer wins it, and the stream is held
+    # open for the whole install. A crashed run leaves the file; take it over after
+    # ten minutes, so a failure never deadlocks later installs. The finally below
+    # releases only a lock this run actually took.
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $resolvedDir = (Resolve-Path -LiteralPath $dir).ProviderPath
+    $installLock = Join-Path $resolvedDir '.codegraphV.install.lock'
+    try {
+        $installLockStream = [IO.File]::Open($installLock, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    } catch [IO.IOException] {
+        $lockItem = Get-Item -LiteralPath $installLock -ErrorAction SilentlyContinue
+        if (-not $lockItem) { throw }
+        if ($lockItem.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddMinutes(-10)) {
+            Remove-Item -LiteralPath $installLock -Force -ErrorAction SilentlyContinue
+            try {
+                $installLockStream = [IO.File]::Open($installLock, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            } catch [IO.IOException] {
+                throw "Another codegraphV install is in progress ($installLock). Retry when it finishes."
+            }
+        } else {
+            throw "Another codegraphV install is in progress ($installLock). Retry when it finishes."
+        }
+    }
+    $lockBytes = [Text.Encoding]::UTF8.GetBytes("$PID`n")
+    $installLockStream.Write($lockBytes, 0, $lockBytes.Length)
+    $installLockStream.Flush()
     Write-Host "Downloading codegraphV $version..."
     Invoke-WebRequest "$base/$name.zip" -OutFile "$tmp\$name.zip"
     Invoke-WebRequest "$base/SHA256SUMS" -OutFile "$tmp\SHA256SUMS"
@@ -55,7 +84,6 @@ try {
     if (-not $expected -or $expected.ToLower() -ne $actual) { throw "Checksum mismatch for $name.zip; nothing was installed." }
     Expand-Archive -LiteralPath "$tmp\$name.zip" -DestinationPath $tmp
 
-    New-Item -ItemType Directory -Force $dir | Out-Null
     $target = Join-Path $dir 'codegraphV.exe'
     # Copies earlier upgrades moved aside, and stage files a failed run left behind.
     Get-ChildItem -LiteralPath $dir -Filter 'codegraphV.exe.old*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
@@ -69,13 +97,21 @@ try {
     # hands its sessions only to the binary whose sha256 this names (codegraphV.sha256).
     # [IO.File] resolves a relative path against the process directory, not $PWD: use the full one.
     # Its UTF-8 has no BOM, which the daemon's reader needs (Set-Content's utf8 in 5.1 adds one).
-    $markerDir = (Resolve-Path -LiteralPath $dir).ProviderPath
+    $markerDir = $resolvedDir
     $marker = Join-Path $markerDir 'codegraphV.sha256'
     if (Test-Path -LiteralPath $marker) { $previousMarker = [IO.File]::ReadAllText($marker) }
     $markerTemp = Join-Path $markerDir (".codegraphV-" + [guid]::NewGuid() + '.sha256')
     [IO.File]::WriteAllText($markerTemp, (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash.ToLower() + "`n")
     Move-Item -LiteralPath $markerTemp -Destination $marker -Force
     $markerWritten = $true
+    # Ask the current binary its version while it is still named codegraphV.exe: once it
+    # is kept as codegraphV.exe.prev, PowerShell cannot run it at all (`.prev` is not a
+    # PATHEXT extension), so the version record below could never be written. A binary
+    # that cannot run records nothing, exactly as before.
+    $previousVersion = $null
+    if (Test-Path -LiteralPath $target) {
+        try { $previousVersion = (& $target --version) } catch {}
+    }
     # A running codegraphV (an MCP server) locks its exe; Windows still lets it be renamed.
     $aside = "$target.old"
     if (Test-Path -LiteralPath $aside) { $aside = "$target.old-$([DateTime]::UtcNow.Ticks)" }
@@ -89,15 +125,48 @@ try {
         }
         throw
     }
-    Remove-Item -LiteralPath $aside -Force -ErrorAction SilentlyContinue
+    # Keep the previous binary for rollback: a bad upgrade can be reverted by renaming it back
+    # (`codegraphV upgrade --rollback`, which also stops auto-upgrade reinstalling the bad
+    # version). The previous marker names the old binary's sha256, and the version is recorded
+    # beside it: after a rollback those records, with the restored marker, prove the rolled-back
+    # state so running sessions can hand back to the previous binary when it supports that.
+    # Replacing them here is also what ends that exception after a successful upgrade.
+    # Clear the stale kept binary and its markers first (as install-rust.sh does): if
+    # keeping this upgrade's previous binary fails, no stale one survives for rollback
+    # to restore a superseded version.
+    Remove-Item -LiteralPath (Join-Path $dir 'codegraphV.exe.prev') -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $dir 'codegraphV.exe.prev.version') -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $dir 'codegraphV.exe.prev.sha256') -Force -ErrorAction SilentlyContinue
+    $prev = Join-Path $dir 'codegraphV.exe.prev'
+    if (Test-Path -LiteralPath $aside) {
+        Move-Item -LiteralPath $aside -Destination $prev -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $prev) {
+            if ($previousVersion) { [IO.File]::WriteAllText((Join-Path $markerDir 'codegraphV.exe.prev.version'), "$previousVersion`n") }
+            if ($null -ne $previousMarker) { [IO.File]::WriteAllText((Join-Path $markerDir 'codegraphV.exe.prev.sha256'), $previousMarker) }
+        }
+    }
 } finally {
     # The binary did not go in place: the marker goes back to what it named before.
-    if ($markerWritten -and -not $swapped) {
-        if ($null -ne $previousMarker) { [IO.File]::WriteAllText($marker, $previousMarker) }
-        else { Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue }
+    # This restore (and the cleanup below) still happens under the install lock: the
+    # lock is released last, so no second installer can start while the marker is
+    # mid-restore and then have this run overwrite the marker it just wrote. The
+    # nested finally guarantees that release even if the restore itself throws
+    # (marker replaced by a directory, read-only, locked): without it the lock
+    # file would survive and block later installs until the stale takeover.
+    try {
+        if ($markerWritten -and -not $swapped) {
+            if ($null -ne $previousMarker) { [IO.File]::WriteAllText($marker, $previousMarker) }
+            else { Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue }
+        }
+        if ($staged) { Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue }
+        Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    } finally {
+        # Release the install lock this run took, success or failure alike, last of all.
+        if ($installLockStream) {
+            $installLockStream.Dispose()
+            Remove-Item -LiteralPath $installLock -Force -ErrorAction SilentlyContinue
+        }
     }
-    if ($staged) { Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue }
-    Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')

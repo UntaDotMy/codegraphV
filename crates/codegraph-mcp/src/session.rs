@@ -171,6 +171,17 @@ pub struct Session {
     /// The client's `initialize` params, kept so an exec self-restart can resume
     /// the session without the client re-initializing.
     initialize_params: Option<Value>,
+    /// True when this session can actually restart into a replacement binary: hosted
+    /// by a daemon that hands it over, or served by the in-process loop whose ExeWatch
+    /// exec-restarts it. False until the hosting loop proves that path exists, so the
+    /// seamless-upgrade claim and trigger never promise a swap nobody performs.
+    restart_available: bool,
+    /// The live install path of this binary, from the hosting loop's ExeWatch
+    /// (captured at start): what the auto-upgrade trigger re-runs as
+    /// `upgrade <tag>`. A fresh `current_exe()` at trigger time would point at the
+    /// deleted inode after a replace-by-rename. None until the hosting loop
+    /// supplies it; the trigger then claims nothing.
+    exe_path: Option<PathBuf>,
 }
 impl Session {
     pub(crate) fn process_frame(&mut self, frame: &crate::requests::RequestFrame) -> Vec<Value> {
@@ -190,6 +201,8 @@ impl Session {
             explicit_path,
             cli_path: path,
             initialize_params: None,
+            restart_available: false,
+            exe_path: None,
         }
     }
     /// Rebuild a session from a resume handoff, so the new binary serves the same
@@ -222,6 +235,31 @@ impl Session {
                 break;
             }
         }
+    }
+    /// Record whether the hosting loop can restart this session into a replacement
+    /// binary (see `restart_available`): the daemon passes its binary watch's
+    /// presence, and the in-process serve loop sets it from its own ExeWatch.
+    pub fn with_restart_available(mut self, available: bool) -> Self {
+        self.restart_available = available;
+        self
+    }
+
+    /// Whether this session can restart into a replacement binary.
+    pub fn restart_available(&self) -> bool {
+        self.restart_available
+    }
+
+    /// Record the live install path from the hosting loop's binary watch (see
+    /// `exe_path`): the daemon passes its watch's path, and the in-process serve
+    /// loop sets it from its own ExeWatch.
+    pub fn with_exe_path(mut self, exe_path: Option<PathBuf>) -> Self {
+        self.exe_path = exe_path;
+        self
+    }
+
+    /// The live install path the auto-upgrade trigger re-runs, when known.
+    pub fn exe_path(&self) -> Option<&Path> {
+        self.exe_path.as_deref()
     }
     pub fn process(&mut self, line: &str) -> Vec<Value> {
         let request: Value = match serde_json::from_str(line) {
@@ -269,7 +307,32 @@ impl Session {
                 self.handler.reset_session();
                 self.initialize_params = Some(params.clone());
                 self.apply_initialize_params(&params);
-                let result = json!({"protocolVersion":PROTOCOL_VERSION,"capabilities":{"tools":{"listChanged":true}},"serverInfo":server_info(),"instructions":codegraph_installer::upgrade::initialize_instructions(if self.handler.default_root().is_some(){INSTRUCTIONS}else{NO_INDEX_INSTRUCTIONS},codegraph_installer::upgrade::get_update_notice(env!("CARGO_PKG_VERSION")).as_deref())});
+                // The seamless trigger needs the opt-in and a real restart path (the
+                // daemon hand-off or this loop's exec self-restart); the claim in the
+                // instructions additionally needs the known release to not be one a
+                // rollback suppressed, because that tag will not auto-install.
+                let env = |name: &str| std::env::var(name).ok();
+                let seamless_trigger = codegraph_installer::upgrade::seamless_upgrade_available(
+                    &env,
+                    self.restart_available,
+                );
+                let seamless_claim = codegraph_installer::upgrade::seamless_upgrade_claim(
+                    &env,
+                    self.restart_available,
+                    env!("CARGO_PKG_VERSION"),
+                    codegraph_installer::upgrade::default_state_dir().as_deref(),
+                    codegraph_installer::upgrade::now_ms(),
+                );
+                let result = json!({"protocolVersion":PROTOCOL_VERSION,"capabilities":{"tools":{"listChanged":true}},"serverInfo":server_info(),"instructions":codegraph_installer::upgrade::initialize_instructions(if self.handler.default_root().is_some(){INSTRUCTIONS}else{NO_INDEX_INSTRUCTIONS},codegraph_installer::upgrade::get_update_notice(env!("CARGO_PKG_VERSION")).as_deref(),seamless_claim)});
+                if seamless_trigger {
+                    // Initialize is an idle moment: a newer release the background check
+                    // already found upgrades now, and the restart path hands the
+                    // session to the new binary.
+                    codegraph_installer::upgrade::maybe_auto_upgrade(
+                        env!("CARGO_PKG_VERSION"),
+                        self.exe_path.as_deref().unwrap_or(Path::new("")),
+                    );
+                }
                 let mut messages = vec![response(id, result)];
                 if !self.explicit_path && params["capabilities"].get("roots").is_some() {
                     self.roots_requested = true;
@@ -457,6 +520,13 @@ fn serve_loop<W: Write>(
     // replaces it, the session execs into the new binary instead of serving the
     // old one until the session ends. Same gate as the daemon's ExeWatch.
     let mut exe_watch = std::env::current_exe().ok().map(crate::handoff::ExeWatch::new);
+    // The exec self-restart below is this session's restart path: only with a watch
+    // on the binary may it claim or trigger the seamless upgrade.
+    session.restart_available = exe_watch.is_some();
+    // The watch's path, captured before any replacement, is the live install path
+    // the auto-upgrade trigger re-runs (never a fresh current_exe()).
+    session.exe_path = exe_watch.as_ref().map(|w| w.path().to_path_buf());
+    let mut last_auto_upgrade_check: Option<std::time::Instant> = None;
     loop {
         // Bound the wait so the upgrade poll runs every UPGRADE_POLL even when no
         // project release is due (the old code blocked forever in recv() then).
@@ -481,6 +551,31 @@ fn serve_loop<W: Write>(
                 // one that runs, exec into it. A request that arrives while the
                 // exec is prepared aborts it and is answered, not lost.
                 let fired = exe_watch.as_mut().is_some_and(|w| w.poll(crate::handoff::binary_runs));
+                if !fired
+                    && last_auto_upgrade_check.is_none_or(|at| {
+                        at.elapsed()
+                            >= codegraph_installer::upgrade::AUTO_UPGRADE_IDLE_CHECK_INTERVAL
+                    })
+                {
+                    // Idle moment: re-check the auto-upgrade trigger on its interval,
+                    // so a refreshed update cache is acted on without waiting for a
+                    // new initialize. The atomic attempt claim keeps this, the
+                    // daemon's check and every initialize to one spawn per tag per
+                    // day, and a suppressed tag never spawns at all.
+                    last_auto_upgrade_check = Some(std::time::Instant::now());
+                    if codegraph_installer::upgrade::seamless_upgrade_available(
+                        &|name: &str| std::env::var(name).ok(),
+                        session.restart_available,
+                    ) {
+                        codegraph_installer::upgrade::maybe_auto_upgrade(
+                            env!("CARGO_PKG_VERSION"),
+                            exe_watch
+                                .as_ref()
+                                .map(|w| w.path())
+                                .unwrap_or(Path::new("")),
+                        );
+                    }
+                }
                 if fired {
                     // The replacement's path, from the watch built at start: a fresh
                     // current_exe() now points at the deleted inode (" (deleted)").
@@ -1239,6 +1334,31 @@ mod resume_tests {
             roots_requested: false,
             pending_input: Vec::new(),
         }
+    }
+
+    #[test]
+    fn session_restart_capability_defaults_off_until_the_host_proves_it() {
+        // A bare session has no proven restart path, so it must not claim or trigger
+        // the seamless upgrade; the daemon and the in-process serve loop set the
+        // capability from their binary watch.
+        assert!(!Session::new(None, false).restart_available());
+        assert!(Session::new(None, false)
+            .with_restart_available(true)
+            .restart_available());
+        assert!(!Session::new(None, false)
+            .with_restart_available(false)
+            .restart_available());
+        assert!(!Session::restore(&sample_state()).restart_available());
+        // The live install path likewise comes only from the hosting loop's watch:
+        // a bare or restored session has none, so its trigger claims nothing.
+        assert_eq!(Session::new(None, false).exe_path(), None);
+        assert_eq!(Session::restore(&sample_state()).exe_path(), None);
+        assert_eq!(
+            Session::new(None, false)
+                .with_exe_path(Some(PathBuf::from("/opt/codegraphV/bin/codegraphV")))
+                .exe_path(),
+            Some(Path::new("/opt/codegraphV/bin/codegraphV"))
+        );
     }
 
     #[test]
