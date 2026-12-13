@@ -20,8 +20,9 @@
 //! Retention (F3): only compact per-definition statistics are kept across the admitted
 //! files — per-field total stem counts (folded into the length) and per-query-stem
 //! counts per field (for tf and df), plus the node, factor and bonus. The full stem
-//! maps are dropped after extraction, and the path counts are counted once per file,
-//! not cloned per definition. The file's text is still read whole per admitted file
+//! maps are dropped after extraction, and the path is stemmed once per file into a
+//! template of counts that each definition clones — no path stem list is built or
+//! cloned per definition. The file's text is still read whole per admitted file
 //! (transient); the saving is peak retention, not I/O volume.
 //!
 //! Counting is allocation-light: `StemCounter` streams each field through the same
@@ -67,13 +68,16 @@ const BODY_LINES: u32 = 400;
 /// sjq-01 profile (14 Dec 2026) read 41,162,158 admitted bytes and showed
 /// freed-page retention worth roughly 35-43 MB of peak RSS (a purge-delay-0
 /// diagnostic, same stdout and wall time) — retention the global allocator
-/// option must not be changed to chase. Releasing at file boundaries every
-/// 8 MiB of admitted read bounds that retention to one interval's churn with
-/// about five forced collects on that workload, and none at all on a question
-/// whose admitted read stays under the threshold. The threshold is a starting
-/// point for the A/B/C attribution duel, not a tuned constant: if the duel
-/// shows the hook immaterial after the allocation-light counter, this call
-/// site should be removed rather than kept on faith.
+/// option must not be changed to chase. A release fires at a file boundary
+/// once at least this many admitted bytes have been read since the last one;
+/// the counter then resets to zero, discarding the overshoot, so the gap
+/// between releases is at least 8 MiB and can approach 8 MiB plus the largest
+/// admitted file — at most about five forced collects on that workload, and
+/// none at all on a question whose admitted read stays under the threshold.
+/// The threshold is a starting point for the A/B/C attribution duel, not a
+/// tuned constant: if the duel shows the hook immaterial after the
+/// allocation-light counter, this call site should be removed rather than
+/// kept on faith.
 const RELEASE_EVERY_ADMITTED_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Lower-case parts of an identifier or word: `format_escaped_str` and `formatEscapedStr`
@@ -191,9 +195,10 @@ fn stem_bounds(w: &str, w_chars: usize) -> (usize, bool) {
 /// lower-casing, the same two-character floor and the same `stem` rules — but
 /// hands each stem to a sink as a borrowed slice of reusable scratch instead of
 /// allocating a `String` per occurrence. One counter is reused across every
-/// field of every definition of a question, so counting allocates only when a
-/// piece outgrows the scratch (and oversized scratch is dropped, see
-/// `STEM_SCRATCH_CAP`).
+/// field of every definition of a question, so counting an ASCII piece
+/// allocates only when it outgrows the scratch; a non-ASCII piece still
+/// allocates its `to_lowercase()` result, which then becomes the scratch
+/// buffer. Oversized scratch is dropped either way (see `STEM_SCRATCH_CAP`).
 ///
 /// The sink returns whether to keep scanning: counting always does, the
 /// admission match check stops at the first hit. Stopping never changes the
@@ -1371,9 +1376,10 @@ pub fn answer_capped(
         let Ok(text) = std::fs::read_to_string(root.join(&file.path)) else { continue };
         let lines: Vec<&str> = text.lines().collect();
         let in_tests = is_non_production(&file.path);
-        // The path is counted once per file into the template every
-        // definition in it clones — the same counts the old per-definition
-        // clone of the path map held, without the clone.
+        // The path is stemmed once per file into this template, and every
+        // definition in the file clones the template counts (`path_tf`
+        // below). What is gone is stemming the path — and cloning its stem
+        // list — per definition; the counts clone itself remains.
         let mut path_totals = [0usize; 4];
         for counts in &mut path_tf {
             *counts = [0; 4];
@@ -1431,10 +1437,12 @@ pub fn answer_capped(
         retained.extend(file_retained);
         // The file's transient text is done: drop it before any release so
         // its pages are the allocator's to hand back, then release at this
-        // file boundary once an interval of admitted read has accumulated.
-        // One call site, never per definition or per file: the threshold
-        // bounds the forced collect's cost, and a question under it never
-        // pays it. The hook is the binary's; unset, this is a no-op.
+        // file boundary once at least the threshold of admitted read has
+        // accumulated since the last release. Resetting to zero discards
+        // the overshoot, so gaps between releases are at least the
+        // threshold, not exactly it. One call site, never per definition
+        // or per file, and a question under the threshold never pays it.
+        // The hook is the binary's; unset, this is a no-op.
         drop(lines);
         drop(text);
         bytes_since_release += text_len;
@@ -2153,6 +2161,18 @@ mod tests {
         (totals[2], tf.iter().map(|counts| counts[2]).collect())
     }
 
+    /// Every stem the counter hands its sink, in order — the full stem
+    /// sequence, so stem identity itself is pinned, not only the total and
+    /// the tf of whatever stems happen to be in a test query.
+    fn scanned_stems(counter: &mut StemCounter, text: &str) -> Vec<String> {
+        let mut scanned = Vec::new();
+        counter.scan_text(text, &mut |s| {
+            scanned.push(s.to_owned());
+            true
+        });
+        scanned
+    }
+
     /// The same counts from the allocating reference.
     fn reference_field(text: &str, query: &[String]) -> (usize, Vec<usize>) {
         let reference = stems(text);
@@ -2188,11 +2208,14 @@ mod tests {
             "cookie cookies cooky zombie zombies".to_owned(),
             "abcinges quantuminges escapes escaping escaped escape".to_owned(),
             "classes class indexes sender send characters character".to_owned(),
+            "senders walkers readers glass glasses boss bosses".to_owned(),
+            "running walked bigger escapesEscaping senderQuantum".to_owned(),
             "okies okie dies die ties tie notifies notify tries try".to_owned(),
             "the The THE theatre them".to_owned(),
             "café CAFÉ caféBar naïve façade".to_owned(),
             "cafe\u{301} cafe\u{301}Bar e\u{301}lan".to_owned(),
             "ΟΣ οσ ΟΣΑ ΣΣ σς İ i\u{307} İstanbul ß ﬁle".to_owned(),
+            "ΣΣΣ ΟΔΟΣ İSTANBUL ﬁles straße CAFÉΣ".to_owned(),
             "€ movie 😀 quantum movi€e".to_owned(),
             "abcingesing abceses es s ing ed er e ies ie".to_owned(),
             format!("{long_token} movie {long_token}Movie"),
@@ -2201,11 +2224,19 @@ mod tests {
         // One counter reused across every case, as production reuses it
         // across definitions: state must never leak between texts.
         let mut counter = StemCounter::new();
-        for text in &cases {
+        for (case, text) in cases.iter().enumerate() {
+            // The exact stem sequence first: a stem with the wrong identity
+            // but the right total (a final sigma, an -er strip, an İ
+            // expansion) must fail here even when no query stem covers it.
+            assert_eq!(
+                scanned_stems(&mut counter, text),
+                stems(text),
+                "stem sequence disagrees with stems() in case {case}"
+            );
             assert_eq!(
                 counted_field(&mut counter, text, &query),
                 reference_field(text, &query),
-                "counter disagrees with stems(): {text:?}"
+                "counter disagrees with stems() in case {case}"
             );
         }
         // An empty query still counts every stem in the total.
@@ -2332,7 +2363,7 @@ mod tests {
 
     #[test]
     fn a_any_match_matches_stems_any_and_reuses_cleanly() {
-        let (_, query_set) = query_stems(&["movies", "quantum"]);
+        let (query, query_set) = query_stems(&["movies", "quantum"]);
         let mut counter = StemCounter::new();
         for text in [
             "",
@@ -2349,6 +2380,24 @@ mod tests {
             assert_eq!(counter.any_match(text, &query_set), expected, "any_match: {text:?}");
             // A stopped scan must leave the counter clean for the next text.
             assert_eq!(counter.any_match("plain", &query_set), false);
+        }
+        // Stopping on a camel-split flush: the matching piece ends at the
+        // upper-case letter that starts the next piece, so the scan stops
+        // with that letter not yet pushed. The same counter must then count
+        // exactly — admission hands it straight to counting in production.
+        for text in ["movieQuantumLeap", "plainQuantumLeap", "movieQuantum"] {
+            assert!(counter.any_match(text, &query_set), "any_match camel flush: {text:?}");
+            assert_eq!(
+                counted_field(&mut counter, "quantum movie quantum", &query),
+                reference_field("quantum movie quantum", &query),
+                "counting after camel-flush stop: {text:?}"
+            );
+            assert_eq!(
+                counted_field(&mut counter, "quantum movie quantum", &query),
+                (3, vec![1, 2]),
+                "counting after camel-flush stop: {text:?}"
+            );
+            assert_eq!(scanned_stems(&mut counter, text), stems(text), "rescan: {text:?}");
         }
     }
 
