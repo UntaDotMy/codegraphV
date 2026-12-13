@@ -410,6 +410,125 @@ fn pi_install_refresh_keeps_each_lines_own_ending() {
     assert_eq!(fs::read_to_string(&ext).unwrap(), refreshed);
 }
 
+/// A managed extension whose lines end `\r\r\n` is refreshed in place with no
+/// line normalised to `\n` or to a single `\r\n`, and uninstall still
+/// recognises and removes it: the old first-line ownership check saw the
+/// marker followed by a stray `\r` and treated the file as the user's.
+/// (One nuance is pinned, not hidden: the binary line itself is rewritten, so
+/// it is rebuilt from the new line plus its split-off `\r\n` terminator — the
+/// stray `\r` that `\r\r\n` carried on that line does not survive. Every
+/// other line keeps its `\r\r\n` byte for byte.)
+#[test]
+fn pi_install_refresh_keeps_double_cr_endings_and_uninstalls() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = env(&dir);
+    let ext = pi_extension_path(&e, Location::Global);
+    install(&e, "pi", Location::Global);
+    let text = fs::read_to_string(&ext).unwrap();
+    let old_bin = "const BIN = process.env.CODEGRAPHV_BIN ?? \"/opt/cg/codegraphV\";";
+    let stale_bin = "const BIN = process.env.CODEGRAPHV_BIN ?? \"/opt/cg/codegraphV-old\";";
+    let new_bin = "const BIN = process.env.CODEGRAPHV_BIN ?? \"/opt/cg/codegraphV-2\";";
+    // Every line ends `\r\r\n`: normalise first so a CRLF checkout cannot
+    // double the `\r`, then turn each `\n` into `\r\r\n`.
+    let double_cr = text.replace("\r\n", "\n").replace('\n', "\r\r\n").replace(old_bin, stale_bin);
+    let double_cr = format!("{double_cr}// my tweak\r\r\n");
+    fs::write(&ext, &double_cr).unwrap();
+    e.executable = "/opt/cg/codegraphV-2".into();
+    install(&e, "pi", Location::Global);
+    let refreshed = fs::read_to_string(&ext).unwrap();
+    let expected =
+        double_cr.replace(&format!("{stale_bin}\r\r\n"), &format!("{new_bin}\r\n"));
+    assert_eq!(refreshed, expected, "{refreshed}");
+    assert!(refreshed.contains("// my tweak\r\r\n"), "{refreshed}");
+    assert!(
+        refreshed.starts_with(&format!("{}\r\r\n", codegraph_installer::PI_HOOKS_MARKER)),
+        "{refreshed}"
+    );
+    assert!(!refreshed.replace("\r\n", "").contains('\n'), "bare LF in: {refreshed}");
+    let again = install(&e, "pi", Location::Global);
+    assert!(again.files.iter().all(|f| f.action == "unchanged"), "{again:?}");
+    assert_eq!(fs::read_to_string(&ext).unwrap(), refreshed);
+    // Uninstall recognises the `\r\r\n` file as the installer's own and removes it.
+    uninstall(&e, "pi", Location::Global);
+    assert!(!ext.exists());
+    assert!(!e.configured("pi", Location::Global));
+    // And uninstall alone, with no refresh first, removes a fresh `\r\r\n` file too.
+    install(&e, "pi", Location::Global);
+    fs::write(&ext, &double_cr).unwrap();
+    uninstall(&e, "pi", Location::Global);
+    assert!(!ext.exists());
+    assert!(!e.configured("pi", Location::Global));
+}
+
+/// A managed extension with no trailing newline is refreshed in place without
+/// gaining one: the final line keeps its empty terminator, the binary line
+/// moves, and a second install is a no-op. The same holds with the binary
+/// line itself as the final, unterminated line.
+#[test]
+fn pi_install_refresh_keeps_a_file_without_a_trailing_newline() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = env(&dir);
+    let ext = pi_extension_path(&e, Location::Global);
+    install(&e, "pi", Location::Global);
+    let text = fs::read_to_string(&ext).unwrap();
+    let old_bin = "const BIN = process.env.CODEGRAPHV_BIN ?? \"/opt/cg/codegraphV\";";
+    let stale_bin = "const BIN = process.env.CODEGRAPHV_BIN ?? \"/opt/cg/codegraphV-old\";";
+    let new_bin = "const BIN = process.env.CODEGRAPHV_BIN ?? \"/opt/cg/codegraphV-2\";";
+    // Strip the installed file's single trailing newline, then add a tweak
+    // line with no terminator of its own: it is the final line.
+    let flat = text.replace("\r\n", "\n").replace(old_bin, stale_bin);
+    let no_trailing = format!("{}\n// my tweak", flat.strip_suffix('\n').unwrap());
+    fs::write(&ext, &no_trailing).unwrap();
+    e.executable = "/opt/cg/codegraphV-2".into();
+    install(&e, "pi", Location::Global);
+    let refreshed = fs::read_to_string(&ext).unwrap();
+    assert_eq!(refreshed, no_trailing.replace(stale_bin, new_bin), "{refreshed}");
+    assert!(!refreshed.ends_with('\n'), "{refreshed}");
+    assert!(refreshed.ends_with("// my tweak"), "{refreshed}");
+    let again = install(&e, "pi", Location::Global);
+    assert!(again.files.iter().all(|f| f.action == "unchanged"), "{again:?}");
+    assert_eq!(fs::read_to_string(&ext).unwrap(), refreshed);
+    // The binary line itself as the final line, with no trailing newline.
+    let mut lines: Vec<&str> =
+        flat.lines().filter(|l| !l.starts_with("const BIN = ")).collect();
+    lines.push(stale_bin);
+    let bin_last = lines.join("\n");
+    fs::write(&ext, &bin_last).unwrap();
+    install(&e, "pi", Location::Global);
+    let refreshed = fs::read_to_string(&ext).unwrap();
+    assert_eq!(refreshed, bin_last.replace(stale_bin, new_bin), "{refreshed}");
+    assert!(!refreshed.ends_with('\n'), "{refreshed}");
+    assert!(refreshed.ends_with(new_bin), "{refreshed}");
+}
+
+/// A managed extension mixing `\r\r\n`, `\r\n` and `\n` endings in one file
+/// keeps each line's own ending after a refresh — the same per-line rule as
+/// the CRLF/LF mix, now with a `\r\r\n` line in the mix too.
+#[test]
+fn pi_install_refresh_keeps_mixed_double_cr_crlf_and_lf_endings() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = env(&dir);
+    let ext = pi_extension_path(&e, Location::Global);
+    install(&e, "pi", Location::Global);
+    let text = fs::read_to_string(&ext).unwrap();
+    let old_bin = "const BIN = process.env.CODEGRAPHV_BIN ?? \"/opt/cg/codegraphV\";";
+    let stale_bin = "const BIN = process.env.CODEGRAPHV_BIN ?? \"/opt/cg/codegraphV-old\";";
+    let new_bin = "const BIN = process.env.CODEGRAPHV_BIN ?? \"/opt/cg/codegraphV-2\";";
+    let mixed = text.replace("\r\n", "\n").replace('\n', "\r\r\n").replace(old_bin, stale_bin);
+    let mixed = format!("{mixed}// tweak crlf\r\n// tweak lf\n");
+    fs::write(&ext, &mixed).unwrap();
+    e.executable = "/opt/cg/codegraphV-2".into();
+    install(&e, "pi", Location::Global);
+    let refreshed = fs::read_to_string(&ext).unwrap();
+    let expected = mixed.replace(&format!("{stale_bin}\r\r\n"), &format!("{new_bin}\r\n"));
+    assert_eq!(refreshed, expected, "{refreshed}");
+    assert!(refreshed.contains("// tweak crlf\r\n"), "{refreshed}");
+    assert!(refreshed.contains("// tweak lf\n"), "{refreshed}");
+    let again = install(&e, "pi", Location::Global);
+    assert!(again.files.iter().all(|f| f.action == "unchanged"), "{again:?}");
+    assert_eq!(fs::read_to_string(&ext).unwrap(), refreshed);
+}
+
 /// A managed extension with no binary line is left exactly as it is (only a note is
 /// reported): the installer never invents a `const BIN` line for it.
 #[test]
