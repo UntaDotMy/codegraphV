@@ -234,3 +234,147 @@ fn dsh_leaves_a_profile_entry_alone_on_install_and_removes_it_on_uninstall() {
     uninstall(&e, "dsh", Location::Global);
     assert_eq!(fs::read_to_string(&profile).unwrap(), "- insert:\n    - id: other\n      name: x\n");
 }
+
+fn pi_extension_path(env: &Environment, loc: Location) -> std::path::PathBuf {
+    match loc {
+        Location::Global => env.home.join(".pi/agent/extensions/codegraphv-hooks.ts"),
+        Location::Local => env.project.join(".pi/extensions/codegraphv-hooks.ts"),
+    }
+}
+
+/// Pi hooks are always installed with the MCP entry (no flag): the bundled extension is
+/// advisory-only, so there is no opt-out to test — only that it lands, names this binary,
+/// and round-trips.
+#[test]
+fn pi_install_writes_hooks_extension_with_the_installing_binary() {
+    for loc in [Location::Global, Location::Local] {
+        let dir = tempfile::tempdir().unwrap();
+        let e = env(&dir);
+        let ext = pi_extension_path(&e, loc);
+        let sibling = ext.with_file_name("other-extension.ts");
+        let user = "// the user's own extension\nexport default function (pi) {}\n";
+        fs::create_dir_all(sibling.parent().unwrap()).unwrap();
+        fs::write(&sibling, user).unwrap();
+        install(&e, "pi", loc);
+        let text = fs::read_to_string(&ext).unwrap();
+        assert!(text.contains(codegraph_installer::PI_HOOKS_MARKER), "{loc:?}");
+        assert!(text.contains("\"/opt/cg/codegraphV\""), "{loc:?}: {text}");
+        assert!(!text.contains("__CODEGRAPHV_BIN__"), "{loc:?}");
+        assert!(!text.contains("/home/hatch"), "{loc:?}");
+        // The guard coverage Brian approved: lajush run/run_batch map to Bash too.
+        assert!(text.contains("mcp__lajush__run"), "{loc:?}");
+        assert!(text.contains("mcp__lajush__run_batch"), "{loc:?}");
+        assert!(text.contains("\"prompt-hook\"") && text.contains("\"guard-hook\""), "{loc:?}");
+        assert_eq!(fs::read_to_string(&sibling).unwrap(), user);
+        let again = install(&e, "pi", loc);
+        assert!(again.files.iter().all(|f| f.action == "unchanged"), "{loc:?}: {again:?}");
+        assert_eq!(fs::read_to_string(&ext).unwrap(), text);
+        uninstall(&e, "pi", loc);
+        assert!(!ext.exists(), "{loc:?}");
+        assert!(!e.configured("pi", loc), "{loc:?}");
+        assert_eq!(fs::read_to_string(&sibling).unwrap(), user);
+    }
+}
+
+/// An extension the installer did not write is the user's: install keeps it byte for byte,
+/// says so plainly, and still installs the MCP entry; uninstall leaves it alone too.
+#[test]
+fn pi_install_keeps_an_existing_unowned_extension_and_reports_the_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = env(&dir);
+    let ext = pi_extension_path(&e, Location::Global);
+    fs::create_dir_all(ext.parent().unwrap()).unwrap();
+    let user = "// my own hooks\nexport default function (pi) {}\n";
+    fs::write(&ext, user).unwrap();
+    let result = install(&e, "pi", Location::Global);
+    assert!(
+        result.notes.iter().any(|n| n.contains("left it untouched") && n.contains("codegraphv-hooks.ts")),
+        "{result:?}"
+    );
+    assert_eq!(fs::read_to_string(&ext).unwrap(), user);
+    assert!(e.configured("pi", Location::Global));
+    uninstall(&e, "pi", Location::Global);
+    assert_eq!(fs::read_to_string(&ext).unwrap(), user);
+    assert!(!e.configured("pi", Location::Global));
+}
+
+/// A managed extension is refreshed in place: only its binary line moves to the installing
+/// binary, and a user's own tweak elsewhere in the file survives.
+#[test]
+fn pi_install_refreshes_only_the_binary_line_of_its_own_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = env(&dir);
+    let ext = pi_extension_path(&e, Location::Global);
+    install(&e, "pi", Location::Global);
+    let mut text = fs::read_to_string(&ext).unwrap();
+    text.push_str("// my tweak\n");
+    fs::write(&ext, &text).unwrap();
+    e.executable = "/opt/cg/codegraphV-2".into();
+    install(&e, "pi", Location::Global);
+    let refreshed = fs::read_to_string(&ext).unwrap();
+    let bin = refreshed.lines().find(|l| l.starts_with("const BIN = ")).unwrap();
+    assert_eq!(bin, "const BIN = process.env.CODEGRAPHV_BIN ?? \"/opt/cg/codegraphV-2\";");
+    assert!(refreshed.contains("// my tweak\n"), "{refreshed}");
+    assert!(refreshed.contains(codegraph_installer::PI_HOOKS_MARKER));
+    let again = install(&e, "pi", Location::Global);
+    assert!(again.files.iter().all(|f| f.action == "unchanged"), "{again:?}");
+    assert_eq!(fs::read_to_string(&ext).unwrap(), refreshed);
+}
+
+/// A managed extension is a managed file: uninstall removes it even with a user's tweak in
+/// it (the header says to copy it elsewhere first), while a foreign file is never removed.
+#[test]
+fn pi_uninstall_removes_a_managed_extension_with_user_tweaks() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = env(&dir);
+    let ext = pi_extension_path(&e, Location::Global);
+    install(&e, "pi", Location::Global);
+    let mut text = fs::read_to_string(&ext).unwrap();
+    text.push_str("// my tweak\n");
+    fs::write(&ext, &text).unwrap();
+    uninstall(&e, "pi", Location::Global);
+    assert!(!ext.exists());
+}
+
+/// A managed extension the user deleted comes back on the next install (and therefore on
+/// a refresh, which replans every configured target): the MCP entry alone is not the
+/// whole Pi setup.
+#[test]
+fn pi_reinstall_restores_a_deleted_managed_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = env(&dir);
+    let ext = pi_extension_path(&e, Location::Global);
+    install(&e, "pi", Location::Global);
+    fs::remove_file(&ext).unwrap();
+    install(&e, "pi", Location::Global);
+    let text = fs::read_to_string(&ext).unwrap();
+    assert!(text.contains(codegraph_installer::PI_HOOKS_MARKER));
+    assert!(text.contains("\"/opt/cg/codegraphV\""));
+}
+
+/// The extension is codegraphV's file, not the original codegraph's: removing the
+/// original's Pi setup leaves it alone.
+#[test]
+fn pi_extension_is_not_the_original_codegraphs_to_remove() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = env(&dir);
+    let ext = pi_extension_path(&e, Location::Global);
+    install(&e, "pi", Location::Global);
+    e.remove_as(&codegraph_installer::original::ORIGINAL, "pi", Location::Global, false).unwrap();
+    assert!(ext.exists());
+    assert!(fs::read_to_string(&ext).unwrap().contains(codegraph_installer::PI_HOOKS_MARKER));
+}
+
+#[test]
+fn pi_dry_run_lists_the_extension_without_writing_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = env(&dir);
+    let ext = pi_extension_path(&e, Location::Global);
+    let options = InstallOptions { dry_run: true, ..InstallOptions::default() };
+    let result = e.apply("pi", Location::Global, options, false).unwrap();
+    let listed: Vec<_> = result.files.iter().filter(|f| f.path == ext).collect();
+    assert_eq!(listed.len(), 1, "{result:?}");
+    assert_eq!(listed[0].action, "created", "{result:?}");
+    assert!(!ext.exists());
+    assert!(!e.config_path("pi", Location::Global).unwrap().exists());
+}

@@ -37,6 +37,15 @@ pub const TARGETS: &[&str] = &[
     "pi",
 ];
 pub const INSTRUCTIONS: &str = include_str!("assets/instructions.md");
+/// Pi's hooks extension, bundled so `install -t pi` writes it beside the MCP entry. The
+/// binary path is a token until install time: the shipped file never carries the path of
+/// the machine that built codegraphV.
+pub const PI_HOOKS_EXTENSION: &str = include_str!("assets/codegraphv-hooks.ts");
+/// First line of a managed extension: the only thing that marks a file as the installer's.
+/// A file without it is the user's and is never overwritten or removed.
+pub const PI_HOOKS_MARKER: &str = "// Installed by codegraphV install -t pi (managed file).";
+/// The install-time token in [`PI_HOOKS_EXTENSION`] replaced with the installing binary.
+const PI_HOOKS_BIN_TOKEN: &str = "__CODEGRAPHV_BIN__";
 /// The names one product writes into agent configuration, so removing it touches only its own
 /// entries: codegraphV's ([`CODEGRAPHV`]) or the original codegraph's ([`original::ORIGINAL`]).
 #[derive(Debug, Clone, Copy)]
@@ -687,6 +696,60 @@ impl Environment {
                 planned.push(transaction::PlannedFile { path: file, before: existed.then_some(before), after: Some(after) });
             }
         }
+        // Pi's hooks are always installed with the MCP entry: the extension is
+        // advisory-only (it never blocks a tool), so there is no flag to turn it off.
+        // An extension the installer did not write is the user's: it is kept and the
+        // conflict is reported, never silently overwritten.
+        if id == "pi" && brand.server == CODEGRAPHV.server {
+            if let Some(path) = self.pi_hooks_path(loc) {
+                let existed = path.exists();
+                let before = read(&path)?;
+                if remove {
+                    // Only a file this installer wrote is removed; a user's own extension
+                    // with this name stays exactly as it was.
+                    if existed && before.contains(PI_HOOKS_MARKER) {
+                        planned.push(planned_file(path, existed, before, None));
+                    }
+                } else if !existed {
+                    let content = self.pi_hooks_content();
+                    planned.push(planned_file(path, existed, before, Some(content)));
+                } else if before.contains(PI_HOOKS_MARKER) {
+                    // Ours: refresh only the binary line, so a user's tweak elsewhere in
+                    // the file survives a reinstall or a move of the binary.
+                    let line = self.pi_hooks_bin_line();
+                    let has_bin = before.lines().any(|l| l.starts_with("const BIN = "));
+                    let after = if has_bin {
+                        // `lines` strips a trailing \r: rebuild with the file's own
+                        // line ending, so a CRLF file is not rewritten as LF.
+                        let eol = if before.contains("\r\n") { "\r\n" } else { "\n" };
+                        let mut rebuilt = String::new();
+                        for l in before.lines() {
+                            let replace = l.starts_with("const BIN = ") && l != line;
+                            rebuilt.push_str(if replace { line.as_str() } else { l });
+                            rebuilt.push_str(eol);
+                        }
+                        if !before.ends_with('\n') {
+                            rebuilt.truncate(rebuilt.len() - eol.len());
+                        }
+                        Some(rebuilt)
+                    } else {
+                        notes.push(format!(
+                            "Left {} unchanged: it is marked as installed by codegraphV but has no binary line to refresh. Delete it to reinstall Pi hooks.",
+                            path.display()
+                        ));
+                        None
+                    };
+                    if let Some(after) = after {
+                        planned.push(planned_file(path, existed, before, Some(after)));
+                    }
+                } else {
+                    notes.push(format!(
+                        "Found an existing {} that codegraphV did not install; left it untouched. Move it aside (or delete it) to let `install -t pi` manage Pi hooks.",
+                        path.display()
+                    ));
+                }
+            }
+        }
         if id == "claude" {
             let settings = self
                 .profile(loc, "CLAUDE_CONFIG_DIR", ".claude")
@@ -809,6 +872,24 @@ impl Environment {
             primary.into_iter().collect()
         }
     }
+    /// Where Pi auto-discovers extensions (`~/.pi/agent/extensions/` globally,
+    /// `.pi/extensions/` in a trusted project): docs.pi.dev/latest/extensions.
+    fn pi_hooks_path(&self, loc: Location) -> Option<PathBuf> {
+        self.agent_dir("pi", loc).map(|dir| dir.join("extensions/codegraphv-hooks.ts"))
+    }
+    /// The bundled extension with the installing binary in place of its token, escaped
+    /// for the TypeScript string literal that holds it.
+    fn pi_hooks_content(&self) -> String {
+        PI_HOOKS_EXTENSION.replacen(PI_HOOKS_BIN_TOKEN, &ts_string_escape(&self.executable), 1)
+    }
+    /// The `const BIN = ...` line [`Self::pi_hooks_content`] writes, for refreshing a
+    /// managed extension in place without touching anything else in it.
+    fn pi_hooks_bin_line(&self) -> String {
+        format!(
+            "const BIN = process.env.CODEGRAPHV_BIN ?? \"{}\";",
+            ts_string_escape(&self.executable)
+        )
+    }
 }
 fn action_for(file: &transaction::PlannedFile, remove: bool) -> &'static str {
     if file.after == file.before {
@@ -826,6 +907,19 @@ fn action_for(file: &transaction::PlannedFile, remove: bool) -> &'static str {
 fn planned_file(path: PathBuf, existed: bool, before: String, after: Option<String>) -> transaction::PlannedFile {
     let after = if !existed && after.as_deref().is_some_and(str::is_empty) { None } else { after };
     transaction::PlannedFile { path, before: existed.then_some(before), after }
+}
+/// A path inside a TypeScript double-quoted string literal: backslashes (Windows paths)
+/// and quotes are escaped, so the installed extension round-trips byte-identical.
+fn ts_string_escape(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 /// The launch arguments of an MCP entry.
 fn mcp_args(entry: &Value) -> Vec<String> {
