@@ -134,6 +134,29 @@ fn ground_truth(root: &Path, query: &Query) -> Result<Vec<Vec<Site>>, String> {
         .collect()
 }
 
+fn aggregate_only(options: &Options) -> bool {
+    options
+        .queries
+        .file_name()
+        .is_some_and(|name| name == "questions_heldout.json")
+}
+
+fn aggregate_report(metrics: &[(f64, f64)], n: usize, error_count: usize) -> Value {
+    let mean_recall = if metrics.is_empty() {
+        0.0
+    } else {
+        metrics.iter().map(|(recall, _)| recall).sum::<f64>() / metrics.len() as f64
+    };
+    let median_tokens = median(metrics.iter().map(|(_, tokens)| *tokens).collect());
+    json!({
+        "aggregate_only": true,
+        "n": n,
+        "mean_recall": mean_recall,
+        "median_tokens": median_tokens,
+        "error_count": error_count,
+    })
+}
+
 fn round1(x: f64) -> f64 {
     (x * 10.0).round() / 10.0
 }
@@ -300,24 +323,47 @@ pub fn run(options: &Options) -> Result<(), String> {
         .collect();
 
     if options.check_queries {
+        let aggregate = aggregate_only(options);
+        let mut checked = 0usize;
+        let mut errors = 0usize;
         for spec in &repos {
             let src = options.work.join(&spec.name).join("src");
             corpus::prepare(&spec.source, &options.repo_root, &src)
                 .map_err(|e| format!("{}: {e}", spec.name))?;
             for query in &spec.queries {
-                for (target, sites) in query.targets.iter().zip(ground_truth(&src, query)?) {
-                    let all: Vec<String> = sites
-                        .iter()
-                        .map(|(path, line)| format!("{path}:{line}"))
-                        .collect();
-                    println!(
-                        "{} {} {target}: {} site(s) {}",
-                        spec.name,
-                        query.id,
-                        sites.len(),
-                        all.join(" ")
-                    );
+                checked += 1;
+                match ground_truth(&src, query) {
+                    Ok(truths) => {
+                        if !aggregate {
+                            for (target, sites) in query.targets.iter().zip(truths) {
+                                let all: Vec<String> = sites
+                                    .iter()
+                                    .map(|(path, line)| format!("{path}:{line}"))
+                                    .collect();
+                                println!(
+                                    "{} {} {target}: {} site(s) {}",
+                                    spec.name,
+                                    query.id,
+                                    sites.len(),
+                                    all.join(" ")
+                                );
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        if aggregate {
+                            errors += 1;
+                        } else {
+                            return Err(error);
+                        }
+                    }
                 }
+            }
+        }
+        if aggregate {
+            println!("heldout aggregate check: n={checked} error_count={errors}");
+            if errors > 0 {
+                return Err(format!("heldout aggregate check failed: error_count={errors}"));
             }
         }
         return Ok(());
@@ -330,6 +376,13 @@ pub fn run(options: &Options) -> Result<(), String> {
     let cpus = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
+    let aggregate = aggregate_only(options);
+    let mut aggregate_metrics: Vec<(f64, f64)> = Vec::new();
+    let mut aggregate_n = 0usize;
+    let mut aggregate_errors = 0usize;
+    if aggregate && options.arms != [Arm::Rust] {
+        return Err("heldout aggregate requires exactly the rust arm".into());
+    }
     let mut report_repos = serde_json::Map::new();
     for spec in &repos {
         println!("== {}", spec.name);
@@ -352,12 +405,31 @@ pub fn run(options: &Options) -> Result<(), String> {
             .map(|arm| (arm.name().to_string(), json!([])))
             .collect();
         for query in &spec.queries {
-            let truth = ground_truth(&repo, query)?;
-            let mut progress = format!("  {}", query.id);
+            if aggregate {
+                aggregate_n += 1;
+            }
+            let truth = match ground_truth(&repo, query) {
+                Ok(truth) => truth,
+                Err(error) => {
+                    if aggregate {
+                        aggregate_errors += 1;
+                        println!("heldout completed {aggregate_n}");
+                        continue;
+                    }
+                    return Err(error);
+                }
+            };
+            let mut progress = if aggregate {
+                String::new()
+            } else {
+                format!("  {}", query.id)
+            };
             for &arm in &options.arms {
                 let mut row = serde_json::Map::new();
-                row.insert("id".into(), json!(query.id));
-                row.insert("query".into(), json!(query.q));
+                if !aggregate {
+                    row.insert("id".into(), json!(query.id));
+                    row.insert("query".into(), json!(query.q));
+                }
                 let outcome = match arm {
                     Arm::Rust => explore(options, &repo, query, &truth).map(|measured| {
                         if let Value::Object(measured) = measured {
@@ -380,37 +452,60 @@ pub fn run(options: &Options) -> Result<(), String> {
                     }
                 };
                 if let Err(error) = outcome {
-                    row.insert("error".into(), json!(error));
+                    if aggregate {
+                        aggregate_errors += 1;
+                    } else {
+                        row.insert("error".into(), json!(error));
+                    }
                 }
-                let shown = |k: &str| {
-                    row.get(k)
-                        .map(|v| v.to_string())
-                        .unwrap_or_else(|| "-".into())
-                };
-                progress += &format!(
-                    " {}={}/{}t/{}ms",
-                    arm.name(),
-                    row.get("recall")
-                        .map(|v| format!("{:.4}", v.as_f64().unwrap_or(0.0)))
-                        .unwrap_or_else(|| "ERR".into()),
-                    shown("out_tokens"),
-                    shown("wall_ms")
-                );
-                results[arm.name()]
-                    .as_array_mut()
-                    .expect("an arm's rows are an array")
-                    .push(Value::Object(row));
+                if aggregate {
+                    if let (Some(recall), Some(tokens)) = (
+                        row.get("recall").and_then(Value::as_f64),
+                        row.get("out_tokens").and_then(Value::as_f64),
+                    ) {
+                        aggregate_metrics.push((recall, tokens));
+                    }
+                } else {
+                    let shown = |k: &str| {
+                        row.get(k)
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|| "-".into())
+                    };
+                    progress += &format!(
+                        " {}={}/{}t/{}ms",
+                        arm.name(),
+                        row.get("recall")
+                            .map(|v| format!("{:.4}", v.as_f64().unwrap_or(0.0)))
+                            .unwrap_or_else(|| "ERR".into()),
+                        shown("out_tokens"),
+                        shown("wall_ms")
+                    );
+                    results[arm.name()]
+                        .as_array_mut()
+                        .expect("an arm's rows are an array")
+                        .push(Value::Object(row));
+                }
             }
-            println!("{progress}");
+            if aggregate {
+                println!("heldout completed {aggregate_n}");
+            } else {
+                println!("{progress}");
+            }
         }
         report_repos.insert(spec.name.clone(), json!({"index": index, "arms": results}));
     }
     let arm_names: Vec<&str> = options.arms.iter().map(|a| a.name()).collect();
-    let report = json!({
-        "machine": {"cpus": cpus, "platform": platform()},
-        "settings": {"runs": options.runs, "warmup": options.warmup, "arms": arm_names},
-        "repos": report_repos,
-    });
+    let machine = json!({"cpus": cpus, "platform": platform()});
+    let settings = json!({"runs": options.runs, "warmup": options.warmup, "arms": arm_names});
+    let report = if aggregate {
+        aggregate_report(&aggregate_metrics, aggregate_n, aggregate_errors)
+    } else {
+        json!({
+            "machine": machine,
+            "settings": settings,
+            "repos": report_repos,
+        })
+    };
     let out = options
         .out
         .clone()
@@ -420,7 +515,14 @@ pub fn run(options: &Options) -> Result<(), String> {
     }
     std::fs::write(&out, serde_json::to_string_pretty(&report).unwrap())
         .map_err(|e| format!("write {}: {e}", out.display()))?;
-    let table = table(&report);
+    let table = if aggregate {
+        format!(
+            "heldout aggregate: n={} mean_recall={} median_tokens={} error_count={}",
+            report["n"], report["mean_recall"], report["median_tokens"], report["error_count"]
+        )
+    } else {
+        table(&report)
+    };
     std::fs::write(out.with_extension("md"), format!("{table}\n")).map_err(|e| e.to_string())?;
     println!("{table}\n\nreport: {}", out.display());
     Ok(())
@@ -500,6 +602,19 @@ mod tests {
         assert_eq!(median(vec![3.0, 1.0, 2.0]), 2.0);
         assert_eq!(median(vec![4.0, 1.0, 2.0, 3.0]), 2.5);
         assert_eq!(median(vec![]), 0.0);
+    }
+
+    #[test]
+    fn aggregate_report_contains_no_per_question_fields() {
+        let report = aggregate_report(&[(1.0, 100.0), (0.5, 300.0)], 2, 0);
+        assert_eq!(report["n"], json!(2));
+        assert_eq!(report["mean_recall"], json!(0.75));
+        assert_eq!(report["median_tokens"], json!(200.0));
+        assert_eq!(report["error_count"], json!(0));
+        let text = report.to_string();
+        assert!(!text.contains("query"));
+        assert!(!text.contains("\"id\""));
+        assert!(!text.contains("recall\":1"));
     }
 
     #[test]

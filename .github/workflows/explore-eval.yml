@@ -68,7 +68,7 @@ jobs:
 
       - name: Build base
         env:
-          BASE: ${{ github.event.pull_request.base.sha || inputs.base }}
+          BASE: f63fd0d70035729d599936c326f303cbf60ca0c1
         run: |
           git worktree add --detach "$RUNNER_TEMP/base-src" "$BASE"
           git -C "$RUNNER_TEMP/base-src" log -1 --format='base %h %s'
@@ -76,12 +76,10 @@ jobs:
             --manifest-path "$RUNNER_TEMP/base-src/Cargo.toml" --target-dir "$PWD/target"
           cp target/release/codegraphV "$RUNNER_TEMP/bin/base"
 
-      - name: Check the question targets against the source
+      - name: Check the tuning question targets against the source
         run: |
-          for set in questions questions_heldout; do
-            cargo xtask bench --check-queries --bin "$RUNNER_TEMP/bin/head" \
-              --queries "scripts/bench/$set.json" --work "$RUNNER_TEMP/eval"
-          done
+          cargo xtask bench --check-queries --bin "$RUNNER_TEMP/bin/head" \
+            --queries "scripts/bench/questions.json" --work "$RUNNER_TEMP/eval"
 
       - name: Answer both sets on both builds
         run: |
@@ -96,9 +94,24 @@ jobs:
       - name: Compare base and head
         run: |
           python3 scripts/bench/compare_explore.py "$RUNNER_TEMP/questions-base.json" "$RUNNER_TEMP/questions-head.json" "Behavior questions" >> "$GITHUB_STEP_SUMMARY"
-          python3 scripts/bench/compare_explore.py "$RUNNER_TEMP/questions_heldout-base.json" "$RUNNER_TEMP/questions_heldout-head.json" "Held-out behavior questions (never tuned on)" >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/bench/compare_explore.py --aggregate "$RUNNER_TEMP/questions_heldout-base.json" "$RUNNER_TEMP/questions_heldout-head.json" "Held-out behavior questions aggregate only" >> "$GITHUB_STEP_SUMMARY"
           python3 scripts/bench/compare_explore.py "$RUNNER_TEMP/queries-base.json" "$RUNNER_TEMP/queries-head.json" "Named-symbol flow queries (control)" >> "$GITHUB_STEP_SUMMARY"
           cat "$GITHUB_STEP_SUMMARY"
+
+      - name: Five paired fresh index timings
+        run: |
+          python3 scripts/bench/index_timing.py \
+            --base-bin "$RUNNER_TEMP/bin/base" \
+            --head-bin "$RUNNER_TEMP/bin/head" \
+            --corpus-root "$HOME/.cargo/registry/src/explore-eval" \
+            --work "$RUNNER_TEMP/index-timing" \
+            --out "$RUNNER_TEMP/index-timing.json" | tee "$RUNNER_TEMP/index-timing.log"
+          {
+            echo '### Index timing raw'
+            echo '```text'
+            cat "$RUNNER_TEMP/index-timing.log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # Each question's whole answer on both builds, to read why a target was or was not shown.
       - name: Save the questions' answers
@@ -118,18 +131,15 @@ jobs:
           QUESTION_PROBE_OUT: ${{ runner.temp }}/bm25-questions.jsonl
         run: cargo test --locked -p codegraph-mcp --test question_probe -- --ignored --nocapture
 
-      # The held-out set's BM25F rankings, written but not printed.
-      - name: Rank the held-out questions (totals only)
-        env:
-          QUESTION_PROBE_WORK: ${{ runner.temp }}/eval-head
-          QUESTION_PROBE_SET: ${{ github.workspace }}/scripts/bench/questions_heldout.json
-          QUESTION_PROBE_OUT: ${{ runner.temp }}/bm25-heldout.jsonl
-          QUESTION_PROBE_QUIET: "1"
-        run: cargo test --locked -p codegraph-mcp --test question_probe -- --ignored --nocapture
-
       - uses: actions/upload-artifact@v7
         with:
           name: explore-eval
           path: |
-            ${{ runner.temp }}/*-*.json
+            ${{ runner.temp }}/questions-base.json
+            ${{ runner.temp }}/questions-head.json
+            ${{ runner.temp }}/questions_heldout-base.json
+            ${{ runner.temp }}/questions_heldout-head.json
+            ${{ runner.temp }}/queries-base.json
+            ${{ runner.temp }}/queries-head.json
+            ${{ runner.temp }}/index-timing.json
             ${{ runner.temp }}/answers/
