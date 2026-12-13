@@ -117,13 +117,24 @@ fn answers_questions(kind: NodeKind) -> bool {
     )
 }
 
-/// A candidate's three fields, as stem counts.
-struct Document {
+/// A candidate's scoring facts, compact (F3): only what scoring downstream
+/// needs — the per-field total stem counts are folded into `length`, and the
+/// per-query-stem counts per field into `tf`. The full stem maps are dropped
+/// after extraction, so retaining every admitted definition no longer retains
+/// every distinct stem of every 400-line body: per definition the retained
+/// facts are one `Node`, `query.len()` × 4 counts, and three scalars.
+///
+/// Field order in `tf` is [name, path, doc, body], matching the
+/// NAME/PATH/DOC/BODY weights. `Node` holds no source text — id, kind, names,
+/// file path, lines, and the index's docstring/signature — and it is kept
+/// whole because scoring returns it (`follow_callees`, rendering).
+struct DefinitionStats {
     node: Node,
-    name: HashMap<String, usize>,
-    path: HashMap<String, usize>,
-    doc: HashMap<String, usize>,
-    body: HashMap<String, usize>,
+    /// Per-query-stem counts per field, aligned with the `query` order:
+    /// `tf[i]` is the [name, path, doc, body] counts of `query[i]`.
+    tf: Vec<[usize; 4]>,
+    /// The weighted length: every stem of every field counts, not only the
+    /// query stems — a body of filler still lengthens its definition.
     length: f64,
     /// What the score is multiplied by (a test file's definition keeps a fifth).
     factor: f64,
@@ -131,12 +142,36 @@ struct Document {
     bonus: bool,
 }
 
-fn counts(stems: Vec<String>) -> HashMap<String, usize> {
-    let mut map = HashMap::new();
-    for s in stems {
-        *map.entry(s).or_default() += 1;
+impl DefinitionStats {
+    /// Build from the four fields' stem lists, already tokenized exactly as
+    /// scoring tokenizes them, and the query-stem index (`query[i]` -> `i`).
+    /// The stem lists are transient: only the counts above are retained.
+    /// The path stems are computed once per file by the caller and shared by
+    /// every definition in it — the same counts the old per-definition clone
+    /// of the path map held.
+    fn from_stems(
+        node: Node,
+        fields: [&[String]; 4],
+        query_index: &HashMap<&str, usize>,
+        factor: f64,
+        bonus: bool,
+    ) -> Self {
+        let mut tf = vec![[0usize; 4]; query_index.len()];
+        let mut totals = [0usize; 4];
+        for (i, field) in fields.iter().enumerate() {
+            totals[i] = field.len();
+            for s in field.iter() {
+                if let Some(&j) = query_index.get(s.as_str()) {
+                    tf[j][i] += 1;
+                }
+            }
+        }
+        let length = NAME_WEIGHT * totals[0] as f64
+            + PATH_WEIGHT * totals[1] as f64
+            + DOC_WEIGHT * totals[2] as f64
+            + BODY_WEIGHT * totals[3] as f64;
+        DefinitionStats { node, tf, length, factor, bonus }
     }
-    map
 }
 
 /// The gate scanner: decides, over a file's bytes in fixed-size chunks,
@@ -587,17 +622,14 @@ pub fn answer(cg: &CodeGraph, words: &[String], limit: usize) -> Vec<(Node, f64)
 }
 
 /// Whether any query stem occurs in any scored field of any candidate from one file
-/// — the R1 admission test. This is the same predicate the `df` count below uses per
-/// definition (`name`/`path`/`doc`/`body` contain the stem), lifted to the file, so
-/// admission and scoring agree on what a match is: every definition that can score
-/// comes from an admitted file. (One way only: a stem-less definition in an admitted
-/// file still joins `n` and the average length, scoring 0.)
-fn file_matches_query(query: &[String], documents: &[Document]) -> bool {
-    documents.iter().any(|d| {
-        query
-            .iter()
-            .any(|t| d.name.contains_key(t) || d.path.contains_key(t) || d.doc.contains_key(t) || d.body.contains_key(t))
-    })
+/// — the R1 admission test. `tf` counts query stems only, so any positive count is
+/// a match in that field; this is the same predicate the `df` count below uses per
+/// definition, lifted to the file, so admission and scoring agree on what a match is:
+/// every definition that can score comes from an admitted file. (One way only: a
+/// stem-less definition in an admitted file still joins `n` and the average length,
+/// scoring 0.)
+fn file_matches_query(stats: &[DefinitionStats]) -> bool {
+    stats.iter().any(|d| d.tf.iter().any(|counts| counts.iter().any(|c| *c > 0)))
 }
 
 /// Fixed-size chunk for the F1 staged admission scan: the scan's live buffers
@@ -610,7 +642,7 @@ const ADMISSION_CHUNK_BYTES: usize = 64 * 1024;
 /// The F1 admission scanner: decides, over a file's bytes in fixed-size chunks,
 /// whether any query stem occurs in the stemmed tokens of the scored fields of
 /// one file — the same decision `file_matches_query` makes over built
-/// `Document`s, without ever holding the file's text.
+/// `DefinitionStats`, without ever holding the file's text.
 ///
 /// The scanner only tokenizes the lines of a definition's body window (see
 /// `file_admitted_streamed`); every other line is skipped, so a stem in
@@ -618,12 +650,12 @@ const ADMISSION_CHUNK_BYTES: usize = 64 * 1024;
 /// boundaries and split at line boundaries exactly as `stems()` tokenizes the
 /// joined body text, so the token stream is the same one scoring sees.
 ///
-/// What it does NOT do: it builds no `Document`s. An admitted file is read a
+/// What it does NOT do: it builds no stats. An admitted file is read a
 /// second time by `answer_capped` to build them, so an admitted file's bytes
 /// cross the reader twice (no claim is made here about how cheap that second read is); a
 /// dropped file is read once, in chunks, and never materialised. It also does
-/// not change what is scored: the second read builds the very same
-/// `Document`s R1 built, and a debug assertion there cross-checks the
+/// not change what is scored: the second read builds the same scoring facts
+/// R1's `Document`s held, and a debug assertion there cross-checks the
 /// admission against the R1 predicate.
 struct AdmissionScanner<'q> {
     query: &'q HashSet<String>,
@@ -861,12 +893,12 @@ impl<'q> AdmissionScanner<'q> {
 }
 
 /// Whether one file is admitted by the R1 stem-space predicate, decided by a
-/// staged scan of its bytes (F1) instead of by building its `Document`s.
+/// staged scan of its bytes (F1) instead of by building its stats.
 ///
 /// Admission needs three things, exactly as `answer_capped` needs them: the
 /// file reads as UTF-8 (otherwise R1's `read_to_string` drops it before any
 /// field is looked at), it holds at least one answerable definition (the
-/// caller only passes those — with none there is no `Document` for the
+/// caller only passes those — with none there is no candidate for the
 /// predicate to see), and a query stem occurs in the stemmed tokens of its
 /// path, a name, a docstring, or a body window. The path, names and
 /// docstrings come from the index, so they are checked without touching the
@@ -880,7 +912,7 @@ fn file_admitted_streamed(
 ) -> bool {
     // The path is scored per definition from the index, so it is checked
     // without touching the file — the same stemmed path `answer_capped`
-    // puts in every `Document`.
+    // puts in every candidate's stats.
     let path_match = stems(file_path.rsplit_once('.').map_or(file_path, |(p, _)| p))
         .iter()
         .any(|s| query.contains(s));
@@ -948,7 +980,13 @@ pub fn answer_capped(
     let tests_asked = named.iter().any(|w| TEST_WORDS.contains(&w.as_str()));
     let root = std::path::Path::new(cg.project_root());
     let query_set: HashSet<String> = query.iter().cloned().collect();
-    let mut documents: Vec<Document> = Vec::new();
+    // The query-stem index for the compact stats: `query[i]` -> `i`.
+    let query_index: HashMap<&str, usize> =
+        query.iter().enumerate().map(|(i, t)| (t.as_str(), i)).collect();
+    // F3: only the compact stats are retained across admitted files — the
+    // file's text is still read whole per admitted file (transient), but the
+    // full stem maps are dropped after extraction.
+    let mut stats: Vec<DefinitionStats> = Vec::new();
     let mut read = 0u64;
     for file in cg.get_files().unwrap_or_default() {
         if read > max_bytes {
@@ -957,7 +995,8 @@ pub fn answer_capped(
         let nodes = cg.get_nodes_by_file(&file.path).unwrap_or_default();
         // F1: decide admission with the staged scan, which never holds the
         // file's text — the whole-file read below runs only for admitted
-        // files, so a dropped file costs one chunked pass and no `Document`s.
+        // files, so a dropped file costs one chunked pass and no retained
+        // candidates.
         // A file with no answerable definition has no candidate for the R1
         // predicate to see, so it is dropped here, as before, and (as
         // before) it spends none of the read budget.
@@ -973,13 +1012,16 @@ pub fn answer_capped(
         let Ok(text) = std::fs::read_to_string(root.join(&file.path)) else { continue };
         let lines: Vec<&str> = text.lines().collect();
         let in_tests = is_non_production(&file.path);
-        let path = counts(stems(file.path.rsplit_once('.').map_or(file.path.as_str(), |(p, _)| p)));
+        // The path stems are computed once per file and shared by every
+        // definition in it — the same counts the old per-definition clone of
+        // the path map held, without the clone.
+        let path_stems = stems(file.path.rsplit_once('.').map_or(file.path.as_str(), |(p, _)| p));
         // Candidates are built exactly as R1 built them; only admitted files
         // reach this point, and only admitted files consume the read budget
         // (the M2 fix R1 made — a dropped file never reaches `read +=`).
         // A file whose text cannot be read contributes no candidates and is
         // dropped the same way.
-        let mut file_documents: Vec<Document> = Vec::new();
+        let mut file_stats: Vec<DefinitionStats> = Vec::new();
         for node in nodes {
             if !answers_questions(node.kind) {
                 continue;
@@ -987,48 +1029,55 @@ pub fn answer_capped(
             let start = node.start_line.max(1) as usize;
             let end = (node.end_line.min(node.start_line.saturating_add(BODY_LINES)) as usize).min(lines.len());
             let body_text = if start <= end { lines[start - 1..end].join("\n") } else { String::new() };
-            let name = counts(stems(&node.name));
-            let doc = counts(node.docstring.as_deref().map(stems).unwrap_or_default());
-            let body = counts(stems(&body_text));
-            let length = name.values().sum::<usize>() as f64 * NAME_WEIGHT
-                + path.values().sum::<usize>() as f64 * PATH_WEIGHT
-                + doc.values().sum::<usize>() as f64 * DOC_WEIGHT
-                + body.values().sum::<usize>() as f64 * BODY_WEIGHT;
+            let name_stems = stems(&node.name);
+            let doc_stems = node.docstring.as_deref().map(stems).unwrap_or_default();
+            let body_stems = stems(&body_text);
             let factor = if in_tests && !tests_asked { TEST_FACTOR } else { 1.0 };
             let bonus = named.contains(&node.name.to_lowercase());
-            file_documents.push(Document { node, name, path: path.clone(), doc, body, length, factor, bonus });
+            file_stats.push(DefinitionStats::from_stems(
+                node,
+                [&name_stems, &path_stems, &doc_stems, &body_stems],
+                &query_index,
+                factor,
+                bonus,
+            ));
         }
         // The staged scan admitted this file, so the R1 predicate over the
         // built candidates must agree: this cross-checks the scan against
         // `file_matches_query` on every admitted file in debug builds.
         debug_assert!(
-            file_matches_query(&query, &file_documents),
+            file_matches_query(&file_stats),
             "F1 admitted a file its R1 predicate rejects: {}",
             file.path
         );
         read += text.len() as u64;
-        documents.extend(file_documents);
+        stats.extend(file_stats);
     }
-    if documents.is_empty() {
+    if stats.is_empty() {
         return Vec::new();
     }
-    let n = documents.len() as f64;
-    let average = documents.iter().map(|d| d.length).sum::<f64>() / n;
+    let n = stats.len() as f64;
+    let average = stats.iter().map(|d| d.length).sum::<f64>() / n;
     let df: HashMap<&String, f64> = query
         .iter()
-        .map(|t| (t, documents.iter().filter(|d| d.name.contains_key(t) || d.path.contains_key(t) || d.doc.contains_key(t) || d.body.contains_key(t)).count() as f64))
+        .enumerate()
+        .map(|(i, t)| {
+            (t, stats.iter().filter(|d| d.tf[i].iter().any(|c| *c > 0)).count() as f64)
+        })
         .collect();
-    let mut scored: Vec<(Node, f64)> = documents
+    let mut scored: Vec<(Node, f64)> = stats
         .into_iter()
         .map(|d| {
             let norm = 1.0 - B + B * d.length / average.max(1.0);
             let mut score: f64 = query
                 .iter()
-                .map(|t| {
-                    let tf = NAME_WEIGHT * *d.name.get(t).unwrap_or(&0) as f64
-                        + PATH_WEIGHT * *d.path.get(t).unwrap_or(&0) as f64
-                        + DOC_WEIGHT * *d.doc.get(t).unwrap_or(&0) as f64
-                        + BODY_WEIGHT * *d.body.get(t).unwrap_or(&0) as f64;
+                .enumerate()
+                .map(|(i, t)| {
+                    // `tf[i]` is [name, path, doc, body].
+                    let tf = NAME_WEIGHT * d.tf[i][0] as f64
+                        + PATH_WEIGHT * d.tf[i][1] as f64
+                        + DOC_WEIGHT * d.tf[i][2] as f64
+                        + BODY_WEIGHT * d.tf[i][3] as f64;
                     if tf == 0.0 {
                         return 0.0;
                     }
@@ -1191,11 +1240,11 @@ mod tests {
 
     // --- F1: staged admission scan -----------------------------------------
     //
-    // The scanner must agree with the R1 predicate over built `Document`s on
-    // every input: the same token stream, the same stems, the same fields.
-    // The oracle below builds one `Document` from the same text and asks
-    // `file_matches_query`; the scan must give the same answer at every read
-    // size, including one byte per read.
+    // The scanner must agree with the R1 predicate over the candidates'
+    // stats on every input: the same token stream, the same stems, the same
+    // fields. The oracle below builds one `DefinitionStats` from the same
+    // text and asks `file_matches_query`; the scan must give the same answer
+    // at every read size, including one byte per read.
 
     /// A reader that returns at most `cap` bytes per `read`, however large its
     /// input is: chunk boundaries fall at arbitrary positions, so a scan that
@@ -1225,9 +1274,9 @@ mod tests {
         (query, set)
     }
 
-    /// The R1 predicate over a `Document` built from the same text: the oracle
-    /// the staged scan must agree with. `body_text` is the joined body-window
-    /// lines, as `answer_capped` builds them.
+    /// The R1 predicate over a `DefinitionStats` built from the same text:
+    /// the oracle the staged scan must agree with. `body_text` is the joined
+    /// body-window lines, as `answer_capped` builds them.
     fn reference_matches(
         body_text: &str,
         name: &str,
@@ -1235,8 +1284,14 @@ mod tests {
         doc: Option<&str>,
         query: &[String],
     ) -> bool {
-        let document = Document {
-            node: Node::new(
+        let query_index: HashMap<&str, usize> =
+            query.iter().enumerate().map(|(i, t)| (t.as_str(), i)).collect();
+        let name_stems = stems(name);
+        let path_stems = stems(path);
+        let doc_stems = doc.map(stems).unwrap_or_default();
+        let body_stems = stems(body_text);
+        let stats = DefinitionStats::from_stems(
+            Node::new(
                 "test",
                 NodeKind::Function,
                 name,
@@ -1249,15 +1304,12 @@ mod tests {
                 0,
                 0,
             ),
-            name: counts(stems(name)),
-            path: counts(stems(path)),
-            doc: counts(doc.map(stems).unwrap_or_default()),
-            body: counts(stems(body_text)),
-            length: 0.0,
-            factor: 1.0,
-            bonus: false,
-        };
-        file_matches_query(query, &[document])
+            [&name_stems, &path_stems, &doc_stems, &body_stems],
+            &query_index,
+            1.0,
+            false,
+        );
+        file_matches_query(&[stats])
     }
 
     /// Run the staged scan over `bytes`, with each `read` returning at most
@@ -1276,7 +1328,7 @@ mod tests {
     #[test]
     fn f1_streamed_scan_agrees_with_the_r1_predicate() {
         // (body text, query words, expected): the staged scan and the R1
-        // predicate over built `Document`s must give the same answer, at
+        // predicate over built stats must give the same answer, at
         // every read size — including one byte per read, which puts a chunk
         // boundary inside every token and every multi-byte character.
         let long_token = "x".repeat(5000);
@@ -1590,5 +1642,101 @@ mod tests {
         let mut reader = CappedReader { inner: std::io::Cursor::new(bytes), cap: 1 };
         assert!(scanner.scan(&mut reader));
         assert!(scanner.can_stop());
+    }
+
+    // --- F3: compact per-definition stats --------------------------------
+    //
+    // `DefinitionStats::from_stems` must keep exactly what scoring needs:
+    // the length counts EVERY stem of every field, while `tf` counts only
+    // the query stems. A length built from query stems alone, or a `tf`
+    // that drops a field, moves the pinned integration scores (see the F3
+    // tests in `tests/question_answer.rs`); these unit tests pin the
+    // extractor itself.
+
+    fn f3_stats_for(
+        name: &str,
+        path: &str,
+        doc: Option<&str>,
+        body: &str,
+        query: &[String],
+    ) -> DefinitionStats {
+        let query_index: HashMap<&str, usize> =
+            query.iter().enumerate().map(|(i, t)| (t.as_str(), i)).collect();
+        let name_stems = stems(name);
+        let path_stems = stems(path);
+        let doc_stems = doc.map(stems).unwrap_or_default();
+        let body_stems = stems(body);
+        DefinitionStats::from_stems(
+            Node::new(
+                "test",
+                NodeKind::Function,
+                name,
+                name,
+                path,
+                codegraph_types::Language::Rust,
+                1,
+                1,
+                0,
+                0,
+                0,
+            ),
+            [&name_stems, &path_stems, &doc_stems, &body_stems],
+            &query_index,
+            1.0,
+            false,
+        )
+    }
+
+    #[test]
+    fn f3_stats_keep_every_stem_in_the_length_but_only_query_stems_in_tf() {
+        // `movie` in every field, `quantum` nowhere: the length counts the
+        // doc and body filler too, while `tf` holds only the query stems.
+        // Field totals: name 1, path 1, doc 7, body 16 — the same totals the
+        // old `counts` maps summed to.
+        let (query, _) = query_stems(&["movies", "quantum"]);
+        let stats = f3_stats_for(
+            "movie",
+            "movie",
+            Some("movie plays a video track for the viewer."),
+            "pub fn movie(title: &str) -> bool {\n    let viewer_sees_movie = true;\n    let _ = title;\n    viewer_sees_movie\n}",
+            &query,
+        );
+        assert_eq!(stats.length, 3.0 * 1.0 + 2.0 * 1.0 + 2.0 * 7.0 + 1.0 * 16.0);
+        // `tf`, aligned with query [movy, quantum]: movy in every field
+        // (name 1, path 1, doc 1, body 3), quantum in none.
+        assert_eq!(stats.tf, vec![[1, 1, 1, 3], [0, 0, 0, 0]]);
+        assert!(file_matches_query(&[stats]));
+    }
+
+    #[test]
+    fn f3_stats_keep_a_stemless_definition_and_share_one_path() {
+        // No query stem anywhere except the path: the definition still joins
+        // the population (its length counts every stem), and `tf` shows the
+        // path-only match — the same path counts every definition in the
+        // file shares.
+        let (query, _) = query_stems(&["movies", "quantum"]);
+        let stats = f3_stats_for(
+            "unrelated",
+            "movie",
+            None,
+            "pub fn unrelated() -> u32 {\n    1\n}",
+            &query,
+        );
+        // Totals: name 1, path 1, doc 0, body 4.
+        assert_eq!(stats.length, 3.0 * 1.0 + 2.0 * 1.0 + 2.0 * 0.0 + 1.0 * 4.0);
+        assert_eq!(stats.tf, vec![[0, 1, 0, 0], [0, 0, 0, 0]]);
+        assert!(file_matches_query(&[stats]));
+        // Nothing anywhere, not even the path: no match, but the length is
+        // still every stem — the definition still joins n and the average.
+        let stats = f3_stats_for(
+            "unrelated",
+            "plain",
+            None,
+            "pub fn unrelated() -> u32 {\n    1\n}",
+            &query,
+        );
+        assert_eq!(stats.length, 3.0 * 1.0 + 2.0 * 1.0 + 2.0 * 0.0 + 1.0 * 4.0);
+        assert_eq!(stats.tf, vec![[0, 0, 0, 0], [0, 0, 0, 0]]);
+        assert!(!file_matches_query(&[stats]));
     }
 }
