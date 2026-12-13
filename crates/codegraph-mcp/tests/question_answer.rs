@@ -1,6 +1,9 @@
 //! `explore::question::answer` on small real indexes: what a question in words brings forward.
 
-use codegraph_mcp::explore::question::{answer, answer_capped, missing_words, missing_words_capped};
+use codegraph_mcp::explore::question::{
+    answer, answer_capped, missing_words, missing_words_capped, split_identifier, stem,
+};
+use std::collections::{HashMap, HashSet};
 
 fn indexed(source: &str) -> (tempfile::TempDir, codegraph_core::CodeGraph) {
     let dir = tempfile::tempdir().unwrap();
@@ -830,4 +833,440 @@ fn gate_name_only_and_doc_only_matches_in_big_files_are_found() {
     let files: Vec<(&str, &str)> = vec![("big.rs", &doc_src), ("quantum.rs", QUANTUM_SRC)];
     let (_dir, cg) = indexed_many(&files);
     assert!(missing_words(&cg, &words(&["movies", "quantum"])).is_empty());
+}
+
+// --- F3: compact per-definition stats (RSS fix) ---------------------------
+//
+// F3 replaces the retained full `Document`s — four stem maps per definition,
+// the body map holding every distinct stem of up to 400 lines — with compact
+// per-definition statistics: per-field total stem counts (for `length`),
+// per-query-stem counts per field (for tf and df), node, factor, bonus.
+// These tests are PINs: they assert the exact (Node, score) output of
+// `answer()` — file, name and id, in rank order, with the score bit-for-bit —
+// recomputed by an independent oracle in this file from the fixture sources
+// alone. They pass on the pre-F3 code and fail if F3's compact stats lose or
+// move a single count. Discrimination was shown before implementation with a
+// replica of the scorer: length-from-query-stems-only, dropped path tf,
+// dropped doc tf, dropped bonus, dropped test factor, df = n, and stem-less
+// definitions dropped from the population each move at least one pinned
+// score (see the F3 report). Edge cases pinned: a query stem missing from
+// some fields (path-only, doc-only, body-only), a stem-less definition in an
+// admitted file (it still joins n and the average length), the test factor
+// (0.2, lifted when tests are asked), the name bonus, and a big file with
+// many definitions whose longest body is capped at 400 lines.
+
+// One definition of an F3 fixture: its indexed position, docstring, and id
+// (the id is `function:` + the first 16 bytes of SHA-256 over
+// "path:function:name:start_line", as `NodeIdAllocator` builds it).
+struct F3Def {
+    name: &'static str,
+    start: u32,
+    end: u32,
+    doc: Option<&'static str>,
+    id: &'static str,
+}
+
+struct F3File<'a> {
+    path: &'a str,
+    source: &'a str,
+    defs: &'a [F3Def],
+    in_tests: bool,
+}
+
+/// The stems of a text's words, identifiers split — the same tokenization
+/// `answer()` scores, via its public helpers.
+fn f3_stems(text: &str) -> Vec<String> {
+    split_identifier(text)
+        .into_iter()
+        .filter(|p| p.chars().count() >= 2)
+        .map(|p| stem(&p))
+        .collect()
+}
+
+fn f3_counts(stems: Vec<String>) -> HashMap<String, usize> {
+    let mut map = HashMap::new();
+    for s in stems {
+        *map.entry(s).or_default() += 1;
+    }
+    map
+}
+
+/// Independent BM25F oracle for the F3 pins: recomputes every (Node, score)
+/// from the fixture sources alone — its own counting, its own formula — so
+/// the test fails bit-for-bit if the compact stats lose a count. Field order
+/// is [name, path, doc, body]; weights 3/2/2/1, K1 1.2, B 0.75, test factor
+/// 0.2, body window capped at start + 400 lines — all as `answer_capped`
+/// has them. Fixtures hold no calls between definitions, so the callee
+/// follow-on is a no-op and the oracle does not model it.
+fn f3_oracle(files: &[F3File], words: &[&str]) -> Vec<(String, String, String, u64)> {
+    let mut seen = HashSet::new();
+    let mut query: Vec<String> = Vec::new();
+    for w in words {
+        for s in f3_stems(w) {
+            if s.chars().count() >= 3 && seen.insert(s.clone()) {
+                query.push(s);
+            }
+        }
+    }
+    assert!(query.len() >= 2, "answer() needs at least two usable stems");
+    let named: HashSet<String> = words.iter().map(|w| w.to_lowercase()).collect();
+    let tests_asked = named.iter().any(|w| {
+        matches!(
+            w.as_str(),
+            "test"
+                | "tests"
+                | "tested"
+                | "testing"
+                | "bench"
+                | "benchmark"
+                | "example"
+                | "examples"
+                | "fixture"
+                | "spec"
+        )
+    });
+    // (file, name, id, fields [name, path, doc, body], length, factor, bonus)
+    let mut docs: Vec<(String, String, String, [HashMap<String, usize>; 4], f64, f64, bool)> =
+        Vec::new();
+    for file in files {
+        let lines: Vec<&str> = file.source.lines().collect();
+        let path_stems =
+            f3_stems(file.path.rsplit_once('.').map_or(file.path, |(p, _)| p));
+        let mut file_docs = Vec::new();
+        let mut admitted = false;
+        for def in file.defs {
+            let start = def.start.max(1) as usize;
+            let end = (def.end.min(def.start.saturating_add(400)) as usize).min(lines.len());
+            let body_text =
+                if start <= end { lines[start - 1..end].join("\n") } else { String::new() };
+            let fields = [
+                f3_counts(f3_stems(def.name)),
+                f3_counts(path_stems.clone()),
+                f3_counts(def.doc.map(f3_stems).unwrap_or_default()),
+                f3_counts(f3_stems(&body_text)),
+            ];
+            if query.iter().any(|t| fields.iter().any(|m| m.contains_key(t))) {
+                admitted = true;
+            }
+            let length = 3.0 * fields[0].values().sum::<usize>() as f64
+                + 2.0 * fields[1].values().sum::<usize>() as f64
+                + 2.0 * fields[2].values().sum::<usize>() as f64
+                + fields[3].values().sum::<usize>() as f64;
+            let factor = if file.in_tests && !tests_asked { 0.2 } else { 1.0 };
+            let bonus = named.contains(&def.name.to_lowercase());
+            file_docs.push((
+                file.path.to_string(),
+                def.name.to_string(),
+                def.id.to_string(),
+                fields,
+                length,
+                factor,
+                bonus,
+            ));
+        }
+        // Admission is per file: every definition of an admitted file joins
+        // the population, even one with no query stem at all.
+        if admitted {
+            docs.extend(file_docs);
+        }
+    }
+    assert!(!docs.is_empty(), "fixture admits nothing");
+    let n = docs.len() as f64;
+    let average = docs.iter().map(|d| d.4).sum::<f64>() / n;
+    let df: HashMap<&String, f64> = query
+        .iter()
+        .map(|t| (t, docs.iter().filter(|d| d.3.iter().any(|m| m.contains_key(t))).count() as f64))
+        .collect();
+    let mut scored: Vec<(String, String, String, f64)> = docs
+        .iter()
+        .map(|d| {
+            let norm = 1.0 - 0.75 + 0.75 * d.4 / average.max(1.0);
+            let mut score: f64 = query
+                .iter()
+                .map(|t| {
+                    let tf = 3.0 * *d.3[0].get(t).unwrap_or(&0) as f64
+                        + 2.0 * *d.3[1].get(t).unwrap_or(&0) as f64
+                        + 2.0 * *d.3[2].get(t).unwrap_or(&0) as f64
+                        + *d.3[3].get(t).unwrap_or(&0) as f64;
+                    if tf == 0.0 {
+                        return 0.0;
+                    }
+                    let idf = (1.0 + (n - df[t] + 0.5) / (df[t] + 0.5)).ln();
+                    idf * tf * (1.2 + 1.0) / (tf + 1.2 * norm)
+                })
+                .sum();
+            score *= d.5;
+            if d.6 {
+                score += score.max(1.0);
+            }
+            (d.0.clone(), d.1.clone(), d.2.clone(), score)
+        })
+        .filter(|(_, _, _, s)| *s > 0.0)
+        .collect();
+    scored.sort_by(|a, b| b.3.total_cmp(&a.3).then_with(|| a.2.cmp(&b.2)));
+    let mut names = HashSet::new();
+    scored.retain(|(f, n, _, _)| names.insert((f.clone(), n.clone())));
+    scored.into_iter().map(|(f, n, id, s)| (f, n, id, s.to_bits())).collect()
+}
+
+/// `answer()` output as (file, name, id, score bits), in rank order.
+fn f3_ranked(ranked: &[(codegraph_types::Node, f64)]) -> Vec<(String, String, String, u64)> {
+    ranked
+        .iter()
+        .map(|(n, s)| (n.file_path.clone(), n.name.clone(), n.id.clone(), s.to_bits()))
+        .collect()
+}
+
+const F3_MOVIE_SRC: &str = "/// movie plays a video track for the viewer.\n\
+     pub fn movie(title: &str) -> bool {\n    let viewer_sees_movie = true;\n    let _ = title;\n    viewer_sees_movie\n}\n\
+     pub fn unrelated() -> u32 {\n    1\n}\n";
+const F3_NOTES_SRC: &str = "pub fn notes() -> u32 {\n    1\n}\n";
+
+const F3_DEFS_MOVIE: &[F3Def] = &[
+    F3Def {
+        name: "movie",
+        start: 2,
+        end: 6,
+        doc: Some("movie plays a video track for the viewer."),
+        id: "function:79afef69830c436a976a4f3d872e3494",
+    },
+    F3Def {
+        name: "unrelated",
+        start: 7,
+        end: 9,
+        doc: None,
+        id: "function:ff038d9f322ad80d927b60d8fc542e10",
+    },
+];
+const F3_DEFS_QUANTUM: &[F3Def] = &[F3Def {
+    name: "quantum",
+    start: 2,
+    end: 4,
+    doc: Some("quantum state."),
+    id: "function:e173f92868bffe2ac7a6ff666b12a2b1",
+}];
+const F3_DEFS_NOTES: &[F3Def] = &[F3Def {
+    name: "notes",
+    start: 1,
+    end: 3,
+    doc: None,
+    id: "function:a96c28e82c22fd117dfa7a85295f0258",
+}];
+const F3_DEFS_MOVIE_TESTS: &[F3Def] = &[
+    F3Def {
+        name: "movie",
+        start: 2,
+        end: 6,
+        doc: Some("movie plays a video track for the viewer."),
+        id: "function:80a4fb6aa13f6f409de9f0c7b514e80b",
+    },
+    F3Def {
+        name: "unrelated",
+        start: 7,
+        end: 9,
+        doc: None,
+        id: "function:6a2257485dd45fe588935d4a7aabb09b",
+    },
+];
+
+// F3, PIN: every field contributes, and a stem-less definition in an admitted
+// file still joins the population. `movie` holds `movy` in name, path, doc
+// and body; `unrelated` holds it only through the file path; `notes` holds
+// it only through the directory path; `quantum` holds `quantum` in every
+// field. A compact-stats bug that drops any field, or that drops stem-less
+// definitions from n and the average length, moves a pinned score.
+#[test]
+fn f3_exact_scores_cover_every_field_and_a_stemless_definition() {
+    let (_dir, cg) = indexed_many(&[
+        ("movie.rs", F3_MOVIE_SRC),
+        ("quantum.rs", QUANTUM_SRC),
+        ("movie/notes.rs", F3_NOTES_SRC),
+    ]);
+    let files = [
+        F3File { path: "movie.rs", source: F3_MOVIE_SRC, defs: F3_DEFS_MOVIE, in_tests: false },
+        F3File { path: "quantum.rs", source: QUANTUM_SRC, defs: F3_DEFS_QUANTUM, in_tests: false },
+        F3File {
+            path: "movie/notes.rs",
+            source: F3_NOTES_SRC,
+            defs: F3_DEFS_NOTES,
+            in_tests: false,
+        },
+    ];
+    let ranked = answer(&cg, &words(&["movies", "quantum"]), 10);
+    assert_eq!(f3_ranked(&ranked), f3_oracle(&files, &["movies", "quantum"]));
+}
+
+// F3, PIN: the name bonus survives. Same corpus and same stems as the
+// previous test — only the words as written change (`movie` for `movies`) —
+// so the bonus is the only thing that may move, and it moves `movie` by
+// exactly max(score, 1.0).
+#[test]
+fn f3_name_bonus_is_kept() {
+    let (_dir, cg) = indexed_many(&[
+        ("movie.rs", F3_MOVIE_SRC),
+        ("quantum.rs", QUANTUM_SRC),
+        ("movie/notes.rs", F3_NOTES_SRC),
+    ]);
+    let files = [
+        F3File { path: "movie.rs", source: F3_MOVIE_SRC, defs: F3_DEFS_MOVIE, in_tests: false },
+        F3File { path: "quantum.rs", source: QUANTUM_SRC, defs: F3_DEFS_QUANTUM, in_tests: false },
+        F3File {
+            path: "movie/notes.rs",
+            source: F3_NOTES_SRC,
+            defs: F3_DEFS_NOTES,
+            in_tests: false,
+        },
+    ];
+    let ranked = answer(&cg, &words(&["movie", "quantum"]), 10);
+    assert_eq!(f3_ranked(&ranked), f3_oracle(&files, &["movie", "quantum"]));
+    let plain = answer(&cg, &words(&["movies", "quantum"]), 10);
+    let movie_plain = plain.iter().find(|(n, _)| n.name == "movie").unwrap().1;
+    let movie_bonus = ranked.iter().find(|(n, _)| n.name == "movie").unwrap().1;
+    assert_eq!(movie_bonus.to_bits(), (movie_plain + movie_plain.max(1.0)).to_bits());
+}
+
+// F3, PIN: the test factor survives both ways. In `tests/` the definitions
+// keep a fifth of their score — unless the question asks about tests, when
+// the factor lifts to 1.0 and `tests` joins the query as a third stem.
+#[test]
+fn f3_test_factor_is_kept_and_lifted_when_tests_are_asked() {
+    let (_dir, cg) = indexed_many(&[
+        ("tests/movie_check.rs", F3_MOVIE_SRC),
+        ("quantum.rs", QUANTUM_SRC),
+    ]);
+    let files = [
+        F3File {
+            path: "tests/movie_check.rs",
+            source: F3_MOVIE_SRC,
+            defs: F3_DEFS_MOVIE_TESTS,
+            in_tests: true,
+        },
+        F3File { path: "quantum.rs", source: QUANTUM_SRC, defs: F3_DEFS_QUANTUM, in_tests: false },
+    ];
+    let ranked = answer(&cg, &words(&["movies", "quantum"]), 10);
+    assert_eq!(f3_ranked(&ranked), f3_oracle(&files, &["movies", "quantum"]));
+    let ranked_asked = answer(&cg, &words(&["movies", "quantum", "tests"]), 10);
+    assert_eq!(f3_ranked(&ranked_asked), f3_oracle(&files, &["movies", "quantum", "tests"]));
+}
+
+/// The big-file fixture, built exactly as the oracle's fixture is built:
+/// `alpha` (quantum in its docstring), `beta` (movie in its body, among
+/// filler), one 450-line body (its window is capped at start + 400 lines),
+/// and seven stem-less filler definitions that still join the population.
+fn f3_big_source() -> String {
+    let mut src = String::from("/// quantum state.\npub fn alpha() -> u32 {\n    1\n}\n");
+    src.push_str("pub fn beta() -> u32 {\n");
+    for _ in 0..30 {
+        src.push_str("// zebra zebra zebra zebra zebra zebra zebra zebra zebra zebra\n");
+    }
+    src.push_str("    let label = \"movie\";\n    3\n}\n");
+    src.push_str("pub fn filler_big() -> u32 {\n");
+    for _ in 0..450 {
+        src.push_str("// zebra\n");
+    }
+    src.push_str("    0\n}\n");
+    for i in 0..7 {
+        src.push_str(&format!("pub fn filler_{i:02}() -> u32 {{\n"));
+        for _ in 0..30 {
+            src.push_str("// zebra zebra zebra zebra zebra zebra zebra zebra zebra zebra\n");
+        }
+        src.push_str("    0\n}\n");
+    }
+    src
+}
+
+const F3_DEFS_BIG: &[F3Def] = &[
+    F3Def {
+        name: "alpha",
+        start: 2,
+        end: 4,
+        doc: Some("quantum state."),
+        id: "function:4e9073a1dff1dc0aeca428ca34c8d33a",
+    },
+    F3Def {
+        name: "beta",
+        start: 5,
+        end: 38,
+        doc: None,
+        id: "function:82a097abacb94a0f2207ca1f47e5a2ab",
+    },
+    F3Def {
+        name: "filler_big",
+        start: 39,
+        end: 491,
+        doc: None,
+        id: "function:9d14a86c4fddf54441982d075c9e4ec6",
+    },
+    F3Def {
+        name: "filler_00",
+        start: 492,
+        end: 524,
+        doc: None,
+        id: "function:2c43a7c9c877d8bca998f4fbd09d1ad0",
+    },
+    F3Def {
+        name: "filler_01",
+        start: 525,
+        end: 557,
+        doc: None,
+        id: "function:d847419e0c42798efa773043663fd22a",
+    },
+    F3Def {
+        name: "filler_02",
+        start: 558,
+        end: 590,
+        doc: None,
+        id: "function:70175a8b42d965805430763d2a99e009",
+    },
+    F3Def {
+        name: "filler_03",
+        start: 591,
+        end: 623,
+        doc: None,
+        id: "function:604a40a54ca1e3204a9d51830a65b71b",
+    },
+    F3Def {
+        name: "filler_04",
+        start: 624,
+        end: 656,
+        doc: None,
+        id: "function:150e9caa19c1309907e4b48d2e9dda09",
+    },
+    F3Def {
+        name: "filler_05",
+        start: 657,
+        end: 689,
+        doc: None,
+        id: "function:12afee67d0247d1efe5edce4b20d02c9",
+    },
+    F3Def {
+        name: "filler_06",
+        start: 690,
+        end: 722,
+        doc: None,
+        id: "function:fda508ed641e681806897498fd9f4953",
+    },
+];
+
+// F3, PIN: a big file is scored exactly. Ten definitions share one path;
+// eight hold no query stem at all, yet they join n and the average length;
+// the longest body (450 lines) is scored on its capped 400-line window, so
+// its length counts the window's stems only. A stats bug that counts only
+// query stems for `length`, or that drops stem-less definitions, moves a
+// pinned score.
+#[test]
+fn f3_big_file_with_many_definitions_and_a_capped_body_is_exact() {
+    let src = f3_big_source();
+    // The fixture really is big, and the filler_big body really is capped.
+    assert_eq!(src.lines().count(), 722);
+    assert_eq!(src.len(), 19_566);
+    assert_eq!(src.lines().nth(38).unwrap(), "pub fn filler_big() -> u32 {");
+    assert_eq!(src.lines().nth(490).unwrap(), "}");
+    let files: Vec<(&str, &str)> = vec![("big.rs", &src)];
+    let (_dir, cg) = indexed_many(&files);
+    let oracle_files =
+        [F3File { path: "big.rs", source: &src, defs: F3_DEFS_BIG, in_tests: false }];
+    let ranked = answer(&cg, &words(&["movies", "quantum"]), 10);
+    assert_eq!(f3_ranked(&ranked), f3_oracle(&oracle_files, &["movies", "quantum"]));
+    assert_eq!(ranked.len(), 2, "only alpha and beta hold a query stem: {ranked:?}");
 }
