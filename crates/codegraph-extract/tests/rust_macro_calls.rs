@@ -72,7 +72,8 @@ fn a_macro_of_this_crate_written_through_crate_is_read() {
     assert_eq!(calls_from(wrapped, "deserialize_ignored_any"), expected);
 }
 
-/// Every reference `function`'s body makes, as `kind name`, sorted: a multiset,
+/// Every unresolved reference from `function`'s node — its body and its
+/// signature's type annotations alike — as `kind name`, sorted: a multiset,
 /// so duplicates count.
 fn refs_from(source: &str, function: &str) -> Vec<String> {
     let result = extract_source("src/de.rs", source, Language::Rust).expect("extract");
@@ -180,9 +181,11 @@ fn known_limits_of_the_parse_fallback_are_pinned() {
 fn arguments_that_cannot_yield_a_reference_yield_none() {
     // No nested (..)/{..} group, no ::, no nested [..] holding a name: the
     // scan can emit nothing, so the parse is skipped. The references must
-    // stay exactly what the full scan produced: none.
+    // stay exactly what the full scan produced: none. The parameters carry
+    // builtin types so the signature contributes no type references of its
+    // own to the empty assertion.
     for snippet in ["foo!(x)", "foo!(x.y)", "foo!(123)", "foo!(\"s\")", "pin!(fut)", "params![handler]", "foo!(handler)"] {
-        let source = format!("fn handler() {{}}\nfn run(x: X, fut: F) {{\n    {snippet};\n}}\n");
+        let source = format!("fn handler() {{}}\nfn run(x: i32, fut: bool) {{\n    {snippet};\n}}\n");
         assert_eq!(refs_from(&source, "run"), Vec::<String>::new(), "{snippet}");
     }
 }
