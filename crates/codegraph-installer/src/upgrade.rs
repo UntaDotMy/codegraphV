@@ -453,6 +453,11 @@ pub fn initialize_instructions(base: &str, notice: Option<&str>, seamless_upgrad
 /// `CODEGRAPHV_AUTO_UPGRADE=1` opts in. Default off: without it the server keeps the old
 /// version and the agent is told not to upgrade. The update check's own off switches
 /// (`CODEGRAPHV_NO_UPDATE_CHECK`, `DO_NOT_TRACK`) switch auto-upgrade off too.
+/// How often the daemon and in-process serve loops re-check the auto-upgrade trigger
+/// at idle moments, so a refreshed update cache is acted on without waiting for the
+/// next initialize. The attempt claim makes concurrent checks spawn at most once.
+pub const AUTO_UPGRADE_IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(60);
+
 pub fn auto_upgrade_enabled(env: &dyn Fn(&str) -> Option<String>) -> bool {
     env_truthy(env("CODEGRAPHV_AUTO_UPGRADE")) && !update_check_disabled(env)
 }

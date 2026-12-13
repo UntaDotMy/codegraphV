@@ -359,7 +359,8 @@ enum Command {
         /// Reinstall even when already on that version
         #[arg(long)]
         force: bool,
-        /// Revert to the previous version the installer kept (`codegraphV.prev`)
+        /// Revert to the previous version the installer kept (`codegraphV.prev`) and
+        /// stop auto-upgrade reinstalling this version
         #[arg(long, conflicts_with_all = ["version", "check", "force"])]
         rollback: bool,
     },

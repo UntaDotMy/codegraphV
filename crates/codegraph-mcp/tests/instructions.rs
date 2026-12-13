@@ -22,7 +22,7 @@ fn utf16_len(s: &str) -> usize {
 fn initialize_instructions_fit_the_host_limit_with_an_update_notice() {
     let notice = format_update_notice("v0.0.3", "v10.20.30-rc.10");
     for (name, base) in [("indexed", INSTRUCTIONS), ("no-index", NO_INDEX_INSTRUCTIONS)] {
-        // `true` is the seamless case: a daemon-hosted session the daemon hands over.
+        // `true` is the seamless case: opted in, restart available, tag not suppressed.
         for sent in [
             initialize_instructions(base, None, false),
             initialize_instructions(base, Some(&notice), false),
