@@ -717,19 +717,24 @@ impl Environment {
                     // Ours: refresh only the binary line, so a user's tweak elsewhere in
                     // the file survives a reinstall or a move of the binary.
                     let line = self.pi_hooks_bin_line();
-                    let has_bin = before.lines().any(|l| l.starts_with("const BIN = "));
+                    let has_bin = split_lines_keep_ends(&before).iter().any(|(content, _)| {
+                        content.trim_end_matches('\r').starts_with("const BIN = ")
+                    });
                     let after = if has_bin {
-                        // `lines` strips a trailing \r: rebuild with the file's own
-                        // line ending, so a CRLF file is not rewritten as LF.
-                        let eol = if before.contains("\r\n") { "\r\n" } else { "\n" };
+                        // Content and terminator are handled separately: the binary
+                        // line is matched on its content ignoring a trailing `\r`,
+                        // while every line keeps its own original ending, so a CRLF
+                        // file stays CRLF and an LF tweak stays LF. Nothing is
+                        // normalised to one ending for the whole file.
                         let mut rebuilt = String::new();
-                        for l in before.lines() {
-                            let replace = l.starts_with("const BIN = ") && l != line;
-                            rebuilt.push_str(if replace { line.as_str() } else { l });
+                        for (content, eol) in split_lines_keep_ends(&before) {
+                            let stripped = content.trim_end_matches('\r');
+                            if stripped.starts_with("const BIN = ") && stripped != line {
+                                rebuilt.push_str(&line);
+                            } else {
+                                rebuilt.push_str(content);
+                            }
                             rebuilt.push_str(eol);
-                        }
-                        if !before.ends_with('\n') {
-                            rebuilt.truncate(rebuilt.len() - eol.len());
                         }
                         Some(rebuilt)
                     } else {
@@ -875,7 +880,9 @@ impl Environment {
     /// Ownership is the marker on the first line only: a user's file that merely quotes
     /// the marker further down stays the user's, never refreshed or removed.
     fn pi_hooks_owned(before: &str) -> bool {
-        before.lines().next() == Some(PI_HOOKS_MARKER)
+        split_lines_keep_ends(before)
+            .first()
+            .is_some_and(|(content, _)| content.trim_end_matches('\r') == PI_HOOKS_MARKER)
     }
     /// Where Pi auto-discovers extensions (`~/.pi/agent/extensions/` globally,
     /// `.pi/extensions/` in a trusted project): docs.pi.dev/latest/extensions.
@@ -906,6 +913,24 @@ fn action_for(file: &transaction::PlannedFile, remove: bool) -> &'static str {
     } else {
         "created"
     }
+}
+/// One line of a text file split into its content and its own terminator
+/// (`"\r\n"`, `"\n"`, or `""` for a final line with no newline). Keeping the
+/// two apart lets a refresh match a line's content while ignoring a trailing
+/// `\r`, yet rebuild the file with every line's original ending intact —
+/// never normalised to one ending for the whole file.
+fn split_lines_keep_ends(text: &str) -> Vec<(&str, &str)> {
+    text.split_inclusive('\n')
+        .map(|piece| {
+            if let Some(content) = piece.strip_suffix("\r\n") {
+                (content, "\r\n")
+            } else if let Some(content) = piece.strip_suffix('\n') {
+                (content, "\n")
+            } else {
+                (piece, "")
+            }
+        })
+        .collect()
 }
 /// A missing file whose planned result is empty stays missing: removal of an entry that was
 /// never there must not create an empty config file.

@@ -359,7 +359,9 @@ fn pi_install_refreshes_a_crlf_managed_extension_and_keeps_crlf() {
     let text = fs::read_to_string(&ext).unwrap();
     let old_bin = "const BIN = process.env.CODEGRAPHV_BIN ?? \"/opt/cg/codegraphV\";";
     let stale_bin = "const BIN = process.env.CODEGRAPHV_BIN ?? \"/opt/cg/codegraphV-old\";";
-    let crlf = text.replace('\n', "\r\n").replace(old_bin, stale_bin);
+    // Normalise first: on a CRLF checkout the installed text already ends its
+    // lines with `\r\n`, and converting `\n` again would double the `\r`.
+    let crlf = text.replace("\r\n", "\n").replace('\n', "\r\n").replace(old_bin, stale_bin);
     let crlf = format!("{crlf}// my tweak\r\n");
     fs::write(&ext, &crlf).unwrap();
     e.executable = "/opt/cg/codegraphV-2".into();
@@ -371,6 +373,38 @@ fn pi_install_refreshes_a_crlf_managed_extension_and_keeps_crlf() {
     assert!(refreshed.contains("\r\n"), "{refreshed}");
     assert!(!refreshed.replace("\r\n", "").contains('\n'), "bare LF in: {refreshed}");
     assert_eq!(refreshed.lines().next(), Some(codegraph_installer::PI_HOOKS_MARKER));
+    let again = install(&e, "pi", Location::Global);
+    assert!(again.files.iter().all(|f| f.action == "unchanged"), "{again:?}");
+    assert_eq!(fs::read_to_string(&ext).unwrap(), refreshed);
+}
+
+/// A managed extension with mixed endings keeps each line's own ending after
+/// a refresh: CRLF lines stay CRLF and an LF tweak stays LF — the refresh
+/// never normalises the file to one ending.
+#[test]
+fn pi_install_refresh_keeps_each_lines_own_ending() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = env(&dir);
+    let ext = pi_extension_path(&e, Location::Global);
+    install(&e, "pi", Location::Global);
+    let text = fs::read_to_string(&ext).unwrap();
+    let old_bin = "const BIN = process.env.CODEGRAPHV_BIN ?? \"/opt/cg/codegraphV\";";
+    let stale_bin = "const BIN = process.env.CODEGRAPHV_BIN ?? \"/opt/cg/codegraphV-old\";";
+    // Genuine CRLF body on any checkout, then one LF tweak line.
+    let mixed = text.replace("\r\n", "\n").replace('\n', "\r\n").replace(old_bin, stale_bin);
+    let mixed = format!("{mixed}// my tweak\n");
+    fs::write(&ext, &mixed).unwrap();
+    e.executable = "/opt/cg/codegraphV-2".into();
+    install(&e, "pi", Location::Global);
+    let refreshed = fs::read_to_string(&ext).unwrap();
+    let bin = refreshed.lines().find(|l| l.starts_with("const BIN = ")).unwrap();
+    assert_eq!(bin, "const BIN = process.env.CODEGRAPHV_BIN ?? \"/opt/cg/codegraphV-2\";");
+    assert!(refreshed.contains("// my tweak\n"), "{refreshed}");
+    assert!(
+        refreshed.starts_with(&format!("{}\r\n", codegraph_installer::PI_HOOKS_MARKER)),
+        "{refreshed}"
+    );
+    assert!(refreshed.contains(&format!("{bin}\r\n")), "{refreshed}");
     let again = install(&e, "pi", Location::Global);
     assert!(again.files.iter().all(|f| f.action == "unchanged"), "{again:?}");
     assert_eq!(fs::read_to_string(&ext).unwrap(), refreshed);
