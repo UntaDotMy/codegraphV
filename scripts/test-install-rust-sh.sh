@@ -89,6 +89,26 @@ else
   failures=$((failures + 1))
 fi
 
+# Installing over a previous binary that cannot report a version keeps the binary
+# and its sha record but writes no .prev.version at all — never an empty one.
+mkdir -p "$work/broken-prev"
+printf '#!/bin/sh\nexit 1\n' > "$work/broken-prev/codegraphV"
+chmod +x "$work/broken-prev/codegraphV"
+printf 'previous marker\n' > "$work/broken-prev/codegraphV.sha256"
+set +e
+out=$(STUB_OS=Linux STUB_ARCH=x86_64 RELEASE="$work/release" PATH="$work/serve:$PATH" TMPDIR="$work" \
+  CODEGRAPHV_VERSION=v0.0.13 CODEGRAPHV_INSTALL_DIR="$work/broken-prev" sh "$installer" 2>&1)
+status=$?
+set -e
+if [ "$status" -eq 0 ] && [ -x "$work/broken-prev/codegraphV.prev" ] \
+  && [ ! -e "$work/broken-prev/codegraphV.prev.version" ] \
+  && [ "$(cat "$work/broken-prev/codegraphV.prev.sha256" 2>/dev/null || true)" = "previous marker" ]; then
+  echo "ok   a previous binary that cannot run leaves no empty .prev.version"
+else
+  echo "FAIL broken previous binary: exit $status, left '$(ls -A "$work/broken-prev")', output: $out"
+  failures=$((failures + 1))
+fi
+
 # The install lock: a fresh lock refuses a second installer and is left alone; a
 # stale lock is taken over and released, so a crashed install cannot deadlock later
 # ones.

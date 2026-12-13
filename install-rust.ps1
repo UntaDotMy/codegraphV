@@ -104,6 +104,14 @@ try {
     [IO.File]::WriteAllText($markerTemp, (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash.ToLower() + "`n")
     Move-Item -LiteralPath $markerTemp -Destination $marker -Force
     $markerWritten = $true
+    # Ask the current binary its version while it is still named codegraphV.exe: once it
+    # is kept as codegraphV.exe.prev, PowerShell cannot run it at all (`.prev` is not a
+    # PATHEXT extension), so the version record below could never be written. A binary
+    # that cannot run records nothing, exactly as before.
+    $previousVersion = $null
+    if (Test-Path -LiteralPath $target) {
+        try { $previousVersion = (& $target --version) } catch {}
+    }
     # A running codegraphV (an MCP server) locks its exe; Windows still lets it be renamed.
     $aside = "$target.old"
     if (Test-Path -LiteralPath $aside) { $aside = "$target.old-$([DateTime]::UtcNow.Ticks)" }
@@ -133,26 +141,26 @@ try {
     if (Test-Path -LiteralPath $aside) {
         Move-Item -LiteralPath $aside -Destination $prev -Force -ErrorAction SilentlyContinue
         if (Test-Path -LiteralPath $prev) {
-            try {
-                $prevVersion = (& $prev --version)
-                if ($prevVersion) { [IO.File]::WriteAllText((Join-Path $markerDir 'codegraphV.exe.prev.version'), "$prevVersion`n") }
-            } catch {}
+            if ($previousVersion) { [IO.File]::WriteAllText((Join-Path $markerDir 'codegraphV.exe.prev.version'), "$previousVersion`n") }
             if ($null -ne $previousMarker) { [IO.File]::WriteAllText((Join-Path $markerDir 'codegraphV.exe.prev.sha256'), $previousMarker) }
         }
     }
 } finally {
-    # Release the install lock this run took, success or failure alike.
-    if ($installLockStream) {
-        $installLockStream.Dispose()
-        Remove-Item -LiteralPath $installLock -Force -ErrorAction SilentlyContinue
-    }
     # The binary did not go in place: the marker goes back to what it named before.
+    # This restore (and the cleanup below) still happens under the install lock: the
+    # lock is released last, so no second installer can start while the marker is
+    # mid-restore and then have this run overwrite the marker it just wrote.
     if ($markerWritten -and -not $swapped) {
         if ($null -ne $previousMarker) { [IO.File]::WriteAllText($marker, $previousMarker) }
         else { Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue }
     }
     if ($staged) { Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue }
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    # Release the install lock this run took, success or failure alike, last of all.
+    if ($installLockStream) {
+        $installLockStream.Dispose()
+        Remove-Item -LiteralPath $installLock -Force -ErrorAction SilentlyContinue
+    }
 }
 
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')

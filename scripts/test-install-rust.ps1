@@ -9,6 +9,26 @@ if ($parseErrors.Count) { throw "Installer parse errors: $parseErrors" }
 $block = $ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.TryStatementAst] } | Select-Object -First 1
 if (-not $block) { throw 'Installer copy/swap block not found' }
 $installBlock = [scriptblock]::Create($block.Extent.Text)
+# The install lock is released last in the finally: the marker restore and the
+# staging cleanup happen under it, so a second installer cannot start mid-restore.
+$finallyText = $block.Finally.Extent.Text
+$lockReleaseAt = $finallyText.IndexOf('$installLockStream.Dispose()')
+if ($lockReleaseAt -lt 0 -or $lockReleaseAt -lt $finallyText.IndexOf('[IO.File]::WriteAllText($marker') -or
+    $lockReleaseAt -lt $finallyText.IndexOf('Remove-Item -LiteralPath $tmp')) {
+    throw 'Install lock is not released last in the finally'
+}
+Write-Output 'lock-released-last: passed'
+# The previous version is captured from codegraphV.exe before it is moved aside:
+# PowerShell cannot run the kept codegraphV.exe.prev (`.prev` is not in PATHEXT),
+# so asking it afterwards would never write .prev.version on a real Windows box.
+$blockText = $block.Extent.Text
+if ($blockText.Contains('& $prev --version')) { throw 'Previous version is asked of the .prev file, which PowerShell cannot run' }
+$captureAt = $blockText.IndexOf('& $target --version')
+$moveAsideAt = $blockText.IndexOf('Move-Item -LiteralPath $target -Destination $aside')
+if ($captureAt -lt 0 -or $moveAsideAt -lt 0 -or $captureAt -gt $moveAsideAt) {
+    throw 'Previous version is not captured before the target is moved aside'
+}
+Write-Output 'prev-version-captured-before-rename: passed'
 $testTempBase = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $testRoot = Join-Path $testTempBase ('codegraphV-install-test-[literal]-' + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $testRoot | Out-Null

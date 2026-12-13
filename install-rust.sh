@@ -125,11 +125,15 @@ mv -f "$marker_stage" "$marker"
 # previous binary when it supports that. Replacing them here is also what ends that
 # exception after a successful upgrade.
 rm -f "$dir/codegraphV.prev" "$dir/codegraphV.prev.version" "$dir/codegraphV.prev.sha256" 2>/dev/null || true
-if [ -f "$dir/codegraphV" ]; then
-  cp -f "$dir/codegraphV" "$dir/codegraphV.prev" || true
+if [ -f "$dir/codegraphV" ] && cp -f "$dir/codegraphV" "$dir/codegraphV.prev"; then
   # cp without -p leaves the mode to umask; the kept binary must stay executable.
   chmod +x "$dir/codegraphV.prev" 2>/dev/null || true
-  "$dir/codegraphV" --version > "$dir/codegraphV.prev.version" 2>/dev/null || true
+  # Record the version only when the previous binary actually reports one: a
+  # redirect would create an empty .prev.version for a binary that cannot run,
+  # and an empty record proves nothing (install-rust.ps1 records nothing either).
+  if previous_version=$("$dir/codegraphV" --version 2>/dev/null) && [ -n "$previous_version" ]; then
+    printf '%s\n' "$previous_version" > "$dir/codegraphV.prev.version" || true
+  fi
   if [ "$had_marker" = 1 ]; then printf '%s\n' "$previous_marker" > "$dir/codegraphV.prev.sha256" || true; fi
 fi
 if ! mv -f "$stage" "$dir/codegraphV"; then
