@@ -29,6 +29,13 @@
 //! statistics materialises no `Vec<String>` of stems per definition and no joined
 //! body text. The semantics are pinned by differential tests against `stems()` and
 //! `DefinitionStats::from_stems`.
+//!
+//! Retention is narrower than the scoring population: a definition with no query
+//! stem in any field and no name bonus scores exactly 0 and is filtered out after
+//! scoring, so only its contribution to the population (`n` and the length sum
+//! behind the average) is kept, in `CorpusStats`; its `DefinitionStats` is dropped
+//! instead of retained across the admitted files. Every bonus definition is
+//! retained, however empty its fields, because the bonus alone scores it.
 
 use codegraph_core::CodeGraph;
 use codegraph_types::{Node, NodeKind};
@@ -396,6 +403,13 @@ impl DefinitionStats {
         DefinitionStats { node, tf, length, factor, bonus }
     }
 
+    /// Whether any query stem occurs in any field — the definitions that can
+    /// score above zero without a bonus, and the per-definition half of the
+    /// R1 admission predicate.
+    fn has_nonzero_tf(&self) -> bool {
+        self.tf.iter().any(|counts| counts.iter().any(|c| *c > 0))
+    }
+
     /// Build from the four fields' stem lists, already tokenized exactly as
     /// scoring tokenizes them, and the query-stem index (`query[i]` -> `i`).
     /// The stem lists are transient: only the counts above are retained.
@@ -429,6 +443,49 @@ impl DefinitionStats {
             + DOC_WEIGHT * totals[2] as f64
             + BODY_WEIGHT * totals[3] as f64;
         DefinitionStats { node, tf, length, factor, bonus }
+    }
+}
+
+/// The BM25 population aggregates, kept separately from the retained
+/// candidates: every answerable definition of every admitted file counts
+/// toward `n` and `length_sum` (hence the average length and every IDF),
+/// whether or not its statistics are retained for scoring.
+///
+/// A definition is retained only when it can reach the answers: a query stem
+/// in some field (`has_nonzero_tf`), or the name bonus, which scores a
+/// definition whose fields match nothing. A zero-tf non-bonus definition
+/// scores exactly 0 — every tf term is 0, the factor multiplies 0, and there
+/// is no bonus to add — and the post-scoring filter drops it, so dropping it
+/// here changes neither the scored set nor its order: retained definitions
+/// keep their relative order, and df counts only nonzero tf, which the
+/// dropped definitions do not have.
+///
+/// `length_sum` accumulates in the order definitions are visited — file
+/// order, then node order within the file — the same order the retained-all
+/// baseline summed `stats.iter().map(|d| d.length)`, so the average is
+/// bit-identical, not merely close.
+struct CorpusStats {
+    n: usize,
+    length_sum: f64,
+}
+
+impl CorpusStats {
+    fn new() -> Self {
+        CorpusStats { n: 0, length_sum: 0.0 }
+    }
+
+    /// Fold one definition into the population; returns whether its
+    /// statistics must be retained for scoring.
+    fn observe(&mut self, stats: &DefinitionStats) -> bool {
+        self.n += 1;
+        self.length_sum += stats.length;
+        stats.bonus || stats.has_nonzero_tf()
+    }
+
+    /// The population's average weighted length. Callers check `n > 0` first,
+    /// as the baseline returned early on an empty population.
+    fn average(&self) -> f64 {
+        self.length_sum / self.n as f64
     }
 }
 
@@ -887,7 +944,14 @@ pub fn answer(cg: &CodeGraph, words: &[String], limit: usize) -> Vec<(Node, f64)
 /// stem-less definition in an admitted file still joins `n` and the average length,
 /// scoring 0.)
 fn file_matches_query(stats: &[DefinitionStats]) -> bool {
-    stats.iter().any(|d| d.tf.iter().any(|counts| counts.iter().any(|c| *c > 0)))
+    stats.iter().any(|d| d.has_nonzero_tf())
+}
+
+/// The answer order: best score first, ties by node id — a total order over
+/// distinct ids, so dropping zero-score definitions before scoring cannot
+/// move the survivors.
+fn compare_scored(a: &(Node, f64), b: &(Node, f64)) -> std::cmp::Ordering {
+    b.1.total_cmp(&a.1).then_with(|| a.0.id.cmp(&b.0.id))
 }
 
 /// Fixed-size chunk for the F1 staged admission scan: the scan's live buffers
@@ -1255,7 +1319,11 @@ pub fn answer_capped(
     // each of its definitions (field 1), so the path is counted once per
     // file, not once per definition.
     let mut path_tf = vec![[0usize; 4]; query.len()];
-    let mut stats: Vec<DefinitionStats> = Vec::new();
+    // The population aggregates every answerable definition of an admitted
+    // file; only definitions that can score (nonzero tf, or the name bonus)
+    // are retained. See `CorpusStats`.
+    let mut corpus = CorpusStats::new();
+    let mut retained: Vec<DefinitionStats> = Vec::new();
     let mut read = 0u64;
     for file in cg.get_files().unwrap_or_default() {
         if read > max_bytes {
@@ -1300,7 +1368,7 @@ pub fn answer_capped(
         // (the M2 fix R1 made — a dropped file never reaches `read +=`).
         // A file whose text cannot be read contributes no candidates and is
         // dropped the same way.
-        let mut file_stats: Vec<DefinitionStats> = Vec::new();
+        let mut file_retained: Vec<DefinitionStats> = Vec::new();
         for node in nodes {
             if !answers_questions(node.kind) {
                 continue;
@@ -1321,32 +1389,39 @@ pub fn answer_capped(
             }
             let factor = if in_tests && !tests_asked { TEST_FACTOR } else { 1.0 };
             let bonus = named.contains(&node.name.to_lowercase());
-            file_stats.push(DefinitionStats::from_counts(node, tf, totals, factor, bonus));
+            let stats = DefinitionStats::from_counts(node, tf, totals, factor, bonus);
+            if corpus.observe(&stats) {
+                file_retained.push(stats);
+            }
         }
-        // The staged scan admitted this file, so the R1 predicate over the
-        // built candidates must agree: this cross-checks the scan against
-        // `file_matches_query` on every admitted file in debug builds.
+        // The staged scan admitted this file, so some definition in it has a
+        // nonzero tf — and every such definition is retained — so the R1
+        // predicate over the retained candidates must agree: this
+        // cross-checks the scan against `file_matches_query` on every
+        // admitted file in debug builds.
         debug_assert!(
-            file_matches_query(&file_stats),
+            file_matches_query(&file_retained),
             "F1 admitted a file its R1 predicate rejects: {}",
             file.path
         );
         read += text.len() as u64;
-        stats.extend(file_stats);
+        retained.extend(file_retained);
     }
-    if stats.is_empty() {
+    if corpus.n == 0 {
         return Vec::new();
     }
-    let n = stats.len() as f64;
-    let average = stats.iter().map(|d| d.length).sum::<f64>() / n;
+    let n = corpus.n as f64;
+    let average = corpus.average();
+    // df over the retained candidates equals df over the whole population:
+    // a dropped definition has no nonzero tf to count.
     let df: HashMap<&String, f64> = query
         .iter()
         .enumerate()
         .map(|(i, t)| {
-            (t, stats.iter().filter(|d| d.tf[i].iter().any(|c| *c > 0)).count() as f64)
+            (t, retained.iter().filter(|d| d.tf[i].iter().any(|c| *c > 0)).count() as f64)
         })
         .collect();
-    let mut scored: Vec<(Node, f64)> = stats
+    let mut scored: Vec<(Node, f64)> = retained
         .into_iter()
         .map(|d| {
             let norm = 1.0 - B + B * d.length / average.max(1.0);
@@ -1375,7 +1450,7 @@ pub fn answer_capped(
         })
         .filter(|(_, score)| *score > 0.0)
         .collect();
-    scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.id.cmp(&b.0.id)));
+    scored.sort_by(compare_scored);
     // One place per name in a file: the impls of one trait method there say the same thing
     // (explore-eval: five `decode_hex_escape` pushed `parse_escape` out of the answers).
     let mut names = HashSet::new();
@@ -2252,5 +2327,142 @@ mod tests {
             counted_field(&mut counter, "movie movies movie quantum quantum", &query),
             (5, vec![3, 2])
         );
+    }
+    // --- B: drop zero-tf non-bonus definitions ---------------------------
+    //
+    // The population aggregates must stay bit-identical to retaining every
+    // definition, while only definitions that can score are retained.
+
+    fn b_stats(id: &str, tf: Vec<[usize; 4]>, totals: [usize; 4], bonus: bool) -> DefinitionStats {
+        DefinitionStats::from_counts(
+            Node::new(
+                id,
+                NodeKind::Function,
+                id,
+                id,
+                "plain.rs",
+                codegraph_types::Language::Rust,
+                1,
+                1,
+                0,
+                0,
+                0,
+            ),
+            tf,
+            totals,
+            1.0,
+            bonus,
+        )
+    }
+
+    /// Run a population through `CorpusStats` as `answer_capped` does.
+    fn b_observe_all(all: Vec<DefinitionStats>) -> (CorpusStats, Vec<DefinitionStats>) {
+        let mut corpus = CorpusStats::new();
+        let mut retained = Vec::new();
+        for stats in all {
+            if corpus.observe(&stats) {
+                retained.push(stats);
+            }
+        }
+        (corpus, retained)
+    }
+
+    #[test]
+    fn b_population_aggregates_match_retaining_everything() {
+        // Mixed population, in visit order: scored, zero-tf non-bonus (the
+        // dropped shape), zero-tf bonus, scored in another field, dropped.
+        let all = vec![
+            b_stats("a", vec![[1, 0, 0, 2], [0, 0, 0, 0]], [1, 1, 3, 10], false),
+            b_stats("b", vec![[0, 0, 0, 0], [0, 0, 0, 0]], [2, 1, 0, 40], false),
+            b_stats("c", vec![[0, 0, 0, 0], [0, 0, 0, 0]], [1, 1, 5, 7], true),
+            b_stats("d", vec![[0, 0, 0, 0], [0, 1, 0, 0]], [1, 2, 0, 3], false),
+            b_stats("e", vec![[0, 0, 0, 0], [0, 0, 0, 0]], [3, 1, 9, 100], false),
+        ];
+        // Baseline aggregates over the whole population, summed in visit
+        // order exactly as the retained-all code summed them.
+        let baseline_n = all.len();
+        let baseline_sum: f64 = all.iter().map(|d| d.length).sum();
+        let baseline_average = baseline_sum / baseline_n as f64;
+        let baseline_df: Vec<usize> = (0..2)
+            .map(|i| all.iter().filter(|d| d.tf[i].iter().any(|c| *c > 0)).count())
+            .collect();
+
+        let (corpus, retained) = b_observe_all(all);
+        assert_eq!(corpus.n, baseline_n);
+        // Bit-identical, not epsilon-close: same additions, same order.
+        assert_eq!(corpus.length_sum.to_bits(), baseline_sum.to_bits());
+        assert_eq!(corpus.average().to_bits(), baseline_average.to_bits());
+        // df over the retained equals df over the population.
+        let retained_df: Vec<usize> = (0..2)
+            .map(|i| retained.iter().filter(|d| d.tf[i].iter().any(|c| *c > 0)).count())
+            .collect();
+        assert_eq!(retained_df, baseline_df);
+        // Only the dropped shape is gone; relative order is untouched.
+        let ids: Vec<&str> = retained.iter().map(|d| d.node.id.as_str()).collect();
+        assert_eq!(ids, ["a", "c", "d"]);
+    }
+
+    #[test]
+    fn b_zero_tf_bonus_is_retained_and_all_zero_population_is_safe() {
+        // Every bonus definition is retained, however empty its fields: the
+        // bonus alone scores it above the post-scoring filter.
+        let (corpus, retained) = b_observe_all(vec![
+            b_stats("named", vec![[0, 0, 0, 0]], [1, 1, 0, 2], true),
+            b_stats("plain", vec![[0, 0, 0, 0]], [1, 1, 0, 2], false),
+        ]);
+        assert_eq!(corpus.n, 2);
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].node.id, "named");
+        assert!(retained[0].bonus && !retained[0].has_nonzero_tf());
+
+        // All zero-tf, no bonus: nothing retained, but the population still
+        // exists — `answer_capped` scores an empty candidate list against a
+        // finite average and answers empty, as the baseline's zero scores
+        // were all filtered out.
+        let (corpus, retained) = b_observe_all(vec![
+            b_stats("x", vec![[0, 0, 0, 0]], [1, 1, 0, 4], false),
+            b_stats("y", vec![[0, 0, 0, 0]], [2, 1, 3, 9], false),
+        ]);
+        assert_eq!(corpus.n, 2);
+        assert!(retained.is_empty());
+        assert!(corpus.average().is_finite() && corpus.average() > 0.0);
+
+        // Empty population: `n == 0` is the early-return signal, as the
+        // baseline's empty stats vec was.
+        let (corpus, retained) = b_observe_all(Vec::new());
+        assert_eq!(corpus.n, 0);
+        assert!(retained.is_empty());
+    }
+
+    #[test]
+    fn b_dropping_zero_scores_preserves_order_and_ties() {
+        // Scores as scoring assigns them: zero-tf non-bonus exactly 0 (the
+        // filtered shape), zero-tf bonus 1, the rest positive — with an
+        // equal-score pair whose tie the id order must break the same way
+        // whether or not the zero-score definitions were dropped first.
+        let population: Vec<(&str, f64, bool)> = vec![
+            ("zeta", 2.5, false),
+            ("gone1", 0.0, false),
+            ("alpha", 2.5, false),
+            ("named", 1.0, true),
+            ("gone2", 0.0, false),
+            ("mid", 3.0, false),
+        ];
+        let scored = |keep_zero: bool| -> Vec<(String, u64)> {
+            let mut rows: Vec<(Node, f64)> = population
+                .iter()
+                .filter(|(_, score, bonus)| keep_zero || *score > 0.0 || *bonus)
+                .map(|(id, score, _)| (b_stats(id, vec![[0, 0, 0, 0]], [1, 1, 0, 1], false).node, *score))
+                .collect();
+            rows.retain(|(_, score)| *score > 0.0);
+            rows.sort_by(compare_scored);
+            rows.into_iter().map(|(node, score)| (node.id, score.to_bits())).collect()
+        };
+        // Baseline keeps everything through scoring; B drops the zero shape
+        // before it. The answers — order, ties, fewer than any top-k — are
+        // the same list.
+        assert_eq!(scored(true), scored(false));
+        let ids: Vec<String> = scored(false).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, ["mid", "alpha", "zeta", "named"]);
     }
 }
