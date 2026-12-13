@@ -1270,3 +1270,51 @@ fn f3_big_file_with_many_definitions_and_a_capped_body_is_exact() {
     assert_eq!(f3_ranked(&ranked), f3_oracle(&oracle_files, &["movies", "quantum"]));
     assert_eq!(ranked.len(), 2, "only alpha and beta hold a query stem: {ranked:?}");
 }
+
+#[test]
+fn a_body_calling_the_compound_name_outranks_matching_only_its_parts() {
+    // The question names one compound symbol. Its parts (`validate`, `user`) are
+    // everywhere, so on parts alone the caller loses to definitions named after
+    // one part each; the whole compound in its body is the rare term that puts
+    // it first.
+    let (_dir, cg) = indexed(
+        "pub fn run_check() -> u32 { validate_user() }\n\n\
+         pub fn validate() -> u32 { let user = 1; user }\n\n\
+         pub fn user() -> u32 { let validate = 1; validate }\n",
+    );
+    let ranked = answer(&cg, &words(&["validate_user"]), 10);
+    let names: Vec<&str> = ranked.iter().map(|(n, _)| n.name.as_str()).collect();
+    assert_eq!(names.first().copied(), Some("run_check"), "{names:?}");
+}
+
+#[test]
+fn a_compound_word_is_gated_on_its_parts_not_the_whole() {
+    // B-01 with the whole-identifier term: `validate` and `user` apart are
+    // postings enough for `validate_user` — the whole compound is a ranking
+    // term, not a posting the gate may demand. A missing component is still
+    // reported by its own part.
+    let (_dir, cg) = indexed(
+        "pub fn validate() -> u32 { 1 }\n\npub fn user() -> u32 { 2 }\n",
+    );
+    assert!(missing_words(&cg, &words(&["validate_user"])).is_empty());
+    assert_eq!(missing_words(&cg, &words(&["zzzxqqq_user"])), ["zzzxqqq"]);
+}
+
+#[test]
+fn a_compound_of_short_parts_is_gated_on_the_whole() {
+    // Every sub-part of `db_id` falls under the gate's three-character
+    // floor, so the whole term is the only stem scoring can use — the gate
+    // must demand it, or `db_id` naming nothing would pass beside `quantum`.
+    let (_dir, cg) = indexed("pub fn quantum() -> u32 { 1 }\n");
+    assert_eq!(missing_words(&cg, &words(&["db_id", "quantum"])), ["db_id"]);
+    // The parts apart are not the compound: still missing.
+    let (_dir, cg) = indexed(
+        "pub fn db() -> u32 { 1 }\n\npub fn id() -> u32 { 2 }\n\npub fn quantum() -> u32 { 3 }\n",
+    );
+    assert_eq!(missing_words(&cg, &words(&["db_id", "quantum"])), ["db_id"]);
+    // The compound itself present: nothing missing.
+    let (_dir, cg) = indexed(
+        "pub fn db_id() -> u32 { 1 }\n\npub fn quantum() -> u32 { 2 }\n",
+    );
+    assert!(missing_words(&cg, &words(&["db_id", "quantum"])).is_empty());
+}

@@ -3,7 +3,9 @@
 //! keyword rankers that beat early neural code search (Zhang et al., NLP4Prog 2021) and
 //! Sourcegraph's field-weighted BM25 (2025):
 //!
-//! - the name, split at `_` and case changes (`format_escaped_str` is format, escaped, str);
+//! - the name, split at `_` and case changes, the whole identifier kept beside
+//!   its parts (`format_escaped_str` is format_escaped_str, format, escaped, str;
+//!   `XMLHttpRequest` is xmlhttprequest, xml, http, request);
 //! - the docstring;
 //! - the body, read from the file, its identifiers split the same way.
 //!
@@ -80,25 +82,91 @@ const BODY_LINES: u32 = 400;
 /// kept on faith.
 const RELEASE_EVERY_ADMITTED_BYTES: u64 = 8 * 1024 * 1024;
 
-/// Lower-case parts of an identifier or word: `format_escaped_str` and `formatEscapedStr`
-/// both give format, escaped, str.
-pub fn split_identifier(text: &str) -> Vec<String> {
-    let mut parts = Vec::new();
-    for word in text.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
-        for piece in word.split('_').filter(|p| !p.is_empty()) {
-            let mut current = String::new();
-            let mut prev_lower = false;
-            for c in piece.chars() {
-                if c.is_uppercase() && prev_lower && !current.is_empty() {
-                    parts.push(std::mem::take(&mut current).to_lowercase());
+/// Walk one word's sub-parts as byte ranges: split at `_`, at a
+/// lower-case/digit to upper-case boundary, and before the capital that
+/// starts a word after an acronym run (`XMLHttp` is xml, http, not xmlhttp).
+/// Empty underscore pieces contribute nothing. This is the one boundary rule
+/// every tokenizer path in this file shares — the allocating
+/// `split_identifier`, the allocation-light `StemCounter`, and the streaming
+/// admission/gate scanners (which mirror it character by character, with
+/// one character of lookahead for the acronym boundary). The sink returns
+/// whether to keep walking; nothing is stored, so a pathological word of
+/// many parts costs no transient range list — callers that must know the
+/// part count before emitting (the whole term goes first) walk twice.
+fn scan_subparts(word: &str, sink: &mut impl FnMut(usize, usize) -> bool) {
+    let mut piece_start = 0;
+    for piece in word.split('_') {
+        if !piece.is_empty() {
+            let mut start = piece_start;
+            let mut prev: Option<char> = None;
+            let mut chars = piece.char_indices().peekable();
+            while let Some((i, c)) = chars.next() {
+                if c.is_uppercase() && start < piece_start + i {
+                    let split = match prev {
+                        Some(p) if p.is_lowercase() || p.is_ascii_digit() => true,
+                        Some(p) if p.is_uppercase() => {
+                            chars.peek().is_some_and(|(_, next)| next.is_lowercase())
+                        }
+                        _ => false,
+                    };
+                    if split {
+                        if !sink(start, piece_start + i) {
+                            return;
+                        }
+                        start = piece_start + i;
+                    }
                 }
-                prev_lower = c.is_lowercase() || c.is_ascii_digit();
-                current.push(c);
+                prev = Some(c);
             }
-            if !current.is_empty() {
-                parts.push(current.to_lowercase());
+            if !sink(start, piece_start + piece.len()) {
+                return;
             }
         }
+        piece_start += piece.len() + 1;
+    }
+}
+
+/// How many sub-parts one word splits into (see `scan_subparts`).
+fn subpart_count(word: &str) -> usize {
+    let mut count = 0;
+    scan_subparts(word, &mut |_, _| {
+        count += 1;
+        true
+    });
+    count
+}
+
+/// Lower-case parts of an identifier or word, plus the whole identifier when it
+/// splits into more than one part: `format_escaped_str` is format_escaped_str,
+/// format, escaped, str; `XMLHttpRequest` is xmlhttprequest, xml, http, request.
+/// The whole compound is the rare term that tells one function from another
+/// (Radha & Goktas, arXiv 2605.18561: emit the whole identifier and its
+/// sub-tokens); the parts keep prose words matching.
+pub fn split_identifier(text: &str) -> Vec<String> {
+    identifier_parts(text, true)
+}
+
+/// The sub-parts only, without the whole-identifier term: the B-01 gate asks
+/// whether each component of a compound word has a posting, and the whole
+/// compound is a ranking term, not a posting a query must find — a body that
+/// says `validate` and `user` apart must not veto `validate_user`.
+fn split_identifier_subparts(text: &str) -> Vec<String> {
+    identifier_parts(text, false)
+}
+
+fn identifier_parts(text: &str, include_whole: bool) -> Vec<String> {
+    let mut parts = Vec::new();
+    for word in text.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
+        if word.is_empty() {
+            continue;
+        }
+        if include_whole && subpart_count(word) > 1 {
+            parts.push(word.to_lowercase());
+        }
+        scan_subparts(word, &mut |a, b| {
+            parts.push(word[a..b].to_lowercase());
+            true
+        });
     }
     parts
 }
@@ -190,13 +258,14 @@ fn stem_bounds(w: &str, w_chars: usize) -> (usize, bool) {
 }
 
 /// Streams text through exactly the token stream `stems()` builds — the same
-/// separators (anything not alphanumeric or `_`), the same `_` and camelCase
-/// splits (upper-case after lower-case or an ASCII digit), the same Unicode
-/// lower-casing, the same two-character floor and the same `stem` rules — but
-/// hands each stem to a sink as a borrowed slice of reusable scratch instead of
+/// separators (anything not alphanumeric or `_`), the same sub-part splits
+/// (`scan_subparts`: `_`, camelCase, and acronym runs), the whole identifier
+/// emitted before its parts when it splits, the same Unicode lower-casing,
+/// the same two-character floor and the same `stem` rules — but hands each
+/// stem to a sink as a borrowed slice of reusable scratch instead of
 /// allocating a `String` per occurrence. One counter is reused across every
-/// field of every definition of a question, so counting an ASCII piece
-/// allocates only when it outgrows the scratch; a non-ASCII piece still
+/// field of every definition of a question, so counting an ASCII part
+/// allocates only when it outgrows the scratch; a non-ASCII part still
 /// allocates its `to_lowercase()` result, which then becomes the scratch
 /// buffer. Oversized scratch is dropped either way (see `STEM_SCRATCH_CAP`).
 ///
@@ -204,63 +273,44 @@ fn stem_bounds(w: &str, w_chars: usize) -> (usize, bool) {
 /// admission match check stops at the first hit. Stopping never changes the
 /// decision — it only skips tokenizing text whose stems cannot un-match it.
 struct StemCounter {
-    /// The identifier piece in progress, original case.
-    piece: String,
-    /// Whether `piece` is all ASCII, so it lower-cases in place exactly.
-    piece_ascii: bool,
-    /// `piece` lower-cased, as `split_identifier` lower-cases each part.
+    /// The part being emitted, lower-cased, as `split_identifier` lower-cases
+    /// each part.
     lowered: String,
-    /// The stemmed piece, only built when `stem` appends `y` (see
+    /// The stemmed part, only built when `stem` appends `y` (see
     /// `stem_bounds`); otherwise the stem is a slice of `lowered`.
     stemmed: String,
-    /// The previous character of the piece was lower-case or an ASCII digit
-    /// (the case-split state of `split_identifier`).
-    prev_lower: bool,
 }
 
 impl StemCounter {
     fn new() -> Self {
-        StemCounter {
-            piece: String::new(),
-            piece_ascii: true,
-            lowered: String::new(),
-            stemmed: String::new(),
-            prev_lower: false,
-        }
+        StemCounter { lowered: String::new(), stemmed: String::new() }
     }
 
-    /// Drop any scratch buffer a huge piece grew past the retained cap.
+    /// Drop any scratch buffer a huge part grew past the retained cap.
     fn trim_scratch(&mut self) {
-        for buf in [&mut self.piece, &mut self.lowered, &mut self.stemmed] {
+        for buf in [&mut self.lowered, &mut self.stemmed] {
             if buf.capacity() > STEM_SCRATCH_CAP {
                 *buf = String::new();
             }
         }
     }
 
-    /// Finish the piece in progress, if any, handing its stem to `sink` when it
-    /// survives the two-character floor `stems()` applies to the lower-cased
-    /// part. Returns the sink's keep-scanning verdict (`true` when there was
-    /// nothing to hand over).
-    fn flush(&mut self, sink: &mut impl FnMut(&str) -> bool) -> bool {
-        self.prev_lower = false;
-        if self.piece.is_empty() {
-            return true;
-        }
-        if self.piece_ascii {
+    /// Hand one part's stem to `sink` when it survives the two-character
+    /// floor `stems()` applies to the lower-cased part. Returns the sink's
+    /// keep-scanning verdict (`true` when there was nothing to hand over).
+    fn emit_part(&mut self, part: &str, sink: &mut impl FnMut(&str) -> bool) -> bool {
+        if part.is_ascii() {
             // ASCII lower-casing is A-Z to a-z, in place, exactly what
-            // `to_lowercase` does to an ASCII piece.
+            // `to_lowercase` does to an ASCII part.
             self.lowered.clear();
-            self.lowered.push_str(&self.piece);
+            self.lowered.push_str(part);
             self.lowered.make_ascii_lowercase();
         } else {
             // Full Unicode lower-casing, final sigma and expansions included:
-            // the allocating `to_lowercase` is kept for non-ASCII pieces, and
+            // the allocating `to_lowercase` is kept for non-ASCII parts, and
             // its allocation becomes the scratch buffer.
-            self.lowered = self.piece.to_lowercase();
+            self.lowered = part.to_lowercase();
         }
-        self.piece.clear();
-        self.piece_ascii = true;
         let w_chars = if self.lowered.is_ascii() {
             self.lowered.len()
         } else {
@@ -283,39 +333,42 @@ impl StemCounter {
         keep
     }
 
+    /// Hand every stem of one word to `sink`, in `split_identifier` order:
+    /// the whole identifier first when it splits into more than one part,
+    /// then the parts. Returns the sink's keep-scanning verdict.
+    fn emit_word(&mut self, word: &str, sink: &mut impl FnMut(&str) -> bool) -> bool {
+        // Two walks over the boundaries, storing nothing: the first counts
+        // the parts (the whole term is emitted first, and only when the word
+        // splits), the second emits them.
+        if subpart_count(word) > 1 && !self.emit_part(word, sink) {
+            return false;
+        }
+        let mut keep = true;
+        scan_subparts(word, &mut |a, b| {
+            keep = self.emit_part(&word[a..b], sink);
+            keep
+        });
+        keep
+    }
+
     /// Scan one text, handing every stem `stems(text)` would build to `sink`,
-    /// in order. The end of the text ends the piece in progress, exactly as a
+    /// in order. The end of the text ends the word in progress, exactly as a
     /// separator would — so scanning body lines one by one yields the stems of
     /// the lines joined with `"\n"`, whose newline is itself a separator.
     fn scan_text(&mut self, text: &str, sink: &mut impl FnMut(&str) -> bool) {
-        for c in text.chars() {
-            if !(c.is_alphanumeric() || c == '_') || c == '_' {
-                if !self.flush(sink) {
-                    self.discard_piece();
-                    return;
-                }
-                continue;
-            }
-            if c.is_uppercase() && self.prev_lower && !self.piece.is_empty() {
-                if !self.flush(sink) {
-                    self.discard_piece();
+        let mut start: Option<usize> = None;
+        for (i, c) in text.char_indices() {
+            if c.is_alphanumeric() || c == '_' {
+                start.get_or_insert(i);
+            } else if let Some(s) = start.take() {
+                if !self.emit_word(&text[s..i], sink) {
                     return;
                 }
             }
-            self.prev_lower = c.is_lowercase() || c.is_ascii_digit();
-            self.piece_ascii &= c.is_ascii();
-            self.piece.push(c);
         }
-        let _ = self.flush(sink);
-    }
-
-    /// Abandon a partially scanned text (the sink stopped the scan): the next
-    /// text starts from a clean piece, as a fresh `stems()` call would.
-    fn discard_piece(&mut self) {
-        self.piece.clear();
-        self.piece_ascii = true;
-        self.prev_lower = false;
-        self.trim_scratch();
+        if let Some(s) = start {
+            let _ = self.emit_word(&text[s..], sink);
+        }
     }
 
     /// Count one field's stems into `totals[field]` (every stem) and
@@ -515,6 +568,198 @@ impl CorpusStats {
     }
 }
 
+/// The streaming form of `split_identifier` + `stems()`, shared by the
+/// admission and gate scanners: characters are fed one at a time (across
+/// chunk boundaries), and every stem the batch token stream would build is
+/// handed to a sink — each sub-part as it ends, and the whole identifier at
+/// the end of its word when it split into more than one part. Order between
+/// the whole and its parts does not matter to either scanner (a boolean
+/// match and a found set), so the whole is emitted last, when the split
+/// count is known, instead of first as `split_identifier` lists it.
+///
+/// Only stems that could match are materialised: a sub-part or whole word
+/// longer than `max_piece_len` (the longest sought stem plus the longest
+/// suffix `stem` can strip in total, a plural `es` followed by a verbal
+/// `ing`: 5 characters) can never stem to a sought stem — lower-casing never
+/// shrinks a piece in characters — so its characters are discarded and only
+/// the split state is kept, letting a later part after a case split still
+/// match. The acronym boundary (`XMLHttp` is xml, http) needs the character
+/// after an upper-case run, so an upper-case letter that follows another is
+/// held pending until the next character decides which part it belongs to.
+struct StreamingTokenizer {
+    /// The sub-part in progress (original case), unless it overflowed.
+    current: String,
+    /// `current`'s length in characters, counted as pushed.
+    current_len: usize,
+    /// The sub-part in progress holds at least one character (kept through
+    /// overflow, when `current` itself is discarded).
+    current_has: bool,
+    /// The sub-part in progress exceeds every matchable length.
+    overflow: bool,
+    /// An upper-case letter after an upper-case letter, held until the next
+    /// character decides whether a part boundary falls before it (next is
+    /// lower-case) or it stays in the current part.
+    pending_upper: Option<char>,
+    /// The previous character of the current underscore piece.
+    prev: Option<char>,
+    /// The whole word in progress (original case, underscores included),
+    /// unless it overflowed the matchable length.
+    whole: String,
+    /// The whole word's length in characters, counted as pushed.
+    whole_len: usize,
+    /// The whole word exceeds every matchable length.
+    whole_overflow: bool,
+    /// Sub-parts finished in the word in progress.
+    subparts: usize,
+    /// A word (alphanumeric or `_` run) is in progress.
+    in_word: bool,
+    /// The longest a part or whole word may be and still stem to a sought
+    /// stem (see the struct docs).
+    max_piece_len: usize,
+}
+
+impl StreamingTokenizer {
+    fn new(max_piece_len: usize) -> Self {
+        StreamingTokenizer {
+            current: String::new(),
+            current_len: 0,
+            current_has: false,
+            overflow: false,
+            pending_upper: None,
+            prev: None,
+            whole: String::new(),
+            whole_len: 0,
+            whole_overflow: false,
+            subparts: 0,
+            in_word: false,
+            max_piece_len,
+        }
+    }
+
+    fn push_current(&mut self, c: char) {
+        self.current_has = true;
+        if self.overflow {
+            return;
+        }
+        self.current.push(c);
+        self.current_len += 1;
+        if self.current_len > self.max_piece_len {
+            self.overflow = true;
+            self.current.clear();
+            self.current_len = 0;
+        }
+    }
+
+    fn push_whole(&mut self, c: char) {
+        self.in_word = true;
+        self.whole_len += 1;
+        if self.whole_overflow {
+            return;
+        }
+        if self.whole_len > self.max_piece_len {
+            self.whole_overflow = true;
+            self.whole.clear();
+        } else {
+            self.whole.push(c);
+        }
+    }
+
+    /// Finish the sub-part in progress: count it, and hand its stem to the
+    /// sink when it could match (not overflowed, at least two characters
+    /// lower-cased, as `stems()` floors it).
+    fn flush_subpart(&mut self, sink: &mut impl FnMut(&str)) {
+        if !self.current_has {
+            return;
+        }
+        self.subparts += 1;
+        if !self.overflow {
+            let lowered = std::mem::take(&mut self.current).to_lowercase();
+            if lowered.chars().count() >= 2 {
+                sink(&stem(&lowered));
+            }
+        }
+        self.current.clear();
+        self.current_len = 0;
+        self.current_has = false;
+        self.overflow = false;
+    }
+
+    /// Settle a held upper-case letter: a lower-case next character puts the
+    /// boundary before it (it starts the next part); anything else keeps it
+    /// in the current part.
+    fn resolve_pending(&mut self, next_lower: bool, sink: &mut impl FnMut(&str)) {
+        if let Some(p) = self.pending_upper.take() {
+            if next_lower {
+                self.flush_subpart(sink);
+            }
+            self.push_current(p);
+        }
+    }
+
+    /// End the word in progress: settle any pending letter, finish the last
+    /// sub-part, and hand over the whole identifier's stem when the word
+    /// split into more than one part and the whole could still match.
+    fn finish_word(&mut self, sink: &mut impl FnMut(&str)) {
+        if !self.in_word {
+            return;
+        }
+        self.resolve_pending(false, sink);
+        self.flush_subpart(sink);
+        if self.subparts > 1 && !self.whole_overflow {
+            let lowered = std::mem::take(&mut self.whole).to_lowercase();
+            if lowered.chars().count() >= 2 {
+                sink(&stem(&lowered));
+            }
+        }
+        self.whole.clear();
+        self.whole_len = 0;
+        self.whole_overflow = false;
+        self.subparts = 0;
+        self.in_word = false;
+        self.prev = None;
+    }
+
+    /// Feed one character, replicating `split_identifier`: separators end
+    /// the word, `_` ends a sub-part, an upper-case letter after a
+    /// lower-case letter or digit starts a new part, and an upper-case
+    /// letter after an upper-case letter is held pending (see the struct
+    /// docs).
+    fn feed_char(&mut self, c: char, sink: &mut impl FnMut(&str)) {
+        if !(c.is_alphanumeric() || c == '_') {
+            self.finish_word(sink);
+            return;
+        }
+        self.push_whole(c);
+        if c == '_' {
+            self.resolve_pending(false, sink);
+            self.flush_subpart(sink);
+            self.prev = None;
+            return;
+        }
+        if self.pending_upper.is_some() {
+            self.resolve_pending(c.is_lowercase(), sink);
+        }
+        if c.is_uppercase() && self.current_has {
+            match self.prev {
+                Some(p) if p.is_lowercase() || p.is_ascii_digit() => {
+                    self.flush_subpart(sink);
+                    self.push_current(c);
+                    self.prev = Some(c);
+                    return;
+                }
+                Some(p) if p.is_uppercase() => {
+                    self.pending_upper = Some(c);
+                    self.prev = Some(c);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        self.push_current(c);
+        self.prev = Some(c);
+    }
+}
+
 /// The gate scanner: decides, over a file's bytes in fixed-size chunks,
 /// which of the still-missing query stems occur in the stemmed tokens of one
 /// file's scored body windows — the same tokens `missing_words_capped` used
@@ -535,8 +780,9 @@ impl CorpusStats {
 /// and the caller merges `found()` only when `scan()` reports the file valid
 /// to the end. A file the scan rejects charges nothing and loses only its
 /// body: its path, names and docstrings were already checked from the index.
-/// The tokenizing mirrors `AdmissionScanner` (F1) character for character;
-/// only the match is per-stem (`found`) instead of boolean (`matched`).
+/// The tokenizing is the shared `StreamingTokenizer`, the same one the
+/// admission scanner (F1) feeds; only the match is per-stem (`found`)
+/// instead of boolean (`matched`).
 struct MissingWordsScanner {
     /// The stems still missing when this file's scan starts (owned: the
     /// caller merges the found stems into its own set afterwards).
@@ -549,23 +795,8 @@ struct MissingWordsScanner {
     interval_idx: usize,
     /// The 1-based line of the character being fed.
     line: usize,
-    /// The identifier piece in progress (original case), carried across
-    /// chunk boundaries; empty while between pieces.
-    current: String,
-    /// The piece's length in characters, counted as pushed (counting once
-    /// per push, not by re-scanning the piece, so a long piece stays linear).
-    current_len: usize,
-    /// The previous character of the piece was lower-case or an ASCII digit
-    /// (the case-split state of `split_identifier`).
-    prev_lower: bool,
-    /// The piece in progress already exceeds every matchable length: its
-    /// characters are discarded and only the case-split state is kept, so a
-    /// later piece after a camelCase split can still match.
-    overflow: bool,
-    /// The longest a piece may be and still stem to a sought stem: the
-    /// longest sought stem plus the longest suffix `stem` can strip in total
-    /// (a plural `es` followed by a verbal `ing`: 5 characters).
-    max_piece_len: usize,
+    /// The shared streaming tokenizer, carried across chunk boundaries.
+    tokenizer: StreamingTokenizer,
     /// Bytes of an incomplete UTF-8 sequence carried from the previous chunk
     /// (at most three).
     pending: Vec<u8>,
@@ -587,11 +818,7 @@ impl MissingWordsScanner {
             intervals,
             interval_idx: 0,
             line: 1,
-            current: String::new(),
-            current_len: 0,
-            prev_lower: false,
-            overflow: false,
-            max_piece_len,
+            tokenizer: StreamingTokenizer::new(max_piece_len),
             pending: Vec::new(),
             read: 0,
         }
@@ -629,8 +856,13 @@ impl MissingWordsScanner {
     /// the joined body text the old gate tokenized.
     fn feed_str(&mut self, text: &str) {
         for c in text.chars() {
+            // Every stem found: the rest of the scan is validate-only, so
+            // tokenizing stops here, not at the next chunk boundary.
+            if self.can_stop() {
+                return;
+            }
             if c == '\n' {
-                self.flush_piece();
+                self.finish_word();
                 self.line += 1;
                 while self.interval_idx < self.intervals.len()
                     && self.line > self.intervals[self.interval_idx].1
@@ -646,63 +878,26 @@ impl MissingWordsScanner {
         }
     }
 
-    /// Feed one character of a body line, replicating `split_identifier`:
-    /// separators and `_` end a piece, an upper-case letter after a
-    /// lower-case letter or digit ends one too, everything else extends it.
+    /// Feed one character of a body line through the shared tokenizer,
+    /// recording every sought stem it hands over.
     fn feed_char(&mut self, c: char) {
-        if !(c.is_alphanumeric() || c == '_') {
-            self.flush_piece();
-            return;
-        }
-        if c == '_' {
-            self.flush_piece();
-            return;
-        }
-        if c.is_uppercase() && self.prev_lower && (self.overflow || !self.current.is_empty()) {
-            self.flush_piece();
-            self.current.push(c);
-            self.current_len = 1;
-            self.prev_lower = c.is_lowercase() || c.is_ascii_digit();
-            return;
-        }
-        self.prev_lower = c.is_lowercase() || c.is_ascii_digit();
-        if self.overflow {
-            return;
-        }
-        self.current.push(c);
-        self.current_len += 1;
-        if self.current_len > self.max_piece_len {
-            self.overflow = true;
-            self.current.clear();
-            self.current_len = 0;
-        }
+        let Self { tokenizer, sought, found, .. } = self;
+        tokenizer.feed_char(c, &mut |s| {
+            if sought.contains(s) {
+                found.insert(s.to_owned());
+            }
+        });
     }
 
-    /// Finish the piece in progress, if any: lower-case it like
-    /// `split_identifier` does, drop it when it is shorter than two
-    /// characters like `stems()` does, and otherwise stem it and record it
-    /// when it is one of the sought stems. Lower-casing never shrinks a piece
-    /// in characters, so the length bound in `new` still holds for the stem.
-    fn flush_piece(&mut self) {
-        if self.overflow {
-            self.overflow = false;
-            self.prev_lower = false;
-            return;
-        }
-        if self.current.is_empty() {
-            self.prev_lower = false;
-            return;
-        }
-        let lowered = std::mem::take(&mut self.current).to_lowercase();
-        self.current_len = 0;
-        self.prev_lower = false;
-        if lowered.chars().count() < 2 {
-            return;
-        }
-        let stemmed = stem(&lowered);
-        if self.sought.contains(&stemmed) {
-            self.found.insert(stemmed);
-        }
+    /// End the word in progress at a line boundary (tokens never span
+    /// lines, as in the joined body text the old gate tokenized).
+    fn finish_word(&mut self) {
+        let Self { tokenizer, sought, found, .. } = self;
+        tokenizer.finish_word(&mut |s| {
+            if sought.contains(s) {
+                found.insert(s.to_owned());
+            }
+        });
     }
 
     /// Feed one byte chunk; returns false when the bytes are not valid UTF-8.
@@ -787,7 +982,7 @@ impl MissingWordsScanner {
     /// sequence means the file ends mid-character, so it is not valid UTF-8.
     /// `found()` is meaningful only when this returns true.
     fn finish(&mut self) -> bool {
-        self.flush_piece();
+        self.finish_word();
         self.pending.is_empty()
     }
 }
@@ -841,13 +1036,32 @@ pub fn missing_words(cg: &CodeGraph, words: &[String]) -> Vec<String> {
 pub fn missing_words_capped(cg: &CodeGraph, words: &[String], max_bytes: u64) -> Vec<String> {
     // (part as written, stem), one entry per stem — the same construction `answer()`
     // uses, without its two-word floor: a one-word question still has to name something.
+    // Sub-parts only: the whole-identifier term is a ranking term, not a posting
+    // the gate may demand (see `split_identifier_subparts`) — unless every
+    // sub-part falls under the three-character floor (`db_id`), when the whole
+    // is the only stem `answer()` can score and the gate must demand it, or a
+    // word naming nothing would pass beside an anchored one.
     let mut parts: Vec<(String, String)> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for w in words {
-        for part in split_identifier(w) {
+        let mut demanded = false;
+        for part in split_identifier_subparts(w) {
             let s = stem(&part);
-            if s.chars().count() >= 3 && seen.insert(s.clone()) {
-                parts.push((part, s));
+            if s.chars().count() >= 3 {
+                demanded = true;
+                if seen.insert(s.clone()) {
+                    parts.push((part, s));
+                }
+            }
+        }
+        if !demanded {
+            let whole = split_identifier(w);
+            if whole.len() > split_identifier_subparts(w).len() {
+                let part = whole[0].clone();
+                let s = stem(&part);
+                if s.chars().count() >= 3 && seen.insert(s.clone()) {
+                    parts.push((part, s));
+                }
             }
         }
     }
@@ -1012,23 +1226,8 @@ struct AdmissionScanner<'q> {
     interval_idx: usize,
     /// The 1-based line of the character being fed.
     line: usize,
-    /// The identifier piece in progress (original case), carried across
-    /// chunk boundaries; empty while between pieces.
-    current: String,
-    /// The piece's length in characters, counted as pushed (counting once
-    /// per push, not by re-scanning the piece, so a long piece stays linear).
-    current_len: usize,
-    /// The previous character of the piece was lower-case or an ASCII digit
-    /// (the case-split state of `split_identifier`).
-    prev_lower: bool,
-    /// The piece in progress already exceeds every matchable length: its
-    /// characters are discarded and only the case-split state is kept, so a
-    /// later piece after a camelCase split can still match.
-    overflow: bool,
-    /// The longest a piece may be and still stem to a query stem: the
-    /// longest query stem plus the longest suffix `stem` can strip in total
-    /// (a plural `es` followed by a verbal `ing`: 5 characters).
-    max_piece_len: usize,
+    /// The shared streaming tokenizer, carried across chunk boundaries.
+    tokenizer: StreamingTokenizer,
     /// A match was found; tokenizing stops, but the scan continues in
     /// validate-only mode — `answer()` drops a file whose bytes are not
     /// valid UTF-8 even when a scored field matches, so the tail must still
@@ -1051,11 +1250,7 @@ impl<'q> AdmissionScanner<'q> {
             intervals,
             interval_idx: 0,
             line: 1,
-            current: String::new(),
-            current_len: 0,
-            prev_lower: false,
-            overflow: false,
-            max_piece_len,
+            tokenizer: StreamingTokenizer::new(max_piece_len),
             matched: false,
             pending: Vec::new(),
         }
@@ -1080,8 +1275,13 @@ impl<'q> AdmissionScanner<'q> {
     /// the joined body text scoring tokenizes.
     fn feed_str(&mut self, text: &str) {
         for c in text.chars() {
+            // Matched: the rest of the scan is validate-only, so tokenizing
+            // stops here, not at the next chunk boundary.
+            if self.matched {
+                return;
+            }
             if c == '\n' {
-                self.flush_piece();
+                self.finish_word();
                 self.line += 1;
                 while self.interval_idx < self.intervals.len()
                     && self.line > self.intervals[self.interval_idx].1
@@ -1097,62 +1297,26 @@ impl<'q> AdmissionScanner<'q> {
         }
     }
 
-    /// Feed one character of a body line, replicating `split_identifier`:
-    /// separators and `_` end a piece, an upper-case letter after a
-    /// lower-case letter or digit ends one too, everything else extends it.
+    /// Feed one character of a body line through the shared tokenizer,
+    /// recording a match when a stem it hands over is a query stem.
     fn feed_char(&mut self, c: char) {
-        if !(c.is_alphanumeric() || c == '_') {
-            self.flush_piece();
-            return;
-        }
-        if c == '_' {
-            self.flush_piece();
-            return;
-        }
-        if c.is_uppercase() && self.prev_lower && (self.overflow || !self.current.is_empty()) {
-            self.flush_piece();
-            self.current.push(c);
-            self.current_len = 1;
-            self.prev_lower = c.is_lowercase() || c.is_ascii_digit();
-            return;
-        }
-        self.prev_lower = c.is_lowercase() || c.is_ascii_digit();
-        if self.overflow {
-            return;
-        }
-        self.current.push(c);
-        self.current_len += 1;
-        if self.current_len > self.max_piece_len {
-            self.overflow = true;
-            self.current.clear();
-            self.current_len = 0;
-        }
+        let Self { tokenizer, query, matched, .. } = self;
+        tokenizer.feed_char(c, &mut |s| {
+            if query.contains(s) {
+                *matched = true;
+            }
+        });
     }
 
-    /// Finish the piece in progress, if any: lower-case it like
-    /// `split_identifier` does, drop it when it is shorter than two
-    /// characters like `stems()` does, and otherwise stem it and record a
-    /// match. Lower-casing never shrinks a piece in characters, so the
-    /// length bound in `new` still holds for the stem.
-    fn flush_piece(&mut self) {
-        if self.overflow {
-            self.overflow = false;
-            self.prev_lower = false;
-            return;
-        }
-        if self.current.is_empty() {
-            self.prev_lower = false;
-            return;
-        }
-        let lowered = std::mem::take(&mut self.current).to_lowercase();
-        self.current_len = 0;
-        self.prev_lower = false;
-        if lowered.chars().count() < 2 {
-            return;
-        }
-        if self.query.contains(&stem(&lowered)) {
-            self.matched = true;
-        }
+    /// End the word in progress at a line boundary (tokens never span
+    /// lines, as in the joined body text scoring tokenizes).
+    fn finish_word(&mut self) {
+        let Self { tokenizer, query, matched, .. } = self;
+        tokenizer.finish_word(&mut |s| {
+            if query.contains(s) {
+                *matched = true;
+            }
+        });
     }
 
     /// Feed one byte chunk; returns false when the bytes are not valid UTF-8.
@@ -1235,7 +1399,7 @@ impl<'q> AdmissionScanner<'q> {
     /// that is complete valid UTF-8. A carried incomplete sequence means the
     /// file ends mid-character, so it is not valid UTF-8 and is not admitted.
     fn finish(&mut self) -> bool {
-        self.flush_piece();
+        self.finish_word();
         self.pending.is_empty() && self.matched
     }
 }
@@ -1556,9 +1720,47 @@ mod tests {
 
     #[test]
     fn identifiers_split_at_underscores_and_case_changes() {
-        assert_eq!(split_identifier("format_escaped_str"), ["format", "escaped", "str"]);
-        assert_eq!(split_identifier("formatEscapedStr"), ["format", "escaped", "str"]);
-        assert_eq!(split_identifier("b.fail_fast && failed"), ["b", "fail", "fast", "failed"]);
+        assert_eq!(
+            split_identifier("format_escaped_str"),
+            ["format_escaped_str", "format", "escaped", "str"]
+        );
+        assert_eq!(
+            split_identifier("formatEscapedStr"),
+            ["formatescapedstr", "format", "escaped", "str"]
+        );
+        assert_eq!(
+            split_identifier("b.fail_fast && failed"),
+            ["b", "fail_fast", "fail", "fast", "failed"]
+        );
+        assert_eq!(split_identifier("spawn"), ["spawn"]);
+        // The whole term is exact, not canonicalised: edge/double underscores
+        // and camel humps make different whole terms (the parts still match).
+        assert_eq!(
+            split_identifier("_validate_user_"),
+            ["_validate_user_", "validate", "user"]
+        );
+        assert_eq!(
+            split_identifier("validate__user"),
+            ["validate__user", "validate", "user"]
+        );
+        // The gate's view: sub-parts only, no whole-identifier term.
+        assert_eq!(
+            split_identifier_subparts("format_escaped_str"),
+            ["format", "escaped", "str"]
+        );
+    }
+
+    #[test]
+    fn acronym_runs_split_before_the_capital_that_starts_a_word() {
+        assert_eq!(
+            split_identifier("XMLHttpRequest"),
+            ["xmlhttprequest", "xml", "http", "request"]
+        );
+        assert_eq!(split_identifier("IOError"), ["ioerror", "io", "error"]);
+        assert_eq!(
+            split_identifier("EofWhileParsingValue"),
+            ["eofwhileparsingvalue", "eof", "while", "parsing", "value"]
+        );
     }
 
     #[test]
@@ -1575,6 +1777,7 @@ mod tests {
         assert_eq!(stem("tries"), stem("try"));
         assert_eq!(stem("carries"), stem("carry"));
         assert_eq!(stem("entries"), stem("entry"));
+        assert_eq!(stem("applies"), stem("apply"));
     }
 
     #[test]
@@ -1623,7 +1826,10 @@ mod tests {
         // a hyphen or dot is a boundary, not part of a word.
         assert_eq!(split_identifier("foo-bar"), ["foo", "bar"]);
         assert_eq!(split_identifier("foo.bar"), ["foo", "bar"]);
-        assert_eq!(split_identifier("foo-bar.baz_qux"), ["foo", "bar", "baz", "qux"]);
+        assert_eq!(
+            split_identifier("foo-bar.baz_qux"),
+            ["foo", "bar", "baz_qux", "baz", "qux"]
+        );
         assert_eq!(split_identifier("a--b..c"), ["a", "b", "c"]);
     }
 
@@ -1633,7 +1839,7 @@ mod tests {
         // own case variants and splits at Unicode case changes like ASCII does.
         assert_eq!(split_identifier("café"), ["café"]);
         assert_eq!(split_identifier("CAFÉ"), ["café"]);
-        assert_eq!(split_identifier("caféBar"), ["café", "bar"]);
+        assert_eq!(split_identifier("caféBar"), ["cafébar", "café", "bar"]);
         assert_eq!(stem("CAFÉ"), "café");
         assert_eq!(stem("café"), "café");
     }
@@ -1744,6 +1950,16 @@ mod tests {
             ("caféBar".to_owned(), vec!["café", "quantum"], true),
             ("viewerSeesMovie".to_owned(), vec!["movies", "quantum"], true),
             ("format_escaped_str".to_owned(), vec!["escaped", "quantum"], true),
+            // Whole-identifier and acronym terms: the body compound meets
+            // the query compound whole and part by part; parts apart still
+            // admit on the parts alone.
+            ("XMLHttpRequest".to_owned(), vec!["XMLHttpRequest", "quantum"], true),
+            ("validate user".to_owned(), vec!["validate_user", "quantum"], true),
+            ("IOError".to_owned(), vec!["error", "quantum"], true),
+            ("_validate_user_ __validate__user__".to_owned(), vec!["validate_user", "quantum"], true),
+            ("XML_HttpRequest".to_owned(), vec!["XMLHttpRequest", "quantum"], true),
+            ("ÄÖÜbel".to_owned(), vec!["ÄÖÜbel", "quantum"], true),
+            (format!("{}Bcd", "X".repeat(5000)), vec!["bcd", "quantum"], true),
             ("hello world".to_owned(), vec!["movies", "quantum"], false),
             ("".to_owned(), vec!["movies", "quantum"], false),
             ("a b".to_owned(), vec!["movies", "quantum"], false),
@@ -1917,6 +2133,33 @@ mod tests {
             ("caféBar".to_owned(), vec!["café", "quantum"], vec!["café"]),
             ("viewerSeesMovie".to_owned(), vec!["movies", "quantum"], vec!["movy"]),
             ("format_escaped_str".to_owned(), vec!["escaped", "quantum"], vec!["escap"]),
+            (
+                "XMLHttpRequest".to_owned(),
+                vec!["XMLHttpRequest", "quantum"],
+                vec!["xmlhttprequest", "xml", "http", "request"],
+            ),
+            (
+                "validate user".to_owned(),
+                vec!["validate_user", "quantum"],
+                vec!["validat", "user"],
+            ),
+            ("IOError".to_owned(), vec!["error", "quantum"], vec!["error"]),
+            (
+                "_validate_user_ __validate__user__".to_owned(),
+                vec!["validate_user", "quantum"],
+                vec!["validat", "user"],
+            ),
+            (
+                "XML_HttpRequest".to_owned(),
+                vec!["XMLHttpRequest", "quantum"],
+                vec!["xml", "http", "request"],
+            ),
+            (
+                "ÄÖÜbel".to_owned(),
+                vec!["ÄÖÜbel", "quantum"],
+                vec!["äöübel", "übel"],
+            ),
+            (format!("{}Bcd", "X".repeat(5000)), vec!["bcd", "quantum"], vec!["bcd"]),
             ("hello world".to_owned(), vec!["movies", "quantum"], vec![]),
             ("".to_owned(), vec!["movies", "quantum"], vec![]),
             ("a b".to_owned(), vec!["movies", "quantum"], vec![]),
@@ -2092,8 +2335,9 @@ mod tests {
     fn f3_stats_keep_every_stem_in_the_length_but_only_query_stems_in_tf() {
         // `movie` in every field, `quantum` nowhere: the length counts the
         // doc and body filler too, while `tf` holds only the query stems.
-        // Field totals: name 1, path 1, doc 7, body 16 — the same totals the
-        // old `counts` maps summed to.
+        // Field totals: name 1, path 1, doc 7, body 18 (each
+        // `viewer_sees_movie` counts whole plus its three parts) — the same
+        // totals the old `counts` maps summed to.
         let (query, _) = query_stems(&["movies", "quantum"]);
         let stats = f3_stats_for(
             "movie",
@@ -2102,7 +2346,7 @@ mod tests {
             "pub fn movie(title: &str) -> bool {\n    let viewer_sees_movie = true;\n    let _ = title;\n    viewer_sees_movie\n}",
             &query,
         );
-        assert_eq!(stats.length, 3.0 * 1.0 + 2.0 * 1.0 + 2.0 * 7.0 + 1.0 * 16.0);
+        assert_eq!(stats.length, 3.0 * 1.0 + 2.0 * 1.0 + 2.0 * 7.0 + 1.0 * 18.0);
         // `tf`, aligned with query [movy, quantum]: movy in every field
         // (name 1, path 1, doc 1, body 3), quantum in none.
         assert_eq!(stats.tf, vec![[1, 1, 1, 3], [0, 0, 0, 0]]);
@@ -2202,6 +2446,7 @@ mod tests {
             "format_escaped_str formatEscapedStr".to_owned(),
             "snake_case__double__underscore _leading trailing_".to_owned(),
             "camelCase PascalCase ABCDef ABc aBc".to_owned(),
+            "XMLHttpRequest IOError validate_user _validate_user_ EofWhileParsingValue".to_owned(),
             "abc1Def a1B2c3 x9Y version2Point0 utf8Encoder".to_owned(),
             "foo-bar foo.bar foo/bar foo::bar (movie) [quantum]".to_owned(),
             "movie movie movies Movie MOVIES movy".to_owned(),
@@ -2252,7 +2497,6 @@ mod tests {
         assert_eq!(counted_field(&mut counter, &huge, &query), reference_field(&huge, &query));
         // After the huge piece the scratch is back under the retained cap,
         // and a following small text still counts exactly.
-        assert!(counter.piece.capacity() <= STEM_SCRATCH_CAP);
         assert!(counter.lowered.capacity() <= STEM_SCRATCH_CAP);
         assert!(counter.stemmed.capacity() <= STEM_SCRATCH_CAP);
         assert_eq!(
