@@ -713,7 +713,7 @@ pub fn claim_auto_upgrade_attempt(dir: &Path, tag: &str, now_ms: f64) -> bool {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
             let Some(claim_day) = name
-                .strip_prefix(&prefix)
+                .strip_prefix(prefix.as_str())
                 .and_then(|rest| rest.strip_suffix(".json"))
                 .and_then(|day| day.parse::<i64>().ok())
             else {
