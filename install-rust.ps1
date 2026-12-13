@@ -149,17 +149,23 @@ try {
     # The binary did not go in place: the marker goes back to what it named before.
     # This restore (and the cleanup below) still happens under the install lock: the
     # lock is released last, so no second installer can start while the marker is
-    # mid-restore and then have this run overwrite the marker it just wrote.
-    if ($markerWritten -and -not $swapped) {
-        if ($null -ne $previousMarker) { [IO.File]::WriteAllText($marker, $previousMarker) }
-        else { Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue }
-    }
-    if ($staged) { Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue }
-    Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
-    # Release the install lock this run took, success or failure alike, last of all.
-    if ($installLockStream) {
-        $installLockStream.Dispose()
-        Remove-Item -LiteralPath $installLock -Force -ErrorAction SilentlyContinue
+    # mid-restore and then have this run overwrite the marker it just wrote. The
+    # nested finally guarantees that release even if the restore itself throws
+    # (marker replaced by a directory, read-only, locked): without it the lock
+    # file would survive and block later installs until the stale takeover.
+    try {
+        if ($markerWritten -and -not $swapped) {
+            if ($null -ne $previousMarker) { [IO.File]::WriteAllText($marker, $previousMarker) }
+            else { Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue }
+        }
+        if ($staged) { Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue }
+        Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    } finally {
+        # Release the install lock this run took, success or failure alike, last of all.
+        if ($installLockStream) {
+            $installLockStream.Dispose()
+            Remove-Item -LiteralPath $installLock -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 

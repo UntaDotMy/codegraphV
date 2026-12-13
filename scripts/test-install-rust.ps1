@@ -18,6 +18,15 @@ if ($lockReleaseAt -lt 0 -or $lockReleaseAt -lt $finallyText.IndexOf('[IO.File]:
     throw 'Install lock is not released last in the finally'
 }
 Write-Output 'lock-released-last: passed'
+# ...but last must not mean "only if the restore succeeds": the restore and
+# cleanup sit in a nested try whose finally releases the lock, so a throwing
+# marker restore cannot leave the lock file behind to block later installs.
+$nestedFinallyAt = $finallyText.IndexOf('} finally {')
+if ($nestedFinallyAt -lt 0 -or $nestedFinallyAt -lt $finallyText.IndexOf('[IO.File]::WriteAllText($marker') -or
+    $lockReleaseAt -lt $nestedFinallyAt) {
+    throw 'Install lock release is not guaranteed by a nested finally'
+}
+Write-Output 'lock-release-guaranteed: passed'
 # The previous version is captured from codegraphV.exe before it is moved aside:
 # PowerShell cannot run the kept codegraphV.exe.prev (`.prev` is not in PATHEXT),
 # so asking it afterwards would never write .prev.version on a real Windows box.
