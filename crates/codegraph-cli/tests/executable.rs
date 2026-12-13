@@ -312,3 +312,201 @@ fn a_sync_that_reads_a_long_ruby_heredoc_word_does_not_abort() {
     assert!(run(dir.path(), &["query", "pong", "--json"]).contains("later.rb"));
     assert!(ruby_clean_file_indexed(dir.path()));
 }
+
+/// B-02: `query ""` used to return the first symbols in the index, and
+/// `explore ""` errored in words but still exited 0. Both must now error,
+/// exit non-zero, and print no symbol.
+#[test]
+fn empty_query_errors_with_a_nonzero_exit_and_no_symbols() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("app.ts"),
+        "export function finish(){return 42;}\n",
+    )
+    .unwrap();
+    run(dir.path(), &["init", "--yes"]);
+    let query = binary().args(["query", ""]).current_dir(dir.path()).output().unwrap();
+    assert_eq!(
+        query.status.code(),
+        Some(1),
+        "query \"\" must exit 1: stdout={} stderr={}",
+        String::from_utf8_lossy(&query.stdout),
+        String::from_utf8_lossy(&query.stderr)
+    );
+    assert!(
+        !String::from_utf8_lossy(&query.stdout).contains("finish"),
+        "query \"\" returned a symbol: {}",
+        String::from_utf8_lossy(&query.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&query.stderr).contains("must be a non-empty string"),
+        "query \"\" must name the problem: {}",
+        String::from_utf8_lossy(&query.stderr)
+    );
+    let explore = binary().args(["explore", ""]).current_dir(dir.path()).output().unwrap();
+    assert_eq!(
+        explore.status.code(),
+        Some(1),
+        "explore \"\" must exit 1: stdout={} stderr={}",
+        String::from_utf8_lossy(&explore.stdout),
+        String::from_utf8_lossy(&explore.stderr)
+    );
+    assert!(
+        !String::from_utf8_lossy(&explore.stdout).contains("finish"),
+        "explore \"\" returned a symbol: {}",
+        String::from_utf8_lossy(&explore.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&explore.stderr).contains("must be a non-empty string"),
+        "explore \"\" must name the problem: {}",
+        String::from_utf8_lossy(&explore.stderr)
+    );
+}
+
+/// B-05-R1 (Part 2 S2): `explore "movies quantum"` must give movie.rs a source block.
+/// The -ie stem (`movies` -> `movy`) never occurs literally in a file that says `movie`,
+/// and `quantum` lives in its own file, so a raw-substring pre-filter drops movie.rs
+/// before scoring and the file is listed without source. A single `explore "movies"`
+/// must still find the file.
+#[test]
+fn explore_movies_quantum_gives_movie_rs_a_source_block() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("movie.rs"),
+        "/// movie plays a video track for the viewer.\n\
+         pub fn movie(title: &str) -> bool {\n    let viewer_sees_movie = true;\n    let _ = title;\n    viewer_sees_movie\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("quantum.rs"),
+        "/// quantum state.\n\
+         pub fn quantum() -> u32 {\n    1\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("other.rs"),
+        "/// unrelated helper.\n\
+         pub fn unrelated() -> u32 {\n    7\n}\n",
+    )
+    .unwrap();
+    run(dir.path(), &["init", "--yes"]);
+    let two_words = run(dir.path(), &["explore", "movies quantum"]);
+    assert!(
+        two_words.contains("movie.rs"),
+        "explore \"movies quantum\" must name movie.rs: {two_words}"
+    );
+    assert!(
+        two_words.contains("viewer_sees_movie"),
+        "explore \"movies quantum\" must show movie.rs source, not just list it: {two_words}"
+    );
+    let one_word = run(dir.path(), &["explore", "movies"]);
+    assert!(
+        one_word.contains("movie.rs"),
+        "explore \"movies\" must find the movie file: {one_word}"
+    );
+}
+
+/// B-01: `explore "zzzxqqq_format"` must not return a real symbol (`format_escaped_str`)
+/// with exit 0. Every query word must name something in the index; a word with no
+/// posting is a miss: a diagnostic naming it, exit 1, and no symbol in the output.
+#[test]
+fn explore_nonsense_word_exits_1_with_diagnostic_and_no_symbol() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("lib.rs"),
+        "/// Escape control characters when serializing a string.\n\
+         pub fn format_escaped_str(input: &str) -> String {\n    input.replace('\\\\', \"\\\\\\\\\")\n}\n",
+    )
+    .unwrap();
+    run(dir.path(), &["init", "--yes"]);
+    let output = binary()
+        .args(["explore", "zzzxqqq_format"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "explore \"zzzxqqq_format\" must exit 1: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("zzzxqqq"),
+        "the diagnostic must name the word with no posting: {stdout}"
+    );
+    assert!(
+        !stdout.contains("format_escaped_str"),
+        "a nonsense query must not return a real symbol: {stdout}"
+    );
+}
+
+/// B-01 Pilihan C: `explore "zzzxqqq format"` must now be vetoed too. Neither
+/// word names a symbol or a file, so the prose word is gated as well: a
+/// diagnostic naming the word with no posting, exit 1, and no symbol. The
+/// single-word form (`explore "zzzxqqq"`) is vetoed the same way — it used to
+/// answer "No indexed symbols or files match" with exit 0.
+#[test]
+fn explore_unanchored_prose_words_are_vetoed() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("lib.rs"),
+        "/// Escape control characters when serializing a string.\n\
+         pub fn format_escaped_str(input: &str) -> String {\n    input.replace('\\\\', \"\\\\\\\\\")\n}\n",
+    )
+    .unwrap();
+    run(dir.path(), &["init", "--yes"]);
+    for query in ["zzzxqqq format", "zzzxqqq"] {
+        let output = binary()
+            .args(["explore", query])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "explore {query:?} must exit 1: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("zzzxqqq"),
+            "the diagnostic must name the word with no posting: {stdout}"
+        );
+        assert!(
+            !stdout.contains("format_escaped_str"),
+            "an unanchored query must not return a real symbol: {stdout}"
+        );
+    }
+}
+
+/// B-01 + B-05-R1 together: `explore "movies_format"` must NOT veto. Its first part
+/// is a stem (`movies` -> `movy`) that lives only in a body, and its second part
+/// names a real symbol — the gate passes and the symbol is returned, exit 0.
+#[test]
+fn explore_movies_format_is_not_vetoed_when_movie_is_body_only() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("show.rs"),
+        "pub fn show() -> String {\n    let label = \"movie\";\n    label.to_string()\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("format.rs"),
+        "/// Escape control characters when serializing a string.\n\
+         pub fn format_escaped_str(input: &str) -> String {\n    input.replace('\\\\', \"\\\\\\\\\")\n}\n",
+    )
+    .unwrap();
+    run(dir.path(), &["init", "--yes"]);
+    let out = run(dir.path(), &["explore", "movies_format"]);
+    assert!(
+        out.contains("format_escaped_str"),
+        "explore \"movies_format\" must return the named symbol: {out}"
+    );
+    assert!(
+        !out.contains("No indexed definition uses the word(s)"),
+        "explore \"movies_format\" must not be vetoed: {out}"
+    );
+}

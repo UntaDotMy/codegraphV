@@ -67,6 +67,73 @@ fn another_files_definition_of_a_word_the_named_file_defines_is_not_printed() {
     cg.close();
 }
 
+/// B-01 Pilihan C: a prose question that names at least one symbol is still answered, even with
+/// no file pinned — the named symbol anchors it, so the prose words (`decides`, `command`,
+/// `cacheable`, none of which the code uses) are not gated. This is the same question as the
+/// pin above, minus the file pin.
+#[test]
+fn a_prose_question_naming_a_symbol_is_still_answered() {
+    let (_dir, cg) = project();
+    let text = explore(
+        &cg,
+        "Cache answer plan, which function decides a command is cacheable",
+    );
+    assert!(
+        text.contains("self.answer(cmd)"),
+        "the named symbols' plan is printed:\n{text}"
+    );
+    assert!(
+        !text.contains("No indexed definition uses the word(s)"),
+        "an anchored question must not be vetoed:\n{text}"
+    );
+    cg.close();
+}
+
+/// B-01 Pilihan C: a query that pins a file names something, so its prose is not gated either —
+/// even when no symbol is named at all. A pure path query strips to no words, so it is not
+/// gated either.
+#[test]
+fn a_query_pinning_a_file_is_not_gated() {
+    let (_dir, cg) = project();
+    let text = explore(
+        &cg,
+        "in src/cache.rs, which function decides a command is cacheable",
+    );
+    assert!(
+        text.contains("self.answer(cmd)"),
+        "the pinned file is printed:\n{text}"
+    );
+    assert!(
+        !text.contains("No indexed definition uses the word(s)"),
+        "a file-pinned question must not be vetoed:\n{text}"
+    );
+    let pure = explore(&cg, "src/cache.rs");
+    assert!(pure.contains("self.answer(cmd)"), "a pure path query is printed:\n{pure}");
+    assert!(
+        !pure.contains("No indexed definition uses the word(s)"),
+        "a pure path query must not be vetoed:\n{pure}"
+    );
+    cg.close();
+}
+
+/// B-01 Pilihan C: a bare path word is a scope, not a missing definition — `benches` matches
+/// the `benches/` path, so it anchors the query and the prose word beside it is not gated
+/// (the miss is still named, just not vetoed as a no-posting word).
+#[test]
+fn a_bare_path_word_anchors_the_query() {
+    let (_dir, cg) = project();
+    let text = explore(&cg, "benches zzzxqqq");
+    assert!(
+        !text.contains("No indexed definition uses the word(s)"),
+        "a path word anchors the query, so prose is not gated:\n{text}"
+    );
+    assert!(
+        text.contains("No indexed symbol is named `zzzxqqq`"),
+        "the miss is still named:\n{text}"
+    );
+    cg.close();
+}
+
 #[test]
 fn a_plain_word_the_named_file_does_not_define_is_listed_in_one_line() {
     let (_dir, cg) = project();

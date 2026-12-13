@@ -3,6 +3,7 @@
 //! `scripts/rust-golden/explore.mjs` compares both on the same index.
 pub mod helpers;
 pub mod rank;
+pub mod question;
 pub mod sections;
 
 use crate::tools::ToolResult;

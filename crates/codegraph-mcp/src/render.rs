@@ -927,6 +927,9 @@ struct QuestionWord {
     code: bool,
 }
 
+/// Definitions a question in words brings forward (explore/question.rs).
+const QUESTION_ANSWERS: usize = 8;
+
 /// Most lines the "Lines that use the question's words" section lists.
 const QUESTION_LINES_SHOWN: usize = 8;
 
@@ -940,7 +943,9 @@ fn question_words(tokens: &[String]) -> Vec<QuestionWord> {
         .filter(|t| seen.insert(t.to_lowercase()))
         .map(|t| {
             let lower = t.to_lowercase();
-            let code = t.contains(['_', '.', ':']) || t.chars().skip(1).any(char::is_uppercase);
+            // `parseToken`, `HashMap`: an inner capital in a word that also has lower case. An
+            // all-capitals word (`JSON`, `HTTP`) is prose.
+            let code = t.contains(['_', '.', ':']) || (t.chars().skip(1).any(char::is_uppercase) && t.chars().any(char::is_lowercase));
             let stem = if code {
                 lower.clone()
             } else {
@@ -1097,6 +1102,17 @@ fn line_fragment(cg: &CodeGraph, file: &FileRecord, line_no: u32, args: &Value, 
     ToolResult::text(out)
 }
 
+/// The changed-since-last-sync hint, as one sentence: "1 file changed since
+/// the last sync; `codegraphV sync` indexes it." (plural for n files).
+/// Shared by the B-01 stale-veto path and the empty-result path so the two
+/// never drift apart.
+fn changed_since_sync_hint(changes: usize) -> String {
+    match changes {
+        1 => "1 file changed since the last sync; `codegraphV sync` indexes it.".to_owned(),
+        n => format!("{n} files changed since the last sync; `codegraphV sync` indexes them."),
+    }
+}
+
 pub fn explore(
     cg: &CodeGraph,
     args: &Value,
@@ -1104,7 +1120,10 @@ pub fn explore(
 ) -> Result<ToolResult> {
     let query = match required(args, "query") {
         Ok(s) => s,
-        Err(e) => return Ok(e),
+        // B-02: an empty query is a caller error, not guidance. As a plain
+        // text result the CLI printed it and still exited 0; as an error
+        // the MCP caller sees isError and the CLI exits 1.
+        Err(e) => return Ok(ToolResult::error(e.message())),
     };
     let files = cg.get_files()?;
     let paths: Vec<_> = files.iter().map(|f| f.path.clone()).collect();
@@ -1124,6 +1143,69 @@ pub fn explore(
     }
     let go_reader = GoPackageReader::new(cg.project_root());
     let go = |p: &str| go_reader.package_of(p);
+    // B-01 Pilihan C: a question word with no posting (in the stem space `answer()` scores)
+    // names nothing, so the call is a miss, not an answer with whatever shares another word
+    // (`explore "zzzxqqq_format"` used to return `format_escaped_str`, exit 0). An
+    // identifier-shaped word is always gated. A plain prose word is gated ONLY when the
+    // query names nothing at all — no token names an indexed symbol or path, and no file
+    // is pinned. A prose question that anchors on at least one name ("Cache answer plan,
+    // which function decides a command is cacheable" — pinned by
+    // explore_low_confidence) legitimately describes code with words the code never uses,
+    // so its prose is not gated; an unanchored one ("zzzxqqq format") is a miss. The
+    // anchor is the same `named`/`undefined` the rest of explore uses, so a token the
+    // "No indexed symbol is named" label calls undefined is unanchored here too. `not_found`,
+    // not an error: over MCP this stays success-shaped guidance, and the CLI exits 1.
+    // A source-fragment lookup returns above, and a pure path query strips to no words,
+    // so neither is gated.
+    let tokens = query_tokens(&extracted.stripped_query);
+    let (named, undefined) = named_definitions(cg, &tokens, &paths, &extracted.pinned_files)?;
+    {
+        let words = question_words(&tokens);
+        // A token anchors the query when it has a definition (`named`), when it is a bare
+        // path word (`named_definitions` leaves such a scope out of `undefined`), or when
+        // the query pins a file.
+        let anchored = !named.is_empty()
+            || !extracted.pinned_files.is_empty()
+            || undefined.len() < tokens.len();
+        let mut gated: Vec<String> = words
+            .iter()
+            .filter(|w| w.code)
+            .map(|w| w.word.clone())
+            .collect();
+        if !anchored {
+            gated.extend(words.iter().filter(|w| !w.code).map(|w| w.word.clone()));
+        }
+        let missing = crate::explore::question::missing_words(cg, &gated);
+        if !missing.is_empty() {
+            let words =
+                missing.iter().map(|w| format!("`{w}`")).collect::<Vec<_>>().join(", ");
+            let veto = format!(
+                "No indexed definition uses the word(s): {words}. Every word in an explore query must name something in the index; check the spelling, or use an exact symbol name or an indexed path."
+            );
+            // B-01 Pilihan A (Brian, 13 Dis 2026): a stale index makes a
+            // missing posting inconclusive about the working tree, so the
+            // staleness hint takes precedence over the veto diagnostic — but
+            // not over the veto's safety property: still no retrieval, still
+            // exit 1 (`not_found`). The veto diagnostic stays as secondary
+            // information after the actionable hint. The check runs only on
+            // the would-veto branch, so no staleness scan happens for queries
+            // that pass the gate; no staleness information is computed
+            // earlier in `explore()`, so the existing `get_changed_files()`
+            // mechanism is consulted here directly. A lookup failure reads as
+            // fresh (0), exactly as the empty-result path below does.
+            let changes = cg
+                .get_changed_files()
+                .map(|c| c.added.len() + c.modified.len() + c.removed.len())
+                .unwrap_or(0);
+            if changes > 0 {
+                return Ok(ToolResult::not_found(format!(
+                    "{} {veto}",
+                    changed_since_sync_hint(changes)
+                )));
+            }
+            return Ok(ToolResult::not_found(veto));
+        }
+    }
     let flow = resolve_named_symbol_flow(
         cg.store().as_ref(),
         cg.store().as_ref(),
@@ -1134,8 +1216,6 @@ pub fn explore(
         },
         Some(&go),
     )?;
-    let tokens = query_tokens(&extracted.stripped_query);
-    let (named, undefined) = named_definitions(cg, &tokens, &paths, &extracted.pinned_files)?;
     // Relevance search widens a query whose words are not all symbol names; when every token
     // names a definition it would only add listed neighbours, for most of the call's time.
     let graph = if !extracted.stripped_query.trim().is_empty() && (named.is_empty() || !undefined.is_empty()) {
@@ -1260,6 +1340,15 @@ pub fn explore(
         if words.len() >= 2 && words.iter().any(|w| w.code) {
             let (order, lines) = rank_by_question_words(cg, &relevant, &words);
             let pinned = &extracted.pinned_files;
+            // The definitions whose code answers the prose words (BM25F, as below) are shown with
+            // their source in the files they already lead: on explore-eval, the `from_str`
+            // question listed test lines and never showed the `end` that rejects trailing input.
+            let plain: Vec<String> = words.iter().map(|w| w.word.clone()).collect();
+            for (n, _) in crate::explore::question::answer(cg, &plain, QUESTION_ANSWERS) {
+                if relevant.contains_key(&n.file_path) && !demoted_ids.contains(&n.id) {
+                    add(&mut relevant, &n, true);
+                }
+            }
             let mut entries: Vec<(usize, (String, (Vec<Node>, Vec<Focus>)))> = relevant.into_iter().enumerate().collect();
             entries.sort_by_key(|(i, (file, _))| (!pinned.contains(file), std::cmp::Reverse(order.get(file).copied().unwrap_or(0)), *i));
             relevant = entries.into_iter().map(|(_, entry)| entry).collect();
@@ -1270,6 +1359,42 @@ pub fn explore(
                 }
                 out.push('\n');
             }
+        } else if words.len() >= 2 && extracted.pinned_files.is_empty() {
+            // A question in words alone: the definitions whose name, path, docs and body answer
+            // it (BM25F, explore/question.rs) lead, with their source. Definitions its words name
+            // compete on the same score rather than going first: in prose, "value", "string" or
+            // "sender" name a field as often as the code asked about (explore-eval on #200: such
+            // fields filled the file budget). A field or variable a plain word names is dropped.
+            let plain: Vec<String> = words.iter().map(|w| w.word.clone()).collect();
+            let answers = crate::explore::question::answer(cg, &plain, QUESTION_ANSWERS);
+            if !answers.is_empty() {
+                let answer_ids: HashSet<&str> = answers.iter().map(|(n, _)| n.id.as_str()).collect();
+                let plain_tokens: HashSet<&str> = tokens.iter().map(String::as_str).filter(|t| is_plain_word(t)).collect();
+                let noise = |n: &Node| {
+                    !answer_ids.contains(n.id.as_str())
+                        && plain_tokens.contains(n.name.as_str())
+                        && matches!(n.kind, NodeKind::Field | NodeKind::Property | NodeKind::Variable | NodeKind::EnumMember)
+                };
+                let mut answer_rank: HashMap<String, usize> = HashMap::new();
+                for (i, (n, _)) in answers.iter().enumerate() {
+                    answer_rank.entry(n.file_path.clone()).or_insert(i);
+                    if !demoted_ids.contains(&n.id) {
+                        add(&mut relevant, n, true);
+                    }
+                }
+                let mut entries: Vec<(usize, (String, (Vec<Node>, Vec<Focus>)))> = relevant
+                    .into_iter()
+                    .filter_map(|(file, (nodes, focus))| {
+                        let dropped: Vec<&Node> = nodes.iter().filter(|n| noise(n)).collect();
+                        let focus: Vec<Focus> = focus.into_iter().filter(|f| !dropped.iter().any(|n| n.start_line == f.start && n.end_line == f.end)).collect();
+                        let nodes: Vec<Node> = nodes.iter().filter(|n| !noise(n)).cloned().collect();
+                        (!nodes.is_empty() || !focus.is_empty()).then_some((file, (nodes, focus)))
+                    })
+                    .enumerate()
+                    .collect();
+                entries.sort_by_key(|(i, (file, _))| (answer_rank.get(file).copied().unwrap_or(usize::MAX), *i));
+                relevant = entries.into_iter().map(|(_, entry)| entry).collect();
+            }
         }
     }
     if relevant.is_empty() {
@@ -1278,10 +1403,10 @@ pub fn explore(
         }
         // An edit since the last sync is the likeliest reason a real name is missing.
         let changes = cg.get_changed_files().map(|c| c.added.len() + c.modified.len() + c.removed.len()).unwrap_or(0);
-        let unsynced = match changes {
-            0 => String::new(),
-            1 => " 1 file changed since the last sync; `codegraphV sync` indexes it.".to_owned(),
-            n => format!(" {n} files changed since the last sync; `codegraphV sync` indexes them."),
+        let unsynced = if changes == 0 {
+            String::new()
+        } else {
+            format!(" {}", changed_since_sync_hint(changes))
         };
         return Ok(ToolResult::text(format!("No indexed symbols or files match \"{}\". Try exact symbol names or indexed paths.{unsynced}", metadata_preview(query, 240))));
     }
