@@ -2,6 +2,10 @@
 # pinned public corpora serde_json-1.0.145 + tokio-1.53.1 (the G6 index-time protocol, widened
 # to 9 alternating pairs). Aggregate output only: medians, ratio of medians, per-pair ratio
 # spread. The 1.05 ratio gate fails the job; 1.02 is the internal target. No artifacts.
+# Identity: the head arm is the pure pull_request.head.sha, never the synthetic merge commit
+# the default pull_request checkout produces (head merged into current main); the assert step
+# below fails closed unless the checkout SHA and tree match the head exactly, and the base arm
+# is asserted against pull_request.base.sha the same way.
 name: Index profiling
 
 on:
@@ -32,10 +36,52 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
-      # Full history: the base build checks out the PR's base revision.
+      # Pure PR head, explicitly: without ref, a pull_request checkout is the
+      # synthetic merge of head into current main, which measures head+main
+      # instead of the head alone. Full history: the base build checks out
+      # the PR's base revision from the local objects. No step fetches or
+      # pushes afterwards, so the token is not persisted into git config.
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Assert checkout identity (pure head, pinned base)
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          head_actual="$(git rev-parse HEAD)"
+          head_tree="$(git rev-parse 'HEAD^{tree}')"
+          head_expected_tree="$(git rev-parse "${HEAD_SHA}^{tree}")"
+          # Fail closed here if the base commit is not in the local objects.
+          base_tree="$(git rev-parse "${BASE_SHA}^{tree}")"
+          echo "base $BASE_SHA (tree $base_tree)"
+          echo "head $HEAD_SHA (expected tree $head_expected_tree)"
+          echo "checkout $head_actual (tree $head_tree)"
+          if [ "$head_actual" != "$HEAD_SHA" ]; then
+            echo "::error::checkout HEAD $head_actual != pull_request.head.sha $HEAD_SHA"
+            exit 1
+          fi
+          if [ "$head_tree" != "$head_expected_tree" ]; then
+            echo "::error::checkout tree $head_tree != head tree $head_expected_tree"
+            exit 1
+          fi
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::error::checkout working tree is dirty; built files would not match the head tree"
+            git status --porcelain
+            exit 1
+          fi
+          # Recorded only after every assert passes, so the summary never
+          # pairs a head SHA with a tree that is not its own.
+          {
+            echo "### Index profiling identity"
+            echo "- base: \`$BASE_SHA\` (tree \`$base_tree\`)"
+            echo "- head: \`$HEAD_SHA\` (tree \`$head_tree\`)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
@@ -69,8 +115,20 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
+          set -euo pipefail
           git worktree add --detach "$RUNNER_TEMP/base-src" "$BASE"
-          git -C "$RUNNER_TEMP/base-src" log -1 --format='base %h %s'
+          base_actual="$(git -C "$RUNNER_TEMP/base-src" rev-parse HEAD)"
+          base_tree="$(git -C "$RUNNER_TEMP/base-src" rev-parse 'HEAD^{tree}')"
+          base_expected_tree="$(git rev-parse "${BASE}^{tree}")"
+          if [ "$base_actual" != "$BASE" ]; then
+            echo "::error::base worktree HEAD $base_actual != pull_request.base.sha $BASE"
+            exit 1
+          fi
+          if [ "$base_tree" != "$base_expected_tree" ]; then
+            echo "::error::base worktree tree $base_tree != base tree $base_expected_tree"
+            exit 1
+          fi
+          git -C "$RUNNER_TEMP/base-src" log -1 --format='base %H %s'
           # The head's target dir: only the crates that differ rebuild.
           cargo build --release --locked -p codegraph-cli \
             --manifest-path "$RUNNER_TEMP/base-src/Cargo.toml" --target-dir "$PWD/target"

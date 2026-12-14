@@ -79,5 +79,54 @@ class Report(unittest.TestCase):
         self.assertIn("gate <= 1.05: FAIL", text)
 
 
+class WorkflowIdentity(unittest.TestCase):
+    """Static locks on .github/workflows/index-profiling.yml identity.
+
+    The head arm must be the pure pull_request.head.sha, never the synthetic
+    merge commit a default pull_request checkout produces; the base arm stays
+    pull_request.base.sha. These checks fail if the explicit head ref, the
+    fail-closed SHA/tree asserts, or the pinned protocol constants are edited
+    away. The asserts themselves run in the workflow before any build.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        workflow = (
+            Path(__file__).resolve().parents[2]
+            / ".github/workflows/index-profiling.yml"
+        )
+        cls.text = workflow.read_text(encoding="utf-8")
+
+    def test_single_checkout_of_pure_head(self):
+        self.assertEqual(self.text.count("actions/checkout"), 1)
+        self.assertIn(
+            "ref: ${{ github.event.pull_request.head.sha }}", self.text
+        )
+        self.assertIn("persist-credentials: false", self.text)
+
+    def test_fail_closed_sha_and_tree_asserts(self):
+        self.assertIn("github.event.pull_request.base.sha", self.text)
+        self.assertIn('"$head_actual" != "$HEAD_SHA"', self.text)
+        self.assertIn('"$head_tree" != "$head_expected_tree"', self.text)
+        self.assertIn('"$base_actual" != "$BASE"', self.text)
+        self.assertIn('"$base_tree" != "$base_expected_tree"', self.text)
+        # Full base/head SHAs recorded in the step summary.
+        self.assertIn("Index profiling identity", self.text)
+        self.assertIn("GITHUB_STEP_SUMMARY", self.text)
+
+    def test_protocol_pins_unchanged(self):
+        self.assertIn("--pairs 9", self.text)
+        self.assertIn("serde_json-1.0.145", self.text)
+        self.assertIn("tokio-1.53.1", self.text)
+        self.assertIn(
+            "402a6f66d8c709116cf22f558eab210f5a50187f702eb4d7e5ef38d9a7f1c79c",
+            self.text,
+        )
+        self.assertIn(
+            "202caea871b69668250d242070849eb495be178ed697a3e98aebce5bc81a0bed",
+            self.text,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
