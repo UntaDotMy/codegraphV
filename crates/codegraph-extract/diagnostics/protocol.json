@@ -13,7 +13,7 @@
         "crates/codegraph-extract/src/rustlang.rs",
         "crates/codegraph-extract/tests/macro_diag.rs"
     ],
-    "benchmark_approved": false,
+    "benchmark_approved": true,
     "branch": "diag/index-counters-ablation-c",
     "build_profile": "release",
     "capture_max_bytes": 67108864,
