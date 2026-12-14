@@ -224,7 +224,7 @@ dependencies = [
 
 [[package]]
 name = "codegraph-cli"
-version = "0.0.13"
+version = "0.0.16"
 dependencies = [
  "clap",
  "codegraph-context",
@@ -250,7 +250,7 @@ dependencies = [
 
 [[package]]
 name = "codegraph-context"
-version = "0.0.13"
+version = "0.0.16"
 dependencies = [
  "codegraph-db",
  "codegraph-graph",
@@ -266,7 +266,7 @@ dependencies = [
 
 [[package]]
 name = "codegraph-core"
-version = "0.0.13"
+version = "0.0.16"
 dependencies = [
  "codegraph-context",
  "codegraph-db",
@@ -292,7 +292,7 @@ dependencies = [
 
 [[package]]
 name = "codegraph-db"
-version = "0.0.13"
+version = "0.0.16"
 dependencies = [
  "codegraph-jsre",
  "codegraph-search",
@@ -309,7 +309,7 @@ dependencies = [
 
 [[package]]
 name = "codegraph-extract"
-version = "0.0.13"
+version = "0.0.16"
 dependencies = [
  "cc",
  "codegraph-jsre",
@@ -341,7 +341,7 @@ dependencies = [
 
 [[package]]
 name = "codegraph-graph"
-version = "0.0.13"
+version = "0.0.16"
 dependencies = [
  "codegraph-db",
  "codegraph-extract",
@@ -361,7 +361,7 @@ dependencies = [
 
 [[package]]
 name = "codegraph-installer"
-version = "0.0.13"
+version = "0.0.16"
 dependencies = [
  "codegraph-types",
  "jsonc-parser",
@@ -374,14 +374,14 @@ dependencies = [
 
 [[package]]
 name = "codegraph-jsre"
-version = "0.0.13"
+version = "0.0.16"
 dependencies = [
  "pcre2-sys",
 ]
 
 [[package]]
 name = "codegraph-mcp"
-version = "0.0.13"
+version = "0.0.16"
 dependencies = [
  "codegraph-context",
  "codegraph-core",
@@ -404,7 +404,7 @@ dependencies = [
 
 [[package]]
 name = "codegraph-resolve"
-version = "0.0.13"
+version = "0.0.16"
 dependencies = [
  "codegraph-db",
  "codegraph-extract",
@@ -424,7 +424,7 @@ dependencies = [
 
 [[package]]
 name = "codegraph-search"
-version = "0.0.13"
+version = "0.0.16"
 dependencies = [
  "codegraph-jsre",
  "codegraph-types",
@@ -438,7 +438,7 @@ dependencies = [
 
 [[package]]
 name = "codegraph-sync"
-version = "0.0.13"
+version = "0.0.16"
 dependencies = [
  "codegraph-extract",
  "codegraph-jsre",
@@ -453,7 +453,7 @@ dependencies = [
 
 [[package]]
 name = "codegraph-text"
-version = "0.0.13"
+version = "0.0.16"
 dependencies = [
  "codegraph-types",
  "regex",
@@ -461,7 +461,7 @@ dependencies = [
 
 [[package]]
 name = "codegraph-types"
-version = "0.0.13"
+version = "0.0.16"
 dependencies = [
  "indexmap",
  "serde",
@@ -2717,7 +2717,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xtask"
-version = "0.0.13"
+version = "0.0.16"
 dependencies = [
  "clap",
  "libc",
