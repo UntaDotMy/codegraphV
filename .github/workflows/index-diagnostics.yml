@@ -194,14 +194,125 @@ jobs:
           --features index-diagnostics
           --test macro_diag --test rust_macro_calls --no-fail-fast
 
-      - name: Benchmark lock
-        if: ${{ always() }}
+      # Feature graph evidence: default resolve must not enable
+      # index-diagnostics anywhere; the explicit feature invocation must.
+      # Separate cargo invocations and target dirs throughout this job, so
+      # feature unification cannot leak the feature into a decision build.
+      - name: Feature graph evidence (default off, explicit on)
         run: |
           set -euo pipefail
-          approved="$(python3 -c 'import json; print(json.load(open("crates/codegraph-extract/diagnostics/protocol.json"))["benchmark_approved"])')"
-          echo "benchmark_approved=$approved"
-          if [ "$approved" != "False" ]; then
-            echo "::error::benchmark_approved flipped without the gated benchmark steps and separate run approval; failing closed"
+          cargo metadata --locked --format-version 1 > "$RUNNER_TEMP/metadata-default.json"
+          python3 - <<'PY'
+          import json, sys
+          metadata = json.load(open(__import__("os").environ["RUNNER_TEMP"] + "/metadata-default.json"))
+          packages = {p["id"]: p for p in metadata["packages"]}
+          extract = [p for p in metadata["packages"] if p["name"] == "codegraph-extract"]
+          if len(extract) != 1 or extract[0]["features"].get("index-diagnostics") != []:
+              print("::error::index-diagnostics feature missing or not empty in codegraph-extract")
+              sys.exit(1)
+          example = [t for t in extract[0]["targets"] if t["name"] == "macro_diag"]
+          if len(example) != 1 or example[0].get("required-features") != ["index-diagnostics"]:
+              print("::error::macro_diag example required-features drift")
+              sys.exit(1)
+          nodes = (metadata.get("resolve") or {}).get("nodes")
+          if not isinstance(nodes, list) or not nodes:
+              print("::error::metadata resolve nodes missing or empty; feature evidence would be vacuous")
+              sys.exit(1)
+          node_ids = [node.get("id") for node in nodes]
+          if extract[0]["id"] not in node_ids:
+              print("::error::codegraph-extract absent from metadata resolve nodes")
+              sys.exit(1)
+          for node in nodes:
+              if node.get("id") not in packages or not isinstance(node.get("features"), list):
+                  print("::error::metadata resolve node malformed: " + repr(node.get("id")))
+                  sys.exit(1)
+              if "index-diagnostics" in node["features"]:
+                  print("::error::index-diagnostics enabled in the default resolve for "
+                        + packages[node["id"]]["name"])
+                  sys.exit(1)
+          print("default resolve: index-diagnostics enabled nowhere; example required-features holds")
+          PY
+          cargo tree --locked --workspace -e features -i codegraph-extract \
+            > "$RUNNER_TEMP/tree-default.txt"
+          cat "$RUNNER_TEMP/tree-default.txt"
+          if grep -q "index-diagnostics" "$RUNNER_TEMP/tree-default.txt"; then
+            echo "::error::index-diagnostics appears in the default feature graph"
             exit 1
           fi
-          echo "benchmark LOCKED: no corpus fetch, no harness build, no measurement in this run"
+          cargo tree --locked -p codegraph-extract --features index-diagnostics \
+            -e features -i codegraph-extract > "$RUNNER_TEMP/tree-diagnostic.txt"
+          cat "$RUNNER_TEMP/tree-diagnostic.txt"
+          grep -q "index-diagnostics" "$RUNNER_TEMP/tree-diagnostic.txt"
+          echo "explicit invocation: index-diagnostics present in the feature graph"
+
+      # Symbol evidence: the release profile strips symbols, so build
+      # unstripped in separate target dirs. The default CLI binary must carry
+      # no macro_diag symbols (hooks const-eliminated, module unreachable);
+      # the diagnostic example must carry codegraph_extract::macro_diag
+      # symbols specifically -- a bare macro_diag match would also hit the
+      # example's own main. A known-symbol check proves nm actually read a
+      # symbol table in both cases.
+      - name: Symbol evidence (default CLI clean, diagnostic example present)
+        run: |
+          set -euo pipefail
+          CARGO_PROFILE_RELEASE_STRIP=false cargo build --release --locked \
+            -p codegraph-cli --target-dir "$RUNNER_TEMP/default-target"
+          nm -C "$RUNNER_TEMP/default-target/release/codegraphV" \
+            > "$RUNNER_TEMP/default-symbols.txt"
+          grep -q "codegraph_extract" "$RUNNER_TEMP/default-symbols.txt"
+          if grep -q "macro_diag" "$RUNNER_TEMP/default-symbols.txt"; then
+            echo "::error::macro_diag symbols in the default release CLI binary"
+            grep "macro_diag" "$RUNNER_TEMP/default-symbols.txt"
+            exit 1
+          fi
+          echo "default release CLI: codegraph_extract symbols present, macro_diag absent"
+          CARGO_PROFILE_RELEASE_STRIP=false cargo build --release --locked \
+            -p codegraph-extract --features index-diagnostics --example macro_diag \
+            --target-dir "$RUNNER_TEMP/diag-target"
+          nm -C "$RUNNER_TEMP/diag-target/release/examples/macro_diag" \
+            > "$RUNNER_TEMP/diag-symbols.txt"
+          grep -q "codegraph_extract::macro_diag" "$RUNNER_TEMP/diag-symbols.txt"
+          echo "diagnostic example: codegraph_extract::macro_diag symbols present"
+
+      - name: Read benchmark approval flag
+        id: protocol
+        run: |
+          approved="$(python3 -c 'import json; print(str(json.load(open("crates/codegraph-extract/diagnostics/protocol.json"))["benchmark_approved"]).lower())')"
+          echo "benchmark_approved=$approved"
+          echo "benchmark_approved=$approved" >> "$GITHUB_OUTPUT"
+
+      # Benchmark steps run only under the separate run approval that flips
+      # benchmark_approved in protocol.json. GREEN alone never reaches them.
+      - name: Fetch pinned corpora and verify checksums (approved runs only)
+        if: steps.protocol.outputs.benchmark_approved == 'true'
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/corpora"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/serde_json-1.0.145.crate" \
+            https://static.crates.io/crates/serde_json/serde_json-1.0.145.crate
+          echo "402a6f66d8c709116cf22f558eab210f5a50187f702eb4d7e5ef38d9a7f1c79c  $dir/serde_json-1.0.145.crate" \
+            | sha256sum -c -
+          curl -fsSL -o "$dir/tokio-1.53.1.crate" \
+            https://static.crates.io/crates/tokio/tokio-1.53.1.crate
+          echo "202caea871b69668250d242070849eb495be178ed697a3e98aebce5bc81a0bed  $dir/tokio-1.53.1.crate" \
+            | sha256sum -c -
+          for crate in serde_json-1.0.145 tokio-1.53.1; do
+            tar -xzf "$dir/$crate.crate" -C "$dir"
+            test -d "$dir/$crate"
+          done
+
+      - name: Run diagnostic protocol (approved runs only)
+        if: steps.protocol.outputs.benchmark_approved == 'true'
+        run: >-
+          python3 crates/codegraph-extract/diagnostics/index_diagnostics.py
+          --protocol crates/codegraph-extract/diagnostics/protocol.json
+          --harness "$RUNNER_TEMP/diag-target/release/examples/macro_diag"
+          --corpus-root "$RUNNER_TEMP/corpora"
+          --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Benchmark locked
+        if: steps.protocol.outputs.benchmark_approved != 'true'
+        run: |
+          echo "benchmark LOCKED: benchmark_approved is false; no corpus fetch and no measurement in this run"
+          echo "GREEN evidence above is not permission to benchmark; a separate run approval flips the flag."

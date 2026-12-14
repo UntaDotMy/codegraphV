@@ -398,7 +398,7 @@ def render(report):
     elif grouped.get("overflow"):
         lines.append(
             f"- grouped parse measurement: CANCELLED, capture exceeded the "
-            f"{CAPTURE_MAX_BYTES} byte cap ({grouped.get('captured_bytes')} bytes seen); "
+            f"{CAPTURE_MAX_BYTES} byte cap ({grouped.get('captured_bytes')} bytes recorded before overflow); "
             "not truncated, no ceiling claimed"
         )
     else:

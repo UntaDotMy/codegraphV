@@ -303,6 +303,33 @@ class WorkflowIsolation(unittest.TestCase):
         self.assertIn("crate::macro_diag::memo_enabled()", rustlang)
         self.assertIn("crate::macro_diag::fresh_parser()", rustlang)
 
+    def test_green_evidence_and_benchmark_gating(self):
+        text = (REPO / ".github/workflows/index-diagnostics.yml").read_text()
+        # Pinned corpora + checksums verified before any measurement.
+        self.assertIn("serde_json-1.0.145.crate", text)
+        self.assertIn("402a6f66d8c709116cf22f558eab210f5a50187f702eb4d7e5ef38d9a7f1c79c", text)
+        self.assertIn("tokio-1.53.1.crate", text)
+        self.assertIn("202caea871b69668250d242070849eb495be178ed697a3e98aebce5bc81a0bed", text)
+        self.assertIn("sha256sum -c -", text)
+        # Feature graph + symbol evidence in CI.
+        self.assertIn("cargo metadata --locked", text)
+        self.assertIn("cargo tree --locked --workspace -e features -i codegraph-extract", text)
+        self.assertIn("CARGO_PROFILE_RELEASE_STRIP=false", text)
+        self.assertIn("nm -C", text)
+        # Example symbol evidence names the library module, not the
+        # example's own main; metadata resolve nodes are asserted present
+        # (non-vacuous) with codegraph-extract among them.
+        self.assertIn('grep -q "codegraph_extract::macro_diag"', text)
+        self.assertIn("metadata resolve nodes missing or empty", text)
+        self.assertIn("codegraph-extract absent from metadata resolve nodes", text)
+        # Benchmark steps gated on the separate approval flag, twice.
+        self.assertEqual(text.count("steps.protocol.outputs.benchmark_approved == 'true'"), 2)
+        self.assertIn("index_diagnostics.py", text)
+        # Identity / merge-base / allowlist asserted before measuring.
+        self.assertIn("db730b244d69cce41a1a1e39e3b94843fe8c8149", text)
+        self.assertIn("merge-base", text)
+        self.assertIn("allowlist", text)
+
 
 if __name__ == "__main__":
     unittest.main()

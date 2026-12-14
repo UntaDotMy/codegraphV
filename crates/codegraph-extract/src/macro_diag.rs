@@ -351,18 +351,18 @@ mod state {
     }
 }
 
-/// Bump counters through a lazy closure. Feature off (and in the RED stub)
-/// the closure is dropped uncalled, so nothing it captures is evaluated and
-/// the hook const-eliminates; feature on it only increments.
+/// Bump counters through a lazy closure. Feature off the closure is dropped
+/// uncalled, so nothing it captures is evaluated and the hook
+/// const-eliminates; feature on it only increments.
 #[cfg(not(feature = "index-diagnostics"))]
 #[inline(always)]
 pub(crate) fn bump<F: FnOnce(&mut Counters)>(_f: F) {}
 
-/// RED stub: counters stay zero until the GREEN commit implements them. The
-/// contract tests fail on exactly this, by assertion, not by compile error.
 #[cfg(feature = "index-diagnostics")]
-#[inline(always)]
-pub(crate) fn bump<F: FnOnce(&mut Counters)>(_f: F) {}
+#[inline]
+pub(crate) fn bump<F: FnOnce(&mut Counters)>(f: F) {
+    state::COUNTERS.with(|c| f(&mut c.borrow_mut()));
+}
 
 /// Whether the necessary-condition prefilter runs. Pinned `true` with the
 /// feature off; only [`Mode::WithoutPrefilter`] turns it off.
@@ -373,10 +373,9 @@ pub(crate) const fn prefilter_enabled() -> bool {
 }
 
 #[cfg(feature = "index-diagnostics")]
-#[inline(always)]
+#[inline]
 pub(crate) fn prefilter_enabled() -> bool {
-    // RED stub: pinned until GREEN wires the mode through.
-    true
+    mode() != Mode::WithoutPrefilter
 }
 
 /// Whether the bounded memo is consulted and stored to. Pinned `true` with
@@ -388,10 +387,9 @@ pub(crate) const fn memo_enabled() -> bool {
 }
 
 #[cfg(feature = "index-diagnostics")]
-#[inline(always)]
+#[inline]
 pub(crate) fn memo_enabled() -> bool {
-    // RED stub: pinned until GREEN wires the mode through.
-    true
+    mode() != Mode::WithoutMemo
 }
 
 /// Whether each wrapped parse builds a fresh parser. Pinned `false` with
@@ -403,22 +401,33 @@ pub(crate) const fn fresh_parser() -> bool {
 }
 
 #[cfg(feature = "index-diagnostics")]
-#[inline(always)]
+#[inline]
 pub(crate) fn fresh_parser() -> bool {
-    // RED stub: pinned until GREEN wires the mode through.
-    false
+    mode() == Mode::FreshParserPerCall
 }
 
 /// Record one post-memo text that reached the parser, when capture is on.
-/// Feature off, capture off, or RED stub: nothing is recorded or allocated.
+/// Feature off or capture off: nothing is recorded or allocated. Past the
+/// cap, overflow is latched and recording stops; the grouped measurement is
+/// then cancelled, never truncated silently.
 #[cfg(not(feature = "index-diagnostics"))]
 #[inline(always)]
 pub(crate) fn capture(_text: &str, _verdict: bool) {}
 
 #[cfg(feature = "index-diagnostics")]
-#[inline(always)]
-pub(crate) fn capture(_text: &str, _verdict: bool) {
-    // RED stub: capture lands with the counters in GREEN.
+#[inline]
+pub(crate) fn capture(text: &str, verdict: bool) {
+    state::CAPTURE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if let Some(capture) = slot.as_mut() {
+            if capture.bytes + text.len() > CAPTURE_MAX_BYTES {
+                capture.overflow = true;
+            } else if !capture.overflow {
+                capture.bytes += text.len();
+                capture.texts.push((text.to_string(), verdict));
+            }
+        }
+    });
 }
 
 /// The mode set for this thread ([`Mode::Current`] with the feature off).

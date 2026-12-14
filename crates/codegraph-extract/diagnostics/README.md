@@ -70,12 +70,12 @@ under a separate gate.
 
 While `benchmark_approved` in `protocol.json` is `false`, the benchmark is
 locked. The workflow runs identity/allowlist checks, protocol unit tests,
-default and feature tests,
-and (GREEN) feature-graph and symbol evidence — but no corpus fetch, no
-harness build, no measurement. GREEN is not permission to benchmark: flipping
-the flag -- that one field in `protocol.json` alone -- is a separate approval
-after that evidence is reviewed, and the driver itself refuses to run while
-locked.
+default and feature tests, and (GREEN) feature-graph and symbol evidence
+(the harness is built for symbol evidence only and never run) -- but no
+corpus fetch and no measurement. GREEN is not permission to benchmark:
+flipping the flag -- that one field in `protocol.json` alone -- is a
+separate approval after that evidence is reviewed, and the driver itself
+refuses to run while locked.
 
 ## RED → GREEN
 
