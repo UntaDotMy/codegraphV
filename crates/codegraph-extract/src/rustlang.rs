@@ -2133,7 +2133,10 @@ fn rust_macro_arg_refs<'t>(mac: Node<'t>, src: &'t str, declared: &MacroDecls) -
     }
     let own = count == 1 || (count == 2 && (first == "crate" || first == "self"));
     if macro_reads_code(name, own, tree, src, declared) {
+        // Diagnostic hook (macro_diag): observation only, no-op feature-off.
+        crate::macro_diag::bump(|c| c.scans_run += 1);
         macro_scan_macro(tree, name, src, declared, &mut out);
+        crate::macro_diag::bump(|c| c.refs_emitted += out.len() as u64);
     }
     out
 }
@@ -2162,12 +2165,42 @@ const NON_EVALUATING_MACROS: &[&str] = &[
 /// `#x`) fails that parse; a macro the file declares and that does not take code, and the
 /// standard macros that never evaluate their arguments, are refused by name.
 fn macro_reads_code(name: &str, own: bool, tree: Node, src: &str, declared: &MacroDecls) -> bool {
+    // Diagnostic hooks (macro_diag): observation only, no-op feature-off. The
+    // class is re-derived inside the lazy bump closure, so feature-off
+    // evaluates nothing and the branches below are the original ones.
     if RUST_EXPRESSION_MACROS.contains(&name) || (own && declared.code.contains(name)) {
+        crate::macro_diag::bump(|c| {
+            c.invocations_total += 1;
+            if RUST_EXPRESSION_MACROS.contains(&name) {
+                c.class_standard += 1;
+            } else {
+                c.class_declared_code += 1;
+            }
+        });
         return true;
     }
     if declared.other.contains(name) || NON_EVALUATING_MACROS.contains(&name) || declared.code.contains(name) {
+        crate::macro_diag::bump(|c| {
+            c.invocations_total += 1;
+            if declared.other.contains(name) {
+                c.class_declared_other += 1;
+            } else if NON_EVALUATING_MACROS.contains(&name) {
+                c.class_non_evaluating += 1;
+            } else {
+                // Declared to take code, but written through another crate.
+                c.class_not_own += 1;
+            }
+        });
         return false;
     }
+    crate::macro_diag::bump(|c| {
+        c.invocations_total += 1;
+        if own {
+            c.class_fallback += 1;
+        } else {
+            c.class_not_own += 1;
+        }
+    });
     own && macro_args_parse_as_expressions(tree, src)
 }
 
@@ -2179,34 +2212,98 @@ fn macro_reads_code(name: &str, own: bool, tree: Node, src: &str, declared: &Mac
 /// token tree's exact text, and the parse reuses this thread's parser, fed the
 /// wrapper and the arguments as slices instead of a copied string.
 fn macro_args_parse_as_expressions(tree: Node, src: &str) -> bool {
+    // Diagnostic hooks (macro_diag): observation only, no-op feature-off, and
+    // the three mode queries are pinned constants feature-off (prefilter and
+    // memo on, fresh parser off), so this stays one code flow. Each ablation
+    // mode changes only the mechanism it names; verdicts do not change.
+    crate::macro_diag::bump(|c| c.candidates_total += 1);
     let delim = macro_group_delim(tree);
     if delim != "(" && delim != "[" {
+        crate::macro_diag::bump(|c| c.delim_rejected += 1);
         return false;
     }
-    if !macro_args_could_yield_ref(tree) {
+    if crate::macro_diag::prefilter_enabled() && !macro_args_could_yield_ref(tree) {
+        crate::macro_diag::bump(|c| c.prefilter_rejected += 1);
         return false;
     }
     let text = macro_tok_text(tree, src);
-    if let Some(verdict) = MACRO_PARSE_MEMO.with(|memo| memo.borrow().verdicts.get(text).copied()) {
-        return verdict;
+    crate::macro_diag::bump(|c| {
+        c.prefilter_passed += 1;
+        c.prefilter_passed_bytes += text.len() as u64;
+        c.prefilter_passed_bytes_hist[crate::macro_diag::passed_bytes_bucket(text.len())] += 1;
+    });
+    if crate::macro_diag::memo_enabled() {
+        crate::macro_diag::bump(|c| {
+            c.memo_lookups += 1;
+            c.memo_lookup_bytes += text.len() as u64;
+        });
+        if let Some(verdict) = MACRO_PARSE_MEMO.with(|memo| memo.borrow().verdicts.get(text).copied()) {
+            crate::macro_diag::bump(|c| {
+                c.memo_hits += 1;
+                c.memo_hit_bytes += text.len() as u64;
+            });
+            return verdict;
+        }
+        crate::macro_diag::bump(|c| {
+            c.memo_misses += 1;
+            c.memo_miss_bytes += text.len() as u64;
+        });
     }
-    let Some(grammar) = crate::langs::grammar_for("rust") else { return false };
+    let Some(grammar) = crate::langs::grammar_for("rust") else {
+        crate::macro_diag::bump(|c| c.grammar_unavailable += 1);
+        return false;
+    };
+    crate::macro_diag::bump(|c| {
+        c.parse_calls += 1;
+        c.parse_text_bytes += text.len() as u64;
+    });
     // No verdict (the budget ran out, or the parser could not be set up) is not
     // memoized: a later call gets its own parse, as it did before the memo.
-    let Some(verdict) = macro_parse_wrapped(&grammar, text) else { return false };
-    MACRO_PARSE_MEMO.with(|memo| {
-        let mut memo = memo.borrow_mut();
-        if memo.verdicts.len() >= MACRO_PARSE_MEMO_MAX_ENTRIES
-            || memo.key_bytes + text.len() > MACRO_PARSE_MEMO_MAX_KEY_BYTES
-        {
-            memo.verdicts.clear();
-            memo.key_bytes = 0;
-        }
-        if text.len() <= MACRO_PARSE_MEMO_MAX_KEY_BYTES {
-            memo.key_bytes += text.len();
-            memo.verdicts.insert(text.to_string(), verdict);
+    let Some(verdict) = macro_parse_wrapped(&grammar, text) else {
+        crate::macro_diag::bump(|c| c.parse_no_verdict += 1);
+        return false;
+    };
+    crate::macro_diag::bump(|c| {
+        if verdict {
+            c.parse_accepted += 1;
+        } else {
+            c.parse_rejected += 1;
         }
     });
+    crate::macro_diag::capture(text, verdict);
+    if crate::macro_diag::memo_enabled() {
+        // Recorded in locals and bumped after the memo borrow ends, so no
+        // diagnostic borrow is ever held across the memo.
+        let mut cleared: Option<(u64, u64)> = None;
+        let mut inserted = false;
+        MACRO_PARSE_MEMO.with(|memo| {
+            let mut memo = memo.borrow_mut();
+            if memo.verdicts.len() >= MACRO_PARSE_MEMO_MAX_ENTRIES
+                || memo.key_bytes + text.len() > MACRO_PARSE_MEMO_MAX_KEY_BYTES
+            {
+                cleared = Some((memo.verdicts.len() as u64, memo.key_bytes as u64));
+                memo.verdicts.clear();
+                memo.key_bytes = 0;
+            }
+            if text.len() <= MACRO_PARSE_MEMO_MAX_KEY_BYTES {
+                memo.key_bytes += text.len();
+                memo.verdicts.insert(text.to_string(), verdict);
+                inserted = true;
+            }
+        });
+        crate::macro_diag::bump(|c| {
+            if let Some((entries, key_bytes)) = cleared {
+                c.memo_clears += 1;
+                c.memo_entries_dropped += entries;
+                c.memo_key_bytes_dropped += key_bytes;
+            }
+            if inserted {
+                c.memo_insertions += 1;
+            } else {
+                c.memo_insert_skipped_oversize += 1;
+            }
+        });
+    }
     verdict
 }
 
@@ -2317,7 +2414,16 @@ fn macro_parse_wrapped(grammar: &tree_sitter::Language, text: &str) -> Option<bo
         }
     };
     if grammar.is_wasm() {
+        crate::macro_diag::bump(|c| c.parse_wasm_path += 1);
         return crate::ts::with_parser(grammar, "rust", parse).ok().flatten();
+    }
+    // Diagnostic ablation (macro_diag): pinned `false` feature-off. The
+    // fresh parser gets the same slices, budget and reset as the reused one;
+    // only its lifecycle differs.
+    if crate::macro_diag::fresh_parser() {
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(grammar).ok()?;
+        return parse(&mut parser);
     }
     MACRO_ARG_PARSER.with(|cell| {
         let mut slot = cell.borrow_mut();
@@ -2328,6 +2434,27 @@ fn macro_parse_wrapped(grammar: &tree_sitter::Language, text: &str) -> Option<bo
         }
         parse(slot.as_mut().expect("parser just set"))
     })
+}
+
+/// DIAGNOSTIC ONLY (`index-diagnostics`): clear the verdict memo so a
+/// diagnostics run on this thread starts cold. Never called on the
+/// production path.
+#[cfg(feature = "index-diagnostics")]
+pub(crate) fn macro_diag_reset_memo() {
+    MACRO_PARSE_MEMO.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        memo.verdicts.clear();
+        memo.key_bytes = 0;
+    });
+}
+
+/// DIAGNOSTIC ONLY (`index-diagnostics`): the wrapped-parse verdict for one
+/// token-tree text under the current mode's parser lifecycle, for the
+/// grouped parse measurement's re-parse of captured post-memo texts.
+#[cfg(feature = "index-diagnostics")]
+pub(crate) fn macro_diag_parse_wrapped(text: &str) -> Option<bool> {
+    let grammar = crate::langs::grammar_for("rust")?;
+    macro_parse_wrapped(&grammar, text)
 }
 
 /// scanMacro: `vec!`'s arguments are a list of values, `matches!`'s a value and a pattern.

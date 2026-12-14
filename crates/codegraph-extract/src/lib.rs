@@ -50,6 +50,15 @@ mod python;
 mod rlang;
 mod ruby;
 mod rustlang;
+/// DIAGNOSTIC ONLY (PR #201 counters + ablation, never-merge branch): the
+/// module always compiles so `rustlang` hooks are one code flow, but it is
+/// public only with the default-off `index-diagnostics` feature; feature-off
+/// every hook is a no-op and the mode queries are pinned constants.
+#[cfg(feature = "index-diagnostics")]
+pub mod macro_diag;
+#[cfg(not(feature = "index-diagnostics"))]
+#[allow(dead_code)]
+mod macro_diag;
 mod scala;
 pub mod sfc;
 pub mod scan;

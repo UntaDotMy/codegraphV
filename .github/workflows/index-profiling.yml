@@ -33,6 +33,11 @@ env:
 
 jobs:
   profiling:
+    # DIAGNOSTIC BRANCH ONLY (diag/index-counters-ablation-c, never-merge):
+    # decision profiling is disabled here so no diagnostic head can produce a
+    # decision run. This change lives only on the diagnostic branch; the
+    # #201 head and main keep the workflow exactly as it was.
+    if: false
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:

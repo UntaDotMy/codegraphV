@@ -1,0 +1,56 @@
+{
+    "allowlist": [
+        ".github/workflows/index-diagnostics.yml",
+        ".github/workflows/index-profiling.yml",
+        "crates/codegraph-extract/Cargo.toml",
+        "crates/codegraph-extract/diagnostics/README.md",
+        "crates/codegraph-extract/diagnostics/index_diagnostics.py",
+        "crates/codegraph-extract/diagnostics/protocol.json",
+        "crates/codegraph-extract/diagnostics/test_index_diagnostics.py",
+        "crates/codegraph-extract/examples/macro_diag.rs",
+        "crates/codegraph-extract/src/lib.rs",
+        "crates/codegraph-extract/src/macro_diag.rs",
+        "crates/codegraph-extract/src/rustlang.rs",
+        "crates/codegraph-extract/tests/macro_diag.rs"
+    ],
+    "benchmark_approved": false,
+    "branch": "diag/index-counters-ablation-c",
+    "build_profile": "release",
+    "capture_max_bytes": 67108864,
+    "corpora": [
+        {
+            "crate_file": "serde_json-1.0.145.crate",
+            "dir": "serde_json-1.0.145",
+            "name": "serde_json",
+            "sha256": "402a6f66d8c709116cf22f558eab210f5a50187f702eb4d7e5ef38d9a7f1c79c",
+            "url": "https://static.crates.io/crates/serde_json/serde_json-1.0.145.crate",
+            "version": "1.0.145"
+        },
+        {
+            "crate_file": "tokio-1.53.1.crate",
+            "dir": "tokio-1.53.1",
+            "name": "tokio",
+            "sha256": "202caea871b69668250d242070849eb495be178ed697a3e98aebce5bc81a0bed",
+            "url": "https://static.crates.io/crates/tokio/tokio-1.53.1.crate",
+            "version": "1.53.1"
+        }
+    ],
+    "diagnostic_only_never_merge": true,
+    "fork_base_sha": "db730b244d69cce41a1a1e39e3b94843fe8c8149",
+    "grouped_max_passes": 20,
+    "grouped_min_ms": 200,
+    "margin_ms": 25,
+    "margin_unit": "sequential extraction time of one complete traversal of the pinned corpora; median paired delta (ablation mode minus current, same round)",
+    "measured_rounds": 12,
+    "modes": [
+        "current",
+        "without-memo",
+        "without-prefilter",
+        "fresh-parser-per-call"
+    ],
+    "order": "latin-square rotation by round, three complete cycles",
+    "quartile": "hyndman-fan-type-7",
+    "runner": "ubuntu-22.04",
+    "schema": 1,
+    "warmup_rounds": 1
+}

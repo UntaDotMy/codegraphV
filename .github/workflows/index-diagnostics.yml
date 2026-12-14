@@ -1,0 +1,207 @@
+# DIAGNOSTIC ONLY -- NEVER MERGE. Counters + ablation evidence for PR #201 on
+# branch diag/index-counters-ablation-c, forked exactly at db730b24. This
+# workflow is not a decision run: it cannot pass or fail the index-time gate,
+# and GREEN here is not permission to benchmark. The benchmark stays locked
+# while protocol.json carries benchmark_approved=false; the separate run
+# approval flips that one field in protocol.json alone. While locked there
+# is no corpus fetch and no measurement; the harness is
+# never run while locked (RED: not yet built; GREEN: built for symbol
+# evidence only). Push
+# to the diagnostic branch only, read-only, no artifacts, no base/decision
+# invocation. Caches are restore-only (save-if: false) so diagnostic
+# feature-on artifacts never enter a decision build's cache.
+name: Index diagnostics (diagnostic only)
+
+on:
+  push:
+    branches: [diag/index-counters-ablation-c]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: index-diagnostics-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  default:
+    name: Default build/test (feature off)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Assert identity, merge-base and diff allowlist
+        run: |
+          set -euo pipefail
+          fork_base="db730b244d69cce41a1a1e39e3b94843fe8c8149"
+          head_actual="$(git rev-parse HEAD)"
+          merge_base="$(git merge-base HEAD "$fork_base")"
+          echo "fork base $fork_base"
+          echo "head $head_actual"
+          echo "merge-base $merge_base"
+          if [ "$head_actual" != "$GITHUB_SHA" ]; then
+            echo "::error::checkout HEAD $head_actual != pushed SHA $GITHUB_SHA"
+            exit 1
+          fi
+          if [ "$merge_base" != "$fork_base" ]; then
+            echo "::error::merge-base $merge_base != fork base $fork_base; STOP, no silent rebase"
+            exit 1
+          fi
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::error::checkout working tree is dirty"
+            git status --porcelain
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json, subprocess, sys
+          protocol = json.load(open("crates/codegraph-extract/diagnostics/protocol.json"))
+          allow = protocol["allowlist"]
+          if len(allow) != 12 or len(set(allow)) != 12:
+              print("::error::allowlist must pin exactly 12 unique paths")
+              sys.exit(1)
+          changed = subprocess.check_output(
+              ["git", "diff", "--name-only", protocol["fork_base_sha"], "HEAD"], text=True
+          ).splitlines()
+          print("changed files vs fork base:")
+          print("\n".join(changed))
+          allow_set, changed_set = set(allow), set(changed)
+          if changed_set != allow_set:
+              print("::error::changed files != exact 12-file allowlist; extra: "
+                    + ", ".join(sorted(changed_set - allow_set))
+                    + "; missing: " + ", ".join(sorted(allow_set - changed_set)))
+              sys.exit(1)
+          PY
+          {
+            echo "### Index diagnostics identity"
+            echo "- fork base: \`$fork_base\`"
+            echo "- head: \`$head_actual\`"
+            echo "- merge-base: \`$merge_base\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+
+      - name: Unit-test the diagnostic protocol and aggregation
+        run: python3 crates/codegraph-extract/diagnostics/test_index_diagnostics.py
+
+      - name: Default workspace tests (index-diagnostics off)
+        run: cargo test --workspace --locked --no-fail-fast
+
+      - name: Diagnostic example must not build by default
+        run: |
+          set -euo pipefail
+          if compgen -G "target/debug/examples/macro_diag*" > /dev/null; then
+            echo "::error::macro_diag example built without the index-diagnostics feature"
+            ls target/debug/examples/macro_diag*
+            exit 1
+          fi
+          echo "macro_diag example absent from the default build (required-features holds)"
+
+  default-windows:
+    name: Default build/test, Windows (feature off)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - name: Default workspace tests (index-diagnostics off)
+        run: cargo test --workspace --locked --no-fail-fast
+
+  diagnostics:
+    name: Diagnostic contract tests (feature on)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Assert identity, merge-base and diff allowlist
+        run: |
+          set -euo pipefail
+          fork_base="db730b244d69cce41a1a1e39e3b94843fe8c8149"
+          head_actual="$(git rev-parse HEAD)"
+          merge_base="$(git merge-base HEAD "$fork_base")"
+          echo "fork base $fork_base"
+          echo "head $head_actual"
+          echo "merge-base $merge_base"
+          if [ "$head_actual" != "$GITHUB_SHA" ]; then
+            echo "::error::checkout HEAD $head_actual != pushed SHA $GITHUB_SHA"
+            exit 1
+          fi
+          if [ "$merge_base" != "$fork_base" ]; then
+            echo "::error::merge-base $merge_base != fork base $fork_base; STOP, no silent rebase"
+            exit 1
+          fi
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::error::checkout working tree is dirty"
+            git status --porcelain
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json, subprocess, sys
+          protocol = json.load(open("crates/codegraph-extract/diagnostics/protocol.json"))
+          allow = protocol["allowlist"]
+          if len(allow) != 12 or len(set(allow)) != 12:
+              print("::error::allowlist must pin exactly 12 unique paths")
+              sys.exit(1)
+          changed = subprocess.check_output(
+              ["git", "diff", "--name-only", protocol["fork_base_sha"], "HEAD"], text=True
+          ).splitlines()
+          print("changed files vs fork base:")
+          print("\n".join(changed))
+          allow_set, changed_set = set(allow), set(changed)
+          if changed_set != allow_set:
+              print("::error::changed files != exact 12-file allowlist; extra: "
+                    + ", ".join(sorted(changed_set - allow_set))
+                    + "; missing: " + ", ".join(sorted(allow_set - changed_set)))
+              sys.exit(1)
+          PY
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+
+      - name: Unit-test the diagnostic protocol and aggregation
+        run: python3 crates/codegraph-extract/diagnostics/test_index_diagnostics.py
+
+      # RED commit: macro_diag contract tests fail by assertion against the
+      # zero stub, rust_macro_calls parity passes. GREEN: both pass, no
+      # assertion weakened. Separate invocation from the default build, so
+      # feature unification cannot leak the feature into decision builds.
+      - name: Diagnostic contract + parity tests (index-diagnostics on)
+        run: >-
+          cargo test --locked -p codegraph-extract
+          --features index-diagnostics
+          --test macro_diag --test rust_macro_calls --no-fail-fast
+
+      - name: Benchmark lock
+        if: ${{ always() }}
+        run: |
+          set -euo pipefail
+          approved="$(python3 -c 'import json; print(json.load(open("crates/codegraph-extract/diagnostics/protocol.json"))["benchmark_approved"])')"
+          echo "benchmark_approved=$approved"
+          if [ "$approved" != "False" ]; then
+            echo "::error::benchmark_approved flipped without the gated benchmark steps and separate run approval; failing closed"
+            exit 1
+          fi
+          echo "benchmark LOCKED: no corpus fetch, no harness build, no measurement in this run"
