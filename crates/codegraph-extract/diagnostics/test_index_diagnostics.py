@@ -322,6 +322,11 @@ class WorkflowIsolation(unittest.TestCase):
         self.assertIn('grep -q "codegraph_extract::macro_diag"', text)
         self.assertIn("metadata resolve nodes missing or empty", text)
         self.assertIn("codegraph-extract absent from metadata resolve nodes", text)
+        # The macro_diag name is shared by the example and the test
+        # target; the metadata check must filter kind == ["example"]
+        # while keeping the exact required-features assertion.
+        self.assertIn('t.get("kind") == ["example"]', text)
+        self.assertIn('example[0].get("required-features") != ["index-diagnostics"]', text)
         # Benchmark steps gated on the separate approval flag, twice.
         self.assertEqual(text.count("steps.protocol.outputs.benchmark_approved == 'true'"), 2)
         self.assertIn("index_diagnostics.py", text)

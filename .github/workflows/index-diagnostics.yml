@@ -210,7 +210,11 @@ jobs:
           if len(extract) != 1 or extract[0]["features"].get("index-diagnostics") != []:
               print("::error::index-diagnostics feature missing or not empty in codegraph-extract")
               sys.exit(1)
-          example = [t for t in extract[0]["targets"] if t["name"] == "macro_diag"]
+          # Two targets share the name macro_diag: this example and the
+          # auto-discovered tests/macro_diag.rs test target. Filter by
+          # kind so exactly the example's required-features is checked.
+          example = [t for t in extract[0]["targets"]
+                     if t["name"] == "macro_diag" and t.get("kind") == ["example"]]
           if len(example) != 1 or example[0].get("required-features") != ["index-diagnostics"]:
               print("::error::macro_diag example required-features drift")
               sys.exit(1)
