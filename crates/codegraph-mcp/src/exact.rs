@@ -1,6 +1,6 @@
 //! P2 exact surface (0.0.17): candidate-filtered, labelled facts for agents
 //! and exact-fact evaluation. Only facts the graph already holds are printed;
-//! nothing is inferred here. Grammar v2 (compact: the queried symbol is
+//! nothing is inferred here. Grammar v3 (compact: the queried symbol is
 //! never repeated back, it is in the command the agent just ran):
 //!
 //! ```text
@@ -12,6 +12,16 @@
 //! P[<kind>] <a> -> <b> -> <c>       PathFact (assertion)
 //! ~<label> ...                      context, NOT an assertion
 //! ```
+//!
+//! Kinds are canonical: class/struct/interface/trait/protocol/enum/
+//! type_alias/union assert as `type`, component/route as `function`;
+//! non-definition kinds (variable/constant/property/field/...) are
+//! `~context`, never assertions. Relations/impact assert one
+//! representative `S` per name (non-test definition first, then
+//! path/line); other same-name definitions are counted in `~also n=<k>`
+//! and remain listable via `query --exact`. `instantiates` asserts as
+//! `calls` (a constructor invocation is a call). `~at` lists call-site
+//! lines only, never import/reference lines.
 //!
 //! Non-call relationships, targets and call sites are `~` context so an
 //! evaluator never counts them as facts, while the agent still sees them.
@@ -26,7 +36,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn s_line(name: &str, kind: &str, path: &str, line: u64) -> String {
-    format!("S {name} {kind} {path}:{line}")
+    format!("S {name} {} {path}:{line}", canonical_kind(kind))
 }
 fn node_s(n: &Node) -> String {
     s_line(&n.name, n.kind.as_str(), &n.file_path, n.start_line as u64)
@@ -50,7 +60,7 @@ fn header(class: &str, n: usize, truncated: usize) -> String {
 fn value_target(v: &Value) -> String {
     format!(
         "~target {} {}:{}",
-        v["kind"].as_str().unwrap_or_default(),
+        canonical_kind(v["kind"].as_str().unwrap_or_default()),
         v["filePath"].as_str().unwrap_or_default(),
         v["startLine"].as_u64().unwrap_or_default()
     )
@@ -60,13 +70,42 @@ fn value_context(v: &Value) -> String {
     format!(
         "~context {} {} {}:{}",
         v["name"].as_str().unwrap_or_default(),
-        v["kind"].as_str().unwrap_or_default(),
+        canonical_kind(v["kind"].as_str().unwrap_or_default()),
         v["filePath"].as_str().unwrap_or_default(),
         v["startLine"].as_u64().unwrap_or_default()
     )
 }
 fn is_call_kind(kind: &str) -> bool {
     matches!(kind, "calls" | "instantiates")
+}
+/// Canonical exact kind taxonomy: function / method / type / macro.
+fn canonical_kind(kind: &str) -> &str {
+    match kind {
+        "class" | "struct" | "interface" | "trait" | "protocol" | "enum" | "type_alias"
+        | "union" => "type",
+        "component" | "route" => "function",
+        other => other,
+    }
+}
+fn is_assertion_kind(kind: &str) -> bool {
+    matches!(canonical_kind(kind), "function" | "method" | "type" | "macro")
+}
+/// Edge label asserted in exact facts: instantiating a type is a call.
+fn edge_label(kind: &str) -> &str {
+    if kind == "instantiates" { "calls" } else { kind }
+}
+fn is_test_path(path: &str) -> bool {
+    path.split('/').any(|seg| {
+        matches!(seg, "test" | "tests" | "__tests__" | "spec" | "fixture" | "fixtures")
+            || seg.starts_with("test_")
+            || seg.contains("_test.")
+            || seg.contains(".test.")
+            || seg.contains(".spec.")
+    })
+}
+/// Representative rank: non-test first, then path, then line.
+fn rep_rank(path: &str, line: u64) -> (bool, &str, u64) {
+    (is_test_path(path), path, line)
 }
 
 /// `query --exact`: status-minimum exact-name definitions. Absent is the
@@ -86,7 +125,17 @@ pub fn query(cg: &CodeGraph, search: &str, _limit: usize, kind: Option<NodeKind>
     let mut out = String::new();
     let mut seen: HashSet<String> = HashSet::new();
     for n in &exact {
-        let line = format!("{} {}:{}", n.kind.as_str(), n.file_path, n.start_line);
+        // Non-definition kinds are present but not asserted definitions.
+        let line = if is_assertion_kind(n.kind.as_str()) {
+            format!("{} {}:{}", canonical_kind(n.kind.as_str()), n.file_path, n.start_line)
+        } else {
+            format!(
+                "~context {} {}:{}",
+                n.kind.as_str(),
+                n.file_path,
+                n.start_line
+            )
+        };
         if seen.insert(line.clone()) {
             out.push_str(&line);
             out.push('\n');
@@ -115,6 +164,45 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
         }
     }
     let edges: Vec<&Value> = data["edges"].as_array().into_iter().flatten().collect();
+    // Representative definition per asserted name: non-test first, then
+    // path/line. Other same-name call-linked definitions are counted in
+    // ~also, not asserted as extra S facts.
+    let rows_key0 = if callers { "callers" } else { "callees" };
+    let mut rep_id: HashMap<String, String> = HashMap::new();
+    let mut rep_best: HashMap<String, (bool, String, u64)> = HashMap::new();
+    let mut also_ids: HashSet<String> = HashSet::new();
+    for def in data["definitions"].as_array().unwrap() {
+        let target_ids: HashSet<&str> = def["overloads"].as_array().into_iter().flatten().filter_map(|n| n["id"].as_str()).collect();
+        for row in def[rows_key0].as_array().into_iter().flatten() {
+            let row_id = row["id"].as_str().unwrap_or_default();
+            let call_linked = edges.iter().any(|e| {
+                let (src, dst) = (e["source"].as_str().unwrap_or_default(), e["target"].as_str().unwrap_or_default());
+                is_call_kind(e["kind"].as_str().unwrap_or_default())
+                    && if callers { src == row_id && target_ids.contains(dst) } else { dst == row_id && target_ids.contains(src) }
+            });
+            if !call_linked || !is_assertion_kind(row["kind"].as_str().unwrap_or_default()) {
+                continue;
+            }
+            let name = row["name"].as_str().unwrap_or_default().to_string();
+            let rank = rep_rank(
+                row["filePath"].as_str().unwrap_or_default(),
+                row["startLine"].as_u64().unwrap_or_default(),
+            );
+            let rank = (rank.0, rank.1.to_string(), rank.2);
+            match rep_best.get(&name) {
+                Some(best) if *best <= rank => {
+                    also_ids.insert(row_id.to_string());
+                }
+                _ => {
+                    if let Some(old) = rep_id.insert(name.clone(), row_id.to_string()) {
+                        also_ids.insert(old);
+                    }
+                    also_ids.remove(row_id);
+                    rep_best.insert(name, rank);
+                }
+            }
+        }
+    }
     let mut body = String::new();
     let mut n_facts = 0usize;
     let mut truncated = 0usize;
@@ -140,14 +228,20 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
                     && if callers { src == row_id && target_ids.contains(dst) } else { dst == row_id && target_ids.contains(src) }
             });
             if seen_s.insert(row_id.into()) {
-                if call_linked {
+                if call_linked
+                    && is_assertion_kind(row["kind"].as_str().unwrap_or_default())
+                    && rep_id.get(row["name"].as_str().unwrap_or_default()).map(String::as_str)
+                        == Some(row_id)
+                {
                     let line = value_s(row);
                     if seen_s_line.insert(line.clone()) {
                         body.push_str(&line);
                         body.push('\n');
                         n_facts += 1;
                     }
-                } else {
+                } else if !also_ids.contains(row_id) {
+                    // Non-representative same-name definitions are counted
+                    // in ~also, not listed again as context.
                     body.push_str(&value_context(row));
                     body.push('\n');
                 }
@@ -168,8 +262,9 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
                     continue;
                 }
                 let line = format!(
-                    "E {} -{kind}-> {}",
+                    "E {} -{}-> {}",
                     names.get(src).map_or(src, String::as_str),
+                    edge_label(kind),
                     names.get(dst).map_or(dst, String::as_str)
                 );
                 if is_call_kind(kind) {
@@ -183,13 +278,16 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
                     body.push('\n');
                 }
             }
-            if callers {
-                let lines: Vec<String> = row["lines"].as_array().into_iter().flatten().filter_map(Value::as_u64).map(|l| l.to_string()).collect();
+            if callers && call_linked {
+                let lines: Vec<String> = row["callLines"].as_array().into_iter().flatten().filter_map(Value::as_u64).map(|l| l.to_string()).collect();
                 if !lines.is_empty() {
                     body.push_str(&format!("~at {}:{}\n", row["filePath"].as_str().unwrap_or_default(), lines.join(",")));
                 }
             }
         }
+    }
+    if !also_ids.is_empty() {
+        body.push_str(&format!("~also n={}\n", also_ids.len()));
     }
     Ok(ToolResult::text(
         format!("{}{body}", header(class, n_facts, truncated)).trim_end().to_string(),
@@ -234,7 +332,45 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
         body.push('\n');
     }
     let mut n_facts = 0usize;
-    let max_depth = depth.values().copied().max().unwrap_or(0);
+    let requested_depth = data["depth"].as_u64().unwrap_or(2) as usize;
+    let max_depth = depth
+        .values()
+        .copied()
+        .max()
+        .unwrap_or(0)
+        .min(requested_depth);
+    // Representative definition per asserted name (non-test, path/line).
+    let mut rep_id: HashMap<String, String> = HashMap::new();
+    let mut rep_best: HashMap<String, (bool, String, u64)> = HashMap::new();
+    let mut also_ids: HashSet<String> = HashSet::new();
+    for n in &affected {
+        let id = n["id"].as_str().unwrap_or_default();
+        let Some(&d) = depth.get(id) else { continue };
+        if d == 0 || d > max_depth || target_ids.contains(id) {
+            continue;
+        }
+        if !is_assertion_kind(n["kind"].as_str().unwrap_or_default()) {
+            continue;
+        }
+        let name = n["name"].as_str().unwrap_or_default().to_string();
+        let rank = rep_rank(
+            n["filePath"].as_str().unwrap_or_default(),
+            n["startLine"].as_u64().unwrap_or_default(),
+        );
+        let rank = (rank.0, rank.1.to_string(), rank.2);
+        match rep_best.get(&name) {
+            Some(best) if *best <= rank => {
+                also_ids.insert(id.to_string());
+            }
+            _ => {
+                if let Some(old) = rep_id.insert(name.clone(), id.to_string()) {
+                    also_ids.insert(old);
+                }
+                also_ids.remove(id);
+                rep_best.insert(name, rank);
+            }
+        }
+    }
     let mut asserted: HashSet<&str> = HashSet::new();
     let mut seen_s_line: HashSet<String> = HashSet::new();
     let mut seen_e: HashSet<String> = HashSet::new();
@@ -251,7 +387,11 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
         body.push_str(&format!("~depth {d}\n"));
         for row in rows {
             let id = row["id"].as_str().unwrap_or_default();
-            if asserted.insert(id) {
+            if asserted.insert(id)
+                && is_assertion_kind(row["kind"].as_str().unwrap_or_default())
+                && rep_id.get(row["name"].as_str().unwrap_or_default()).map(String::as_str)
+                    == Some(id)
+            {
                 let line = value_s(row);
                 if seen_s_line.insert(line.clone()) {
                     body.push_str(&line);
@@ -259,15 +399,22 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
                     n_facts += 1;
                 }
             }
-            // The edge(s) that place this node at this depth.
+            // Every call edge from this node into the shallower part of
+            // the impact set (depth <= requested-1), not only the edge
+            // that placed it at its depth: a depth-1 caller that also
+            // calls another depth-1 caller is part of the blast radius.
             for e in &edges {
                 let (src, dst, kind) = (
                     e["source"].as_str().unwrap_or_default(),
                     e["target"].as_str().unwrap_or_default(),
                     e["kind"].as_str().unwrap_or_default(),
                 );
-                if src == id && is_call_kind(kind) && depth.get(dst) == Some(&(d - 1)) {
-                    let line = format!("E {} -{kind}-> {}", name_of(src), name_of(dst));
+                if src == id
+                    && is_call_kind(kind)
+                    && depth.get(dst).is_some_and(|&dd| dd + 1 <= requested_depth)
+                    && name_of(src) != name_of(dst)
+                {
+                    let line = format!("E {} -{}-> {}", name_of(src), edge_label(kind), name_of(dst));
                     if seen_e.insert(line.clone()) {
                         body.push_str(&line);
                         body.push('\n');
@@ -287,6 +434,9 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     }
     if context > 0 {
         body.push_str(&format!("~context n={context}\n"));
+    }
+    if !also_ids.is_empty() {
+        body.push_str(&format!("~also n={}\n", also_ids.len()));
     }
     let truncated = usize::from(data["truncated"] == true);
     Ok(ToolResult::text(
@@ -621,6 +771,7 @@ pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
             let kinds: HashSet<&str> = path
                 .iter()
                 .filter_map(|(_, k)| k.as_deref())
+                .map(edge_label)
                 .collect();
             let label = if kinds.len() == 1 {
                 kinds.into_iter().next().unwrap()
@@ -643,7 +794,7 @@ pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
         let mut seen_e: HashSet<String> = HashSet::new();
         for pair in path.windows(2) {
             if let Some(kind) = &pair[1].1 {
-                let line = format!("E {} -{kind}-> {}", pair[0].0.name, pair[1].0.name);
+                let line = format!("E {} -{}-> {}", pair[0].0.name, edge_label(kind), pair[1].0.name);
                 if seen_e.insert(line.clone()) {
                     body.push_str(&line);
                     body.push('\n');
@@ -730,7 +881,7 @@ pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
                     let line = format!(
                         "E {} -{}-> {}",
                         node.name,
-                        edge.kind,
+                        edge_label(edge.kind.as_str()),
                         name_of[edge.target.as_str()]
                     );
                     if is_call_kind(edge.kind.as_str()) {

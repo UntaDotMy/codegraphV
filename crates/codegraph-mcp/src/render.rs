@@ -119,8 +119,19 @@ pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Valu
             let mut lines: Vec<u32> = row_edges.iter().filter_map(|e| e.line).collect();
             lines.sort_unstable();
             lines.dedup();
+            // Call-site lines only: import/reference edges to the same
+            // target are not call sites, and exact ~at must never assert
+            // an import line as one.
+            let mut call_lines: Vec<u32> = row_edges
+                .iter()
+                .filter(|e| matches!(e.kind, EdgeKind::Calls | EdgeKind::Instantiates))
+                .filter_map(|e| e.line)
+                .collect();
+            call_lines.sort_unstable();
+            call_lines.dedup();
             let mut value = serde_json::to_value(node)?;
             value["lines"] = json!(lines);
+            value["callLines"] = json!(call_lines);
             value["recursive"] = json!(recursive);
             rows.push(value);
         }
