@@ -243,6 +243,12 @@ export function cycle(a: any, b: any) {
 ",
     )]);
     let mut c = Checks::default();
-    c.is("self-referential local: no guess", fx.callees("go"), &[]);
+    // `source.toJSON()` keeps its pre-existing unique-name edge; the
+    // propagated `source.run()` must not guess Alpha::run or Beta::run.
+    c.is(
+        "self-referential local: no run guess",
+        fx.callees("go"),
+        &["Alpha::toJSON"],
+    );
     c.finish();
 }
