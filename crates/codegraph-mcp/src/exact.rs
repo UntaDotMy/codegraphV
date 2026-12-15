@@ -78,6 +78,16 @@ fn value_context(v: &Value) -> String {
 fn is_call_kind(kind: &str) -> bool {
     matches!(kind, "calls" | "instantiates")
 }
+/// Container kinds whose contained children share the container's
+/// impact depth. Mirrors `is_impact_container` in the graph traversal
+/// (`get_impact_radius_bounded`): a class target's methods sit at
+/// depth 0, so their callers are depth 1.
+fn is_impact_container_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "class" | "interface" | "struct" | "union" | "trait" | "protocol" | "module" | "enum"
+    )
+}
 /// Canonical exact kind taxonomy: function / method / type / macro.
 fn canonical_kind(kind: &str) -> &str {
     match kind {
@@ -296,7 +306,10 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
 
 /// `impact --exact`: affected symbols grouped by call-graph depth from the
 /// target, each with its labelled edge; target, file nodes and non-call
-/// relationships are `~` context, never assertions.
+/// relationships are `~` context, never assertions. A container target
+/// (class/interface/...) seeds its contained children transitively at
+/// depth 0, matching the traversal, so a contained method's caller is
+/// depth 1; the contained children themselves stay unasserted.
 pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     let data = impact_data(cg, args)?;
     let targets: Vec<&Value> = data["targets"].as_array().into_iter().flatten().collect();
@@ -308,16 +321,50 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     let by_id: HashMap<&str, &Value> = affected.iter().filter_map(|n| n["id"].as_str().map(|id| (id, *n))).collect();
     let edges: Vec<&Value> = data["edges"].as_array().into_iter().flatten().collect();
     // Depth = shortest reverse-call distance from a target (caller depth).
-    let mut depth: HashMap<&str, usize> = target_ids.iter().map(|id| (*id, 0)).collect();
-    let mut queue: VecDeque<&str> = target_ids.iter().copied().collect();
+    let mut depth: HashMap<String, usize> =
+        target_ids.iter().map(|id| (id.to_string(), 0)).collect();
+    let mut queue: VecDeque<String> = target_ids.iter().map(|id| id.to_string()).collect();
+    // Seed contained children of a container target at depth 0,
+    // transitively through nested containers, exactly as the impact
+    // traversal enters them. Without this a contained method has no
+    // depth, so its callers (and theirs) drop out of the asserted
+    // facts into ~context. Children are read from the graph, not the
+    // impact edge list: that list can miss a contains edge when the
+    // child was first discovered as another child's caller. Only
+    // children already in the affected set seed, so a truncated
+    // blast radius asserts nothing beyond what it holds; the
+    // seen-set keeps contains cycles finite.
+    let mut seed_queue: VecDeque<String> = targets
+        .iter()
+        .filter(|t| is_impact_container_kind(t["kind"].as_str().unwrap_or_default()))
+        .filter_map(|t| t["id"].as_str().map(str::to_string))
+        .collect();
+    let mut seed_seen: HashSet<String> = seed_queue.iter().cloned().collect();
+    while let Some(container) = seed_queue.pop_front() {
+        for edge in cg.get_outgoing_edges(&container)? {
+            if edge.kind.as_str() != "contains" || !by_id.contains_key(edge.target.as_str()) {
+                continue;
+            }
+            if !depth.contains_key(&edge.target) {
+                depth.insert(edge.target.clone(), 0);
+                queue.push_back(edge.target.clone());
+            }
+            let child_kind = by_id[edge.target.as_str()]["kind"].as_str().unwrap_or_default();
+            if is_impact_container_kind(child_kind) && seed_seen.insert(edge.target.clone()) {
+                seed_queue.push_back(edge.target);
+            }
+        }
+    }
     while let Some(id) = queue.pop_front() {
-        let d = depth[id];
+        let d = depth[&id];
         for e in &edges {
-            if e["target"].as_str() == Some(id) && is_call_kind(e["kind"].as_str().unwrap_or_default()) {
+            if e["target"].as_str() == Some(id.as_str())
+                && is_call_kind(e["kind"].as_str().unwrap_or_default())
+            {
                 if let Some(src) = e["source"].as_str() {
                     if by_id.contains_key(src) && !depth.contains_key(src) {
-                        depth.insert(src, d + 1);
-                        queue.push_back(src);
+                        depth.insert(src.to_string(), d + 1);
+                        queue.push_back(src.to_string());
                     }
                 }
             }
