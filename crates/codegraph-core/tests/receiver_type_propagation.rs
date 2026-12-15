@@ -252,3 +252,160 @@ export function cycle(a: any, b: any) {
     );
     c.finish();
 }
+
+/// Peer-audit P1 fixtures: duplicate identity, scope shadowing and
+/// reassignment, values() negative, same-line casts, import alias,
+/// multi-hop call chain, mutual cycle, duplicate edges.
+#[test]
+fn ts_peer_audit_p1_identity_scope() {
+    // Duplicate Maker/Alpha identity: the imported Maker (b.ts) wins.
+    let fx = index(&[
+        (
+            "a.ts",
+            "export class Alpha { run() { return 1; } }\n\
+             export class Maker { make(): Alpha { return new Alpha(); } }\n",
+        ),
+        (
+            "b.ts",
+            "export class Beta { run() { return 2; } }\n\
+             export class Maker { make(): Beta { return new Beta(); } }\n",
+        ),
+        (
+            "main.ts",
+            "import { Maker } from './b';\n\
+             export function go(m: Maker) { return m.make().run(); }\n",
+        ),
+    ]);
+    let mut c = Checks::default();
+    c.is(
+        "duplicate Maker identity pinned by import",
+        fx.callees("go"),
+        &["Beta::run", "Maker::make"],
+    );
+    // No duplicate Calls edges from the chain resolution.
+    let nodes = fx.cg.store().get_all_nodes().unwrap();
+    let go = nodes.iter().find(|n| n.qualified_name == "go").unwrap();
+    let raw_calls = fx
+        .cg
+        .get_outgoing_edges(&go.id)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == EdgeKind::Calls)
+        .count();
+    if raw_calls != 2 {
+        c.0.push(format!("duplicate edges: expected 2 raw calls, got {raw_calls}"));
+    }
+    c.finish();
+
+    let fx = index(&[(
+        "a.ts",
+        "\
+export class Alpha { run() { return 1; } }
+export class Beta { run() { return 2; } }
+export class Maker {
+  make(): Alpha { return new Alpha(); }
+  build(): Alpha { return new Alpha(); }
+  self(): Maker { return this; }
+}
+declare function other(): any;
+export function shadow(m: Maker, a: any) {
+  if (a) { const a = m.make(); }
+  return a.run();
+}
+export function reassign(m: Maker) {
+  let a = m.make();
+  a = other();
+  return a.run();
+}
+export function valuesNeg(map: Map<string, Alpha>) { return map.values().run(); }
+export function keysNeg(map: Map<string, Alpha>) { return map.keys().run(); }
+export function castSameLine(x: any) { (x as Beta).run(); return (x as Alpha).run(); }
+export function multiHop(m: Maker) { return m.self().build().run(); }
+export function cycle(a: any, b: any) {
+  a = b.make();
+  b = a.make();
+  return a.run() + b.run();
+}
+export function callbackLeak(list: Alpha[], a: any) {
+  list.map(a => a.run());
+  return a.run();
+}
+",
+    )]);
+    let mut c = Checks::default();
+    c.is("block shadow does not leak", fx.callees("shadow"), &["Maker::make"]);
+    c.is(
+        "untyped reassignment invalidates",
+        fx.callees("reassign"),
+        &["Maker::make", "other"],
+    );
+    c.is("values() is a sequence, not an element", fx.callees("valuesNeg"), &[]);
+    c.is("keys() is a sequence, not an element", fx.callees("keysNeg"), &[]);
+    c.is(
+        "same-line casts resolve by column",
+        fx.callees("castSameLine"),
+        &["Alpha::run", "Beta::run"],
+    );
+    c.is(
+        "multi-hop call chain",
+        fx.callees("multiHop"),
+        &["Alpha::run", "Maker::build", "Maker::self"],
+    );
+    c.is("mutual cycle: no guess", fx.callees("cycle"), &[]);
+    c.is(
+        "callback element does not leak",
+        fx.callees("callbackLeak"),
+        &["Alpha::run"],
+    );
+    c.finish();
+
+    // Import alias identity.
+    let fx = index(&[
+        (
+            "a.ts",
+            "export class Alpha { run() { return 1; } }\n\
+             export class Maker { make(): Alpha { return new Alpha(); } }\n",
+        ),
+        (
+            "main.ts",
+            "import { Maker as M } from './a';\n\
+             export function go(m: M) { return m.make().run(); }\n",
+        ),
+    ]);
+    let mut c = Checks::default();
+    c.is(
+        "import alias receiver",
+        fx.callees("go"),
+        &["Alpha::run", "Maker::make"],
+    );
+    c.finish();
+}
+
+/// Java generic field: `Holder { List<Alpha> items }` element chain.
+#[test]
+fn java_generic_field_element_chain() {
+    let fx = index(&[
+        (
+            "Alpha.java",
+            "public class Alpha { public int run() { return 1; } }\n",
+        ),
+        (
+            "Beta.java",
+            "public class Beta { public int run() { return 2; } }\n",
+        ),
+        (
+            "Holder.java",
+            "import java.util.List;\n\
+             public class Holder { public List<Alpha> items; }\n",
+        ),
+        (
+            "Main.java",
+            "public class Main {\n\
+             \x20 public int go(Holder h) { return h.items.get(0).run(); }\n\
+             }\n",
+        ),
+    ]);
+    let mut c = Checks::default();
+    c.is("java generic field element", fx.callees("Main::go"), &["Alpha::run"]);
+    c.finish();
+}
