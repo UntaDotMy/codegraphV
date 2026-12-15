@@ -1284,7 +1284,15 @@ fn run() -> Result<()> {
                 directory::resolve_server_root(&from, true).root
             };
             let proxied = match shared {
-                Some(shared) if !no_watch && std::env::var("CODEGRAPHV_DAEMON").as_deref() != Ok("0") => {
+                // An exact-profile session stays in-process: the shared
+                // daemon serves many clients from one environment, so a
+                // proxied exact session could leak its grammar into a
+                // human client's session (or lose it to one).
+                Some(shared)
+                    if !no_watch
+                        && std::env::var("CODEGRAPHV_DAEMON").as_deref() != Ok("0")
+                        && !codegraph_mcp::tools::mcp_exact() =>
+                {
                     codegraph_mcp::daemon::proxy(&shared, &std::env::current_exe()?)?
                 }
                 _ => false,

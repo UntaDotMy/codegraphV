@@ -3,7 +3,7 @@ use codegraph_core::{
     utils::{sensitive_directory_refusal, validate_project_path},
     CodeGraph, OpenOptions, WatchOptions,
 };
-use codegraph_types::nodepath;
+use codegraph_types::{nodepath, NodeKind};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -54,6 +54,18 @@ impl ToolResult {
             .collect::<Vec<_>>()
             .join("\n")
     }
+}
+
+/// Whether this session answers in the exact v2 grammar
+/// (`CODEGRAPHV_MCP_EXACT=1`/`true`). Read per call from the serving
+/// process environment; exact sessions stay in-process, never proxied
+/// through the shared daemon, so one client's profile cannot leak into
+/// another client's session.
+pub fn mcp_exact() -> bool {
+    matches!(
+        std::env::var("CODEGRAPHV_MCP_EXACT").as_deref(),
+        Ok("1") | Ok("true")
+    )
 }
 
 pub fn tool_definitions(require_project: bool) -> Vec<Value> {
@@ -377,6 +389,53 @@ impl ToolHandler {
         args: &Value,
     ) -> Result<ToolResult, Box<dyn std::error::Error>> {
         use crate::render;
+        if mcp_exact() {
+            // Exact session profile (`CODEGRAPHV_MCP_EXACT=1`, operator
+            // opt-in like `CODEGRAPHV_MCP_TOOLS`): the five fact tools
+            // answer in the CLI exact v2 grammar. The schema has one token
+            // of margin under its 500-token budget, so an `exact` property
+            // on five tools cannot be advertised without breaking it; a
+            // session profile keeps tools/list and the initialize envelope
+            // byte-identical and the default human surface unchanged.
+            // Exact sessions never proxy through the shared daemon (see the
+            // serve path), so the profile cannot leak to other clients.
+            // node/files/status/context have no exact grammar and keep
+            // their human surface.
+            match name {
+                "codegraphV_search" => {
+                    let query = match required(args, "query") {
+                        Ok(s) => s,
+                        Err(e) => return Ok(e),
+                    };
+                    if query.trim().is_empty() {
+                        return Ok(ToolResult::text("query must be a non-empty string."));
+                    }
+                    let kind = args["kind"]
+                        .as_str()
+                        .and_then(|k| NodeKind::parse(if k == "type" { "type_alias" } else { k }));
+                    let limit = number(args, "limit", 10, 1, 100);
+                    return Ok(ToolResult::text(crate::exact::query(cg, query, limit, kind)?));
+                }
+                "codegraphV_callers" | "codegraphV_callees" => {
+                    // An exact answer must not silently cap at the human
+                    // default of 20 (same rule as the CLI exact surface).
+                    let mut args = args.clone();
+                    if args.get("limit").is_none() {
+                        args["limit"] = json!(100);
+                    }
+                    return crate::exact::relations(cg, &args, name == "codegraphV_callers");
+                }
+                "codegraphV_impact" => return crate::exact::impact(cg, args),
+                "codegraphV_explore" => {
+                    let query = match required(args, "query") {
+                        Ok(s) => s,
+                        Err(e) => return Ok(e),
+                    };
+                    return Ok(ToolResult::text(crate::exact::explore(cg, query)?));
+                }
+                _ => {}
+            }
+        }
         let text = match name {
             "codegraphV_search" => render::search(cg, args)?,
             "codegraphV_callers" => return render::relations(cg, args, true),
