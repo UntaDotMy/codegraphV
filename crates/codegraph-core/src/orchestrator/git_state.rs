@@ -150,6 +150,95 @@ impl ExtractionOrchestrator {
         Ok(())
     }
 
+    /// Cheap staleness probe for the P1 CLI auto-sync: has anything changed
+    /// since the last sync? Stat-only over the indexed files (size + mtime,
+    /// in parallel) plus a name-only directory scan for added/removed files.
+    /// No git process runs and only files whose stat moved are hashed, so a
+    /// fresh index costs milliseconds where `get_changed_files` (git status
+    /// over embedded repos, candidate hashing) costs hundreds (BUG-99).
+    /// Returns `(indexed_file_stale, max_dir_mtime_ms, max_indexed_at_ms)`: the caller
+    /// stamps the directory mtime it synced at, because a no-op sync does
+    /// not advance `indexed_at` and a once-touched directory would otherwise
+    /// report changed forever.
+    pub fn has_changed_files_fast(&self) -> crate::errors::Result<(bool, i64, i64)> {
+        let root = Path::new(&self.root_dir);
+        let records = self.store.get_all_files()?;
+        let stale = |rec: &codegraph_types::FileRecord| -> bool {
+            let full = root.join(&rec.path);
+            match std::fs::metadata(&full) {
+                Ok(md) => {
+                    if md.len() != rec.size {
+                        return true;
+                    }
+                    let mtime_ms = md
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(-1, |d| d.as_millis() as i64);
+                    if mtime_ms == rec.modified_at {
+                        return false;
+                    }
+                    // Mtime alone is not proof: a 1 ms rounding difference or a
+                    // touch with identical bytes would report stale forever,
+                    // because a no-op sync never rewrites the record. Hash
+                    // only the files whose stat moved.
+                    match read_source_or_stamp(&full, &rec.path) {
+                        Ok(Some(content)) => hash_content(&content) != rec.content_hash,
+                        _ => true,
+                    }
+                }
+                Err(_) => true,
+            }
+        };
+        let any_stale = if records.len() > 512 {
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+            let chunk = records.len().div_ceil(threads);
+            std::thread::scope(|scope| {
+                let workers: Vec<_> = records
+                    .chunks(chunk)
+                    .map(|part| scope.spawn(move || part.iter().any(&stale)))
+                    .collect();
+                workers.into_iter().any(|w| w.join().unwrap_or(true))
+            })
+        } else {
+            records.iter().any(&stale)
+        };
+        let indexed_at = records.iter().map(|f| f.indexed_at).max().unwrap_or(0);
+        // Added files: creating, deleting or renaming a file updates its
+        // parent directory's mtime, so a directory newer than the last
+        // index pass means the file set may have changed. (Comparing the
+        // discovered name set instead false-positives forever on files the
+        // indexer deliberately leaves out, and the full discovery walk is
+        // itself the expensive part.) A directory touched without a source
+        // change costs one no-op sync, after which indexed_at is newer.
+        let dir_mtime = |md: &std::fs::Metadata| {
+            md.modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis() as i64)
+        };
+        let mut max_dir_mtime = std::fs::metadata(root).map_or(0, |md| dir_mtime(&md));
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                let Ok(kind) = entry.file_type() else { continue };
+                if !kind.is_dir() {
+                    continue;
+                }
+                let name = entry.file_name();
+                if matches!(name.to_str(), Some(".git" | ".codegraphV" | "node_modules" | "target")) {
+                    continue;
+                }
+                if let Ok(md) = entry.metadata() {
+                    max_dir_mtime = max_dir_mtime.max(dir_mtime(&md));
+                }
+                stack.push(entry.path());
+            }
+        }
+        Ok((any_stale, max_dir_mtime, indexed_at))
+    }
+
     /// Get files that have changed since last index. Uses git status as a fast path when
     /// available, falling back to a full scan.
     pub fn get_changed_files(&self) -> crate::errors::Result<ChangedFiles> {

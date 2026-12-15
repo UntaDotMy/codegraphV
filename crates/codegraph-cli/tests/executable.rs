@@ -146,10 +146,11 @@ fn print_config_never_writes_configuration() {
     assert!(!dir.path().join(".cursor").exists());
 }
 
-/// BUG-99: the one-shot CLI tool commands answer from the index as it is (like the TypeScript
-/// CLI) instead of reconciling the whole project first; the MCP server still catches up on open.
+/// P1 (0.0.17) reverses BUG-99 for one-shot CLI reads: explore auto-syncs silently before
+/// answering, so a file added after init is found without a manual sync. The MCP server
+/// still catches up on open.
 #[test]
-fn cli_explore_reads_the_index_as_is_and_the_server_catches_up() {
+fn cli_explore_auto_syncs_and_the_server_catches_up() {
     let dir = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
     let sandboxed = |args: &[&str]| {
@@ -172,7 +173,7 @@ fn cli_explore_reads_the_index_as_is_and_the_server_catches_up() {
 
     ok(&mut sandboxed(&["explore", "later start"]));
     let query = ok(&mut sandboxed(&["query", "later", "--json"]));
-    assert!(!query.contains("later.ts"), "CLI explore synced the project: {query}");
+    assert!(query.contains("later.ts"), "CLI explore did not auto-sync: {query}");
 
     let mut child = sandboxed(&["serve", "--mcp", "--no-watch"])
         .stdin(Stdio::piped())

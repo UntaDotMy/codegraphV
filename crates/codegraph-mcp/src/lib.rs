@@ -1,5 +1,6 @@
 //! Native MCP tools and newline-delimited JSON-RPC sessions.
 pub mod daemon;
+pub mod exact;
 pub mod explore;
 pub mod handoff;
 pub mod owning_package;
