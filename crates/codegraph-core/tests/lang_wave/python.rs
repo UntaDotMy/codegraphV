@@ -1253,6 +1253,16 @@ export class Option {
         vec![REGISTER.to_string(), format!("references {reference}")]
     }
 
+    /// A function handed on as a value also dispatches: the passer gains
+    /// a synthesized calls edge beside the references edge.
+    fn register_and_calls(reference: &str) -> Vec<String> {
+        vec![
+            format!("calls {reference}"),
+            REGISTER.to_string(),
+            format!("references {reference}"),
+        ]
+    }
+
     #[test]
     fn the_issues_repro_a_parameter_named_like_an_imported_function_is_not_that_function() {
         assert_eq!(links("pkg/core.py", "Option::__init__"), Vec::<String>::new());
@@ -1276,20 +1286,20 @@ export class Option {
 
     #[test]
     fn a_def_nested_where_the_reference_can_see_it_is_the_value_not_the_import() {
-        assert_eq!(links("pkg/more.py", "nested"), strs(&[REGISTER, "references nested::prompt@pkg/more.py"]));
+        assert_eq!(links("pkg/more.py", "nested"), strs(&["calls nested::prompt@pkg/more.py", REGISTER, "references nested::prompt@pkg/more.py"]));
     }
 
     #[test]
     fn a_name_handed_on_a_keyword_argument_value_and_a_class_attribute_are_still_the_import() {
-        assert_eq!(links("pkg/more.py", "handed_on"), register_and(PROMPT));
-        assert_eq!(links("pkg/more.py", "keyword_value"), register_and(PROMPT));
+        assert_eq!(links("pkg/more.py", "handed_on"), register_and_calls(PROMPT));
+        assert_eq!(links("pkg/more.py", "keyword_value"), register_and_calls(PROMPT));
         assert_eq!(links("pkg/more.py", "Holder"), vec![format!("references {PROMPT}")]);
     }
 
     #[test]
     fn a_name_the_function_declares_global_and_one_it_imports_itself_are_still_the_import() {
-        assert_eq!(links("pkg/more.py", "declared_global"), register_and(PROMPT));
-        assert_eq!(links("pkg/more.py", "local_import"), register_and(CONFIRM));
+        assert_eq!(links("pkg/more.py", "declared_global"), register_and_calls(PROMPT));
+        assert_eq!(links("pkg/more.py", "local_import"), register_and_calls(CONFIRM));
     }
 
     #[test]
@@ -1301,7 +1311,7 @@ export class Option {
 
     #[test]
     fn a_pytest_fixture_a_test_module_imports_is_still_what_its_parameter_receives() {
-        assert_eq!(links("tests/test_api.py", "test_get"), strs(&["calls use@tests/test_api.py", "references client@tests/fixtures.py"]));
+        assert_eq!(links("tests/test_api.py", "test_get"), strs(&["calls client@tests/fixtures.py", "calls use@tests/test_api.py", "references client@tests/fixtures.py"]));
     }
 
     #[test]

@@ -166,8 +166,12 @@ fn hands_value_on(line: &str, ref_name: &str) -> bool {
                 "return" | "yield"
             )
         };
+        // A bare element on its own line (`  helper,` in a multi-line
+        // argument or array list) hands the value on too.
+        let bare_element = prev.is_none() && matches!(next, Some(',' | ')'));
         let prev_hands = matches!(prev, Some('(' | ',' | '=' | '[' | '{' | '?' | ':'))
             || amp_hands
+            || bare_element
             || matches!(prev_word, "return" | "yield" | "await");
         let next_hands = matches!(next, Some(',' | ')' | ']' | '}' | ';' | ':' | '?'))
             || next.is_none();
@@ -222,15 +226,42 @@ fn bound_locally_js(
         if decl.is_match(&line) || destructure.is_match(&line) || catch.is_match(&line) {
             return true;
         }
-        // Parameters only on the declaration line(s), never a call site.
-        if line_no <= source.start_line + 2
-            && (line.contains(&format!("{}(", source.name)) || line.contains("=>"))
-            && param.is_match(&line)
-        {
-            return true;
+        // Parameters only in the declaration segment, never a call
+        // site later on a one-line body (`run_it() { apply_fn(util) }`).
+        if line_no <= source.start_line + 2 {
+            let segment = declaration_segment(&line, &source.name);
+            if let Some(segment) = segment {
+                if param.is_match(segment) {
+                    return true;
+                }
+            }
         }
     }
     false
+}
+
+/// The parameter list of a declaration line: between `name(` and its
+/// matching `)`, or before `=>` for an arrow. None when the line holds
+/// no declaration of `name`.
+fn declaration_segment<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+    if let Some(at) = line.find(&format!("{name}(")) {
+        let open = at + name.len();
+        let mut depth = 0i32;
+        for (i, c) in line[open..].char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(&line[open..=open + i]);
+                    }
+                }
+                _ => {}
+            }
+        }
+        return Some(&line[open..]);
+    }
+    line.find("=>").map(|at| &line[..at])
 }
 
 pub fn fn_value_edges(ctx: &Ctx) -> Vec<Edge> {

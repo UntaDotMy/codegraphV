@@ -102,15 +102,15 @@ fn follows_the_use_line_a_module_path_and_self() {
     ]);
     let mut m = Misses::default();
     let report = with(out_of(&cg, "report"), |e| e.contains("counts"));
-    if report != ["references src/graph.rs:Graph::counts"] {
+    if report != ["calls src/graph.rs:Graph::counts", "references src/graph.rs:Graph::counts"] {
         m.0.push(format!("report: {report:?}"));
     }
     let elsewhere = with(out_of(&cg, "elsewhere"), |e| e.contains("counts"));
-    if elsewhere != ["references src/other.rs:Graph::counts"] {
+    if elsewhere != ["calls src/other.rs:Graph::counts", "references src/other.rs:Graph::counts"] {
         m.0.push(format!("elsewhere: {elsewhere:?}"));
     }
     let all = with(out_of(&cg, "all"), |e| e.contains("double"));
-    if all != ["references src/graph.rs:Graph::double"] {
+    if all != ["calls src/graph.rs:Graph::double", "references src/graph.rs:Graph::double"] {
         m.0.push(format!("all: {all:?}"));
     }
     m.assert_none();
