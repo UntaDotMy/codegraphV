@@ -17,6 +17,7 @@
 //! untyped receiver yields `Tri::Undefined` and the existing strategies
 //! decide as before. Nothing here guesses from a method name alone.
 
+use super::calls::bare_call_receiver;
 use super::infer::{
     infer_local_receiver_type, normalize_inferred_type_name, ts_imported_type_file, GoReceiverDecl,
 };
@@ -576,6 +577,23 @@ pub fn match_property_chain_call(r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRe
     if !(is_ts_family(r.language) || r.language == Language::Java) {
         return Tri::Undefined;
     }
+    // A TS chain rooted at `this` collapses to the bare method name at
+    // extraction (`this.h.alpha.run()` → `run`); the written links are
+    // read back from the call site. One link (`this.field.run()`) keeps
+    // the dedicated this-field reader with its injection handling.
+    if is_ts_family(r.language) && re!(r"^[A-Za-z_$][\w$]*$").is_match(&r.reference_name) {
+        let Some(written) = bare_call_receiver(r, ctx) else {
+            return Tri::Undefined;
+        };
+        if written.links.len() < 2 || !written.receiver.contains("this") {
+            return Tri::Undefined;
+        }
+        let expr = format!("this.{}", written.links.join("."));
+        let Some(typed) = expr_type(&expr, r, ctx) else {
+            return Tri::Undefined;
+        };
+        return resolve_on_typed(&typed, &r.reference_name.clone(), r, ctx);
+    }
     let Some(m) = re!(r"^([\w$.\[\]#]+)\.([A-Za-z_$][\w$]*)$").captures(&r.reference_name) else {
         return Tri::Undefined;
     };
@@ -583,6 +601,15 @@ pub fn match_property_chain_call(r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRe
     let method = m.text(2).unwrap_or("");
     if !receiver_expr.contains('.') && !receiver_expr.contains("[]") {
         return Tri::Undefined;
+    }
+    // Java: a chain headed by a type (`Consts.HELPER.go()`) is a static
+    // field receiver, whose reader knows subtype initializers and
+    // anonymous classes; do not preempt it.
+    if r.language == Language::Java {
+        let head = receiver_expr.split('.').next().unwrap_or("");
+        if re!(r"^[A-Z]").is_match(head) {
+            return Tri::Undefined;
+        }
     }
     let Some(typed) = expr_type(receiver_expr, r, ctx) else {
         return Tri::Undefined;
