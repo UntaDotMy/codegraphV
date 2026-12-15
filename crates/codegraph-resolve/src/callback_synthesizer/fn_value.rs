@@ -407,7 +407,8 @@ fn returned_names(ctx: &Ctx, source: &codegraph_types::Node) -> Vec<(u32, String
             break;
         }
         let line = strip_comments_for_regex(raw, lang);
-        if let Some(m) = pat.captures(line.trim_end()) {
+        let trimmed = line.trim_end().to_string();
+        if let Some(m) = pat.captures(&trimmed) {
             if let Some(name) = m.text(1) {
                 out.push((line_no, name.to_string()));
             }
