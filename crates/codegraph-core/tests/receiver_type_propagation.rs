@@ -220,3 +220,29 @@ fn java_receiver_type_propagation() {
     );
     c.finish();
 }
+
+/// A local reassigned from a call on itself (`source = source.toJSON()`)
+/// must not recurse forever while its type is propagated; indexing
+/// completes and no edge is guessed from the method name alone.
+#[test]
+fn ts_self_referential_local_does_not_recurse() {
+    let fx = index(&[(
+        "a.ts",
+        "\
+export class Alpha { run() { return 1; } toJSON() { return {}; } }
+export class Beta { run() { return 2; } }
+export function go(source: any) {
+  source = source.toJSON();
+  return source.run();
+}
+export function cycle(a: any, b: any) {
+  a = b.make();
+  b = a.make();
+  return a.run() + b.run();
+}
+",
+    )]);
+    let mut c = Checks::default();
+    c.is("self-referential local: no guess", fx.callees("go"), &[]);
+    c.finish();
+}
