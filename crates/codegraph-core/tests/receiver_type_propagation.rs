@@ -411,3 +411,23 @@ fn java_generic_field_element_chain() {
     c.is("java generic field element", fx.callees("Main::go"), &["Alpha::run"]);
     c.finish();
 }
+
+/// A multi-byte character before the call on its line must not panic
+/// the scope-depth reader (column units vs byte slicing).
+#[test]
+fn ts_unicode_before_call_does_not_panic() {
+    let fx = index(&[(
+        "a.ts",
+        "\
+export class Alpha { run() { return 1; } }
+export class Maker { make(): Alpha { return new Alpha(); } }
+export function go(m: Maker) {
+  const a = m.make();
+  const label = 'x\u{2013}y\u{2013}z'; return a.run();
+}
+",
+    )]);
+    let mut c = Checks::default();
+    c.is("unicode before call", fx.callees("go"), &["Alpha::run", "Maker::make"]);
+    c.finish();
+}

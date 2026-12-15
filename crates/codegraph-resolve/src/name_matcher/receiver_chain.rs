@@ -869,7 +869,13 @@ fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<
     // after it even though both share the line's starting depth.
     let depth_at_pos = |idx: usize, pos: usize| -> i32 {
         let line = &lines[idx];
-        let upto = &line[..pos.min(line.len())];
+        // The recorded column may count characters, not bytes; never
+        // slice inside a multi-byte character.
+        let mut pos = pos.min(line.len());
+        while pos > 0 && !line.is_char_boundary(pos) {
+            pos -= 1;
+        }
+        let upto = &line[..pos];
         depth_at(idx) + upto.matches('{').count() as i32 - upto.matches('}').count() as i32
     };
     let call_depth = depth_at_pos(call_idx, r.column as usize);
