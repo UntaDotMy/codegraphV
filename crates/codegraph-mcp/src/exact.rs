@@ -580,17 +580,28 @@ pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
         } else {
             precise
         };
+        // Cap asserted definitions per named symbol: an overloaded name
+        // (dozens of same-name definitions) would otherwise flood the
+        // answer with S lines that answer nothing; the rest is counted
+        // as truncated, and query --exact still lists every definition.
+        const MAX_DEFS_PER_SYMBOL: usize = 4;
         let mut nodes: Vec<&Node> = Vec::new();
         let mut seen_s: HashSet<String> = HashSet::new();
         for symbol in &shown {
+            let mut kept = 0usize;
             for node in &symbol.nodes {
                 if seen_s.insert(node.id.clone()) {
-                    nodes.push(node);
+                    if kept < MAX_DEFS_PER_SYMBOL {
+                        nodes.push(node);
+                        kept += 1;
+                    } else {
+                        truncated += 1;
+                    }
                 }
             }
         }
         if nodes.len() > 20 {
-            truncated = nodes.len() - 20;
+            truncated += nodes.len() - 20;
             nodes.truncate(20);
         }
         for node in &nodes {

@@ -119,3 +119,28 @@ fn exact_explore_overloaded_endpoint_picks_the_connecting_definition() {
     assert!(text.contains("E dup_helper -calls-> beta_compute"), "{text}");
     assert!(!text.contains("S dup_helper function alpha.py:13"), "wrong overload: {text}");
 }
+
+#[test]
+fn exact_explore_no_path_caps_overloaded_definitions() {
+    // Six same-name definitions plus an unrelated symbol: the no-path
+    // answer asserts at most four definitions of the overloaded name and
+    // counts the rest as truncated instead of flooding S lines.
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    for i in 0..6 {
+        std::fs::write(
+            dir.path().join(format!("over{i}.py")),
+            format!("def over_helper():\n    return {i}\n"),
+        )
+        .unwrap();
+    }
+    std::fs::write(dir.path().join("solo.py"), "def solo_one():\n    return 1\n").unwrap();
+    let init = binary(dir.path(), home.path()).args(["init", "--yes", "."]).output().unwrap();
+    assert!(init.status.success(), "{} {}", out(&init), err(&init));
+    let text = explore(dir.path(), home.path(), "how does over_helper reach solo_one");
+    assert!(text.contains("~no-path"), "{text}");
+    assert!(text.contains("truncated="), "overflow not counted: {text}");
+    let asserted = text.lines().filter(|l| l.starts_with("S over_helper ")).count();
+    assert!(asserted <= 4, "asserted {asserted} overloads: {text}");
+    assert!(text.contains("S solo_one function solo.py:1"), "{text}");
+}
