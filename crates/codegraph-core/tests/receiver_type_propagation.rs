@@ -101,6 +101,8 @@ export function for_of(list: Alpha[]) {{ let s = 0; for (const a of list) {{ s +
 export function for_of_generic(list: Array<Alpha>) {{ for (const a of list) {{ a.run(); }} }}
 export function as_cast(x: unknown) {{ return (x as Alpha).run(); }}
 export function map_get(m: Map<string, Alpha>) {{ return m.get('x')?.run(); }}
+export function element(list: Alpha[]) {{ return list[0].run(); }}
+export function map_callback(list: Alpha[]) {{ return list.map(a => a.run()); }}
 export function unknown_chain(z: any) {{ return z.make().run(); }}
 export function missing_on_type(m: Maker) {{ return m.make().missing(); }}
 "
@@ -136,6 +138,8 @@ export function missing_on_type(m: Maker) {{ return m.make().missing(); }}
     c.is("for-of generic element", fx.callees("for_of_generic"), &["Alpha::run"]);
     c.is("as cast receiver", fx.callees("as_cast"), &["Alpha::run"]);
     c.is("map get element", fx.callees("map_get"), &["Alpha::run"]);
+    c.is("array element list[0].run()", fx.callees("element"), &["Alpha::run"]);
+    c.is("array map callback element", fx.callees("map_callback"), &["Alpha::run"]);
     c.is("unknown receiver: no guess", fx.callees("unknown_chain"), &[]);
     c.is(
         "method absent on propagated type: no guess",
