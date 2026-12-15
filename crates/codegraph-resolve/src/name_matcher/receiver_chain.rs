@@ -1,0 +1,753 @@
+//! Receiver type propagation for TypeScript/Java (0.0.17 accuracy).
+//!
+//! A call whose receiver's type is only known through another hop —
+//! `m.make().run()` (call result), `h.alpha.run()` / `this.h.alpha.run()`
+//! (property or getter), `list.get(0).run()` / `list[0].run()` /
+//! `map.get(k)?.run()` (container element), `((Alpha) o).run()` (cast) —
+//! is typed by propagating declared types hop by hop: the receiver
+//! variable's declared type, then each property's declared type or each
+//! inner call's declared return type, with generic element substitution
+//! for containers (`List<Alpha>`, `Map<string, Alpha>`, `Alpha[]`).
+//!
+//! The outer method is then resolved on the propagated type and validated
+//! against it (`ts_known_type_call` / `resolve_on_java_type` /
+//! `resolve_method_on_type` require the method to exist on the type or a
+//! supertype). A propagated type that provably lacks the method yields
+//! `Tri::Null` — no edge, and no fall-through to name-only guessing. An
+//! untyped receiver yields `Tri::Undefined` and the existing strategies
+//! decide as before. Nothing here guesses from a method name alone.
+
+use super::infer::{
+    infer_local_receiver_type, normalize_inferred_type_name, ts_imported_type_file, GoReceiverDecl,
+};
+use super::java_receiver::{
+    java_receiver_declared_type, java_type_name, java_type_ref, resolve_on_java_type, JavaDeclared,
+};
+use super::js_store::enclosing_scope_start_line;
+use super::members::declared_supertypes;
+use super::method::resolve_method_on_type;
+use super::object_literal::this_scope_caller;
+use super::same_language_family;
+use super::ts_fields::ts_known_type_call;
+use super::util::lines_of;
+use crate::ctx::Ctx;
+use crate::types::{NodeRef, ResolvedBy, ResolvedRef, Tri, UnresolvedRef};
+use codegraph_jsre::{escape_regex, re, Re};
+use codegraph_types::{Language, Node, NodeKind};
+
+fn is_ts_family(language: Language) -> bool {
+    matches!(
+        language,
+        Language::TypeScript | Language::JavaScript | Language::Tsx | Language::Jsx
+    )
+}
+
+/// A propagated receiver type: the simple type name, the type as written
+/// (generic arguments kept, for element substitution), and the file the
+/// type was written in (for import pinning).
+#[derive(Clone)]
+struct Typed {
+    ty: String,
+    raw: String,
+    file: String,
+}
+
+impl Typed {
+    fn new(raw: &str, file: &str) -> Option<Typed> {
+        let raw = clean_type_text(raw)?;
+        let ty = normalize_inferred_type_name(&raw)?;
+        Some(Typed {
+            ty,
+            raw,
+            file: file.to_string(),
+        })
+    }
+}
+
+/// A declared type as written, cleaned for propagation: `readonly` and
+/// null/undefined union members dropped, `Promise<T>` kept whole (its
+/// methods are Promise's). A union of two real types is ambiguous: none.
+fn clean_type_text(raw: &str) -> Option<String> {
+    let mut text = raw.trim().trim_end_matches(';').trim().to_string();
+    if let Some(rest) = text.strip_prefix("readonly ") {
+        text = rest.trim().to_string();
+    }
+    if text.contains('|') {
+        let parts: Vec<&str> = split_top_level(&text, '|')
+            .into_iter()
+            .map(|p| p.trim())
+            .filter(|p| !matches!(*p, "null" | "undefined" | "void" | ""))
+            .collect();
+        if parts.len() != 1 {
+            return None;
+        }
+        text = parts[0].to_string();
+    }
+    // Intersection: the first member's methods are not the whole type's,
+    // but a call validated on it is still a call the value supports.
+    if text.contains('&') {
+        let parts = split_top_level(&text, '&');
+        text = parts.first().map(|p| p.trim().to_string()).unwrap_or(text);
+    }
+    if text.is_empty()
+        || matches!(
+            text.as_str(),
+            "void" | "any" | "unknown" | "never" | "object" | "this"
+        )
+    {
+        return None;
+    }
+    Some(text)
+}
+
+/// Split on `sep` at bracket depth zero.
+fn split_top_level(text: &str, sep: char) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    for (i, c) in text.char_indices() {
+        match c {
+            '<' | '(' | '[' | '{' => depth += 1,
+            '>' | ')' | ']' | '}' => depth -= 1,
+            _ if c == sep && depth == 0 => {
+                parts.push(text[start..i].to_string());
+                start = i + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    parts.push(text[start..].to_string());
+    parts
+}
+
+/// The generic arguments of a written type (`Map<string, Alpha>` →
+/// `[string, Alpha]`), or none.
+fn generic_args(raw: &str) -> Vec<String> {
+    let Some(open) = raw.find('<') else {
+        return Vec::new();
+    };
+    let Some(close) = raw.rfind('>') else {
+        return Vec::new();
+    };
+    if close <= open {
+        return Vec::new();
+    }
+    split_top_level(&raw[open + 1..close], ',')
+        .into_iter()
+        .map(|a| a.trim().to_string())
+        .filter(|a| !a.is_empty())
+        .collect()
+}
+
+/// The element type a container type hands out: `Alpha[]` → `Alpha`,
+/// `Array<Alpha>` / `List<Alpha>` / `Set<Alpha>` → `Alpha`,
+/// `Map<K, V>` → `V` (the value `get`/`values` produce).
+fn element_type_text(raw: &str) -> Option<String> {
+    let text = raw.trim();
+    if let Some(elem) = text.strip_suffix("[]") {
+        return Some(elem.trim().to_string());
+    }
+    let head = normalize_inferred_type_name(text)?;
+    let args = generic_args(text);
+    match head.as_str() {
+        "Array" | "ReadonlyArray" | "List" | "Collection" | "Set" | "Iterable" | "Iterator"
+        | "Stream" | "Promise" => args.into_iter().next(),
+        "Map" | "ReadonlyMap" | "HashMap" => args.into_iter().nth(1),
+        _ => None,
+    }
+}
+
+/// The declared return/property type text of a member node: the captured
+/// `return_type`, else read off the signature (`(): Alpha`,
+/// `Alpha alpha`, `Alpha ()`, `alpha: Alpha`).
+fn member_type_text(node: &Node) -> Option<String> {
+    if let Some(ret) = node.return_type.as_deref().filter(|t| !t.is_empty()) {
+        return Some(ret.to_string());
+    }
+    let sig = node.signature.as_deref()?.trim();
+    if sig.is_empty() {
+        return None;
+    }
+    // TS method/getter: `(args): Ret`.
+    if let Some(idx) = sig.rfind("):") {
+        let ret = sig[idx + 2..].trim();
+        if !ret.is_empty() {
+            return Some(ret.to_string());
+        }
+    }
+    // TS interface property: `alpha: Alpha`.
+    if let Some(rest) = sig.strip_prefix(&node.name) {
+        let rest = rest.trim_start_matches(['?', '!']).trim();
+        if let Some(ty) = rest.strip_prefix(':') {
+            let ty = ty.trim();
+            if !ty.is_empty() {
+                return Some(ty.to_string());
+            }
+        }
+    }
+    // Java/TS field or Java method: `Alpha alpha`, `Alpha ()`.
+    let first = sig.split_whitespace().next()?;
+    if first != node.name && re!(r"^[A-Za-z_$][\w$.]*(<.*>)?(\[\])*$").is_match(first) {
+        return Some(first.to_string());
+    }
+    None
+}
+
+fn is_type_kind(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::Class
+            | NodeKind::Interface
+            | NodeKind::Enum
+            | NodeKind::Struct
+            | NodeKind::Trait
+            | NodeKind::TypeAlias
+            | NodeKind::Component
+    )
+}
+
+/// Type declarations named `ty` in the reference's language family,
+/// the file the type was written in / imported from first.
+fn type_decls(typed: &Typed, r: &UnresolvedRef, ctx: &Ctx) -> Vec<NodeRef> {
+    let mut decls: Vec<NodeRef> = ctx
+        .get_nodes_by_name(&typed.ty)
+        .iter()
+        .filter(|n| is_type_kind(n.kind) && same_language_family(n.language, r.language))
+        .cloned()
+        .collect();
+    decls.sort_by_key(|n| {
+        (
+            n.file_path != typed.file,
+            n.file_path != r.file_path,
+            n.file_path.clone(),
+            n.start_line,
+        )
+    });
+    decls
+}
+
+/// The declared type of property/getter `member` on `typed`, walking
+/// supertypes. Distinct member types from same-named owners are
+/// ambiguous and yield none.
+fn property_type(typed: &Typed, member: &str, r: &UnresolvedRef, ctx: &Ctx, depth: u32) -> Option<Typed> {
+    if depth > 4 {
+        return None;
+    }
+    let mut found: Vec<Typed> = Vec::new();
+    for node in ctx.get_nodes_by_name(member).iter() {
+        if !matches!(
+            node.kind,
+            NodeKind::Property | NodeKind::Field | NodeKind::Constant | NodeKind::Method
+        ) || !same_language_family(node.language, r.language)
+        {
+            continue;
+        }
+        let owner = node
+            .qualified_name
+            .rsplit_once("::")
+            .map(|(head, _)| head.rsplit("::").next().unwrap_or(head));
+        if owner != Some(typed.ty.as_str()) {
+            continue;
+        }
+        if let Some(text) = member_type_text(node) {
+            if let Some(t) = Typed::new(&text, &node.file_path) {
+                if !found.iter().any(|f| f.ty == t.ty && f.raw == t.raw) {
+                    found.push(t);
+                }
+            }
+        }
+    }
+    // Prefer a member declared in the file the type was written in, then
+    // the call's file; only a single distinct type is unambiguous.
+    if found.len() > 1 {
+        let pinned: Vec<Typed> = found
+            .iter()
+            .filter(|t| t.file == typed.file || t.file == r.file_path)
+            .cloned()
+            .collect();
+        if pinned.len() == 1 {
+            return pinned.into_iter().next();
+        }
+        let tys: Vec<&str> = found.iter().map(|t| t.ty.as_str()).collect();
+        if tys.iter().all(|t| *t == tys[0]) {
+            return found.into_iter().next();
+        }
+        return None;
+    }
+    if let Some(t) = found.into_iter().next() {
+        return Some(t);
+    }
+    // Inherited property: walk declared supertypes of the type's decls.
+    for decl in type_decls(typed, r, ctx) {
+        for sup in declared_supertypes(&decl, ctx).iter() {
+            if let Some(sup_typed) = Typed::new(sup, &decl.file_path) {
+                if sup_typed.ty != typed.ty {
+                    if let Some(t) = property_type(&sup_typed, member, r, ctx, depth + 1) {
+                        return Some(t);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The type of the enclosing class (`this`), from the calling node.
+fn enclosing_type(r: &UnresolvedRef, ctx: &Ctx) -> Option<Typed> {
+    let written = ctx.node_by_id(&r.from_node_id)?;
+    let caller = this_scope_caller(&written, ctx);
+    if is_type_kind(caller.kind) {
+        return Typed::new(&caller.name, &caller.file_path);
+    }
+    let owner = caller.qualified_name.rsplit_once("::")?.0;
+    let name = owner.rsplit("::").next().unwrap_or(owner);
+    Typed::new(name, &caller.file_path)
+}
+
+/// The declared type of a plain receiver variable, with the written form
+/// (generic arguments) read from its declaration line when the inference
+/// only kept the head name.
+fn variable_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<Typed> {
+    if name == "this" {
+        return enclosing_type(r, ctx);
+    }
+    let mut decl = GoReceiverDecl::default();
+    if let Some(ty) = infer_local_receiver_type(name, r, ctx, Some(&mut decl)) {
+        let raw = decl
+            .raw
+            .clone()
+            .filter(|raw| raw.contains('<') || raw.contains('['))
+            .or_else(|| written_type_at(name, &ty, decl.line, r, ctx))
+            .unwrap_or_else(|| ty.clone());
+        return Typed::new(&raw, &r.file_path);
+    }
+    if r.language == Language::Java {
+        if let Some(JavaDeclared::Type(ty)) = java_receiver_declared_type(name, r, ctx) {
+            let simple = ty.name.rsplit("::").next().unwrap_or(&ty.name).to_string();
+            return Typed::new(&simple, &r.file_path);
+        }
+    }
+    if is_ts_family(r.language) {
+        if let Some(t) = ts_local_propagated_type(name, r, ctx) {
+            return Some(t);
+        }
+    }
+    // A capitalized name that is a declared type: a static receiver.
+    if re!(r"^[A-Z]").is_match(name)
+        && ctx
+            .get_nodes_by_name(name)
+            .iter()
+            .any(|n| is_type_kind(n.kind) && same_language_family(n.language, r.language))
+    {
+        return Typed::new(name, &r.file_path);
+    }
+    None
+}
+
+/// The type as written on the declaration line (`List<Alpha> list`,
+/// `list: Alpha[]`), so generic arguments survive for element
+/// substitution. Only the line the inference read is consulted.
+fn written_type_at(
+    name: &str,
+    ty: &str,
+    line: Option<u32>,
+    r: &UnresolvedRef,
+    ctx: &Ctx,
+) -> Option<String> {
+    let line_no = line?;
+    let lines = lines_of(ctx, &r.file_path);
+    let text = lines.get((line_no as usize).saturating_sub(1))?;
+    let head = escape_regex(ty);
+    let var = escape_regex(name);
+    // Java: `List<Alpha> list`; TS: `list: Map<string, Alpha>`.
+    let java = Re::cached(
+        &format!(r"\b{head}\s*(<[^;=(){{}}]*>)?\s*(\[\s*\])?\s+{var}\b"),
+        "",
+    );
+    if let Some(m) = java.captures(text) {
+        let args = m.text(1).unwrap_or("");
+        let array = m.text(2).map_or("", |_| "[]");
+        return Some(format!("{ty}{args}{array}"));
+    }
+    let ts = Re::cached(
+        &format!(r"\b{var}\b\s*[?!]?\s*:\s*({head}(?:\s*<[^;=(){{}}]*>)?(?:\s*\[\s*\])*)"),
+        "",
+    );
+    ts.captures(text)
+        .and_then(|m| m.text(1).map(|t| t.replace(char::is_whitespace, "")))
+}
+
+/// The type of a receiver expression: `ident`, `this.field`,
+/// `ident.field.sub`, `ident[]` (element), `this.field[]`.
+fn expr_type(expr: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<Typed> {
+    let segments: Vec<&str> = expr.split('.').filter(|s| !s.is_empty()).collect();
+    if segments.is_empty() || segments.len() > 5 {
+        return None;
+    }
+    let (head, element) = match segments[0].strip_suffix("[]") {
+        Some(h) => (h, true),
+        None => (segments[0], false),
+    };
+    if !re!(r"^[A-Za-z_$][\w$]*$").is_match(head) {
+        return None;
+    }
+    let mut typed = variable_type(head, r, ctx)?;
+    if element {
+        typed = element_typed(&typed)?;
+    }
+    for segment in &segments[1..] {
+        let (member, elem) = match segment.strip_suffix("[]") {
+            Some(m) => (m, true),
+            None => (*segment, false),
+        };
+        if !re!(r"^[A-Za-z_$#][\w$]*$").is_match(member) {
+            return None;
+        }
+        typed = property_type(&typed, member, r, ctx, 0)?;
+        if elem {
+            typed = element_typed(&typed)?;
+        }
+    }
+    Some(typed)
+}
+
+fn element_typed(typed: &Typed) -> Option<Typed> {
+    let elem = element_type_text(&typed.raw)?;
+    Typed::new(&elem, &typed.file)
+}
+
+/// Substitute a type-parameter return (`E`, `V`, `T`) from the receiver's
+/// written generic arguments. One argument is unambiguous; for a
+/// two-argument container `get` produces the value (second) argument.
+fn substitute_type_parameter(ret: &str, receiver: &Typed, inner_method: &str) -> Option<Typed> {
+    if !re!(r"^[A-Z][A-Z0-9]{0,2}$").is_match(ret.trim()) {
+        return None;
+    }
+    let args = generic_args(&receiver.raw);
+    let chosen = match args.len() {
+        1 => args.into_iter().next(),
+        2 if inner_method == "get" => args.into_iter().nth(1),
+        _ => None,
+    }?;
+    Typed::new(&chosen, &receiver.file)
+}
+
+/// The type an inner call `receiver_expr.inner()` produces, from the
+/// inner method's declared return type on the receiver's propagated
+/// type, or generic element substitution for a container accessor the
+/// project does not declare (`list.get(0)`, `map.get(k)`).
+fn call_result_type(receiver_expr: &str, inner: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<Typed> {
+    // Bare factory: `make().run()` — a free function's declared return.
+    if receiver_expr.is_empty() {
+        let mut found: Vec<Typed> = Vec::new();
+        for node in ctx.get_nodes_by_name(inner).iter() {
+            if node.kind != NodeKind::Function
+                || !same_language_family(node.language, r.language)
+            {
+                continue;
+            }
+            if node.file_path != r.file_path
+                && ts_imported_type_file(inner, r, ctx).as_deref() != Some(node.file_path.as_str())
+            {
+                continue;
+            }
+            if let Some(text) = member_type_text(node) {
+                if let Some(t) = Typed::new(&text, &node.file_path) {
+                    if !found.iter().any(|f| f.ty == t.ty) {
+                        found.push(t);
+                    }
+                }
+            }
+        }
+        return (found.len() == 1).then(|| found.into_iter().next()).flatten();
+    }
+    let receiver = expr_type(receiver_expr, r, ctx)?;
+    // The inner method on the receiver's type (own or inherited).
+    let inner_node = resolve_method_on_type(
+        &receiver.ty,
+        inner,
+        r,
+        ctx,
+        0.9,
+        ResolvedBy::InstanceMethod,
+        None,
+        0,
+    )
+    .and_then(|hit| ctx.node_by_id(&hit.target_node_id));
+    if let Some(node) = inner_node {
+        let text = member_type_text(&node)?;
+        if let Some(t) = substitute_type_parameter(&text, &receiver, inner) {
+            return Some(t);
+        }
+        // A fluent `this`/`Self` return is the receiver's own type.
+        if matches!(text.trim(), "this" | "Self" | "self") {
+            return Some(receiver);
+        }
+        return Typed::new(&text, &node.file_path);
+    }
+    // No project method: a container accessor hands out its element.
+    if matches!(inner, "get" | "at" | "item" | "first" | "last" | "values" | "keys") {
+        if inner == "keys" {
+            let args = generic_args(&receiver.raw);
+            if args.len() == 2 {
+                return Typed::new(&args[0], &receiver.file);
+            }
+            return None;
+        }
+        return element_typed(&receiver);
+    }
+    None
+}
+
+/// Resolve `method` on a propagated type, validated against it.
+/// `Tri::Null` when the type is known and provably lacks the method (or
+/// is a library type), so callers do not fall through to name guessing.
+fn resolve_on_typed(typed: &Typed, method: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRef> {
+    if r.language == Language::Java {
+        let Some(written) = java_type_name(&typed.raw) else {
+            return Tri::Null;
+        };
+        return match java_type_ref(&written, &typed.file, ctx) {
+            Some(ty) => match resolve_on_java_type(&ty, method, r, ctx) {
+                Some(hit) => Tri::Value(hit),
+                None => Tri::Null,
+            },
+            None => Tri::Null,
+        };
+    }
+    if is_ts_family(r.language) {
+        let file = ts_imported_type_file(&typed.ty, r, ctx)
+            .unwrap_or_else(|| typed.file.clone());
+        match ts_known_type_call(&typed.ty, &file, method, r, r, ctx, 0.9) {
+            Tri::Undefined => {}
+            decided => return decided,
+        }
+        // The type is not declared where the call can see it; a method
+        // validated on the type name is still evidence, its absence is
+        // not proof (the declaration may be outside the index).
+        return match resolve_method_on_type(
+            &typed.ty,
+            method,
+            r,
+            ctx,
+            0.9,
+            ResolvedBy::InstanceMethod,
+            Some(&file),
+            0,
+        ) {
+            Some(hit) => Tri::Value(hit),
+            None => Tri::Undefined,
+        };
+    }
+    Tri::Undefined
+}
+
+/// `inner().method` where the inner call's receiver is a typed value:
+/// `m.make().run()`, `Maker.create().run()`, `list.get(0).run()`,
+/// `h.alpha.make().run()`, bare `make().run()`.
+pub fn match_receiver_call_chain(r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRef> {
+    if !(is_ts_family(r.language) || r.language == Language::Java) {
+        return Tri::Undefined;
+    }
+    let Some(m) = re!(r"^(.+)\(\)\.([A-Za-z_$][\w$]*)$").captures(&r.reference_name) else {
+        return Tri::Undefined;
+    };
+    let inner = m.text(1).unwrap_or("");
+    let method = m.text(2).unwrap_or("");
+    if inner.starts_with("new ") {
+        return Tri::Undefined;
+    }
+    let (receiver_expr, inner_method) = match inner.rfind('.') {
+        Some(dot) => (&inner[..dot], &inner[dot + 1..]),
+        None => ("", inner),
+    };
+    if !re!(r"^[A-Za-z_$][\w$]*$").is_match(inner_method) {
+        return Tri::Undefined;
+    }
+    let Some(typed) = call_result_type(receiver_expr, inner_method, r, ctx) else {
+        return Tri::Undefined;
+    };
+    resolve_on_typed(&typed, method, r, ctx)
+}
+
+/// A property/getter chain call: `h.alpha.run()`, `this.h.alpha.run()`,
+/// `list[].run()` (element), `h.items[].run()`.
+pub fn match_property_chain_call(r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRef> {
+    if !(is_ts_family(r.language) || r.language == Language::Java) {
+        return Tri::Undefined;
+    }
+    let Some(m) = re!(r"^([\w$.\[\]#]+)\.([A-Za-z_$][\w$]*)$").captures(&r.reference_name) else {
+        return Tri::Undefined;
+    };
+    let receiver_expr = m.text(1).unwrap_or("");
+    let method = m.text(2).unwrap_or("");
+    if !receiver_expr.contains('.') && !receiver_expr.contains("[]") {
+        return Tri::Undefined;
+    }
+    let Some(typed) = expr_type(receiver_expr, r, ctx) else {
+        return Tri::Undefined;
+    };
+    resolve_on_typed(&typed, method, r, ctx)
+}
+
+/// A cast receiver: Java `((Alpha) o).run()`, TS `(x as Alpha).run()`
+/// (the extractor keeps only `x.run`, so the cast is read from the
+/// call's own line).
+pub fn match_cast_receiver_call(r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRef> {
+    if r.language == Language::Java {
+        let Some(m) = re!(r"^\(\(\s*([A-Za-z_$][\w$.]*)\s*\)\s*[A-Za-z_$][\w$]*\)\.([A-Za-z_$][\w$]*)$")
+            .captures(&r.reference_name)
+        else {
+            return Tri::Undefined;
+        };
+        let Some(typed) = Typed::new(m.text(1).unwrap_or(""), &r.file_path) else {
+            return Tri::Undefined;
+        };
+        return resolve_on_typed(&typed, m.text(2).unwrap_or(""), r, ctx);
+    }
+    if is_ts_family(r.language) {
+        let Some(m) = re!(r"^([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)$").captures(&r.reference_name)
+        else {
+            return Tri::Undefined;
+        };
+        let (var, method) = (m.text(1).unwrap_or(""), m.text(2).unwrap_or(""));
+        let lines = lines_of(ctx, &r.file_path);
+        let Some(line) = lines.get((r.line as usize).saturating_sub(1)) else {
+            return Tri::Undefined;
+        };
+        let cast = Re::cached(
+            &format!(
+                r"\(\s*{}\s+as\s+([A-Za-z_$][\w$.]*(?:\s*<[^;=(){{}}]*>)?(?:\s*\[\s*\])?)\s*\)\s*\??\.\s*{}\b",
+                escape_regex(var),
+                escape_regex(method)
+            ),
+            "",
+        );
+        let Some(caps) = cast.captures(line) else {
+            return Tri::Undefined;
+        };
+        let Some(typed) = Typed::new(caps.text(1).unwrap_or(""), &r.file_path) else {
+            return Tri::Undefined;
+        };
+        return resolve_on_typed(&typed, method, r, ctx);
+    }
+    Tri::Undefined
+}
+
+/// A Java element receiver `list[0].run()`: the element type of the
+/// receiver's declared container/array type.
+pub fn match_java_element_call(r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRef> {
+    if r.language != Language::Java {
+        return Tri::Undefined;
+    }
+    let Some(m) = re!(r"^([A-Za-z_$][\w$]*)\[[^\]]*\]\.([A-Za-z_$][\w$]*)$")
+        .captures(&r.reference_name)
+    else {
+        return Tri::Undefined;
+    };
+    let Some(receiver) = variable_type(m.text(1).unwrap_or(""), r, ctx) else {
+        return Tri::Undefined;
+    };
+    let Some(typed) = element_typed(&receiver) else {
+        return Tri::Undefined;
+    };
+    resolve_on_typed(&typed, m.text(2).unwrap_or(""), r, ctx)
+}
+
+/// TS: the type of a local set from a call result (`const a = m.make()`),
+/// a for-of element (`for (const a of list)`), or an array-callback
+/// element (`list.map(a => a.run())`), read from its declaration in the
+/// enclosing scope. The nearest declaration above the call wins.
+fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<Typed> {
+    let lines = lines_of(ctx, &r.file_path);
+    if lines.is_empty() {
+        return None;
+    }
+    let call_idx = (r.line as usize).saturating_sub(1).min(lines.len() - 1);
+    // A local's declaration sits near its use; cap the scan so a long
+    // function with many untyped receivers stays cheap.
+    let start_idx = ((enclosing_scope_start_line(r, ctx) as usize).saturating_sub(1))
+        .max(call_idx.saturating_sub(160));
+    let var = escape_regex(name);
+    // `const a = [await] recv.factory(` / `const a = [await] factory(`
+    let from_call = Re::cached(
+        &format!(
+            r"\b{var}\b\s*=\s*(?:await\s+)?((?:[A-Za-z_$][\w$]*(?:\.[A-Za-z_$#][\w$]*)*\.)?)([A-Za-z_$][\w$]*)\s*(?:<[^;=(){{}}]*>)?\s*\("
+        ),
+        "",
+    );
+    // `for (const a of list)` / `for (const a of this.items)` /
+    // `for (const a of m.values())`
+    let for_of = Re::cached(
+        &format!(
+            r"\bfor\s*\(\s*(?:const|let|var)\s+{var}\b[^)]*?\bof\s+([A-Za-z_$][\w$]*(?:\.[A-Za-z_$#][\w$]*)*)(\s*\(\s*\))?"
+        ),
+        "",
+    );
+    // `list.map(a =>` / `list.forEach((a) =>` / `this.items.filter(a =>`
+    let callback = Re::cached(
+        &format!(
+            r"([A-Za-z_$][\w$]*(?:\.[A-Za-z_$#][\w$]*)*)\s*\.\s*(?:map|forEach|filter|find|findIndex|some|every|flatMap)\s*\(\s*\(?\s*{var}\b"
+        ),
+        "",
+    );
+    let mut i = call_idx as i64;
+    while i >= start_idx as i64 {
+        let line = &lines[i as usize];
+        if line.len() <= 10_000 && line.contains(name) {
+            if let Some(m) = from_call.captures(line) {
+                let recv = m.text(1).unwrap_or("").trim_end_matches('.');
+                let inner = m.text(2).unwrap_or("");
+                if inner != "new" {
+                    if let Some(t) = call_result_type(recv, inner, r, ctx) {
+                        return Some(t);
+                    }
+                }
+            }
+            if let Some(m) = for_of.captures(line) {
+                let iterable = m.text(1).unwrap_or("");
+                if m.text(2).is_some() {
+                    // `m.values()` / `m.keys()`: the call result is the
+                    // element sequence itself.
+                    let (recv, inner) = match iterable.rfind('.') {
+                        Some(dot) => (&iterable[..dot], &iterable[dot + 1..]),
+                        None => ("", iterable),
+                    };
+                    if let Some(t) = call_result_type(recv, inner, r, ctx) {
+                        return element_typed(&t).or(Some(t));
+                    }
+                } else if let Some(t) = expr_type(iterable, r, ctx) {
+                    if let Some(elem) = element_typed(&t) {
+                        return Some(elem);
+                    }
+                }
+            }
+            if let Some(m) = callback.captures(line) {
+                if let Some(t) = expr_type(m.text(1).unwrap_or(""), r, ctx) {
+                    if let Some(elem) = element_typed(&t) {
+                        return Some(elem);
+                    }
+                }
+            }
+        }
+        i -= 1;
+    }
+    None
+}
+
+/// TS: `a.run()` where `a` is a local set from a call result, a for-of
+/// element, or an array-callback element.
+pub fn match_ts_local_propagated_call(
+    receiver: &str,
+    method: &str,
+    r: &UnresolvedRef,
+    ctx: &Ctx,
+) -> Tri<ResolvedRef> {
+    if !is_ts_family(r.language) || !re!(r"^[A-Za-z_$][\w$]*$").is_match(receiver) {
+        return Tri::Undefined;
+    }
+    match ts_local_propagated_type(receiver, r, ctx) {
+        Some(typed) => resolve_on_typed(&typed, method, r, ctx),
+        None => Tri::Undefined,
+    }
+}

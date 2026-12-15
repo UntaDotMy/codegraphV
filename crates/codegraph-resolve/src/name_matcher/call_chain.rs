@@ -197,6 +197,16 @@ pub fn match_dotted_call_chain(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedR
         });
     }
     let Some(ret) = ret else {
+        // Java: the inner receiver is a typed value, not a type —
+        // `m.make().run()`, `list.get(0).run()` — typed by propagation
+        // from the receiver's declared type and the inner call's
+        // declared return type.
+        if r.language == Language::Java {
+            match super::receiver_chain::match_receiver_call_chain(r, ctx) {
+                crate::types::Tri::Undefined => {}
+                decided => return decided.value(),
+            }
+        }
         // Objective-C: a class-message factory — `[X alloc]`, `[X new]`, `[X sharedFoo]` —
         // returns an instance of the RECEIVER class `X` by convention (`instancetype`).
         // resolve_method_on_type validates against X (and its supertypes), so a class whose method

@@ -103,7 +103,7 @@ export function as_cast(x: unknown) {{ return (x as Alpha).run(); }}
 export function map_get(m: Map<string, Alpha>) {{ return m.get('x')?.run(); }}
 export function element(list: Alpha[]) {{ return list[0].run(); }}
 export function map_callback(list: Alpha[]) {{ return list.map(a => a.run()); }}
-export function unknown_chain(z: any) {{ return z.make().run(); }}
+export function unknown_chain(z: any) {{ return z.frobnicate().run(); }}
 export function missing_on_type(m: Maker) {{ return m.make().missing(); }}
 "
     );
