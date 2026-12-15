@@ -199,3 +199,93 @@ fn mcp_schema_and_instructions_are_compact() {
     assert_eq!(explore["_meta"]["anthropic/alwaysLoad"], true, "{explore}");
     assert_eq!(explore["inputSchema"]["required"], json!(["query"]));
 }
+
+fn mcp_session(dir: &Path, home: &Path, exact: bool, calls: &[Value]) -> Vec<Value> {
+    let mut command = binary(dir, home);
+    command
+        .args(["serve", "--mcp", "--no-watch", "-p", dir.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if exact {
+        command.env("CODEGRAPHV_MCP_EXACT", "1");
+    } else {
+        command.env_remove("CODEGRAPHV_MCP_EXACT");
+    }
+    let mut child = command.spawn().unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).unwrap();
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","method":"notifications/initialized"})).unwrap();
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}})).unwrap();
+        for (i, call) in calls.iter().enumerate() {
+            writeln!(
+                stdin,
+                "{}",
+                json!({"jsonrpc":"2.0","id":10 + i,"method":"tools/call","params":call})
+            )
+            .unwrap();
+        }
+    }
+    let output = child.wait_with_output().unwrap();
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+fn mcp_text(replies: &[Value], id: u64) -> String {
+    let reply = replies.iter().find(|r| r["id"] == id).expect("tools/call reply");
+    reply["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+#[test]
+fn mcp_exact_env_surface_matches_cli_exact_without_schema_change() {
+    let (dir, home) = project();
+    let calls = [
+        json!({"name":"codegraphV_search","arguments":{"query":"zz_absent_qx"}}),
+        json!({"name":"codegraphV_search","arguments":{"query":"alpha_compute"}}),
+        json!({"name":"codegraphV_callers","arguments":{"symbol":"target_hub"}}),
+        json!({"name":"codegraphV_callees","arguments":{"symbol":"alpha_compute"}}),
+        json!({"name":"codegraphV_impact","arguments":{"symbol":"beta_compute","depth":2}}),
+        json!({"name":"codegraphV_explore","arguments":{"query":"how does alpha_compute reach beta_compute"}}),
+    ];
+    let exact = mcp_session(dir.path(), home.path(), true, &calls);
+    assert_eq!(mcp_text(&exact, 10), "n=0\n", "MCP exact absent is status-minimum");
+    assert_eq!(mcp_text(&exact, 11), "function alpha.py:9\n");
+    let callers = mcp_text(&exact, 12);
+    assert!(callers.starts_with("!exact callers n="), "{callers}");
+    assert!(callers.contains("S caller_24 function hub.py:"), "exact limit 100: {callers}");
+    assert!(mcp_text(&exact, 13).starts_with("!exact callees n="));
+    assert!(mcp_text(&exact, 14).starts_with("!exact impact n="));
+    assert!(
+        mcp_text(&exact, 15).contains("P[calls] alpha_compute -> alpha_resolve -> beta_compute"),
+        "{}",
+        mcp_text(&exact, 15)
+    );
+    // Exact is a session profile, not a schema change: tools/list and the
+    // initialize instructions are byte-identical to the human surface, so
+    // the <=500-token schema+instructions budget cannot move.
+    let human = mcp_session(dir.path(), home.path(), false, &calls[..1]);
+    let tools = |replies: &[Value]| {
+        serde_json::to_string(
+            &replies.iter().find(|r| r["id"] == 2).unwrap()["result"]["tools"],
+        )
+        .unwrap()
+    };
+    assert_eq!(tools(&exact), tools(&human), "exact mode changed the schema");
+    let instructions = |replies: &[Value]| {
+        replies.iter().find(|r| r["id"] == 1).unwrap()["result"]["instructions"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert_eq!(instructions(&exact), instructions(&human));
+    assert!(
+        mcp_text(&human, 10).contains("No results found"),
+        "default MCP surface stays human: {}",
+        mcp_text(&human, 10)
+    );
+}
