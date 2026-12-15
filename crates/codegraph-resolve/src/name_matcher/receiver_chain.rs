@@ -911,8 +911,7 @@ fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<
         let trimmed = line.trim_start();
         let comment = trimmed.starts_with("//") || trimmed.starts_with('*');
         if line.len() <= 10_000 && line.contains(name) && !comment {
-            let decl_pos = line.find(name).unwrap_or(0);
-            let decl_depth = depth_at_pos(idx, decl_pos);
+            let decl_depth = depth_at(idx);
             // A for-of / callback binding only reaches calls in its
             // body: same line, or a deeper block. After the loop or
             // callback it must not leak to an outer namesake.
@@ -946,8 +945,9 @@ fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<
                     }
                 }
             }
-            if decl_depth <= call_depth {
-                if let Some(m) = from_call.captures(line) {
+            if let Some(m) = from_call.captures(line) {
+                let match_depth = depth_at_pos(idx, m.get(0).map(|g| g.start()).unwrap_or(0));
+                if match_depth <= call_depth {
                     let awaited = m.text(1).is_some();
                     let recv = m.text(2).unwrap_or("").trim_end_matches('.');
                     let inner = m.text(3).unwrap_or("");
@@ -969,9 +969,9 @@ fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<
                     if idx != call_idx {
                         return None;
                     }
-                } else if idx != call_idx && rebind.is_match(line) {
-                    return None;
                 }
+            } else if decl_depth <= call_depth && idx != call_idx && rebind.is_match(line) {
+                return None;
             }
         }
         i -= 1;
