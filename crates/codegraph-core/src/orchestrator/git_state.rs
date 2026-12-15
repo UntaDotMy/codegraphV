@@ -190,14 +190,42 @@ impl ExtractionOrchestrator {
         if any_stale {
             return Ok(true);
         }
-        // Added (or newly excluded) files: compare discovered names only.
-        let scanned: HashSet<String> = scan_directory(root, None, None)
-            .map_err(crate::errors::CodeGraphError::other)?
-            .into_iter()
-            .collect();
-        let indexed: HashSet<&str> = records.iter().map(|f| f.path.as_str()).collect();
-        Ok(scanned.len() != indexed.len()
-            || scanned.iter().any(|path| !indexed.contains(path.as_str())))
+        // Added files: creating, deleting or renaming a file updates its
+        // parent directory's mtime, so a directory newer than the last
+        // index pass means the file set may have changed. (Comparing the
+        // discovered name set instead false-positives forever on files the
+        // indexer deliberately leaves out, and the full discovery walk is
+        // itself the expensive part.) A directory touched without a source
+        // change costs one no-op sync, after which indexed_at is newer.
+        let indexed_at = records.iter().map(|f| f.indexed_at).max().unwrap_or(0);
+        let dir_newer = |md: &std::fs::Metadata| {
+            md.modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .is_some_and(|d| d.as_millis() as i64 > indexed_at)
+        };
+        if std::fs::metadata(root).is_ok_and(|md| dir_newer(&md)) {
+            return Ok(true);
+        }
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                let Ok(kind) = entry.file_type() else { continue };
+                if !kind.is_dir() {
+                    continue;
+                }
+                let name = entry.file_name();
+                if matches!(name.to_str(), Some(".git" | ".codegraphV" | "node_modules" | "target")) {
+                    continue;
+                }
+                if entry.metadata().is_ok_and(|md| dir_newer(&md)) {
+                    return Ok(true);
+                }
+                stack.push(entry.path());
+            }
+        }
+        Ok(false)
     }
 
     /// Get files that have changed since last index. Uses git status as a fast path when
