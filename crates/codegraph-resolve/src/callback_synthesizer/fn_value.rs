@@ -390,7 +390,7 @@ fn returned_names(ctx: &Ctx, source: &codegraph_types::Node) -> Vec<(u32, String
     let Some(content) = ctx.read_file(&source.file_path) else {
         return Vec::new();
     };
-    let pat = Re::cached(r"\breturn\s+([A-Za-z_$][\w$]*)\s*;?\s*$", "");
+    let pat = Re::cached(r"\breturn\s+([A-Za-z_$][\w$]*)\s*;?\s*\}*\s*$", "");
     let lang = match source.language {
         Language::Python => "python",
         Language::Rust => "rust",
