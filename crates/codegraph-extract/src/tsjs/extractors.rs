@@ -2187,7 +2187,7 @@ impl<'t> Walker<'t> {
                 let index: String = chars[i + 1..j].iter().collect();
                 let index = index.trim();
                 let key = index
-                    .strip_prefix(''')
+                    .strip_prefix('\'')
                     .and_then(|t| t.strip_suffix('\''))
                     .or_else(|| index.strip_prefix('"').and_then(|t| t.strip_suffix('"')));
                 match key {
