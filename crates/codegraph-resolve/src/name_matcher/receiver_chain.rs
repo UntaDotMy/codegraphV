@@ -685,7 +685,41 @@ pub fn match_java_element_call(r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRef>
 /// a for-of element (`for (const a of list)`), or an array-callback
 /// element (`list.map(a => a.run())`), read from its declaration in the
 /// enclosing scope. The nearest declaration above the call wins.
+thread_local! {
+    /// Locals whose propagated type is being read on this thread. A
+    /// self-referential assignment (`source = source.toJSON()`) or a
+    /// mutual cycle (`a = b.make(); b = a.make()`) re-enters the same
+    /// local through `call_result_type` → `expr_type` → `variable_type`;
+    /// the re-entry yields no type instead of recursing forever.
+    static PROPAGATING: std::cell::RefCell<Vec<(String, String)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct PropagatingGuard;
+
+impl Drop for PropagatingGuard {
+    fn drop(&mut self) {
+        PROPAGATING.with(|stack| {
+            stack.borrow_mut().pop();
+        });
+    }
+}
+
 fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<Typed> {
+    let key = (r.file_path.clone(), name.to_string());
+    let entered = PROPAGATING.with(|stack| {
+        let mut stack = stack.borrow_mut();
+        if stack.contains(&key) || stack.len() >= 8 {
+            false
+        } else {
+            stack.push(key);
+            true
+        }
+    });
+    if !entered {
+        return None;
+    }
+    let _guard = PropagatingGuard;
     let lines = lines_of(ctx, &r.file_path);
     if lines.is_empty() {
         return None;
