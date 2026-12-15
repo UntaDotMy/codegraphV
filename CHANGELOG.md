@@ -1,8 +1,18 @@
 # Changelog
 
-All notable changes to CodeGraph are documented here. Each entry also ships as
-a [GitHub Release](https://github.com/colbymchenry/codegraph/releases) tagged
-`vX.Y.Z`, which is where most people will look.
+All notable changes to codegraphV are documented here. codegraphV is the Rust
+rewrite of CodeGraph by Colby McHenry (see the credit in
+[`README.md`](README.md)); this repository is
+[UntaDotMy/codegraphV](https://github.com/UntaDotMy/codegraphV). Each codegraphV
+release also ships as a
+[GitHub Release](https://github.com/UntaDotMy/codegraphV/releases) tagged
+`vX.Y.Z`, with per-version notes in [`release-notes/`](release-notes/)
+(v0.0.1 through v0.0.16 so far), which is where most people will look.
+
+The `[Unreleased]` section below collects changes for the next codegraphV
+release. The numbered entries after it (starting at `[1.6.2]`) are the
+inherited history of the original CodeGraph project, kept unchanged for
+provenance: those version numbers are upstream's, not codegraphV releases.
 
 Each release opens with a short **Highlights** list — the handful of things most
 users will notice — followed by the full notes.
