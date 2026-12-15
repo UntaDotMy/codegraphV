@@ -153,11 +153,9 @@ impl ExtractionOrchestrator {
     /// Cheap staleness probe for the P1 CLI auto-sync: has anything changed
     /// since the last sync? Stat-only over the indexed files (size + mtime,
     /// in parallel) plus a name-only directory scan for added/removed files.
-    /// No file contents are read or hashed and no git process runs, so a
+    /// No git process runs and only files whose stat moved are hashed, so a
     /// fresh index costs milliseconds where `get_changed_files` (git status
     /// over embedded repos, candidate hashing) costs hundreds (BUG-99).
-    /// A touch that rewrites identical bytes reports changed; the sync that
-    /// follows is then a no-op reconcile. That is the safe direction.
     /// Returns `(indexed_file_stale, max_dir_mtime_ms, max_indexed_at_ms)`: the caller
     /// stamps the directory mtime it synced at, because a no-op sync does
     /// not advance `indexed_at` and a once-touched directory would otherwise
@@ -166,14 +164,28 @@ impl ExtractionOrchestrator {
         let root = Path::new(&self.root_dir);
         let records = self.store.get_all_files()?;
         let stale = |rec: &codegraph_types::FileRecord| -> bool {
-            match std::fs::metadata(root.join(&rec.path)) {
+            let full = root.join(&rec.path);
+            match std::fs::metadata(&full) {
                 Ok(md) => {
+                    if md.len() != rec.size {
+                        return true;
+                    }
                     let mtime_ms = md
                         .modified()
                         .ok()
                         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                         .map_or(-1, |d| d.as_millis() as i64);
-                    md.len() != rec.size || mtime_ms != rec.modified_at
+                    if mtime_ms == rec.modified_at {
+                        return false;
+                    }
+                    // Mtime alone is not proof: a 1 ms rounding difference or a
+                    // touch with identical bytes would report stale forever,
+                    // because a no-op sync never rewrites the record. Hash
+                    // only the files whose stat moved.
+                    match read_source_or_stamp(&full, &rec.path) {
+                        Ok(Some(content)) => hash_content(&content) != rec.content_hash,
+                        _ => true,
+                    }
                 }
                 Err(_) => true,
             }
@@ -192,9 +204,6 @@ impl ExtractionOrchestrator {
             records.iter().any(&stale)
         };
         let indexed_at = records.iter().map(|f| f.indexed_at).max().unwrap_or(0);
-        if any_stale {
-            return Ok((true, 0, indexed_at));
-        }
         // Added files: creating, deleting or renaming a file updates its
         // parent directory's mtime, so a directory newer than the last
         // index pass means the file set may have changed. (Comparing the
@@ -227,7 +236,7 @@ impl ExtractionOrchestrator {
                 stack.push(entry.path());
             }
         }
-        Ok((false, max_dir_mtime, indexed_at))
+        Ok((any_stale, max_dir_mtime, indexed_at))
     }
 
     /// Get files that have changed since last index. Uses git status as a fast path when
