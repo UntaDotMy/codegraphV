@@ -2150,7 +2150,26 @@ impl<'t> Walker<'t> {
     /// or member chain (`make`, `d.setdefault`), whitespace stripped (#1683).
     fn plain_inner_callee(&self, call: Node<'t>) -> Option<String> {
         let inner = self.peel_await_callee(call.child_by_field_name("function")?);
-        Self::plain_member_name_with_subscripts(self.text(inner))
+        if let Some(chain) = Self::plain_member_name_with_subscripts(self.text(inner)) {
+            return Some(chain);
+        }
+        // Multi-hop: `m.self().build().run()` — the inner callee is
+        // itself a call result; keep the whole chain so the resolver
+        // can propagate hop by hop.
+        if inner.kind() == "member_expression" {
+            let property = inner
+                .child_by_field_name("property")
+                .or_else(|| inner.named_child(1))?;
+            let object = inner
+                .child_by_field_name("object")
+                .or_else(|| inner.named_child(0))
+                .map(peel_receiver)?;
+            if object.kind() == "call_expression" {
+                let base = self.plain_inner_callee(object)?;
+                return Some(format!("{base}().{}", self.text(property)));
+            }
+        }
+        None
     }
 
     /// A member chain with subscripts encoded for the resolver: an

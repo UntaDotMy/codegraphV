@@ -864,7 +864,15 @@ fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<
             .map(|l| l.matches('{').count() as i32 - l.matches('}').count() as i32)
             .sum()
     };
-    let call_depth = depth_at(call_idx);
+    // Depth at a byte position within a line: a same-line block
+    // (`if (a) { const a = m.make(); }`) is deeper than the call
+    // after it even though both share the line's starting depth.
+    let depth_at_pos = |idx: usize, pos: usize| -> i32 {
+        let line = &lines[idx];
+        let upto = &line[..pos.min(line.len())];
+        depth_at(idx) + upto.matches('{').count() as i32 - upto.matches('}').count() as i32
+    };
+    let call_depth = depth_at_pos(call_idx, r.column as usize);
     let var = escape_regex(name);
     // `const a = [await] recv.factory(` / `const a = [await] factory(`
     // (not `x.a = ...`: a property assignment binds no local)
@@ -903,7 +911,8 @@ fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<
         let trimmed = line.trim_start();
         let comment = trimmed.starts_with("//") || trimmed.starts_with('*');
         if line.len() <= 10_000 && line.contains(name) && !comment {
-            let decl_depth = depth_at(idx);
+            let decl_pos = line.find(name).unwrap_or(0);
+            let decl_depth = depth_at_pos(idx, decl_pos);
             // A for-of / callback binding only reaches calls in its
             // body: same line, or a deeper block. After the loop or
             // callback it must not leak to an outer namesake.

@@ -351,7 +351,9 @@ export function callbackLeak(list: Alpha[], a: any) {
         fx.callees("multiHop"),
         &["Alpha::run", "Maker::build", "Maker::self"],
     );
-    c.is("mutual cycle: no guess", fx.callees("cycle"), &[]);
+    // `b.make()`/`a.make()` keep their pre-existing unique-name edge;
+    // the propagated run() calls must not guess Alpha/Beta.
+    c.is("mutual cycle: no run guess", fx.callees("cycle"), &["Maker::make"]);
     c.is(
         "callback element does not leak",
         fx.callees("callbackLeak"),
