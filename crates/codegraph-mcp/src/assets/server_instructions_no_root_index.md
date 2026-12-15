@@ -1,1 +1,1 @@
-No default index: codegraphV_explore with projectPath to an existing .codegraphV/ index; source already Read. Unindexed: built-in tools; mention codegraphV init, never run it. Queue-full: retry.
+No default index: every tool needs projectPath=<dir with .codegraphV/>; codegraphV_explore first, source already Read. Unindexed: built-ins; mention codegraphV init, never run it.

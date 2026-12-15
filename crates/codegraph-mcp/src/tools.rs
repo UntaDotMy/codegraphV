@@ -93,20 +93,22 @@ pub fn tool_definitions(require_project: bool) -> Vec<Value> {
         // tools); it is injected only when there is no default project and
         // every call must name one. With a default project the server still
         // accepts projectPath, and the instructions say so.
+        //
+        // The injected property is deliberately compact: untyped and not
+        // in `required`. A typed, required projectPath on all nine tools
+        // cost 110 o200k tokens over the indexed schema (no-root
+        // schema+instructions 593 vs 499, measured 2026-12-16); this shape
+        // costs 56 (536). The no-index instructions state every tool needs
+        // projectPath, a call without it answers with projectPath
+        // guidance, and the handler still validates it is a non-empty
+        // string. The primary argument stays required.
         for definition in &mut definitions {
             let schema = &mut definition["inputSchema"];
             if !schema["properties"].is_object() {
                 schema["properties"] = json!({});
             }
             if schema["properties"].get("projectPath").is_none() {
-                schema["properties"]["projectPath"] = json!({"type": "string"});
-            }
-            if schema.get("required").is_none() {
-                schema["required"] = json!([]);
-            }
-            let required = schema["required"].as_array_mut().unwrap();
-            if !required.iter().any(|v| v == "projectPath") {
-                required.push(json!("projectPath"));
+                schema["properties"]["projectPath"] = json!({});
             }
         }
     }

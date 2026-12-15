@@ -90,13 +90,16 @@ fn handshake(session: &mut Session, params: Value) -> (String, bool) {
     let initialized = request(session, 1, "initialize", params);
     let instructions = initialized["result"]["instructions"].as_str().unwrap().to_string();
     let tools = request(session, 2, "tools/list", json!({}));
-    let project_path_required = tools["result"]["tools"][0]["inputSchema"]["required"].as_array().unwrap().iter().any(|name| name == "projectPath");
-    (instructions, project_path_required)
+    // Since 2026-12-16 the no-root schema advertises projectPath on every
+    // tool without putting it in `required` (token budget); the property
+    // being present is the ask, the instructions state it is needed.
+    let project_path_advertised = tools["result"]["tools"].as_array().unwrap().iter().all(|t| t["inputSchema"]["properties"].get("projectPath").is_some());
+    (instructions, project_path_advertised)
 }
 
 fn assert_no_default_project(session: &mut Session, f: &Fixture, how: &str) {
-    let (_, project_path_required) = handshake(session, json!({}));
-    assert!(project_path_required, "{how}: the tools ask for projectPath");
+    let (_, project_path_advertised) = handshake(session, json!({}));
+    assert!(project_path_advertised, "{how}: the tools ask for projectPath");
     let guidance = explore(session, 3, "leakedSecretToken", None);
     assert_ne!(guidance["result"]["isError"], true, "{how}: a missing default is guidance, not an error");
     let guidance = text(&guidance);
@@ -127,9 +130,9 @@ fn a_root_uri_in_a_sensitive_folder_gives_no_default_project() {
     with_home(&f.home, || {
         let mut session = Session::new(None, false);
         let uri = url::Url::from_directory_path(&f.config).unwrap();
-        let (instructions, project_path_required) = handshake(&mut session, json!({"rootUri": uri.as_str()}));
+        let (instructions, project_path_advertised) = handshake(&mut session, json!({"rootUri": uri.as_str()}));
         assert!(instructions.starts_with(NO_INDEX_INSTRUCTIONS));
-        assert!(project_path_required);
+        assert!(project_path_advertised);
         let guidance = explore(&mut session, 3, "leakedSecretToken", None);
         assert_ne!(guidance["result"]["isError"], true);
         assert!(!text(&guidance).contains("FAKE-TOKEN"));
@@ -167,9 +170,9 @@ fn an_ordinary_default_project_still_answers() {
     let f = fixture();
     with_home(&f.home, || {
         let mut session = Session::new(Some(f.project.to_string_lossy().into_owned()), false);
-        let (instructions, project_path_required) = handshake(&mut session, json!({}));
+        let (instructions, project_path_advertised) = handshake(&mut session, json!({}));
         assert!(instructions.starts_with(INSTRUCTIONS));
-        assert!(!project_path_required);
+        assert!(!project_path_advertised);
         let answer = explore(&mut session, 3, "ordinaryEntry", None);
         assert_ne!(answer["result"]["isError"], true);
         assert!(text(&answer).contains("ordinaryEntry"), "{}", text(&answer));
