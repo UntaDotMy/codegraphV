@@ -62,6 +62,14 @@ fn cli_read_auto_syncs_before_answering() {
     std::fs::write(dir.path().join("alpha.py"), ALPHA.replace("alpha_resolve", "alpha_resolve_v2")).unwrap();
     let explore = run(dir.path(), home.path(), &["explore", "how does alpha_compute reach beta_compute", "--exact"]);
     assert!(out(&explore).contains("alpha_resolve_v2"), "{}", out(&explore));
+    // Added file, then deleted file: first read recovers both ways.
+    std::fs::write(dir.path().join("alpha.py"), ALPHA).unwrap();
+    std::fs::write(dir.path().join("extra.py"), "def extra_added():\n    return 9\n").unwrap();
+    let added = run(dir.path(), home.path(), &["query", "extra_added", "--exact"]);
+    assert!(out(&added).contains("S extra_added function extra.py:1"), "{}", out(&added));
+    std::fs::remove_file(dir.path().join("extra.py")).unwrap();
+    let removed = run(dir.path(), home.path(), &["query", "extra_added", "--exact"]);
+    assert!(!out(&removed).contains("S extra_added"), "{}", out(&removed));
 }
 
 #[test]

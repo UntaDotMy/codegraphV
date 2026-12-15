@@ -1474,6 +1474,13 @@ impl CodeGraph {
     // Index state
     // ===========================================================================
 
+    /// Cheap staleness probe (stat + name scan, no hashing, no git process):
+    /// whether anything changed since the last sync. See
+    /// `ExtractionOrchestrator::has_changed_files_fast`.
+    pub fn has_changed_files_fast(&self) -> Result<bool> {
+        if self.watcher.is_some(){ExtractionOrchestrator::new(&self.project_root,self.store().clone()).has_changed_files_fast()}else{self.orchestrator.has_changed_files_fast()}
+    }
+
     /// Files that have changed since the last index.
     pub fn get_changed_files(&self) -> Result<ChangedFiles> {
         if self.watcher.is_some(){ExtractionOrchestrator::new(&self.project_root,self.store().clone()).get_changed_files()}else{self.orchestrator.get_changed_files()}

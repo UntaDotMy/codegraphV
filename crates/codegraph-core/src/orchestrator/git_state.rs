@@ -150,6 +150,56 @@ impl ExtractionOrchestrator {
         Ok(())
     }
 
+    /// Cheap staleness probe for the P1 CLI auto-sync: has anything changed
+    /// since the last sync? Stat-only over the indexed files (size + mtime,
+    /// in parallel) plus a name-only directory scan for added/removed files.
+    /// No file contents are read or hashed and no git process runs, so a
+    /// fresh index costs milliseconds where `get_changed_files` (git status
+    /// over embedded repos, candidate hashing) costs hundreds (BUG-99).
+    /// A touch that rewrites identical bytes reports changed; the sync that
+    /// follows is then a no-op reconcile. That is the safe direction.
+    pub fn has_changed_files_fast(&self) -> crate::errors::Result<bool> {
+        let root = Path::new(&self.root_dir);
+        let records = self.store.get_all_files()?;
+        let stale = |rec: &codegraph_types::FileRecord| -> bool {
+            match std::fs::metadata(root.join(&rec.path)) {
+                Ok(md) => {
+                    let mtime_ms = md
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(-1, |d| d.as_millis() as i64);
+                    md.len() != rec.size || mtime_ms != rec.modified_at
+                }
+                Err(_) => true,
+            }
+        };
+        let any_stale = if records.len() > 512 {
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+            let chunk = records.len().div_ceil(threads);
+            std::thread::scope(|scope| {
+                let workers: Vec<_> = records
+                    .chunks(chunk)
+                    .map(|part| scope.spawn(move || part.iter().any(&stale)))
+                    .collect();
+                workers.into_iter().any(|w| w.join().unwrap_or(true))
+            })
+        } else {
+            records.iter().any(&stale)
+        };
+        if any_stale {
+            return Ok(true);
+        }
+        // Added (or newly excluded) files: compare discovered names only.
+        let scanned: HashSet<String> = scan_directory(root, None, None)
+            .map_err(crate::errors::CodeGraphError::other)?
+            .into_iter()
+            .collect();
+        let indexed: HashSet<&str> = records.iter().map(|f| f.path.as_str()).collect();
+        Ok(scanned.len() != indexed.len()
+            || scanned.iter().any(|path| !indexed.contains(path.as_str())))
+    }
+
     /// Get files that have changed since last index. Uses git status as a fast path when
     /// available, falling back to a full scan.
     pub fn get_changed_files(&self) -> crate::errors::Result<ChangedFiles> {

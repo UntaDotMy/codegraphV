@@ -529,20 +529,20 @@ fn ensure_fresh(project: &Project) -> Result<()> {
         cg.close();
         return Ok(());
     }
-    let changed = cg.get_changed_files();
+    // Fast probe first (stat + name scan): the full changed-files check
+    // costs hundreds of ms on a large repo and would tax every fresh read.
+    let changed = cg.has_changed_files_fast();
     cg.close();
-    let total = match changed {
-        Ok(c) => c.added.len() + c.modified.len() + c.removed.len(),
+    match changed {
+        Ok(false) => return Ok(()),
+        Ok(true) => {}
         Err(error) => {
             eprintln!("Warning: could not check whether the index is stale ({error}); answers may miss recent edits. Run `codegraphV sync`.");
             return Ok(());
         }
-    };
-    if total == 0 {
-        return Ok(());
     }
     if std::env::var("CODEGRAPHV_NO_AUTO_SYNC").as_deref() == Ok("1") {
-        eprintln!("Warning: {total} file(s) changed since the last sync and CODEGRAPHV_NO_AUTO_SYNC=1, so answers may be stale. Run `codegraphV sync`.");
+        eprintln!("Warning: files changed since the last sync and CODEGRAPHV_NO_AUTO_SYNC=1, so answers may be stale. Run `codegraphV sync`.");
         return Ok(());
     }
     if codegraph_mcp::daemon::sync(&root).is_some() {
