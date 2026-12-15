@@ -616,15 +616,15 @@ fn resolve_on_typed(typed: &Typed, method: &str, r: &UnresolvedRef, ctx: &Ctx) -
         // Duplicate identity: same-named type declarations in several
         // files and none pinned by the written/imported file — a
         // name-only pick would be a guess, so decide nothing.
-        let decl_files: Vec<&str> = type_decls(typed, r, ctx)
+        let decl_files: Vec<String> = type_decls(typed, r, ctx)
             .iter()
-            .map(|d| d.file_path.as_str())
+            .map(|d| d.file_path.clone())
             .collect();
-        let distinct: std::collections::HashSet<&&str> = decl_files.iter().collect();
+        let distinct: std::collections::HashSet<&String> = decl_files.iter().collect();
         if distinct.len() > 1
-            && !decl_files.contains(&typed.file.as_str())
-            && !decl_files.contains(&file.as_str())
-            && !decl_files.contains(&r.file_path.as_str())
+            && !decl_files.contains(&typed.file)
+            && !decl_files.contains(&file)
+            && !decl_files.contains(&r.file_path)
         {
             return Tri::Undefined;
         }
