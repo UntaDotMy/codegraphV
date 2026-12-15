@@ -1477,7 +1477,7 @@ impl CodeGraph {
     /// Cheap staleness probe (stat + name scan, no hashing, no git process):
     /// whether anything changed since the last sync. See
     /// `ExtractionOrchestrator::has_changed_files_fast`.
-    pub fn has_changed_files_fast(&self) -> Result<bool> {
+    pub fn has_changed_files_fast(&self) -> Result<(bool, i64, i64)> {
         if self.watcher.is_some(){ExtractionOrchestrator::new(&self.project_root,self.store().clone()).has_changed_files_fast()}else{self.orchestrator.has_changed_files_fast()}
     }
 

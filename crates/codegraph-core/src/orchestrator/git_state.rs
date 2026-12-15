@@ -158,7 +158,11 @@ impl ExtractionOrchestrator {
     /// over embedded repos, candidate hashing) costs hundreds (BUG-99).
     /// A touch that rewrites identical bytes reports changed; the sync that
     /// follows is then a no-op reconcile. That is the safe direction.
-    pub fn has_changed_files_fast(&self) -> crate::errors::Result<bool> {
+    /// Returns `(indexed_file_stale, max_dir_mtime_ms, max_indexed_at_ms)`: the caller
+    /// stamps the directory mtime it synced at, because a no-op sync does
+    /// not advance `indexed_at` and a once-touched directory would otherwise
+    /// report changed forever.
+    pub fn has_changed_files_fast(&self) -> crate::errors::Result<(bool, i64, i64)> {
         let root = Path::new(&self.root_dir);
         let records = self.store.get_all_files()?;
         let stale = |rec: &codegraph_types::FileRecord| -> bool {
@@ -187,8 +191,9 @@ impl ExtractionOrchestrator {
         } else {
             records.iter().any(&stale)
         };
+        let indexed_at = records.iter().map(|f| f.indexed_at).max().unwrap_or(0);
         if any_stale {
-            return Ok(true);
+            return Ok((true, 0, indexed_at));
         }
         // Added files: creating, deleting or renaming a file updates its
         // parent directory's mtime, so a directory newer than the last
@@ -197,16 +202,13 @@ impl ExtractionOrchestrator {
         // indexer deliberately leaves out, and the full discovery walk is
         // itself the expensive part.) A directory touched without a source
         // change costs one no-op sync, after which indexed_at is newer.
-        let indexed_at = records.iter().map(|f| f.indexed_at).max().unwrap_or(0);
-        let dir_newer = |md: &std::fs::Metadata| {
+        let dir_mtime = |md: &std::fs::Metadata| {
             md.modified()
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .is_some_and(|d| d.as_millis() as i64 > indexed_at)
+                .map_or(0, |d| d.as_millis() as i64)
         };
-        if std::fs::metadata(root).is_ok_and(|md| dir_newer(&md)) {
-            return Ok(true);
-        }
+        let mut max_dir_mtime = std::fs::metadata(root).map_or(0, |md| dir_mtime(&md));
         let mut stack = vec![root.to_path_buf()];
         while let Some(dir) = stack.pop() {
             let Ok(entries) = std::fs::read_dir(&dir) else { continue };
@@ -219,13 +221,13 @@ impl ExtractionOrchestrator {
                 if matches!(name.to_str(), Some(".git" | ".codegraphV" | "node_modules" | "target")) {
                     continue;
                 }
-                if entry.metadata().is_ok_and(|md| dir_newer(&md)) {
-                    return Ok(true);
+                if let Ok(md) = entry.metadata() {
+                    max_dir_mtime = max_dir_mtime.max(dir_mtime(&md));
                 }
                 stack.push(entry.path());
             }
         }
-        Ok(false)
+        Ok((false, max_dir_mtime, indexed_at))
     }
 
     /// Get files that have changed since last index. Uses git status as a fast path when

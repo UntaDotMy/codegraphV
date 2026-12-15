@@ -144,3 +144,18 @@ fn files_stays_read_only_and_does_not_auto_sync() {
     assert!(files.status.success(), "{}", err(&files));
     assert_eq!(std::fs::read(&db).unwrap(), before, "files must not write the index");
 }
+
+#[test]
+fn a_touched_directory_does_not_resync_forever() {
+    let (dir, home) = project();
+    // Touch the directory without changing any indexed file.
+    std::fs::write(dir.path().join("scratch.txt"), "x").unwrap();
+    std::fs::remove_file(dir.path().join("scratch.txt")).unwrap();
+    let first = run(dir.path(), home.path(), &["query", "alpha_compute", "--exact"]);
+    assert!(out(&first).contains("S alpha_compute"), "{}", out(&first));
+    let db = dir.path().join(".codegraphV/codegraph.db");
+    let before = std::fs::read(&db).unwrap();
+    let second = run(dir.path(), home.path(), &["query", "alpha_compute", "--exact"]);
+    assert!(out(&second).contains("S alpha_compute"), "{}", out(&second));
+    assert_eq!(std::fs::read(&db).unwrap(), before, "second read must not re-sync");
+}

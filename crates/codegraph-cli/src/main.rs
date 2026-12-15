@@ -531,21 +531,30 @@ fn ensure_fresh(project: &Project) -> Result<()> {
     }
     // Fast probe first (stat + name scan): the full changed-files check
     // costs hundreds of ms on a large repo and would tax every fresh read.
-    let changed = cg.has_changed_files_fast();
+    let probe = cg.has_changed_files_fast();
     cg.close();
-    match changed {
-        Ok(false) => return Ok(()),
-        Ok(true) => {}
+    // The stamp records the newest directory mtime a previous auto-sync
+    // already reconciled; without it a once-touched directory (whose sync
+    // changed no file, so indexed_at never advanced) would re-sync forever.
+    let stamp_path = std::path::Path::new(&directory::get_code_graph_dir(&root)).join("auto-sync-probe.txt");
+    let stamp: i64 = std::fs::read_to_string(&stamp_path).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    let max_dir_mtime = match probe {
+        Ok((false, max_dir_mtime, indexed_at)) if max_dir_mtime <= stamp.max(indexed_at) => return Ok(()),
+        Ok((_, max_dir_mtime, _)) => max_dir_mtime,
         Err(error) => {
             eprintln!("Warning: could not check whether the index is stale ({error}); answers may miss recent edits. Run `codegraphV sync`.");
             return Ok(());
         }
-    }
+    };
+    let write_stamp = |stamp_path: &std::path::Path| {
+        let _ = std::fs::write(stamp_path, max_dir_mtime.to_string());
+    };
     if std::env::var("CODEGRAPHV_NO_AUTO_SYNC").as_deref() == Ok("1") {
         eprintln!("Warning: files changed since the last sync and CODEGRAPHV_NO_AUTO_SYNC=1, so answers may be stale. Run `codegraphV sync`.");
         return Ok(());
     }
     if codegraph_mcp::daemon::sync(&root).is_some() {
+        write_stamp(&stamp_path);
         return Ok(());
     }
     let mut cg = match CodeGraph::open(&root, OpenOptions::default()) {
@@ -555,8 +564,9 @@ fn ensure_fresh(project: &Project) -> Result<()> {
             return Ok(());
         }
     };
-    if let Err(error) = cg.sync(&IndexOptions::default(), None) {
-        eprintln!("Warning: auto-sync failed ({error}); answers may be stale. Run `codegraphV sync`.");
+    match cg.sync(&IndexOptions::default(), None) {
+        Ok(_) => write_stamp(&stamp_path),
+        Err(error) => eprintln!("Warning: auto-sync failed ({error}); answers may be stale. Run `codegraphV sync`."),
     }
     cg.close();
     Ok(())
