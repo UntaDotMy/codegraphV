@@ -562,7 +562,11 @@ fn ensure_fresh(project: &Project) -> Result<()> {
     Ok(())
 }
 fn tool(project: Project, name: &str, args: Value) -> Result<()> {
-    ensure_fresh(&project)?;
+    // P1 covers the symbol-reading commands; `files` only lists the index
+    // as it is (a migrated index must stay byte-identical under it).
+    if name != "codegraphV_files" {
+        ensure_fresh(&project)?;
+    }
     let path = root(project.path.as_deref())?;
     let mut handler = ToolHandler::new(Some(path), false);
     handler.catch_up = false; // ensure_fresh above already synced; no second catch-up
@@ -1087,7 +1091,6 @@ fn run() -> Result<()> {
                 args["tests"] = json!(only);
             }
             if as_json {
-                ensure_fresh(&project)?;
                 let cg = open_read_only(&project, true)?;
                 let mut files = wire::files(&cg, filter.as_deref(), pattern.as_deref())?;
                 if let Some(only) = only_tests {
