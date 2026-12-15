@@ -372,6 +372,17 @@ fn variable_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<Typed> {
             if let Some((orig, file)) = import_alias_original(&ty, r, ctx) {
                 return Typed::new(&orig, &file);
             }
+            // Same-name import: the type's identity file is the file
+            // it was imported from, not the call's file — otherwise a
+            // same-named type elsewhere can claim the hop.
+            if let Some(file) = ts_imported_type_file(&ty, r, ctx) {
+                let raw = decl
+                    .raw
+                    .clone()
+                    .filter(|raw| raw.contains('<') || raw.contains('['))
+                    .unwrap_or_else(|| ty.clone());
+                return Typed::new(&raw, &file);
+            }
         }
         let raw = decl
             .raw
