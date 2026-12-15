@@ -16,10 +16,6 @@
 use crate::render::{impact_data, lookup, relation_data};
 use crate::tools::ToolResult;
 use codegraph_core::CodeGraph;
-use codegraph_graph::{
-    go_package::GoPackageReader,
-    named_symbol_flow::{resolve_named_symbol_flow, NamedSymbolFlowOptions},
-};
 use codegraph_types::*;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -273,22 +269,262 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     Ok(ToolResult::text(format!("{}{body}", header("impact", symbol, n_facts, truncated))))
 }
 
-/// `explore --exact`: the named-symbol flow as `P` + node `S` + explicit `E`,
-/// with `~src` pointers instead of source bodies. No chain: the named
-/// definitions and any direct edges among them, plus `~no-path`.
+/// One exact-name symbol mentioned in an explore question, with every
+/// definition the graph holds for that name (overloads included).
+struct NamedSymbol {
+    name: String,
+    nodes: Vec<Node>,
+    precise: bool,
+    occurrences: usize,
+    first: usize,
+}
+
+fn is_endpoint_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "function"
+            | "method"
+            | "component"
+            | "route"
+            | "class"
+            | "struct"
+            | "interface"
+            | "trait"
+            | "protocol"
+            | "enum"
+            | "type_alias"
+            | "union"
+            | "macro"
+    )
+}
+
+/// Identifier tokens in question order, qualified names kept whole and
+/// their last segment added as its own token. No small token cap: a long
+/// natural-language question names its second symbol late, and dropping
+/// it was the Lane B long-query failure.
+fn question_tokens(query: &str) -> Vec<String> {
+    let chars: Vec<char> = query.chars().collect();
+    let ident_start = |c: char| c.is_alphabetic() || c == '_' || c == '$';
+    let ident_char = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < chars.len() && tokens.len() < 512 {
+        if !ident_start(chars[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && ident_char(chars[i]) {
+            i += 1;
+        }
+        // Qualified name: ident (::|.) ident ...
+        loop {
+            let sep = if i + 1 < chars.len() && chars[i] == ':' && chars[i + 1] == ':' {
+                2
+            } else if i < chars.len() && chars[i] == '.' {
+                1
+            } else {
+                0
+            };
+            if sep > 0 && i + sep < chars.len() && ident_start(chars[i + sep]) {
+                i += sep;
+                while i < chars.len() && ident_char(chars[i]) {
+                    i += 1;
+                }
+            } else {
+                break;
+            }
+        }
+        let token: String = chars[start..i].iter().collect();
+        if let Some(last) = token.rsplit(|c| c == '.' || c == ':').next() {
+            if last != token && !last.is_empty() {
+                tokens.push(token.clone());
+                tokens.push(last.to_string());
+                continue;
+            }
+        }
+        tokens.push(token);
+    }
+    tokens
+}
+
+fn precise_token(token: &str) -> bool {
+    token.contains('_')
+        || token.contains('$')
+        || token.contains("::")
+        || token.contains('.')
+        || token.chars().next().is_some_and(|c| c.is_uppercase())
+        || token
+            .chars()
+            .zip(token.chars().skip(1))
+            .any(|(a, b)| a.is_lowercase() && b.is_uppercase())
+}
+
+fn named_symbols(cg: &CodeGraph, query: &str) -> Result<Vec<NamedSymbol>> {
+    let tokens = question_tokens(query);
+    let mut order: Vec<String> = Vec::new();
+    let mut stats: HashMap<String, (usize, usize)> = HashMap::new(); // first, count
+    for (i, token) in tokens.iter().enumerate() {
+        let entry = stats.entry(token.clone()).or_insert_with(|| {
+            order.push(token.clone());
+            (i, 0)
+        });
+        entry.1 += 1;
+    }
+    let mut named = Vec::new();
+    for token in order.into_iter().take(128) {
+        let mut nodes: Vec<Node> = lookup(cg, &token)?
+            .into_iter()
+            .filter(|n| {
+                (n.name == token || n.qualified_name == token)
+                    && is_endpoint_kind(n.kind.as_str())
+            })
+            .collect();
+        if nodes.is_empty() {
+            continue;
+        }
+        nodes.sort_by(|a, b| {
+            (&a.file_path, a.start_line, &a.id).cmp(&(&b.file_path, b.start_line, &b.id))
+        });
+        nodes.dedup_by(|a, b| a.id == b.id);
+        nodes.truncate(16);
+        let (first, occurrences) = stats[&token];
+        named.push(NamedSymbol {
+            precise: precise_token(&token),
+            name: token,
+            nodes,
+            occurrences,
+            first,
+        });
+    }
+    // Bound pair search: identifier-shaped, repeated, early mentions first.
+    if named.len() > 10 {
+        named.sort_by_key(|s| (!s.precise, std::cmp::Reverse(s.occurrences), s.first));
+        named.truncate(10);
+        named.sort_by_key(|s| s.first);
+    }
+    Ok(named)
+}
+
+/// Shortest recorded calls/instantiates path from any source definition to
+/// any target definition. Returns (node, edge kind into it) steps, source
+/// first. Depth and visit caps keep a dense graph bounded; ties break by
+/// definition location so the answer is deterministic.
+fn shortest_call_path(
+    cg: &CodeGraph,
+    sources: &[Node],
+    targets: &HashSet<String>,
+) -> Result<Option<Vec<(Node, Option<String>)>>> {
+    const MAX_DEPTH: usize = 12;
+    const VISIT_CAP: usize = 20_000;
+    let mut parent: HashMap<String, (Option<String>, Option<String>, Node)> = HashMap::new();
+    let mut queue: VecDeque<(String, usize)> = VecDeque::new();
+    for node in sources {
+        if parent
+            .insert(node.id.clone(), (None, None, node.clone()))
+            .is_none()
+        {
+            queue.push_back((node.id.clone(), 0));
+        }
+    }
+    while let Some((id, depth)) = queue.pop_front() {
+        if depth > 0 && targets.contains(&id) {
+            let mut steps = Vec::new();
+            let mut current = Some(id);
+            while let Some(at) = current {
+                let (prev, kind, node) = &parent[&at];
+                steps.push((node.clone(), kind.clone()));
+                current = prev.clone();
+            }
+            steps.reverse();
+            return Ok(Some(steps));
+        }
+        if depth >= MAX_DEPTH || parent.len() >= VISIT_CAP {
+            continue;
+        }
+        let mut next: Vec<(Node, String)> = Vec::new();
+        for edge in cg.get_outgoing_edges(&id)? {
+            if !is_call_kind(edge.kind.as_str()) || parent.contains_key(&edge.target) {
+                continue;
+            }
+            if let Some(node) = cg.get_node(&edge.target)? {
+                next.push((node, edge.kind.as_str().to_string()));
+            }
+        }
+        next.sort_by(|a, b| {
+            (&a.0.name, &a.0.file_path, a.0.start_line, &a.0.id)
+                .cmp(&(&b.0.name, &b.0.file_path, b.0.start_line, &b.0.id))
+        });
+        next.dedup_by(|a, b| a.0.id == b.0.id);
+        for (node, kind) in next {
+            if parent
+                .insert(node.id.clone(), (Some(id.clone()), Some(kind), node.clone()))
+                .is_none()
+            {
+                queue.push_back((node.id.clone(), depth + 1));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// `explore --exact`: the shortest call path between the two symbols the
+/// question names, as `P` (only when it has an intermediate; a direct edge
+/// is `S`+`E` alone) + node `S` + explicit `E`, with `~src` pointers
+/// instead of source bodies. Unlike default explore's named flow there is
+/// no unnamed-bridge limit and no small token cap, because an exact answer
+/// must not silently drop intermediates or the second named symbol. No
+/// path: the named definitions and any direct edges among them, plus
+/// `~no-path`.
 pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
-    let reader = GoPackageReader::new(cg.project_root());
-    let go = |file: &str| reader.package_of(file);
-    let flow = resolve_named_symbol_flow(
-        cg.store().as_ref(),
-        cg.store().as_ref(),
-        query,
-        &NamedSymbolFlowOptions::default(),
-        Some(&go),
-    )?;
+    let named = named_symbols(cg, query)?;
+    // Candidate pairs in written direction, best tier first: both symbols
+    // identifier-shaped, then both repeated in the question. The first
+    // tier that connects wins; inside it the shortest path wins.
+    let mut best: Option<Vec<(Node, Option<String>)>> = None;
+    for reverse in [false, true] {
+        if best.is_some() {
+            break;
+        }
+        for tier in (0..=2).rev() {
+            let mut tier_best: Option<Vec<(Node, Option<String>)>> = None;
+            for a in &named {
+                for b in &named {
+                    let written = a.first < b.first;
+                    if a.name == b.name || written == reverse {
+                        continue;
+                    }
+                    // Tier: precise-pair (2) above repeat-pair (1)
+                    // above the rest (0).
+                    let pair_rank = if a.precise && b.precise {
+                        2
+                    } else if a.occurrences >= 2 && b.occurrences >= 2 {
+                        1
+                    } else {
+                        0
+                    };
+                    if pair_rank != tier {
+                        continue;
+                    }
+                    let targets: HashSet<String> =
+                        b.nodes.iter().map(|n| n.id.clone()).collect();
+                    if let Some(path) = shortest_call_path(cg, &a.nodes, &targets)? {
+                        if tier_best.as_ref().is_none_or(|p| path.len() < p.len()) {
+                            tier_best = Some(path);
+                        }
+                    }
+                }
+            }
+            if tier_best.is_some() {
+                best = tier_best;
+                break;
+            }
+        }
+    }
+
     let mut body = String::new();
     let mut n_facts = 0usize;
-    let mut seen_s: HashSet<String> = HashSet::new();
+    let mut truncated = 0usize;
     let mut src_ranges: Vec<(String, u32, u32)> = Vec::new();
     let mut note_src = |n: &Node| {
         if let Some(r) = src_ranges.iter_mut().find(|(f, _, _)| *f == n.file_path) {
@@ -298,64 +534,115 @@ pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
             src_ranges.push((n.file_path.clone(), n.start_line, n.end_line.max(n.start_line)));
         }
     };
-    if flow.chains.is_empty() {
-        let named: Vec<&Node> = flow.named.values().collect();
-        for n in &named {
-            if seen_s.insert(n.id.clone()) {
-                body.push_str(&node_s(n));
+
+    if let Some(path) = best {
+        if path.len() >= 3 {
+            let kinds: HashSet<&str> = path
+                .iter()
+                .filter_map(|(_, k)| k.as_deref())
+                .collect();
+            let label = if kinds.len() == 1 {
+                kinds.into_iter().next().unwrap()
+            } else {
+                "mixed"
+            };
+            let names: Vec<&str> = path.iter().map(|(n, _)| n.name.as_str()).collect();
+            body.push_str(&format!("P[{label}] {}\n", names.join(" -> ")));
+            n_facts += 1;
+        }
+        let mut seen_s: HashSet<String> = HashSet::new();
+        for (node, _) in &path {
+            if seen_s.insert(node.id.clone()) {
+                body.push_str(&node_s(node));
                 body.push('\n');
                 n_facts += 1;
-                note_src(n);
+                note_src(node);
             }
         }
-        let named_ids: HashSet<&str> = named.iter().map(|n| n.id.as_str()).collect();
-        let name_of: HashMap<&str, &str> = named.iter().map(|n| (n.id.as_str(), n.name.as_str())).collect();
-        for n in &named {
-            for e in cg.get_outgoing_edges(&n.id)? {
-                if named_ids.contains(e.target.as_str()) && e.target != n.id {
-                    let line = format!("E {} -{}-> {}", n.name, e.kind, name_of[e.target.as_str()]);
-                    if is_call_kind(e.kind.as_str()) {
-                        body.push_str(&line);
-                        body.push('\n');
-                        n_facts += 1;
+        let mut seen_e: HashSet<String> = HashSet::new();
+        for pair in path.windows(2) {
+            if let Some(kind) = &pair[1].1 {
+                let line = format!("E {} -{kind}-> {}", pair[0].0.name, pair[1].0.name);
+                if seen_e.insert(line.clone()) {
+                    body.push_str(&line);
+                    body.push('\n');
+                    n_facts += 1;
+                }
+            }
+        }
+    } else {
+        // No connecting path: assert the named definitions (identifier-
+        // shaped mentions when there are any, so question words that happen
+        // to be symbol names stay context) and direct edges among them.
+        let precise: Vec<&NamedSymbol> = named.iter().filter(|s| s.precise).collect();
+        let shown: Vec<&NamedSymbol> = if precise.is_empty() {
+            named.iter().collect()
+        } else {
+            precise
+        };
+        // Cap asserted definitions per named symbol: an overloaded name
+        // (dozens of same-name definitions) would otherwise flood the
+        // answer with S lines that answer nothing; the rest is counted
+        // as truncated, and query --exact still lists every definition.
+        const MAX_DEFS_PER_SYMBOL: usize = 4;
+        let mut nodes: Vec<&Node> = Vec::new();
+        let mut seen_s: HashSet<String> = HashSet::new();
+        for symbol in &shown {
+            let mut kept = 0usize;
+            for node in &symbol.nodes {
+                if seen_s.insert(node.id.clone()) {
+                    if kept < MAX_DEFS_PER_SYMBOL {
+                        nodes.push(node);
+                        kept += 1;
                     } else {
+                        truncated += 1;
+                    }
+                }
+            }
+        }
+        if nodes.len() > 20 {
+            truncated += nodes.len() - 20;
+            nodes.truncate(20);
+        }
+        for node in &nodes {
+            body.push_str(&node_s(node));
+            body.push('\n');
+            n_facts += 1;
+            note_src(node);
+        }
+        let shown_ids: HashSet<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
+        let name_of: HashMap<&str, &str> =
+            nodes.iter().map(|n| (n.id.as_str(), n.name.as_str())).collect();
+        let mut seen_e: HashSet<String> = HashSet::new();
+        for node in &nodes {
+            for edge in cg.get_outgoing_edges(&node.id)? {
+                if shown_ids.contains(edge.target.as_str()) && edge.target != node.id {
+                    let line = format!(
+                        "E {} -{}-> {}",
+                        node.name,
+                        edge.kind,
+                        name_of[edge.target.as_str()]
+                    );
+                    if is_call_kind(edge.kind.as_str()) {
+                        if seen_e.insert(line.clone()) {
+                            body.push_str(&line);
+                            body.push('\n');
+                            n_facts += 1;
+                        }
+                    } else if seen_e.insert(format!("~{line}")) {
                         body.push_str(&format!("~other {line}\n"));
                     }
                 }
             }
         }
         body.push_str("~no-path (no call chain among the named symbols)\n");
-    } else {
-        for chain in &flow.chains {
-            let kinds: HashSet<&str> = chain.steps.iter().filter_map(|s| s.edge.as_ref().map(|e| e.kind.as_str())).collect();
-            let label = if kinds.len() == 1 { kinds.into_iter().next().unwrap() } else { "mixed" };
-            let path: Vec<&str> = chain.steps.iter().map(|s| s.node.name.as_str()).collect();
-            body.push_str(&format!("P[{label}] {}\n", path.join(" -> ")));
-            n_facts += 1;
-            for step in &chain.steps {
-                if seen_s.insert(step.node.id.clone()) {
-                    body.push_str(&node_s(&step.node));
-                    body.push('\n');
-                    n_facts += 1;
-                    note_src(&step.node);
-                }
-            }
-            for pair in chain.steps.windows(2) {
-                if let Some(e) = &pair[1].edge {
-                    // Edge direction is the recorded one; the P line is the path order.
-                    let (from, to) = if e.source == pair[0].node.id {
-                        (&pair[0].node.name, &pair[1].node.name)
-                    } else {
-                        (&pair[1].node.name, &pair[0].node.name)
-                    };
-                    body.push_str(&format!("E {from} -{}-> {to}\n", e.kind));
-                    n_facts += 1;
-                }
-            }
-        }
     }
     for (file, start, end) in &src_ranges {
         body.push_str(&format!("~src {file}:{start}-{end}\n"));
     }
-    Ok(format!("!exact explore n={n_facts}\n{body}"))
+    if truncated > 0 {
+        Ok(format!("!exact explore n={n_facts} truncated={truncated}\n{body}"))
+    } else {
+        Ok(format!("!exact explore n={n_facts}\n{body}"))
+    }
 }
