@@ -408,10 +408,11 @@ fn returned_names(ctx: &Ctx, source: &codegraph_types::Node) -> Vec<(u32, String
         }
         let line = strip_comments_for_regex(raw, lang);
         let trimmed = line.trim_end().to_string();
-        if let Some(m) = pat.captures(&trimmed) {
-            if let Some(name) = m.text(1) {
-                out.push((line_no, name.to_string()));
-            }
+        let found = pat
+            .captures(&trimmed)
+            .and_then(|m| m.text(1).map(|t| t.to_string()));
+        if let Some(name) = found {
+            out.push((line_no, name));
         }
     }
     out
