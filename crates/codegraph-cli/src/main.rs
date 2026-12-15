@@ -60,8 +60,10 @@ struct Symbol {
     project: Project,
     #[arg(short, long)]
     file: Option<String>,
-    #[arg(short, long, default_value_t = 20)]
-    limit: usize,
+    /// Most relationships (default 20; --exact defaults to 100 so an exact
+    /// answer is not silently capped).
+    #[arg(short, long)]
+    limit: Option<usize>,
     #[arg(short, long, conflicts_with = "exact")]
     json: bool,
     /// Compact labelled exact facts (!exact header, S/E lines, ~ context).
@@ -139,8 +141,8 @@ enum Command {
         kind: Option<String>,
         #[arg(short, long, conflicts_with = "exact")]
         json: bool,
-        /// Compact labelled exact facts: exact-name definitions as S lines,
-        /// fuzzy hits only as a ~fuzzy count.
+        /// Status-minimum exact definitions: `<kind> <path>:<line>` lines,
+        /// or `n=0` when the exact name is absent.
         #[arg(long)]
         exact: bool,
     },
@@ -158,8 +160,8 @@ enum Command {
         /// Content hash from the previous source fragment.
         #[arg(long, requires = "column")]
         source_hash: Option<String>,
-        /// Compact labelled exact facts: P[calls] path, node S lines and
-        /// explicit E lines, ~src pointers instead of source bodies.
+        /// Compact labelled exact facts: P path, node S lines and explicit
+        /// E lines instead of source bodies.
         #[arg(long, conflicts_with_all = ["column", "source_hash"])]
         exact: bool,
     },
@@ -1563,8 +1565,10 @@ fn run() -> Result<()> {
 fn symbol_command(s: Symbol, callers: bool) -> Result<()> {
     ensure_fresh(&s.project)?;
     let cg = open_read_only(&s.project, true)?;
+    // An exact answer must not silently cap at the human-surface default.
+    let limit = s.limit.unwrap_or(if s.exact { 100 } else { 20 });
     if s.exact {
-        let args = json!({"symbol":s.symbol,"file":s.file,"limit":s.limit});
+        let args = json!({"symbol":s.symbol,"file":s.file,"limit":limit});
         let missing = print_answer(&codegraph_mcp::exact::relations(&cg, &args, callers)?);
         cg.close();
         if missing {
@@ -1572,7 +1576,7 @@ fn symbol_command(s: Symbol, callers: bool) -> Result<()> {
         }
         return Ok(());
     }
-    let args = json!({"symbol":s.symbol,"file":s.file,"limit":s.limit});
+    let args = json!({"symbol":s.symbol,"file":s.file,"limit":limit});
     let missing;
     if s.json {
         let data = wire::relations(&cg, &args, callers)?;

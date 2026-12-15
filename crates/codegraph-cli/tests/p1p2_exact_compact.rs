@@ -154,8 +154,10 @@ fn callers_exact_lists_beyond_the_default_limit() {
 #[test]
 fn mcp_schema_and_instructions_are_compact() {
     let (dir, home) = project();
+    // -p names the default project, so the session carries the indexed
+    // instructions and the schema without repeated projectPath.
     let mut child = binary(dir.path(), home.path())
-        .args(["serve", "--mcp", "--no-watch"])
+        .args(["serve", "--mcp", "--no-watch", "-p", dir.path().to_str().unwrap()])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

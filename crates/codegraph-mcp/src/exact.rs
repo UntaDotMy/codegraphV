@@ -1,18 +1,21 @@
 //! P2 exact surface (0.0.17): candidate-filtered, labelled facts for agents
 //! and exact-fact evaluation. Only facts the graph already holds are printed;
-//! nothing is inferred here. Grammar (DESIGN.md, edge-path-design):
+//! nothing is inferred here. Grammar v2 (compact: the queried symbol is
+//! never repeated back, it is in the command the agent just ran):
 //!
 //! ```text
-//! !exact <class> <symbol> n=<assertion facts> [truncated=<k>]
+//! query --exact:  n=0                          absent (status minimum)
+//!                 <kind> <path>:<line>         one exact-name definition
+//! !exact <class> n=<assertion facts> [truncated=<k>]
 //! S <name> <kind> <path>:<line>     SymbolFact (assertion)
-//! E <from> -<kind>-> <to>           EdgeFact (assertion, calls/instantiates)
-//! P[calls] <a> -> <b> -> <c>        PathFact (assertion)
+//! E <from> -<kind>-> <to>           EdgeFact (assertion)
+//! P[<kind>] <a> -> <b> -> <c>       PathFact (assertion)
 //! ~<label> ...                      context, NOT an assertion
 //! ```
 //!
-//! Non-call relationships, targets, call sites, fuzzy hits and source
-//! pointers are `~` context so an evaluator never counts them as facts,
-//! while the agent still sees them. The default surfaces are unchanged.
+//! Non-call relationships, targets and call sites are `~` context so an
+//! evaluator never counts them as facts, while the agent still sees them.
+//! The default surfaces are unchanged.
 use crate::render::{impact_data, lookup, relation_data};
 use crate::tools::ToolResult;
 use codegraph_core::CodeGraph;
@@ -36,44 +39,58 @@ fn value_s(v: &Value) -> String {
         v["startLine"].as_u64().unwrap_or_default(),
     )
 }
-fn header(class: &str, symbol: &str, n: usize, truncated: usize) -> String {
+fn header(class: &str, n: usize, truncated: usize) -> String {
     if truncated > 0 {
-        format!("!exact {class} {symbol} n={n} truncated={truncated}\n")
+        format!("!exact {class} n={n} truncated={truncated}\n")
     } else {
-        format!("!exact {class} {symbol} n={n}\n")
+        format!("!exact {class} n={n}\n")
     }
+}
+/// `~target <kind> <path>:<line>`: the target name is the queried symbol.
+fn value_target(v: &Value) -> String {
+    format!(
+        "~target {} {}:{}",
+        v["kind"].as_str().unwrap_or_default(),
+        v["filePath"].as_str().unwrap_or_default(),
+        v["startLine"].as_u64().unwrap_or_default()
+    )
+}
+/// `~context <name> <kind> <path>:<line>`: context, not an assertion.
+fn value_context(v: &Value) -> String {
+    format!(
+        "~context {} {} {}:{}",
+        v["name"].as_str().unwrap_or_default(),
+        v["kind"].as_str().unwrap_or_default(),
+        v["filePath"].as_str().unwrap_or_default(),
+        v["startLine"].as_u64().unwrap_or_default()
+    )
 }
 fn is_call_kind(kind: &str) -> bool {
     matches!(kind, "calls" | "instantiates")
 }
 
-/// `query --exact`: exact-name definitions first (all of them; the limit
-/// applies after exact, never before), fuzzy hits only as a `~fuzzy` count.
-pub fn query(cg: &CodeGraph, search: &str, limit: usize, kind: Option<NodeKind>) -> Result<String> {
+/// `query --exact`: status-minimum exact-name definitions. Absent is the
+/// single line `n=0`; present is one `<kind> <path>:<line>` per definition
+/// (the name is the queried exact name). No fuzzy search runs at all, so a
+/// status check costs one lookup and a handful of tokens.
+pub fn query(cg: &CodeGraph, search: &str, _limit: usize, kind: Option<NodeKind>) -> Result<String> {
     let mut exact: Vec<Node> = lookup(cg, search)?
         .into_iter()
         .filter(|n| n.name == search && kind.is_none_or(|k| n.kind == k))
         .collect();
     exact.sort_by(|a, b| (&a.file_path, a.start_line).cmp(&(&b.file_path, b.start_line)));
     exact.dedup_by(|a, b| a.id == b.id);
-    let fuzzy = cg
-        .search_nodes(
-            search,
-            &SearchOptions { limit: Some(limit.max(1)), kinds: kind.map(|k| vec![k]), ..Default::default() },
-        )?
-        .into_iter()
-        .filter(|r| r.node.name != search)
-        .count();
-    let mut out = header("query", search, exact.len(), 0);
-    for n in &exact {
-        out.push_str(&node_s(n));
-        out.push('\n');
-    }
     if exact.is_empty() {
-        out.push_str(&format!("~no-exact-definition {search}\n"));
+        return Ok("n=0\n".to_string());
     }
-    if fuzzy > 0 {
-        out.push_str(&format!("~fuzzy n={fuzzy}\n"));
+    let mut out = String::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for n in &exact {
+        let line = format!("{} {}:{}", n.kind.as_str(), n.file_path, n.start_line);
+        if seen.insert(line.clone()) {
+            out.push_str(&line);
+            out.push('\n');
+        }
     }
     Ok(out)
 }
@@ -81,14 +98,10 @@ pub fn query(cg: &CodeGraph, search: &str, limit: usize, kind: Option<NodeKind>)
 /// `callers|callees --exact`: caller/callee definition `S` (real definition
 /// line, not the call site) plus labelled `E`; call sites are `~at`.
 pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResult> {
-    let symbol = args["symbol"].as_str().unwrap_or_default();
     let class = if callers { "callers" } else { "callees" };
     let data = relation_data(cg, args, callers)?;
     if data["targets"].as_array().is_none_or(|a| a.is_empty()) {
-        return Ok(ToolResult::not_found(format!(
-            "{}~no-symbol {symbol}\n",
-            header(class, symbol, 0, 0)
-        )));
+        return Ok(ToolResult::not_found(header(class, 0, 0).trim_end().to_string()));
     }
     // id -> name, for edge endpoints.
     let mut names: HashMap<String, String> = HashMap::new();
@@ -106,9 +119,11 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
     let mut n_facts = 0usize;
     let mut truncated = 0usize;
     let mut seen_s: HashSet<String> = HashSet::new();
+    let mut seen_s_line: HashSet<String> = HashSet::new();
     let mut seen_e: HashSet<String> = HashSet::new();
     for def in data["definitions"].as_array().unwrap() {
-        body.push_str(&format!("~target {}\n", value_s(&def["definition"])));
+        body.push_str(&value_target(&def["definition"]));
+        body.push('\n');
         if def["truncated"] == true {
             truncated += (def["total"].as_u64().unwrap_or_default() as usize)
                 .saturating_sub(def[if callers { "callers" } else { "callees" }].as_array().map_or(0, |a| a.len()));
@@ -126,12 +141,16 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
             });
             if seen_s.insert(row_id.into()) {
                 if call_linked {
-                    body.push_str(&value_s(row));
-                    n_facts += 1;
+                    let line = value_s(row);
+                    if seen_s_line.insert(line.clone()) {
+                        body.push_str(&line);
+                        body.push('\n');
+                        n_facts += 1;
+                    }
                 } else {
-                    body.push_str(&format!("~context {}", value_s(row)));
+                    body.push_str(&value_context(row));
+                    body.push('\n');
                 }
-                body.push('\n');
             }
             // Edges between this row and any overload of the target.
             for e in &edges {
@@ -160,7 +179,8 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
                         n_facts += 1;
                     }
                 } else if seen_e.insert(format!("~{line}")) {
-                    body.push_str(&format!("~other {line}\n"));
+                    body.push_str(&format!("~other {}", line.trim_start_matches("E ")));
+                    body.push('\n');
                 }
             }
             if callers {
@@ -171,21 +191,19 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
             }
         }
     }
-    Ok(ToolResult::text(format!("{}{body}", header(class, symbol, n_facts, truncated))))
+    Ok(ToolResult::text(
+        format!("{}{body}", header(class, n_facts, truncated)).trim_end().to_string(),
+    ))
 }
 
 /// `impact --exact`: affected symbols grouped by call-graph depth from the
 /// target, each with its labelled edge; target, file nodes and non-call
 /// relationships are `~` context, never assertions.
 pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
-    let symbol = args["symbol"].as_str().unwrap_or_default();
     let data = impact_data(cg, args)?;
     let targets: Vec<&Value> = data["targets"].as_array().into_iter().flatten().collect();
     if targets.is_empty() {
-        return Ok(ToolResult::not_found(format!(
-            "{}~no-symbol {symbol}\n",
-            header("impact", symbol, 0, 0)
-        )));
+        return Ok(ToolResult::not_found(header("impact", 0, 0).trim_end().to_string()));
     }
     let target_ids: HashSet<&str> = targets.iter().filter_map(|n| n["id"].as_str()).collect();
     let affected: Vec<&Value> = data["affected"].as_array().into_iter().flatten().collect();
@@ -212,11 +230,14 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     };
     let mut body = String::new();
     for t in &targets {
-        body.push_str(&format!("~target {}\n", value_s(t)));
+        body.push_str(&value_target(t));
+        body.push('\n');
     }
     let mut n_facts = 0usize;
     let max_depth = depth.values().copied().max().unwrap_or(0);
     let mut asserted: HashSet<&str> = HashSet::new();
+    let mut seen_s_line: HashSet<String> = HashSet::new();
+    let mut seen_e: HashSet<String> = HashSet::new();
     for d in 1..=max_depth {
         let mut rows: Vec<&Value> = affected
             .iter()
@@ -231,12 +252,14 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
         for row in rows {
             let id = row["id"].as_str().unwrap_or_default();
             if asserted.insert(id) {
-                body.push_str(&value_s(row));
-                body.push('\n');
-                n_facts += 1;
+                let line = value_s(row);
+                if seen_s_line.insert(line.clone()) {
+                    body.push_str(&line);
+                    body.push('\n');
+                    n_facts += 1;
+                }
             }
             // The edge(s) that place this node at this depth.
-            let mut seen: HashSet<String> = HashSet::new();
             for e in &edges {
                 let (src, dst, kind) = (
                     e["source"].as_str().unwrap_or_default(),
@@ -245,7 +268,7 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
                 );
                 if src == id && is_call_kind(kind) && depth.get(dst) == Some(&(d - 1)) {
                     let line = format!("E {} -{kind}-> {}", name_of(src), name_of(dst));
-                    if seen.insert(line.clone()) {
+                    if seen_e.insert(line.clone()) {
                         body.push_str(&line);
                         body.push('\n');
                         n_facts += 1;
@@ -263,10 +286,12 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
         }
     }
     if context > 0 {
-        body.push_str(&format!("~context n={context} (file/contained/non-call blast radius; use default impact)\n"));
+        body.push_str(&format!("~context n={context}\n"));
     }
     let truncated = usize::from(data["truncated"] == true);
-    Ok(ToolResult::text(format!("{}{body}", header("impact", symbol, n_facts, truncated))))
+    Ok(ToolResult::text(
+        format!("{}{body}", header("impact", n_facts, truncated)).trim_end().to_string(),
+    ))
 }
 
 /// One exact-name symbol mentioned in an explore question, with every
@@ -295,7 +320,27 @@ fn is_endpoint_kind(kind: &str) -> bool {
             | "type_alias"
             | "union"
             | "macro"
+            | "variable"
+            | "constant"
+            | "property"
+            | "field"
+            | "enum_member"
     )
+}
+
+/// How close two definition paths sit: same file first, then shared
+/// directory prefix. Used only to break ties among same-name definitions.
+fn proximity(path: &str, other: &str) -> usize {
+    if path == other {
+        return usize::MAX / 2;
+    }
+    path.split('/')
+        .zip(other.split('/'))
+        .take_while(|(a, b)| a == b)
+        .count()
+}
+fn best_proximity(path: &str, others: &[Node]) -> usize {
+    others.iter().map(|n| proximity(path, &n.file_path)).max().unwrap_or(0)
 }
 
 /// Identifier tokens in question order, qualified names kept whole and
@@ -406,14 +451,19 @@ fn named_symbols(cg: &CodeGraph, query: &str) -> Result<Vec<NamedSymbol>> {
     Ok(named)
 }
 
-/// Shortest recorded calls/instantiates path from any source definition to
-/// any target definition. Returns (node, edge kind into it) steps, source
-/// first. Depth and visit caps keep a dense graph bounded; ties break by
-/// definition location so the answer is deterministic.
+/// Shortest recorded path from any source definition to any target
+/// definition. Returns (node, edge kind into it) steps, source first.
+/// Narrow mode follows calls/instantiates only; wide mode is the fallback
+/// when no call path exists and also follows reference/type/inheritance
+/// edges (a callback or value reference is still how the code reaches the
+/// named symbol), never contains/imports/exports hubs. Depth and visit
+/// caps keep a dense graph bounded; ties break by definition location so
+/// the answer is deterministic.
 fn shortest_call_path(
     cg: &CodeGraph,
     sources: &[Node],
     targets: &HashSet<String>,
+    wide: bool,
 ) -> Result<Option<Vec<(Node, Option<String>)>>> {
     const MAX_DEPTH: usize = 12;
     const VISIT_CAP: usize = 20_000;
@@ -444,11 +494,31 @@ fn shortest_call_path(
         }
         let mut next: Vec<(Node, String)> = Vec::new();
         for edge in cg.get_outgoing_edges(&id)? {
-            if !is_call_kind(edge.kind.as_str()) || parent.contains_key(&edge.target) {
+            let kind = edge.kind.as_str();
+            let follow = is_call_kind(kind)
+                || (wide
+                    && matches!(
+                        kind,
+                        "references"
+                            | "type_of"
+                            | "returns"
+                            | "extends"
+                            | "implements"
+                            | "decorates"
+                            | "navigates"
+                    ));
+            if !follow || parent.contains_key(&edge.target) {
                 continue;
             }
             if let Some(node) = cg.get_node(&edge.target)? {
-                next.push((node, edge.kind.as_str().to_string()));
+                // Hub nodes are never intermediates; a named target is
+                // still reachable whatever its kind.
+                if !targets.contains(&node.id)
+                    && matches!(node.kind.as_str(), "file" | "module" | "import" | "export" | "parameter")
+                {
+                    continue;
+                }
+                next.push((node, kind.to_string()));
             }
         }
         next.sort_by(|a, b| {
@@ -468,56 +538,76 @@ fn shortest_call_path(
     Ok(None)
 }
 
-/// `explore --exact`: the shortest call path between the two symbols the
+/// `explore --exact`: the shortest path between the two symbols the
 /// question names, as `P` (only when it has an intermediate; a direct edge
-/// is `S`+`E` alone) + node `S` + explicit `E`, with `~src` pointers
-/// instead of source bodies. Unlike default explore's named flow there is
+/// is `S`+`E` alone) + node `S` + explicit `E`. Call paths win first; only
+/// when no call path connects the pair does the wide reference/type/
+/// inheritance fallback run. Unlike default explore's named flow there is
 /// no unnamed-bridge limit and no small token cap, because an exact answer
 /// must not silently drop intermediates or the second named symbol. No
-/// path: the named definitions and any direct edges among them, plus
-/// `~no-path`.
+/// path: one proximate definition per named symbol (the same-file /
+/// same-directory definition is the one the question means), any direct
+/// edges among them, plus `~no-path`; omitted overloads count as
+/// truncated, and query --exact still lists every definition.
 pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
     let named = named_symbols(cg, query)?;
     // Candidate pairs in written direction, best tier first: both symbols
     // identifier-shaped, then both repeated in the question. The first
     // tier that connects wins; inside it the shortest path wins.
     let mut best: Option<Vec<(Node, Option<String>)>> = None;
-    for reverse in [false, true] {
+    for wide in [false, true] {
         if best.is_some() {
             break;
         }
-        for tier in (0..=2).rev() {
-            let mut tier_best: Option<Vec<(Node, Option<String>)>> = None;
-            for a in &named {
-                for b in &named {
-                    let written = a.first < b.first;
-                    if a.name == b.name || written == reverse {
-                        continue;
-                    }
-                    // Tier: precise-pair (2) above repeat-pair (1)
-                    // above the rest (0).
-                    let pair_rank = if a.precise && b.precise {
-                        2
-                    } else if a.occurrences >= 2 && b.occurrences >= 2 {
-                        1
-                    } else {
-                        0
-                    };
-                    if pair_rank != tier {
-                        continue;
-                    }
-                    let targets: HashSet<String> =
-                        b.nodes.iter().map(|n| n.id.clone()).collect();
-                    if let Some(path) = shortest_call_path(cg, &a.nodes, &targets)? {
-                        if tier_best.as_ref().is_none_or(|p| path.len() < p.len()) {
-                            tier_best = Some(path);
+        for reverse in [false, true] {
+            if best.is_some() {
+                break;
+            }
+            for tier in (0..=2).rev() {
+                let mut tier_best: Option<Vec<(Node, Option<String>)>> = None;
+                for a in &named {
+                    for b in &named {
+                        let written = a.first < b.first;
+                        if a.name == b.name || written == reverse {
+                            continue;
+                        }
+                        // Tier: precise-pair (2) above repeat-pair (1)
+                        // above the rest (0).
+                        let pair_rank = if a.precise && b.precise {
+                            2
+                        } else if a.occurrences >= 2 && b.occurrences >= 2 {
+                            1
+                        } else {
+                            0
+                        };
+                        if pair_rank != tier {
+                            continue;
+                        }
+                        let targets: HashSet<String> =
+                            b.nodes.iter().map(|n| n.id.clone()).collect();
+                        // Same-name source definitions nearest the target
+                        // definitions go first, so an equal-length path
+                        // starts at the definition the question means.
+                        let mut sources = a.nodes.clone();
+                        sources.sort_by(|x, y| {
+                            best_proximity(&y.file_path, &b.nodes)
+                                .cmp(&best_proximity(&x.file_path, &b.nodes))
+                                .then_with(|| {
+                                    (&x.file_path, x.start_line, &x.id)
+                                        .cmp(&(&y.file_path, y.start_line, &y.id))
+                                })
+                        });
+                        if let Some(path) = shortest_call_path(cg, &sources, &targets, wide)? {
+                            if tier_best.as_ref().is_none_or(|p| path.len() < p.len()) {
+                                tier_best = Some(path);
+                            }
                         }
                     }
                 }
-            }
-            if tier_best.is_some() {
-                best = tier_best;
-                break;
+                if tier_best.is_some() {
+                    best = tier_best;
+                    break;
+                }
             }
         }
     }
@@ -525,15 +615,6 @@ pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
     let mut body = String::new();
     let mut n_facts = 0usize;
     let mut truncated = 0usize;
-    let mut src_ranges: Vec<(String, u32, u32)> = Vec::new();
-    let mut note_src = |n: &Node| {
-        if let Some(r) = src_ranges.iter_mut().find(|(f, _, _)| *f == n.file_path) {
-            r.1 = r.1.min(n.start_line);
-            r.2 = r.2.max(n.end_line.max(n.start_line));
-        } else {
-            src_ranges.push((n.file_path.clone(), n.start_line, n.end_line.max(n.start_line)));
-        }
-    };
 
     if let Some(path) = best {
         if path.len() >= 3 {
@@ -552,11 +633,11 @@ pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
         }
         let mut seen_s: HashSet<String> = HashSet::new();
         for (node, _) in &path {
-            if seen_s.insert(node.id.clone()) {
-                body.push_str(&node_s(node));
+            let line = node_s(node);
+            if seen_s.insert(line.clone()) {
+                body.push_str(&line);
                 body.push('\n');
                 n_facts += 1;
-                note_src(node);
             }
         }
         let mut seen_e: HashSet<String> = HashSet::new();
@@ -580,35 +661,64 @@ pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
         } else {
             precise
         };
-        // Cap asserted definitions per named symbol: an overloaded name
-        // (dozens of same-name definitions) would otherwise flood the
-        // answer with S lines that answer nothing; the rest is counted
-        // as truncated, and query --exact still lists every definition.
-        const MAX_DEFS_PER_SYMBOL: usize = 4;
         let mut nodes: Vec<&Node> = Vec::new();
-        let mut seen_s: HashSet<String> = HashSet::new();
-        for symbol in &shown {
-            let mut kept = 0usize;
-            for node in &symbol.nodes {
-                if seen_s.insert(node.id.clone()) {
-                    if kept < MAX_DEFS_PER_SYMBOL {
-                        nodes.push(node);
-                        kept += 1;
-                    } else {
-                        truncated += 1;
+        if shown.len() >= 2 {
+            // One definition per named symbol: the one nearest the other
+            // named symbols' definitions. Asserting every overload only
+            // floods the answer with definitions the question does not
+            // mean; the omitted ones are counted as truncated.
+            for (i, symbol) in shown.iter().enumerate() {
+                let others: Vec<Node> = shown
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| *j != i)
+                    .flat_map(|(_, s)| s.nodes.iter().cloned())
+                    .collect();
+                let mut defs: Vec<&Node> = symbol.nodes.iter().collect();
+                defs.sort_by(|x, y| {
+                    best_proximity(&y.file_path, &others)
+                        .cmp(&best_proximity(&x.file_path, &others))
+                        .then_with(|| {
+                            (&x.file_path, x.start_line, &x.id)
+                                .cmp(&(&y.file_path, y.start_line, &y.id))
+                        })
+                });
+                if let Some(first) = defs.first() {
+                    nodes.push(first);
+                    truncated += defs.len() - 1;
+                }
+            }
+        } else {
+            // A single named symbol keeps the capped definition list: an
+            // overloaded name would otherwise flood the answer.
+            const MAX_DEFS_PER_SYMBOL: usize = 4;
+            let mut seen_s: HashSet<String> = HashSet::new();
+            for symbol in &shown {
+                let mut kept = 0usize;
+                for node in &symbol.nodes {
+                    if seen_s.insert(node.id.clone()) {
+                        if kept < MAX_DEFS_PER_SYMBOL {
+                            nodes.push(node);
+                            kept += 1;
+                        } else {
+                            truncated += 1;
+                        }
                     }
                 }
             }
+            if nodes.len() > 20 {
+                truncated += nodes.len() - 20;
+                nodes.truncate(20);
+            }
         }
-        if nodes.len() > 20 {
-            truncated += nodes.len() - 20;
-            nodes.truncate(20);
-        }
+        let mut seen_s_line: HashSet<String> = HashSet::new();
         for node in &nodes {
-            body.push_str(&node_s(node));
-            body.push('\n');
-            n_facts += 1;
-            note_src(node);
+            let line = node_s(node);
+            if seen_s_line.insert(line.clone()) {
+                body.push_str(&line);
+                body.push('\n');
+                n_facts += 1;
+            }
         }
         let shown_ids: HashSet<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
         let name_of: HashMap<&str, &str> =
@@ -630,15 +740,12 @@ pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
                             n_facts += 1;
                         }
                     } else if seen_e.insert(format!("~{line}")) {
-                        body.push_str(&format!("~other {line}\n"));
+                        body.push_str(&format!("~other {}\n", line.trim_start_matches("E ")));
                     }
                 }
             }
         }
-        body.push_str("~no-path (no call chain among the named symbols)\n");
-    }
-    for (file, start, end) in &src_ranges {
-        body.push_str(&format!("~src {file}:{start}-{end}\n"));
+        body.push_str("~no-path\n");
     }
     if truncated > 0 {
         Ok(format!("!exact explore n={n_facts} truncated={truncated}\n{body}"))
