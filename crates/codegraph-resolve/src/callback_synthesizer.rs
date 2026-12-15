@@ -629,6 +629,16 @@ pub fn has_synthesis_pattern(file_path: &str, content: &str) -> bool {
     if const_alias::has_const_alias_shape(file_path, content) {
         return true;
     }
+    // A function handed on as a value (`apply_fn(helper)`, `let f = helper`,
+    // `return helper`) feeds the fn-value pass in its languages.
+    if re!(r"\.(?:py|rs|[cm]?[jt]sx?)$").is_match(file_path)
+        && (re!(r"[(,]\s*[A-Za-z_$][\w$]*\s*[,)]").is_match(content)
+            || re!(r"=\s*[A-Za-z_$][\w$.]*\s*(?:;|\n)").is_match(content)
+            || re!(r"\breturn\s+[A-Za-z_$][\w$.]*\s*(?:;|\n)").is_match(content)
+            || re!(r"\[\s*[A-Za-z_$][\w$]*\s*[,]]").is_match(content))
+    {
+        return true;
+    }
     if re!(r"\.(?:forEach|append|add|push|insert|fire|dispatchEvent|addListener|Use|GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|Any|Handle)\s*\(")
         .is_match(content)
     {
