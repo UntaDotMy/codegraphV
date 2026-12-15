@@ -1,4 +1,4 @@
-//! Receiver type propagation for TypeScript/Java (0.0.17 accuracy).
+//! Receiver type propagation (bounded, declared types only) for TypeScript/Java (0.0.17 accuracy).
 //!
 //! A call whose receiver's type is only known through another hop —
 //! `m.make().run()` (call result), `h.alpha.run()` / `this.h.alpha.run()`
