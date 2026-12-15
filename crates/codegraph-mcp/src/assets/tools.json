@@ -137,8 +137,7 @@
   {
     "name": "codegraphV_status",
     "inputSchema": {
-      "type": "object",
-      "properties": {}
+      "type": "object"
     }
   },
   {
@@ -153,7 +152,13 @@
           "type": "string"
         },
         "format": {
-          "type": "string"
+          "type": "string",
+          "enum": [
+            "tree",
+            "flat",
+            "grouped",
+            "package"
+          ]
         },
         "includeMetadata": {
           "type": "boolean"

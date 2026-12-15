@@ -1,1 +1,1 @@
-Explore first (codegraphV_explore): source already Read, dynamic-dispatch paths. Symbols/files + flow ends; Did you mean=suggested. Unresolved: Read/Grep. projectPath other index; never codegraphV init. ⚠ Pending edits/⚠ Index may be stale: disk check. Queue-full retry.
+codegraphV_explore first (already Read source, dynamic-dispatch paths). Symbols/files + ends; Did you mean=suggested. Unresolved: Read/Grep. projectPath other index; never codegraphV init. ⚠ Pending edits/⚠ Index may be stale: disk. Queue-full retry.

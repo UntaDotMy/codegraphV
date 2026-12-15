@@ -83,6 +83,9 @@ pub fn tool_definitions(require_project: bool) -> Vec<Value> {
         // accepts projectPath, and the instructions say so.
         for definition in &mut definitions {
             let schema = &mut definition["inputSchema"];
+            if !schema["properties"].is_object() {
+                schema["properties"] = json!({});
+            }
             if schema["properties"].get("projectPath").is_none() {
                 schema["properties"]["projectPath"] = json!({"type": "string"});
             }
