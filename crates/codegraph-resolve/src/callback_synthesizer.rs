@@ -13,6 +13,7 @@ mod common;
 mod cpp_template;
 mod dispatch;
 mod event_emitter;
+mod fn_value;
 mod go;
 mod go_func_field;
 mod iface;
@@ -97,6 +98,13 @@ fn synth_passes() -> Vec<SynthPass> {
         p("thunkEdges", |has| has(&JS), stores::redux_thunk_edges),
         // `export const extname = isWin ? win32.extname : posix.extname` onto each function it can hold.
         p("constAliasEdges", |has| has(&JS), const_alias::const_alias_edges),
+        // A function handed on as a value (`apply_fn(helper)`, `let f = helper`) onto the
+        // identity its reference already resolved to.
+        p(
+            "fnValueEdges",
+            |has| has(&JS) || has(&["python", "rust", "go"]),
+            fn_value::fn_value_edges,
+        ),
         p("registryEdges", always, stores::object_registry_edges),
         p("rtkEdges", |has| has(&JS), stores::rtk_query_edges),
         p("piniaEdges", |has| has(&VUE_AND_JS), stores::pinia_store_edges),
