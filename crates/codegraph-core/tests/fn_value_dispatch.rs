@@ -127,6 +127,7 @@ fn python_fn_value_dispatch() {
             "from a import helper as util\n\n\
              def apply_fn(cb):\n    return cb()\n\n\
              def run_it():\n    return apply_fn(util)\n\n\
+             def pick():\n    return util\n\n\
              def shadow():\n    util = lambda: 3\n    return apply_fn(util)\n",
         ),
     ]);
@@ -134,6 +135,7 @@ fn python_fn_value_dispatch() {
     let run_it = fx.callees("run_it", "main.py");
     c.has("py-callback-arg", &run_it, "helper@a.py");
     c.lacks("py-callback-duplicate", &run_it, "helper@b.py");
+    c.has("py-return-value", &fx.callees("pick", "main.py"), "helper@a.py");
     c.lacks("py-shadow-local", &fx.callees("shadow", "main.py"), "helper@a.py");
     c.finish();
 }

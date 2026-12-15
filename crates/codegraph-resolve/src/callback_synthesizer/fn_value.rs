@@ -15,7 +15,9 @@
 
 use super::common::{calls_edge, each_method_and_function, node, outgoing, MAX_CALLBACKS_PER_CHANNEL};
 use crate::ctx::Ctx;
+use crate::import_resolver::resolve_import;
 use crate::meta;
+use crate::types::{NodeRef, UnresolvedRef};
 use codegraph_jsre::{escape_regex, Re};
 use codegraph_text::strip_comments_for_regex;
 use codegraph_types::{Edge, EdgeKind, Language, NodeKind};
@@ -274,9 +276,6 @@ pub fn fn_value_edges(ctx: &Ctx) -> Vec<Edge> {
             return;
         }
         let refs = outgoing(ctx, &source.id, &[EdgeKind::References]);
-        if refs.is_empty() {
-            return;
-        }
         // Pairs already linked by a real calls edge keep that edge.
         let called: HashSet<String> = outgoing(ctx, &source.id, &[EdgeKind::Calls])
             .into_iter()
@@ -340,8 +339,159 @@ pub fn fn_value_edges(ctx: &Ctx) -> Vec<Edge> {
                 },
             ));
         }
+        // `return helper;` hands the value on too, but no reference is
+        // recorded for it. Resolve the name through the file's imports
+        // or its own top level, never by name alone across files.
+        for (line_no, name) in returned_names(ctx, &source) {
+            let Some(target) = returned_target(ctx, &source, &name, line_no) else {
+                continue;
+            };
+            if target.id == source.id || called.contains(&target.id) {
+                continue;
+            }
+            if matches!(
+                source.language,
+                Language::TypeScript | Language::JavaScript | Language::Tsx | Language::Jsx
+            ) && bound_locally_js(ctx, &source, &name, line_no)
+            {
+                continue;
+            }
+            if bound_locally_other(ctx, &source, &name, line_no) {
+                continue;
+            }
+            if !seen.insert(format!("{}>{}", source.id, target.id)) {
+                continue;
+            }
+            let count = per_source.entry(source.id.clone()).or_insert(0);
+            if *count >= MAX_CALLBACKS_PER_CHANNEL {
+                continue;
+            }
+            *count += 1;
+            edges.push(calls_edge(
+                &source.id,
+                &target.id,
+                Some(line_no),
+                meta! {
+                    "synthesizedBy" => "fn-value", "via" => name.as_str(),
+                    "registeredAt" => format!("{}:{}", source.file_path, line_no),
+                },
+            ));
+        }
     });
     edges
+}
+
+/// Bare names a function returns as values: `return helper;` lines in
+/// its own body. Nested functions' returns belong to them; the scan is
+/// bounded to the node's line span and a name returned from a nested
+/// body still resolves to the same identity, only the source edge may
+/// be the outer function — accepted, as with other passes' body scans.
+fn returned_names(ctx: &Ctx, source: &codegraph_types::Node) -> Vec<(u32, String)> {
+    let Some(content) = ctx.read_file(&source.file_path) else {
+        return Vec::new();
+    };
+    let pat = Re::cached(r"\breturn\s+([A-Za-z_$][\w$]*)\s*;?\s*$", "");
+    let lang = match source.language {
+        Language::Python => "python",
+        Language::Rust => "rust",
+        Language::Go => "go",
+        _ => "typescript",
+    };
+    let mut out = Vec::new();
+    for (i, raw) in content.split('\n').enumerate() {
+        let line_no = i as u32 + 1;
+        if line_no < source.start_line {
+            continue;
+        }
+        if line_no > source.end_line {
+            break;
+        }
+        let line = strip_comments_for_regex(raw, lang);
+        if let Some(m) = pat.captures(line.trim_end()) {
+            if let Some(name) = m.text(1) {
+                out.push((line_no, name.to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// The function a returned bare name denotes: the file's import binding
+/// for it, else a same-file top-level function of that name.
+fn returned_target(
+    ctx: &Ctx,
+    source: &codegraph_types::Node,
+    name: &str,
+    line_no: u32,
+) -> Option<NodeRef> {
+    let imported = ctx
+        .get_import_mappings(&source.file_path, source.language)
+        .iter()
+        .any(|m| m.local_name == name && !m.is_namespace);
+    if imported {
+        let at = UnresolvedRef::new(
+            source.id.clone(),
+            name,
+            EdgeKind::Calls,
+            line_no,
+            0,
+            source.file_path.clone(),
+            source.language,
+        );
+        let target = resolve_import(&at, ctx).and_then(|hit| ctx.node_by_id(&hit.target_node_id))?;
+        return matches!(target.kind, NodeKind::Function | NodeKind::Method).then_some(target);
+    }
+    let mut same: Vec<NodeRef> = ctx
+        .get_nodes_in_file_named(&source.file_path, name)
+        .into_iter()
+        .filter(|n| {
+            n.qualified_name == name
+                && matches!(n.kind, NodeKind::Function | NodeKind::Method)
+                && n.id != source.id
+        })
+        .collect();
+    if same.len() == 1 {
+        same.pop()
+    } else {
+        None
+    }
+}
+
+/// A Python/Rust/Go local binding of the returned name shadows the
+/// outer function: `helper = ...`, `let helper`, `helper :=`.
+fn bound_locally_other(
+    ctx: &Ctx,
+    source: &codegraph_types::Node,
+    name: &str,
+    site_line: u32,
+) -> bool {
+    if matches!(
+        source.language,
+        Language::TypeScript | Language::JavaScript | Language::Tsx | Language::Jsx
+    ) {
+        return false;
+    }
+    let Some(content) = ctx.read_file(&source.file_path) else {
+        return false;
+    };
+    let esc = escape_regex(name);
+    let pat = Re::cached(
+        &format!(r"(?:\blet\s+(?:mut\s+)?{esc}\b|\b{esc}\s*:=|^\s*{esc}\s*=(?!=)|\bdef\s+{esc}\b|\bfor\s+{esc}\b)"),
+        "",
+    );
+    for (i, raw) in content.split('\n').enumerate() {
+        let line_no = i as u32 + 1;
+        if line_no < source.start_line {
+            continue;
+        }
+        if line_no > site_line {
+            break;
+        }
+        if pat.is_match(raw) {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]
