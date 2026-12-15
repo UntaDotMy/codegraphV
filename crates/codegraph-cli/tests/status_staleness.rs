@@ -1,6 +1,6 @@
-//! A CLI command answers from the index as it is (no sync before each query, BUG-99), so it must
-//! say when files changed since the last sync (real-usage report 0.0.14, finding 21: after an
-//! edit, `explore multiply` found nothing and `status` said "Index state: complete").
+//! `status` answers from the index as it is and says when files changed since the last sync
+//! (real-usage report 0.0.14, finding 21). Read commands auto-sync first (P1, 0.0.17, reversing
+//! BUG-99 for reads), so a missed explore only happens with CODEGRAPHV_NO_AUTO_SYNC=1.
 use serde_json::Value;
 use std::{path::Path, process::Command};
 
@@ -14,12 +14,23 @@ fn cli_output(dir: &Path, args: &[&str]) -> std::process::Output {
         .unwrap()
 }
 
+/// With auto-sync opted out, the pre-P1 stale-hint path is what answers.
+fn cli_no_auto_sync(dir: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_codegraphV"))
+        .args(args)
+        .current_dir(dir)
+        .env("CODEGRAPHV_NO_UPDATE_CHECK", "1")
+        .env("CODEGRAPHV_DAEMON", "0")
+        .env("CODEGRAPHV_NO_AUTO_SYNC", "1")
+        .output()
+        .unwrap()
+}
 fn cli(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(cli_output(dir, args).stdout).unwrap()
 }
 
 #[test]
-fn status_and_a_missed_explore_say_what_changed_since_the_last_sync() {
+fn status_says_what_changed_and_explore_auto_syncs() {
     let dir = tempfile::tempdir().unwrap();
     let main = dir.path().join("main.ts");
     std::fs::write(&main, "export function add(a: number, b: number) { return a + b; }\n").unwrap();
@@ -34,13 +45,11 @@ fn status_and_a_missed_explore_say_what_changed_since_the_last_sync() {
     let json: Value = serde_json::from_str(&cli(dir.path(), &["status", "--json"])).unwrap();
     assert_eq!(json["index"]["changedSinceSync"]["files"], serde_json::json!(["main.ts"]), "{json}");
 
-    let missed = cli(dir.path(), &["explore", "multiply"]);
-    assert!(missed.contains("changed since the last sync") && missed.contains("codegraphV sync"), "{missed}");
-
-    cli(dir.path(), &["sync"]);
+    // P1: explore auto-syncs silently before answering, no manual sync needed.
+    let found = cli(dir.path(), &["explore", "multiply"]);
+    assert!(found.contains("a * b"), "{found}");
     let synced = cli(dir.path(), &["status"]);
     assert!(!synced.contains("Changed since the last sync"), "{synced}");
-    assert!(cli(dir.path(), &["explore", "multiply"]).contains("a * b"));
 }
 
 /// B-01 Pilihan A (Brian, 13 Dis 2026): a stale index makes a missing posting
@@ -57,7 +66,7 @@ fn stale_explore_of_a_new_symbol_hints_sync_and_exits_1_without_an_answer() {
     cli(dir.path(), &["init", "."]);
     std::fs::write(&main, "export function add(a: number, b: number) { return a + b; }\nexport function multiply(a: number, b: number) { return a * b; }\n").unwrap();
 
-    let missed = cli_output(dir.path(), &["explore", "multiply"]);
+    let missed = cli_no_auto_sync(dir.path(), &["explore", "multiply"]);
     assert_eq!(missed.status.code(), Some(1), "a stale explore must still exit 1");
     let stdout = String::from_utf8(missed.stdout).unwrap();
     assert!(
@@ -91,7 +100,7 @@ fn stale_explore_of_a_genuinely_nonexistent_word_hints_sync_too() {
     cli(dir.path(), &["init", "."]);
     std::fs::write(&main, "export function add(a: number, b: number) { return a + b; }\nexport function multiply(a: number, b: number) { return a * b; }\n").unwrap();
 
-    let missed = cli_output(dir.path(), &["explore", "zzzxqqq"]);
+    let missed = cli_no_auto_sync(dir.path(), &["explore", "zzzxqqq"]);
     assert_eq!(missed.status.code(), Some(1), "a stale explore must still exit 1");
     let stdout = String::from_utf8(missed.stdout).unwrap();
     assert!(

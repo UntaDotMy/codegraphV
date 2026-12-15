@@ -62,8 +62,11 @@ struct Symbol {
     file: Option<String>,
     #[arg(short, long, default_value_t = 20)]
     limit: usize,
-    #[arg(short, long)]
+    #[arg(short, long, conflicts_with = "exact")]
     json: bool,
+    /// Compact labelled exact facts (!exact header, S/E lines, ~ context).
+    #[arg(long)]
+    exact: bool,
 }
 #[derive(Subcommand)]
 enum Command {
@@ -134,8 +137,12 @@ enum Command {
         limit: usize,
         #[arg(short, long)]
         kind: Option<String>,
-        #[arg(short, long)]
+        #[arg(short, long, conflicts_with = "exact")]
         json: bool,
+        /// Compact labelled exact facts: exact-name definitions as S lines,
+        /// fuzzy hits only as a ~fuzzy count.
+        #[arg(long)]
+        exact: bool,
     },
     /// Find flows and read relevant source.
     Explore {
@@ -151,6 +158,10 @@ enum Command {
         /// Content hash from the previous source fragment.
         #[arg(long, requires = "column")]
         source_hash: Option<String>,
+        /// Compact labelled exact facts: P[calls] path, node S lines and
+        /// explicit E lines, ~src pointers instead of source bodies.
+        #[arg(long, conflicts_with_all = ["column", "source_hash"])]
+        exact: bool,
     },
     /// Read a symbol or indexed file.
     Node {
@@ -200,8 +211,11 @@ enum Command {
         file: Option<String>,
         #[arg(short, long, default_value_t = 2)]
         depth: usize,
-        #[arg(short, long)]
+        #[arg(short, long, conflicts_with = "exact")]
         json: bool,
+        /// Compact labelled exact facts grouped by ~depth, with E edges.
+        #[arg(long)]
+        exact: bool,
     },
     /// List the types that implement or extend a trait, interface or class.
     Implementations {
@@ -501,10 +515,57 @@ fn print_json(value: &impl serde::Serialize) -> Result<()> {
 }
 /// What `install` says when target auto finds no supported client.
 const NO_CLIENT_FOUND: &str = "No supported coding agent was found on this machine, so nothing was changed. Name one with --target (for example --target claude); --print-config <target> shows its configuration.";
+/// P1 (0.0.17): a one-shot CLI read must not silently answer from a stale
+/// index. When files changed since the last sync, sync silently and blocking
+/// before answering (through the daemon when one serves the project, so its
+/// watcher stays the only writer). `CODEGRAPHV_NO_AUTO_SYNC=1` opts out and
+/// warns on stderr instead; a failed sync also warns, never silently stale.
+/// `status` does not call this: reporting staleness is its job.
+fn ensure_fresh(project: &Project) -> Result<()> {
+    let root = root(project.path.as_deref())?;
+    let cg = CodeGraph::open(&root, OpenOptions { read_only: true, ..OpenOptions::default() })?;
+    if cg.is_rebuild_in_progress() {
+        // Never race a rebuild; the caller's read-only open announces it.
+        cg.close();
+        return Ok(());
+    }
+    let changed = cg.get_changed_files();
+    cg.close();
+    let total = match changed {
+        Ok(c) => c.added.len() + c.modified.len() + c.removed.len(),
+        Err(error) => {
+            eprintln!("Warning: could not check whether the index is stale ({error}); answers may miss recent edits. Run `codegraphV sync`.");
+            return Ok(());
+        }
+    };
+    if total == 0 {
+        return Ok(());
+    }
+    if std::env::var("CODEGRAPHV_NO_AUTO_SYNC").as_deref() == Ok("1") {
+        eprintln!("Warning: {total} file(s) changed since the last sync and CODEGRAPHV_NO_AUTO_SYNC=1, so answers may be stale. Run `codegraphV sync`.");
+        return Ok(());
+    }
+    if codegraph_mcp::daemon::sync(&root).is_some() {
+        return Ok(());
+    }
+    let mut cg = match CodeGraph::open(&root, OpenOptions::default()) {
+        Ok(cg) => cg,
+        Err(error) => {
+            eprintln!("Warning: auto-sync could not open the index ({error}); answers may be stale. Run `codegraphV sync`.");
+            return Ok(());
+        }
+    };
+    if let Err(error) = cg.sync(&IndexOptions::default(), None) {
+        eprintln!("Warning: auto-sync failed ({error}); answers may be stale. Run `codegraphV sync`.");
+    }
+    cg.close();
+    Ok(())
+}
 fn tool(project: Project, name: &str, args: Value) -> Result<()> {
+    ensure_fresh(&project)?;
     let path = root(project.path.as_deref())?;
     let mut handler = ToolHandler::new(Some(path), false);
-    handler.catch_up = false; // one-shot: answer from the index as it is (BUG-99)
+    handler.catch_up = false; // ensure_fresh above already synced; no second catch-up
     handler.read_only = true;
     let result = handler.call(name, &args);
     if handler.rebuild_in_progress() {
@@ -889,6 +950,7 @@ fn run() -> Result<()> {
             limit,
             kind,
             json: as_json,
+            exact,
         } => {
             // B-02: an empty query must error, not list the index. search_nodes
             // with no text falls back to listing every node, so the guard has
@@ -897,7 +959,17 @@ fn run() -> Result<()> {
             if search.trim().is_empty() {
                 return Err("query must be a non-empty string.".into());
             }
+            ensure_fresh(&project)?;
             let cg = open_read_only(&project, true)?;
+            if exact {
+                let kind = kind
+                    .as_deref()
+                    .map(|k| NodeKind::parse(k).ok_or_else(|| format!("Unknown node kind: {k}")))
+                    .transpose()?;
+                print!("{}", codegraph_mcp::exact::query(&cg, &search, limit, kind)?);
+                cg.close();
+                return Ok(());
+            }
             // One effective limit drives the query, the sentinel row, the warning and output.
             // The cap is a hard ceiling; a request above it must not look complete.
             let effective = limit.clamp(1, 10_000);
@@ -953,7 +1025,15 @@ fn run() -> Result<()> {
             max_files,
             column,
             source_hash,
+            exact,
         } => {
+            if exact {
+                ensure_fresh(&project)?;
+                let cg = open_read_only(&project, true)?;
+                print!("{}", codegraph_mcp::exact::explore(&cg, &query.join(" "))?);
+                cg.close();
+                return Ok(());
+            }
             let mut args = json!({"query":query.join(" ")});
             if let Some(n) = max_files {
                 args["maxFiles"] = json!(n);
@@ -1007,6 +1087,7 @@ fn run() -> Result<()> {
                 args["tests"] = json!(only);
             }
             if as_json {
+                ensure_fresh(&project)?;
                 let cg = open_read_only(&project, true)?;
                 let mut files = wire::files(&cg, filter.as_deref(), pattern.as_deref())?;
                 if let Some(only) = only_tests {
@@ -1053,9 +1134,19 @@ fn run() -> Result<()> {
             file,
             depth,
             json: as_json,
+            exact,
         } => {
             let args = json!({"symbol":symbol,"file":file,"depth":depth});
+            ensure_fresh(&project)?;
             let cg = open_read_only(&project, true)?;
+            if exact {
+                let missing = print_answer(&codegraph_mcp::exact::impact(&cg, &args)?);
+                cg.close();
+                if missing {
+                    exit_missing();
+                }
+                return Ok(());
+            }
             let missing;
             if as_json {
                 let data = wire::impact(&cg, &args)?;
@@ -1457,7 +1548,17 @@ fn run() -> Result<()> {
     Ok(())
 }
 fn symbol_command(s: Symbol, callers: bool) -> Result<()> {
+    ensure_fresh(&s.project)?;
     let cg = open_read_only(&s.project, true)?;
+    if s.exact {
+        let args = json!({"symbol":s.symbol,"file":s.file,"limit":s.limit});
+        let missing = print_answer(&codegraph_mcp::exact::relations(&cg, &args, callers)?);
+        cg.close();
+        if missing {
+            exit_missing();
+        }
+        return Ok(());
+    }
     let args = json!({"symbol":s.symbol,"file":s.file,"limit":s.limit});
     let missing;
     if s.json {

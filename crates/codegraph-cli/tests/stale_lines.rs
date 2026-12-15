@@ -1,5 +1,7 @@
-//! Upstream #3260: `callers`, `callees` and `impact` say when a file in the answer changed on
-//! disk after the last sync; with `--json` the notice goes to stderr so stdout stays JSON.
+//! Upstream #3260 drift notice, now under the P1 opt-out: by default a CLI read auto-syncs
+//! first (0.0.17) so there is no drift to flag; with CODEGRAPHV_NO_AUTO_SYNC=1 `callers`,
+//! `callees` and `impact` still say when a file changed on disk after the last sync, and
+//! with `--json` the notice goes to stderr so stdout stays JSON.
 use std::process::Command;
 
 fn run(root: &std::path::Path, args: &[&str]) -> std::process::Output {
@@ -8,6 +10,7 @@ fn run(root: &std::path::Path, args: &[&str]) -> std::process::Output {
         .current_dir(root)
         .env("CODEGRAPHV_NO_UPDATE_CHECK", "1")
         .env("CODEGRAPHV_DAEMON", "0")
+        .env("CODEGRAPHV_NO_AUTO_SYNC", "1")
         .output()
         .unwrap()
 }
