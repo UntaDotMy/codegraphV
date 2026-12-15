@@ -133,3 +133,14 @@ fn exact_surface_is_labelled_candidate_filtered() {
     assert_eq!(missing.status.code(), Some(1), "{}", out(&missing));
     assert!(out(&missing).contains("n=0"), "{}", out(&missing));
 }
+
+#[test]
+fn files_stays_read_only_and_does_not_auto_sync() {
+    let (dir, home) = project();
+    std::fs::write(dir.path().join("alpha.py"), ALPHA.replace("alpha_compute", "alpha_compute_r2stale")).unwrap();
+    let db = dir.path().join(".codegraphV/codegraph.db");
+    let before = std::fs::read(&db).unwrap();
+    let files = run(dir.path(), home.path(), &["files", "--json"]);
+    assert!(files.status.success(), "{}", err(&files));
+    assert_eq!(std::fs::read(&db).unwrap(), before, "files must not write the index");
+}
