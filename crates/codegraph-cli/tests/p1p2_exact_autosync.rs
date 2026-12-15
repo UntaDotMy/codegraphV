@@ -43,11 +43,11 @@ fn cli_read_auto_syncs_before_answering() {
     std::fs::write(dir.path().join("alpha.py"), ALPHA.replace("alpha_compute", "alpha_compute_r2stale")).unwrap();
     let found = run(dir.path(), home.path(), &["query", "alpha_compute_r2stale", "--exact"]);
     assert!(found.status.success(), "{} {}", out(&found), err(&found));
-    assert!(out(&found).contains("S alpha_compute_r2stale function alpha.py:7"), "{}", out(&found));
+    assert_eq!(out(&found), "function alpha.py:7\n", "{}", out(&found));
     // Sync output must not leak into the answer (token accounting).
     assert!(!out(&found).contains("filesModified"), "{}", out(&found));
     let gone = run(dir.path(), home.path(), &["query", "alpha_compute", "--exact"]);
-    assert!(!out(&gone).contains("S alpha_compute "), "old name still asserted: {}", out(&gone));
+    assert_eq!(out(&gone), "n=0\n", "old name still asserted: {}", out(&gone));
 
     // Each read surface recovers on its own first call after a fresh edit.
     std::fs::write(dir.path().join("alpha.py"), ALPHA).unwrap();
@@ -66,10 +66,10 @@ fn cli_read_auto_syncs_before_answering() {
     std::fs::write(dir.path().join("alpha.py"), ALPHA).unwrap();
     std::fs::write(dir.path().join("extra.py"), "def extra_added():\n    return 9\n").unwrap();
     let added = run(dir.path(), home.path(), &["query", "extra_added", "--exact"]);
-    assert!(out(&added).contains("S extra_added function extra.py:1"), "{}", out(&added));
+    assert_eq!(out(&added), "function extra.py:1\n", "{}", out(&added));
     std::fs::remove_file(dir.path().join("extra.py")).unwrap();
     let removed = run(dir.path(), home.path(), &["query", "extra_added", "--exact"]);
-    assert!(!out(&removed).contains("S extra_added"), "{}", out(&removed));
+    assert_eq!(out(&removed), "n=0\n", "{}", out(&removed));
 }
 
 #[test]
@@ -89,14 +89,12 @@ fn exact_surface_is_labelled_candidate_filtered() {
     let (dir, home) = project();
     let query = run(dir.path(), home.path(), &["query", "alpha_compute", "--exact"]);
     let text = out(&query);
-    assert!(text.starts_with("!exact query alpha_compute n="), "{text}");
-    assert!(text.contains("S alpha_compute function alpha.py:7"), "{text}");
-    assert!(!text.contains("S alpha_async"), "fuzzy hit asserted: {text}");
+    assert_eq!(text, "function alpha.py:7\n", "{text}");
 
     let callers = run(dir.path(), home.path(), &["callers", "alpha_compute", "--exact"]);
     let text = out(&callers);
-    assert!(text.starts_with("!exact callers alpha_compute n="), "{text}");
-    assert!(text.contains("~target S alpha_compute function alpha.py:7"), "{text}");
+    assert!(text.starts_with("!exact callers n="), "{text}");
+    assert!(text.contains("~target function alpha.py:7"), "{text}");
     assert!(text.contains("S alpha_async function alpha.py:10"), "{text}");
     assert!(text.contains("E alpha_async -calls-> alpha_compute"), "{text}");
     assert!(text.contains("~at alpha.py:11"), "{text}");
@@ -108,8 +106,8 @@ fn exact_surface_is_labelled_candidate_filtered() {
 
     let impact = run(dir.path(), home.path(), &["impact", "beta_compute", "--exact", "-d", "2"]);
     let text = out(&impact);
-    assert!(text.starts_with("!exact impact beta_compute n="), "{text}");
-    assert!(text.contains("~target S beta_compute function alpha.py:1"), "{text}");
+    assert!(text.starts_with("!exact impact n="), "{text}");
+    assert!(text.contains("~target function alpha.py:1"), "{text}");
     assert!(text.contains("S alpha_resolve function alpha.py:4"), "{text}");
     assert!(text.contains("S alpha_compute function alpha.py:7"), "{text}");
     assert!(text.contains("E alpha_resolve -calls-> beta_compute"), "{text}");
@@ -121,7 +119,7 @@ fn exact_surface_is_labelled_candidate_filtered() {
     assert!(text.starts_with("!exact explore"), "{text}");
     assert!(text.contains("P[calls] alpha_compute -> alpha_resolve -> beta_compute"), "{text}");
     assert!(text.contains("S beta_compute function alpha.py:1"), "{text}");
-    assert!(text.contains("~src alpha.py:"), "{text}");
+    assert!(!text.contains("~src"), "{text}");
     assert!(!text.contains("return beta_compute()"), "source body leaked: {text}");
 
     // Default surface is unchanged.
@@ -152,10 +150,10 @@ fn a_touched_directory_does_not_resync_forever() {
     std::fs::write(dir.path().join("scratch.txt"), "x").unwrap();
     std::fs::remove_file(dir.path().join("scratch.txt")).unwrap();
     let first = run(dir.path(), home.path(), &["query", "alpha_compute", "--exact"]);
-    assert!(out(&first).contains("S alpha_compute"), "{}", out(&first));
+    assert_eq!(out(&first), "function alpha.py:7\n", "{}", out(&first));
     let db = dir.path().join(".codegraphV/codegraph.db");
     let before = std::fs::read(&db).unwrap();
     let second = run(dir.path(), home.path(), &["query", "alpha_compute", "--exact"]);
-    assert!(out(&second).contains("S alpha_compute"), "{}", out(&second));
+    assert_eq!(out(&second), "function alpha.py:7\n", "{}", out(&second));
     assert_eq!(std::fs::read(&db).unwrap(), before, "second read must not re-sync");
 }

@@ -77,8 +77,18 @@ pub fn tool_definitions(require_project: bool) -> Vec<Value> {
         }
     });
     if require_project {
+        // The bundled schema omits projectPath (it repeated in all nine
+        // tools); it is injected only when there is no default project and
+        // every call must name one. With a default project the server still
+        // accepts projectPath, and the instructions say so.
         for definition in &mut definitions {
             let schema = &mut definition["inputSchema"];
+            if !schema["properties"].is_object() {
+                schema["properties"] = json!({});
+            }
+            if schema["properties"].get("projectPath").is_none() {
+                schema["properties"]["projectPath"] = json!({"type": "string"});
+            }
             if schema.get("required").is_none() {
                 schema["required"] = json!([]);
             }
