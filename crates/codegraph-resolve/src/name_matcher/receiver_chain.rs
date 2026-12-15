@@ -73,15 +73,15 @@ fn clean_type_text(raw: &str) -> Option<String> {
         text = rest.trim().to_string();
     }
     if text.contains('|') {
-        let parts: Vec<&str> = split_top_level(&text, '|')
+        let parts: Vec<String> = split_top_level(&text, '|')
             .into_iter()
-            .map(|p| p.trim())
-            .filter(|p| !matches!(*p, "null" | "undefined" | "void" | ""))
+            .map(|p| p.trim().to_string())
+            .filter(|p| !matches!(p.as_str(), "null" | "undefined" | "void" | ""))
             .collect();
         if parts.len() != 1 {
             return None;
         }
-        text = parts[0].to_string();
+        text = parts.into_iter().next().unwrap();
     }
     // Intersection: the first member's methods are not the whole type's,
     // but a call validated on it is still a call the value supports.
