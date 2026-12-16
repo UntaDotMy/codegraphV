@@ -830,6 +830,14 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_rust_doc_compound_prefix_nested_delimiter_and_operand_regressions(self):
+        for text in (
+            "/// @param value: v.\nlet f: Pair<[u8; 1], unsafe extern \"C\" fn(value: u8)> = todo!();\n",
+            "/// @param value: v.\nlet f: Pair<Vec<[u8; 1]>, Option<fn(value: u8)>> = todo!();\n",
+            "fn run() {\n/// @param value: v.\nif unsafe { true } && !{ false } { let fs = [|value: u8| value]; }\n}\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
 
 if __name__ == "__main__":
     unittest.main()

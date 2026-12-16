@@ -1397,9 +1397,9 @@ def rust_doc_applies(code, doc_end, pos):
             generic_segment = bool(item) and item[0] in {"type", "trait", "fn", "impl", "alias"} and "<" in segment[item[1].start():]
             if char in "])":
                 if following[:1] == ",":
-                    continuation = (generic_segment or ("<" in segment and bool(re.search(r"\b(?:let|static|const)\b|::", segment)))) and not re.search(r">\s*=(?!=)", segment) and bool(re.match(r",\s*(?:const\s+[A-Za-z_]\w*\s*:|'[A-Za-z_]\w*|(?:unsafe\s+|extern(?:\s+\"[^\"]*\")?\s+|&\s*|\*\s*(?:const|mut)\s+)?fn\s*\(|(?:unsafe|extern|&|\*\s*(?:const|mut))\s*$|(?!(?:let|fn|struct|enum|trait|impl|mod)\b)[A-Za-z_]\w*\s*(?::|=|,|>|<)|\(\s*\)|\[|\s*$)", following))
+                    continuation = (generic_segment or ("<" in segment and bool(re.search(r"\b(?:let|static|const)\b|::", segment)))) and not re.search(r">\s*=(?!=)", segment) and bool(re.match(r",\s*(?:const\s+[A-Za-z_]\w*\s*:|'[A-Za-z_]\w*|(?:unsafe\s+|extern(?:\s+\"[^\"]*\")?\s+|&\s*(?:'[A-Za-z_]\w*\s+)?|\*\s*(?:const|mut)\s+)*fn\s*\(|(?:unsafe\s+|extern(?:\s+\"[^\"]*\")?\s+|&\s*(?:'[A-Za-z_]\w*\s+)?|\*\s*(?:const|mut)\s+|unsafe|extern|&|\*\s*(?:const|mut))+\s*$|(?!(?:let|fn|struct|enum|trait|impl|mod)\b)(?:::)?[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*\s*(?::|=|,|>|<)|\(\s*(?:fn\s*\(|\)|\s*$)|&\s*\[|\[|\s*$)", following))
                 elif following[:1] == ">":
-                    continuation = bool(re.search(r"\b(?:if|while|for)\b.*\bmatch\b", segment, re.S)) or ((generic_segment or bool(re.search(r"\b(?:let|static|const)\b[^;]*:", segment))) and bool(re.match(r">+\s*(?:\{|\(|;|=|where\b|,\s*(?:const\s+[A-Za-z_]\w*\s*:|'[A-Za-z_]\w*|[A-Za-z_]\w*\s*(?::|=|,|>)|\s*$))", following)))
+                    continuation = bool(re.search(r"\b(?:if|while|for)\b.*\bmatch\b", segment, re.S)) or ((generic_segment or bool(re.search(r"\b(?:let|static|const)\b[^;]*:", segment))) and bool(re.match(r">+\s*(?:\{|\(|;|=|where\b|,\s*(?:const\s+[A-Za-z_]\w*\s*:|'[A-Za-z_]\w*|(?:unsafe\s+|extern(?:\s+\"[^\"]*\")?\s+|&\s*(?:'[A-Za-z_]\w*\s+)?|\*\s*(?:const|mut)\s+)*fn\s*\(|(?:unsafe|extern|&|\*\s*(?:const|mut))\s*$|[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*\s*(?::|=|,|>|<)|\s*$))", following)))
                 elif following[:1] == "{":
                     continuation = bool(re.search(r"\b(?:if|while|match|for)\b", segment))
                 elif following[:1] in ".+-*/%&|^<>=!?:":
@@ -1417,7 +1417,7 @@ def rust_doc_applies(code, doc_end, pos):
                 else_if_body = bool(re.search(r"\belse\s+if\b", segment)) and (segment.rstrip().endswith("}") or bool(re.search(r"\belse\s+if\s+(?!match\b)\S", segment)))
                 compound_body = bool(re.search(r"\}\s*(?:&&|\|\||==|!=|<=|>=|<<|>>|<(?![<=])|>(?![>=])|\.|\+|-|\*|/|%|&(?!&)|(?<!\|)\|(?!\|)|\^|\?|\[|as\b|await\b)(?!\s*match\b)", segment))
                 consumed = (1 if "=>" in code[closed[3]:index] or segment.rstrip().endswith("}") or body_segment else 0) + (1 if else_if_body else 0) + (1 if compound_body else 0)
-                operand_block = bool(re.search(r"(?:&&|\|\||==|!=|<=|>=|<|>)\s*(?:unsafe\s*)?$", segment)) and bool(re.search(r"\b(?:if|while)\b", segment))
+                operand_block = bool(re.search(r"(?:&&|\|\||==|!=|<=|>=|<|>)\s*(?:!?\s*unsafe\s*|!\s*|loop\s*)?$", segment)) and bool(re.search(r"\b(?:if|while)\b", segment))
                 continuation = closed[1] == "block" and (operand_block or keywords - arrow_groups - consumed > 0)
             elif following[:1] == ">":
                 condition_operator = bool(re.search(r"\b(?:if|while|for)\b.*\bmatch\b", segment, re.S)) or bool(re.search(r"(?:\b(?:if|while|for|unsafe|loop)|!|==|!=|<=|>=|&&|\|\|)\s*$", segment))
