@@ -14,6 +14,10 @@ use super::kotlin::{is_kotlin_top_level_visible, kotlin_file_scope};
 use super::lua::{lua_alias_target, LUA_GLOBAL_FUNCTIONS};
 use super::method::match_method_call;
 use super::object_literal::{match_collapsed_object_call, match_object_path_call};
+use super::receiver_chain::{
+    match_cast_receiver_call, match_java_element_call, match_property_chain_call,
+    match_receiver_call_chain,
+};
 use super::python_attr::match_python_factory_chain;
 use super::pending::*;
 use super::python_scope::is_python_name_imported_from_outside;
@@ -657,6 +661,13 @@ fn match_reference_inner(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
         }
     }
     if is_unresolved_js_member_call(r) {
+        // A typed property/getter/element chain (`h.alpha.run()`,
+        // `list[].run()`) resolves on the propagated type; only an
+        // untyped chain falls through to the object-literal reader.
+        match match_property_chain_call(r, ctx) {
+            Tri::Undefined => {}
+            decided => return decided.value(),
+        }
         return match_object_path_call(r, ctx);
     }
     if let Some(collapsed) = match_collapsed_object_call(r, ctx) {
@@ -749,7 +760,24 @@ fn match_reference_inner(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
         if r.reference_name.starts_with("new ") {
             return super::new_receiver::match_new_receiver_call(r, ctx);
         }
+        // A call on a typed value's call result (`m.make().run()`,
+        // `Maker.create().run()`, `map.get(k)?.run()`) resolves on the
+        // inner call's declared return type.
+        match match_receiver_call_chain(r, ctx) {
+            Tri::Undefined => {}
+            decided => return decided.value(),
+        }
         return match_store_accessor_chain(r, ctx);
+    }
+    // Cast and element receivers (`((Alpha) o).run()`, `list[0].run()`)
+    // carry their type in the reference itself.
+    match match_cast_receiver_call(r, ctx) {
+        Tri::Undefined => {}
+        decided => return decided.value(),
+    }
+    match match_java_element_call(r, ctx) {
+        Tri::Undefined => {}
+        decided => return decided.value(),
     }
     if let Some(result) = match_method_call(r, ctx) {
         return Some(result);

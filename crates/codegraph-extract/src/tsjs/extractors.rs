@@ -1831,7 +1831,7 @@ impl<'t> Walker<'t> {
                         // Retain the call site for effects without guessing a
                         // project method. Mirrors the TS extraction path.
                         let chain = self.text(func).replace("?.", ".");
-                        let Some(chain) = Self::plain_member_name(&chain) else { return };
+                        let Some(chain) = Self::plain_member_name_with_subscripts(&chain) else { return };
                         callee_name = chain;
                     } else if let Some(field) = receiver.and_then(|r| self.this_field_of(r)) {
                         // `this.<field>.<method>()` — keep the field so the
@@ -2150,7 +2150,96 @@ impl<'t> Walker<'t> {
     /// or member chain (`make`, `d.setdefault`), whitespace stripped (#1683).
     fn plain_inner_callee(&self, call: Node<'t>) -> Option<String> {
         let inner = self.peel_await_callee(call.child_by_field_name("function")?);
-        Self::plain_member_name(self.text(inner))
+        if let Some(chain) = Self::plain_member_name_with_subscripts(self.text(inner)) {
+            return Some(chain);
+        }
+        // Multi-hop: `m.self().build().run()` — the inner callee is
+        // itself a call result; keep the whole chain so the resolver
+        // can propagate hop by hop.
+        if inner.kind() == "member_expression" {
+            let property = inner
+                .child_by_field_name("property")
+                .or_else(|| inner.named_child(1))?;
+            let object = inner
+                .child_by_field_name("object")
+                .or_else(|| inner.named_child(0))
+                .map(peel_receiver)?;
+            if object.kind() == "call_expression" {
+                let base = self.plain_inner_callee(object)?;
+                return Some(format!("{base}().{}", self.text(property)));
+            }
+        }
+        None
+    }
+
+    /// A member chain with subscripts encoded for the resolver: an
+    /// element access becomes `[]` (`list[0].run` → `list[].run`,
+    /// `h.items[k].make` → `h.items[].make`) and a string-key access
+    /// becomes the property (`obj['svc'].run` → `obj.svc.run`), so the
+    /// receiver's element/property type can be propagated. None when
+    /// what remains is not a plain member chain.
+    fn plain_member_name_with_subscripts(source: &str) -> Option<String> {
+        let mut out = String::with_capacity(source.len());
+        let chars: Vec<char> = source.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            if chars[i] == '[' {
+                // Find the matching close bracket.
+                let mut depth = 0i32;
+                let mut j = i;
+                while j < chars.len() {
+                    match chars[j] {
+                        '[' => depth += 1,
+                        ']' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                if j >= chars.len() {
+                    return None;
+                }
+                let index: String = chars[i + 1..j].iter().collect();
+                let index = index.trim();
+                let key = index
+                    .strip_prefix('\'')
+                    .and_then(|t| t.strip_suffix('\''))
+                    .or_else(|| index.strip_prefix('"').and_then(|t| t.strip_suffix('"')));
+                match key {
+                    Some(k)
+                        if !k.is_empty()
+                            && k.chars().next().is_some_and(|c| {
+                                c.is_ascii_alphabetic() || c == '_' || c == '$'
+                            })
+                            && k.chars()
+                                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$') =>
+                    {
+                        out.push('.');
+                        out.push_str(k);
+                    }
+                    _ => out.push_str("[]"),
+                }
+                i = j + 1;
+            } else {
+                out.push(chars[i]);
+                i += 1;
+            }
+        }
+        let text: String = out.chars().filter(|c| !c.is_whitespace()).collect();
+        if text.is_empty() {
+            return None;
+        }
+        let ok = text.split('.').all(|seg| {
+            let seg = seg.strip_suffix("[]").unwrap_or(seg);
+            let mut chars = seg.chars();
+            matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_' || c == '$')
+                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+        });
+        if ok { Some(text) } else { None }
     }
 
     fn plain_member_name(source: &str) -> Option<String> {
