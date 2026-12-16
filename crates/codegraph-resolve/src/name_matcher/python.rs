@@ -1323,8 +1323,11 @@ pub fn python_nested_def_is_nearest_binding(r: &UnresolvedRef, ctx: &Ctx) -> boo
     scopes.sort_by(|a, b| b.start_line.cmp(&a.start_line));
     for scope in scopes {
         let own = python_own_lines(Some(scope), &r.file_path, ctx);
-        let bindings: Vec<PythonBinding> = own.iter().flat_map(|&i| python_line_bindings(&lines, i, &statements, name)).collect();
-        if bindings.iter().any(|b| matches!(b, PythonBinding::Global)) {
+        let bindings: Vec<(usize, PythonBinding)> = own
+            .iter()
+            .flat_map(|&i| python_line_bindings(&lines, i, &statements, name).into_iter().map(move |b| (i, b)))
+            .collect();
+        if bindings.iter().any(|(_, b)| matches!(b, PythonBinding::Global)) {
             return false;
         }
         let def = own.iter().copied().find(|&i| re!(r"^\s*(?:async\s+)?def\b").is_match(&lines[i]));
@@ -1337,6 +1340,10 @@ pub fn python_nested_def_is_nearest_binding(r: &UnresolvedRef, ctx: &Ctx) -> boo
         if param.is_match(&header) {
             return false;
         }
+        // Only a binding written before the reference replaces the nested
+        // declaration for it; `view = wrap(view)` still reads the def, and
+        // a later assignment does not change an earlier reference.
+        let bound_before = bindings.iter().any(|(i, _)| (*i as u32) + 1 < r.line);
         let nested = nodes.iter().any(|n| {
             n.name == *name
                 && n.id != scope.id
@@ -1356,11 +1363,9 @@ pub fn python_nested_def_is_nearest_binding(r: &UnresolvedRef, ctx: &Ctx) -> boo
                 })
         });
         if nested {
-            // An assignment or import of the same name in the same scope can
-            // replace the declaration; identity is then not proven.
-            return bindings.is_empty();
+            return !bound_before;
         }
-        if !bindings.is_empty() {
+        if bound_before {
             return false;
         }
     }

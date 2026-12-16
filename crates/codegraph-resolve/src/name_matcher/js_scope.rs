@@ -492,7 +492,13 @@ pub fn is_import_shadowed_by_js_binding(result: &ResolvedRef, r: &UnresolvedRef,
     }
     let Some(target) = ctx.node_by_id(&result.target_node_id) else { return false };
     // (A parameter or local is a value: it hides no interface or type alias, `let coords: Bounds`.)
-    if (!member && target.name != name) || matches!(target.kind, NodeKind::Interface | NodeKind::TypeAlias) {
+    // An import alias (`helper as util`) is shadowed by a binding of the
+    // local name even though the target keeps its exported name.
+    let alias_of_target = ctx
+        .get_import_mappings(&r.file_path, r.language)
+        .iter()
+        .any(|m| m.local_name == name && (m.is_default || m.exported_name == target.name));
+    if (!member && target.name != name && !alias_of_target) || matches!(target.kind, NodeKind::Interface | NodeKind::TypeAlias) {
         return false;
     }
     if member && !ctx.get_import_mappings(&r.file_path, r.language).iter().any(|m| m.local_name == name) {
@@ -556,7 +562,7 @@ fn local_binding_sites(file_path: &str, source: &str, ctx: &Ctx) -> Rc<LocalBind
 /// matched; collecting the spans once per file spares compiling that pattern for every name
 /// (BUG-303).
 fn destructured_param_spans(source: &str) -> Vec<(usize, usize)> {
-    let at = re!(r"\(\s*(?:\{([^{}]*)\}|\[([^\[\]]*)\])\s*(?::[^)=]*)?\)", "y");
+    let at = re!(r"\(\s*(?:\{((?:[^{}]|\{[^{}]*\})*)\}|\[([^\[\]]*)\])\s*(?::[^)=]*)?\)", "y");
     source
         .match_indices('(')
         .filter_map(|(i, _)| {
