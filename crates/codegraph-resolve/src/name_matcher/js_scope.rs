@@ -134,6 +134,7 @@ fn param_list_matches(name: &str, text: &str) -> Vec<(usize, usize)> {
     out
 }
 
+#[cfg(test)]
 fn has_param_list(name: &str, text: &str) -> bool {
     param_list_at(&param_list_regex(name), text, 0).is_some()
 }
@@ -166,7 +167,10 @@ pub fn js_code_binds_name(name: &str, func: &Node, file_path: &str, line: u32, c
         let text = js_function_code_through(func, file_path, line, ctx);
         let n = escape_regex(name);
         let declared = Re::cached(&format!(r"\b(?:const|let|var)\s+{n}(?![\w$])(?!\s*[,\]}}])"), "").is_match(&text);
-        declared || has_param_list(name, &text)
+        declared
+            || param_list_matches(name, &text)
+                .iter()
+                .any(|(start, _)| !is_dynamic_import_callback(&text, *start))
     })
 }
 
