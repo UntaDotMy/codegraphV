@@ -107,9 +107,10 @@ approval. An exception expires on its stated date.
 Enforcement covers Go receivers, function types and literals, shell subshell and nested functions, Python lambdas and split documentation, strict licence/directive forms, and `.bash`, `.zsh`, `.pyi`, `.mjs`, `.cjs`, `.mts` and `.cts` sources. Parameter documentation must carry a description and live in one documentation unit of at most two lines.
 
 In Rust, an inline iterator or argument closure, including one formatted
-across lines, an `if`/`if let`/`match`/`unsafe` argument expression or an
-immediately invoked closure, is not a stored callable and does not require
-`@param`. A closure in a binding, assignment, field, tuple, array, `vec!`,
+across lines, a turbofish argument, an `if`/`if let`/`match`/`unsafe`
+argument expression or an immediately invoked closure, is not a stored
+callable and does not require `@param`. A closure in a binding, assignment,
+field, tuple, array, `vec!`,
 `Some`/`Ok`/`Err`, `Box`/`Rc`/`Arc`/`Cell`/`RefCell`/`Mutex`/`RwLock`/`Pin`
 construction, collection or channel
 insert/push/or-insert/set/send/try-send/store/swap/replace,

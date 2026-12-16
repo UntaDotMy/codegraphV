@@ -604,6 +604,51 @@ class CodeCommentGateTests(unittest.TestCase):
             (root / "foo.rs").write_text('#[path = "dir"]\nmod outer { mod inner; }\n')
             self.assertTrue(CHECKER.scan_included(root / "foo.rs", {(root / "foo.rs").resolve()}, {1}))
 
+    def test_rust_declaration_doc_and_context_sibling_regressions(self):
+        for text in (
+            "/// @param value: input value.\nfn a(value: u8) {} fn b(value: u8) {}\n",
+            "/// @param value: input value.\ntype F = fn(value: u8); type G = fn(value: u8);\n",
+            "fn run<\n T,\n>(value: T) {}\n",
+            "fn run(value: [u8; 1 << 3], other: u8) {}\n",
+            "let f = |value: [u8; { 1 << 3 }], other: u8| value;\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        long_split = "fn run<\n T,\n>(value: T) {\n" + " let x = value;\n" * 600 + "}\n"
+        self.assertIn("C003", self.codes(self.scan("lib.rs", long_split, {604})))
+        inline = (
+            "fn run() { register::<u8>(|value: u8| value); }\n",
+            "fn run() { xs.iter().map::<u8>(|value| value); }\n",
+            "fn run() { register(if c { |value: u8| value } else if let Some(_) = x { |other: u8| other } else { |third: u8| third }); }\n",
+        )
+        for text in inline:
+            self.assertNotIn("closure missing", " ".join(item.message for item in self.scan("lib.rs", text)), text)
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "fn run() { tx.try_send::<fn(u8)>(|value: u8| value); }\n")))
+        documented = (
+            "/// @param value: input value. @param other: other value.\nlet f = |(Some(value), other): (Option<u8>, u8)| other;\n",
+            "/// @param value: input value.\nlet f = |(Some(value) | None): Option<u8>| value;\n",
+            "/// @param value: input value.\nlet f = |S { x: Some(value) }: S| value;\n",
+            "fn run() {\n /// @param value: input value. @param other: other value.\n let h = [/* @param value: input value. */ |value: u8| value, |other: u8| other];\n}\n",
+        )
+        for text in documented:
+            self.assertEqual([], self.scan("lib.rs", text), text)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            legacy = "// Summary explains logic.\nfn legacy(value: u8) {}\n"
+            clean = "/// @param value: input value.\nfn clean(value: u8) {}\n"
+            (root / "da").mkdir()
+            (root / "db").mkdir()
+            (root / "da" / "inner.rs").write_text(clean)
+            (root / "db" / "inner.rs").write_text(legacy)
+            (root / "lib.rs").write_text('#[cfg_attr(feature = "a", path = "da")]\n#[cfg_attr(feature = "b", path = "db")]\nmod outer { mod inner; }\n')
+            self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {2}))
+            (root / "legacy.rs").write_text(legacy)
+            for text in (
+                '#[cfg(feature = "x")]\nfn run() { include!("legacy.rs"); }\n',
+                '#[cfg(feature = "x")]\nimpl S { fn run(&self) { include!("legacy.rs"); } }\n',
+            ):
+                (root / "lib.rs").write_text(text)
+                self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}), text)
+
 
 if __name__ == "__main__":
     unittest.main()

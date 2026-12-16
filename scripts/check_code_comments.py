@@ -786,17 +786,29 @@ def split_top_level(text):
     """@param text: parameter list without outer parentheses."""
     text = mask_strings(text)
     parts = []
-    depth = {"(": 0, "[": 0, "{": 0, "<": 0}
-    pairs = {")": "(", "]": "[", "}": "{", ">": "<"}
+    depth = {"(": 0, "[": 0, "{": 0}
+    pairs = {")": "(", "]": "[", "}": "{"}
+    angle_depth = 0
     start = 0
-    for index, char in enumerate(text):
+    index = 0
+    while index < len(text):
+        char = text[index]
         if char in depth:
             depth[char] += 1
         elif char in pairs and depth[pairs[char]] > 0:
             depth[pairs[char]] -= 1
-        elif char == "," and not any(depth.values()):
+        elif char == "<" and not any(depth.values()):
+            if text[index:index + 2] in {"<<", "<="}:
+                index += 1
+            else:
+                angle_depth += 1
+        elif char == ">" and not any(depth.values()) and angle_depth > 0:
+            if text[index - 1:index] not in {"-", "="} and text[index:index + 2] != ">=":
+                angle_depth -= 1
+        elif char == "," and not any(depth.values()) and angle_depth == 0:
             parts.append(text[start:index])
             start = index + 1
+        index += 1
     tail = text[start:].strip()
     if tail:
         parts.append(tail)
@@ -806,6 +818,78 @@ def split_top_level(text):
 def identifiers(text):
     """@param text: parameter pattern text."""
     return re.findall(r"[_$][\w$]*|[^\W\d_][\w$]*", text.replace("r#", ""))
+
+
+def split_pattern(text, separator):
+    """@param text: Rust pattern text. @param separator: top-level separator."""
+    parts = []
+    depth = {"(": 0, "[": 0, "{": 0}
+    pairs = {")": "(", "]": "[", "}": "{"}
+    start = 0
+    for index, char in enumerate(text):
+        if char in depth:
+            depth[char] += 1
+        elif char in pairs and depth[pairs[char]] > 0:
+            depth[pairs[char]] -= 1
+        elif char == separator and not any(depth.values()):
+            parts.append(text[start:index])
+            start = index + 1
+    parts.append(text[start:])
+    return [part.strip() for part in parts if part.strip()]
+
+
+def rust_pattern_bindings(pattern):
+    """@param pattern: Rust parameter pattern."""
+    pattern = pattern.strip()
+    alternatives = split_pattern(pattern, "|")
+    if len(alternatives) > 1:
+        names = []
+        for alternative in alternatives:
+            for name in rust_pattern_bindings(alternative):
+                if name not in names:
+                    names.append(name)
+        return names
+    pattern = re.sub(r"^(?:&\s*(?:mut\s+)?|ref\s+(?:mut\s+)?|mut\s+|box\s+)+", "", pattern).strip()
+    binding = re.match(r"(?:mut\s+|ref\s+(?:mut\s+)?)?(?:r#)?((?:[^\W\d_]|_)\w*)\s*@\s*(.+)$", pattern, re.S)
+    if binding:
+        return [binding.group(1)] + rust_pattern_bindings(binding.group(2))
+    if pattern.startswith("(") and pattern.endswith(")"):
+        names = []
+        for part in split_top_level(pattern[1:-1]):
+            names.extend(rust_pattern_bindings(part))
+        return names
+    if pattern.startswith("[") and pattern.endswith("]"):
+        names = []
+        for part in split_top_level(pattern[1:-1]):
+            if part != "..":
+                names.extend(rust_pattern_bindings(part))
+        return names
+    constructor = re.match(r"(?:[^\W\d_]\w*::)*[^\W\d_]\w*\s*(\(|\{)(.*)(\)|\})$", pattern, re.S)
+    if constructor and ((constructor.group(1) == "(" and constructor.group(3) == ")") or (constructor.group(1) == "{" and constructor.group(3) == "}")):
+        names = []
+        for part in split_top_level(constructor.group(2)):
+            if part == "..":
+                continue
+            field = split_pattern(part, ":")
+            names.extend(rust_pattern_bindings(field[-1] if constructor.group(1) == "{" and len(field) > 1 else part))
+        return names
+    if re.fullmatch(r"(?:r#)?(?:[^\W\d_]|_)\w*", pattern) and pattern not in {"_", "None", "mut", "ref", "box", "self"}:
+        return [pattern[2:] if pattern.startswith("r#") else pattern]
+    return []
+
+
+def rust_parameter_pattern(value):
+    """@param value: Rust parameter text."""
+    depth = {"(": 0, "[": 0, "{": 0}
+    pairs = {")": "(", "]": "[", "}": "{"}
+    for index, char in enumerate(value):
+        if char in depth:
+            depth[char] += 1
+        elif char in pairs and depth[pairs[char]] > 0:
+            depth[pairs[char]] -= 1
+        elif char == ":" and not any(depth.values()) and value[index:index + 2] != "::":
+            return value[:index].strip()
+    return value.strip()
 
 
 def parameter_names(params, suffix):
@@ -818,14 +902,9 @@ def parameter_names(params, suffix):
         if not value or re.fullmatch(r"(&('[A-Za-z_]\w*\s+)?(mut\s+)?)?(mut\s+)?self|cls|this", value):
             continue
         if suffix == ".rs":
-            pattern = value.rsplit(":", 1)[0] if "{" in value.split(":", 1)[0] else value.split(":", 1)[0]
-            found = [name for name in identifiers(pattern) if name not in {"mut", "ref", "self"}]
-            if "@" in pattern:
-                found = [name for name in found if not name[:1].isupper()]
-            if ("{" in pattern or "(" in pattern) and "@" not in pattern and found and not pattern.strip().startswith(("{", "(")):
-                found = found[1:]
-            names.extend(found if "{" in pattern or "(" in pattern or pattern.strip()[:1] in "{(" else found[-1:])
-            if pattern.strip() == "_":
+            pattern = rust_parameter_pattern(value)
+            names.extend(rust_pattern_bindings(pattern))
+            if pattern == "_":
                 names.append("_")
         elif suffix == ".py":
             pattern = value.split(":", 1)[0].lstrip("*")
@@ -913,6 +992,16 @@ def preceding_doc(lines, start, suffix):
     return "\n".join(text for _, text in collected), (collected[0][0], collected[-1][0])
 
 
+def same_line_block_doc(line, column):
+    """@param line: source line. @param column: declaration column."""
+    candidates = [match for match in re.finditer(r"/\*.*?\*/", line[:column]) if "@param" in match.group(0)]
+    for match in reversed(candidates):
+        between = mask_strings(line[match.end():column])
+        if ";" not in between and "}" not in between:
+            return match.group(0)
+    return ""
+
+
 def python_doc(lines, start):
     """@param lines: source lines. @param start: declaration line."""
     index = start + 1
@@ -986,6 +1075,32 @@ def rust_delimiter_stack(code, pos):
 def rust_callee(code, opener):
     """@param code: masked Rust source. @param opener: call parenthesis offset."""
     before = code[:opener].rstrip()
+    if before.endswith(">"):
+        for turbofish in reversed(list(re.finditer(r"::<", before))):
+            depth = {"(": 0, "[": 0, "{": 0}
+            pairs = {")": "(", "]": "[", "}": "{"}
+            angle_depth = 0
+            index = turbofish.end() - 1
+            while index < len(before):
+                char = before[index]
+                if char in depth:
+                    depth[char] += 1
+                elif char in pairs and depth[pairs[char]] > 0:
+                    depth[pairs[char]] -= 1
+                elif char == "<" and not any(depth.values()):
+                    if before[index:index + 2] in {"<<", "<="}:
+                        index += 1
+                    else:
+                        angle_depth += 1
+                elif char == ">" and not any(depth.values()) and angle_depth > 0:
+                    if before[index - 1:index] not in {"-", "="} and before[index:index + 2] != ">=":
+                        angle_depth -= 1
+                        if angle_depth == 0:
+                            break
+                index += 1
+            if angle_depth == 0 and index == len(before) - 1:
+                before = before[:turbofish.start()]
+                break
     match = re.search(r"([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)\s*$", before)
     if not match or (match.start() > 0 and before[match.start() - 1] == "'"):
         return []
@@ -1011,7 +1126,7 @@ def rust_segment_stored_prefix(segment):
         return True
     for match in re.finditer(r"(?<![=!<>+\-*/%&|^])=(?![=>])|(?<![=!<>])[-+*/%&|^]=", segment):
         prefix = segment[:match.start()]
-        if re.search(r"(?:^|[;{(\[,]\s*)(?:else\s+)?(?:if|while)\s+let\b[^;{}]*$", prefix):
+        if re.search(r"(?:^|[;{(\[,}]\s*)(?:else\s+)?(?:if|while)\s+let\b[^;{}]*$", prefix):
             continue
         return True
     if re.match(r"\s*(?:[A-Za-z_]\w*|\d+)\s*:\s*(?:move\s*)?$", segment):
@@ -1205,8 +1320,8 @@ def rust_doc_applies(code, doc_end, pos):
     return not any(kind == "function" for _, kind, _ in stack)
 
 
-def rust_closure_doc(lines, string_code, code, offsets, pos):
-    """@param lines: source lines. @param string_code: string-masked Rust source. @param code: masked Rust source. @param offsets: line offsets. @param pos: callable offset."""
+def rust_closure_doc(lines, string_code, code, offsets, pos, names):
+    """@param lines: source lines. @param string_code: string-masked Rust source. @param code: masked Rust source. @param offsets: line offsets. @param pos: callable offset. @param names: callable parameter names."""
     candidates = []
     for match in re.finditer(r"/\*.*?\*/", string_code[:pos], re.S):
         if "@param" not in match.group(0):
@@ -1232,10 +1347,13 @@ def rust_closure_doc(lines, string_code, code, offsets, pos):
         if "@param" in doc and stop <= pos:
             candidates.append((stop, start, doc, (index + 1, end + 1, start)))
         index = end + 1
-    for doc_end, _, doc, doc_range in sorted(candidates, reverse=True):
-        if rust_doc_applies(code, doc_end, pos):
-            return doc, doc_range
-    return "", None
+    valid = [(doc_end, start, doc, doc_range) for doc_end, start, doc, doc_range in sorted(candidates, reverse=True) if rust_doc_applies(code, doc_end, pos)]
+    complete = [item for item in valid if set(names) <= set(documented_params(item[2]))]
+    if complete:
+        # @param item: valid documentation candidate.
+        chosen = max(complete, key=lambda item: len(documented_params(item[2])))
+        return chosen[2], chosen[3]
+    return (valid[0][2], valid[0][3]) if valid else ("", None)
 
 
 def declaration_patterns(suffix):
@@ -1576,6 +1694,20 @@ def find_functions(path, lines, code_lines=None):
             return parsed
     code_lines = code_lines or lines
     functions = []
+    claimed_doc_lines = {}
+    rust_offsets = [0]
+    for item in code_lines:
+        rust_offsets.append(rust_offsets[-1] + len(item) + 1)
+
+    def claim_doc(index, start_column, doc, doc_range):
+        """@param index: declaration line. @param start_column: declaration column. @param doc: documentation text. @param doc_range: documentation range."""
+        if suffix != ".rs" or not doc:
+            return doc, doc_range
+        if index in claimed_doc_lines and claimed_doc_lines[index] < start_column:
+            return "", None
+        claimed_doc_lines[index] = min(start_column, claimed_doc_lines.get(index, start_column))
+        return doc, doc_range
+
     patterns = declaration_patterns(suffix)
     interface_lines = go_interface_lines(code_lines) if suffix == ".go" else set()
     for index, line in enumerate(lines):
@@ -1607,11 +1739,11 @@ def find_functions(path, lines, code_lines=None):
                 continue
             if suffix == ".rs" and pattern in {patterns[2], patterns[3]}:
                 continue
-            if suffix == ".rs" and re.match(r"macro(?:_rules!)?\b", code[match.start():]):
+            if suffix == ".rs" and re.match(r"macro(?:_rules!)?\s", code[match.start():]):
                 body = "\n".join(code_lines[index:index + 10000])
                 params = sorted(set("$" + name for name in re.findall(r"\$([A-Za-z_]\w*)\s*:", body)))
-                doc, doc_range = preceding_doc(lines, index, suffix)
-                functions.append((match.group(1), index + 1, index + 1, params, doc, doc_range))
+                doc, doc_range = claim_doc(index, match.start(), *preceding_doc(lines, index, suffix))
+                functions.append((match.group(1), index + 1, index + 1, params, doc, doc_range, rust_offsets[index] + match.start()))
                 continue
             if match.lastindex and match.lastindex >= 2 and match.group(2):
                 doc, doc_range = preceding_doc(lines, index, suffix)
@@ -1658,10 +1790,10 @@ def find_functions(path, lines, code_lines=None):
                         break
                     if not started and ";" in masked:
                         break
-            doc, doc_range = preceding_doc(lines, index, suffix)
-            same_line = re.search(r"/\*.*?\*/", lines[index][:open_index])
-            if same_line and "@param" in same_line.group(0):
-                doc = "\n".join(part for part in (doc, same_line.group(0)) if part)
+            doc, doc_range = claim_doc(index, match.start(), *preceding_doc(lines, index, suffix))
+            same_line = same_line_block_doc(lines[index], open_index)
+            if same_line:
+                doc = "\n".join(part for part in (doc, same_line) if part)
                 doc_range = doc_range or (index + 1, index + 1)
             if suffix == ".py":
                 py_doc, py_range = python_doc(lines, end_line)
@@ -1672,7 +1804,8 @@ def find_functions(path, lines, code_lines=None):
                 names = rust_named_pointer_params(params_text)
             else:
                 names = parameter_names(params_text, suffix)
-            functions.append((match.group(1), index + 1, body_end, names, doc, doc_range))
+            entry = (match.group(1), index + 1, body_end, names, doc, doc_range)
+            functions.append(entry + (rust_offsets[index] + match.start(),) if suffix == ".rs" else entry)
         if suffix in {".js", ".jsx", ".ts", ".tsx"}:
             for single in re.finditer(r"(?:^|[=(:,\[!&|?{};]\s*|\breturn\s+|\bexport\s+default\s+|\$\{\s*|\byield\s+)(?:async\s+)?([A-Za-z_$][\w$]*)\s*=>", code):
                 if single.group(1) not in KEYWORDS and not any(item[1] == index + 1 and item[3] == [single.group(1)] for item in functions):
@@ -1727,9 +1860,9 @@ def find_functions(path, lines, code_lines=None):
                     parts.append(code_lines[end_line][:end_col])
                     params_text = "\n".join(parts)
                 doc, doc_range = preceding_doc(lines, index, suffix)
-                same_line = re.search(r"/\*.*?\*/", lines[index][:start_column])
-                if same_line and "@param" in same_line.group(0):
-                    doc = "\n".join(part for part in (doc, same_line.group(0)) if part)
+                same_line = same_line_block_doc(lines[index], start_column)
+                if same_line:
+                    doc = "\n".join(part for part in (doc, same_line) if part)
                     doc_range = doc_range or (index + 1, index + 1)
                 functions.append((name, index + 1, end_line + 1, parameter_names(params_text, suffix), doc, doc_range))
     if suffix == ".rs":
@@ -1740,6 +1873,70 @@ def find_functions(path, lines, code_lines=None):
             offsets.append(offsets[-1] + len(item) + 1)
         # @param offset: source offset.
         line_at = lambda offset: max(0, min(len(lines) - 1, bisect.bisect_right(offsets, offset) - 1))
+        declaration_offsets = {item[6] for item in functions if len(item) > 6}
+        for declaration in re.finditer(r"\bfn\s+(?:r#)?([^\W\d_]\w*)\s*", joined_code):
+            if declaration.start() in declaration_offsets:
+                continue
+            position = declaration.end()
+            if position < len(joined_code) and joined_code[position] == "<":
+                depth = {"(": 0, "[": 0, "{": 0}
+                pairs = {")": "(", "]": "[", "}": "{"}
+                angle_depth = 0
+                while position < len(joined_code):
+                    char = joined_code[position]
+                    if char in depth:
+                        depth[char] += 1
+                    elif char in pairs and depth[pairs[char]] > 0:
+                        depth[pairs[char]] -= 1
+                    elif char == "<" and not any(depth.values()):
+                        if joined_code[position:position + 2] in {"<<", "<="}:
+                            position += 1
+                        else:
+                            angle_depth += 1
+                    elif char == ">" and not any(depth.values()) and angle_depth > 0:
+                        if joined_code[position - 1:position] not in {"-", "="} and joined_code[position:position + 2] != ">=":
+                            angle_depth -= 1
+                            if angle_depth == 0:
+                                position += 1
+                                break
+                    position += 1
+                if angle_depth:
+                    continue
+            while position < len(joined_code) and joined_code[position].isspace():
+                position += 1
+            if position >= len(joined_code) or joined_code[position] != "(":
+                continue
+            depth = 0
+            close = None
+            for probe in range(position, len(joined_code)):
+                depth += (joined_code[probe] == "(") - (joined_code[probe] == ")")
+                if depth == 0:
+                    close = probe
+                    break
+            if close is None:
+                continue
+            start_line = line_at(declaration.start())
+            end_line = line_at(close)
+            body_end = end_line + 1
+            brace_depth = 0
+            started = False
+            for probe in range(end_line, len(lines)):
+                masked = code_lines[probe]
+                brace_depth += masked.count("{") - masked.count("}")
+                started = started or "{" in masked
+                body_end = probe + 1
+                if started and brace_depth <= 0:
+                    break
+                if not started and ";" in masked:
+                    break
+            doc, doc_range = claim_doc(start_line, declaration.start() - offsets[start_line], *preceding_doc(lines, start_line, suffix))
+            open_line = line_at(position)
+            same_line = same_line_block_doc(lines[open_line], position - offsets[open_line])
+            if same_line:
+                doc = "\n".join(part for part in (doc, same_line) if part)
+                doc_range = doc_range or (open_line + 1, open_line + 1)
+            names = parameter_names(joined_code[position + 1:close], suffix)
+            functions.append((declaration.group(1), start_line + 1, body_end, names, doc, doc_range, declaration.start()))
         for start, params_start, params_end, body_start in rust_closure_candidates(joined_code):
             params_text = joined_code[params_start:params_end].strip()
             if not params_text or "=>" in params_text:
@@ -1750,7 +1947,7 @@ def find_functions(path, lines, code_lines=None):
             if not names:
                 continue
             index = line_at(start)
-            doc, doc_range = rust_closure_doc(lines, string_code, joined_code, offsets, start)
+            doc, doc_range = rust_closure_doc(lines, string_code, joined_code, offsets, start, names)
             end_line = line_at(rust_closure_end(joined_code, body_start)) + 1
             functions.append(("closure", index + 1, end_line, names, doc, doc_range))
         alias_pointers = rust_type_alias_pointer_offsets(joined_code)
@@ -1775,7 +1972,7 @@ def find_functions(path, lines, code_lines=None):
             type_alias = pointer.start() in alias_pointers and any(item[1] == index + 1 and item[3] == names for item in functions)
             if type_alias:
                 continue
-            doc, doc_range = rust_closure_doc(lines, string_code, joined_code, offsets, pointer.start())
+            doc, doc_range = rust_closure_doc(lines, string_code, joined_code, offsets, pointer.start(), names)
             documented = documented_params(doc)
             outer = [item for item in functions if item[0] not in {"closure", "fn"} and item[1] <= index + 1 <= item[2] and item[4] == doc and item[5] and doc_range and item[5][:2] == doc_range[:2]]
             if outer and not any(name in documented and name not in outer[0][3] for name in names):
@@ -1803,7 +2000,7 @@ def check_functions(path, lines, changed, code_lines=None):
     """@param path: source path. @param lines: source lines. @param changed: changed lines. @param code_lines: masked code lines."""
     findings = []
     functions = find_functions(path, lines, code_lines)
-    for name, start, end, params, doc, doc_range in functions:
+    for name, start, end, params, doc, doc_range, *_ in functions:
         doc_start, doc_end = (doc_range[0], doc_range[1]) if doc_range else (start, end)
         if not intersects(min(start, doc_start), max(end, doc_end), changed):
             continue
@@ -1818,7 +2015,7 @@ def check_functions(path, lines, changed, code_lines=None):
                 continue
             nested = any(
                 doc_range and other_doc_range and other_doc == doc and other_doc_range[:2] == doc_range[:2] and (len(doc_range) < 3 or len(other_doc_range) < 3 or other_doc_range[2] == doc_range[2]) and param in other_params
-                for _, other_start, _, other_params, other_doc, other_doc_range in functions
+                for _, other_start, _, other_params, other_doc, other_doc_range, *_ in functions
             )
             if not nested and param not in {"self", "cls", "this"}:
                 findings.append(Finding(str(path), start, "C004", f"{name} has unknown @param {param}"))
@@ -2082,6 +2279,38 @@ def rust_inline_modules(code, original, pos):
     return stack
 
 
+def rust_enclosing_item_spans(code, pos):
+    """@param code: masked Rust source. @param pos: declaration offset."""
+    stack = []
+    pairs = {")": "(", "]": "[", "}": "{"}
+    segment_start = 0
+    for index, char in enumerate(code[:pos]):
+        if char in "([{":
+            span = None
+            if char == "{":
+                segment = code[segment_start:index]
+                item = None
+                for pattern in (r"\bfn\s+(?:r#)?[A-Za-z_]\w*\s*(?:<.*>)?\s*\(.*\)[^;{}]*$", r"\bimpl\b[^;{}]*$", r"\btrait\s+(?:r#)?[A-Za-z_]\w*\b[^;{}]*$", r"\bmod\s+(?:r#)?[A-Za-z_]\w*\s*$"):
+                    item = re.search(pattern, segment, re.S)
+                    if item:
+                        break
+                if item:
+                    keyword = segment_start + item.start()
+                    visibility = re.search(r"\bpub(?:\s*\([^)]*\))?\s+$", code[:keyword])
+                    start = rust_attribute_start(code, visibility.start() if visibility else keyword)
+                    span = (code.count("\n", 0, start) + 1, code.count("\n", 0, index) + 1)
+            stack.append((char, span, segment_start))
+            segment_start = index + 1
+        elif char in pairs:
+            if stack and stack[-1][0] == pairs[char]:
+                segment_start = stack.pop()[2]
+        elif char == ";":
+            segment_start = index + 1
+        elif char == "," and not stack:
+            segment_start = index + 1
+    return [span for _, span, _ in stack if span]
+
+
 def include_declarations(path):
     """@param path: Rust source path."""
     lines = path.read_text(errors="ignore").lstrip("\ufeff").splitlines()
@@ -2107,14 +2336,13 @@ def include_declarations(path):
         start = rust_attribute_start(code, match.start())
         target = rust_include_target(original[match.start():end])
         own_span = (code.count("\n", 0, start) + 1, code.count("\n", 0, end) + 1)
-        inline = rust_inline_modules(code, original, match.start())
-        span = tuple([own_span] + [item[2] for item in inline])
+        span = tuple([own_span] + rust_enclosing_item_spans(code, match.start()))
         declarations.append((target, span))
     for match in re.finditer(r"\bmod\s+(?:r#)?(\w+)\s*;", code):
         start = rust_declaration_start(code, match.start())
         own_span = (code.count("\n", 0, start) + 1, code.count("\n", 0, match.end()) + 1)
         inline = rust_inline_modules(code, original, match.start())
-        spans = tuple([own_span] + [item[2] for item in inline])
+        spans = tuple([own_span] + rust_enclosing_item_spans(code, match.start()))
         base = path.parent if path.stem in {"lib", "main", "mod"} else path.parent / path.stem
         folders = [base]
         for position, (name, _, _, path_values) in enumerate(inline):
@@ -2129,16 +2357,15 @@ def include_declarations(path):
         if own_paths:
             for value in own_paths:
                 if inline:
-                    candidate_groups.append([folder / value for folder in folders] + [path.parent / value])
+                    candidate_groups.extend([[folder / value] for folder in folders])
                 else:
                     candidate_groups.append([path.parent / value, base / value])
         else:
-            candidates = []
             for folder in folders:
-                candidates.extend([folder / (match.group(1) + ".rs"), folder / match.group(1) / "mod.rs"])
-            if not inline and path.stem not in {"lib", "main", "mod"}:
-                candidates.extend([path.parent / (match.group(1) + ".rs"), path.parent / match.group(1) / "mod.rs"])
-            candidate_groups.append(candidates)
+                candidates = [folder / (match.group(1) + ".rs"), folder / match.group(1) / "mod.rs"]
+                if not inline and path.stem not in {"lib", "main", "mod"}:
+                    candidates.extend([path.parent / (match.group(1) + ".rs"), path.parent / match.group(1) / "mod.rs"])
+                candidate_groups.append(candidates)
         for candidates in candidate_groups:
             target = None
             for candidate in candidates:
