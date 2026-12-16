@@ -89,8 +89,10 @@ annotation evaluated in class scope, while a method body still reads the
 enclosing function scope. A target rebound in its own module by assignment,
 augmented or tuple assignment, a `for` or `with` target, a second import,
 `del`, a conditional module binding or a `global` assignment, or decorated
-however long the decorator runs, stays unproven. Imported classes and
-fixtures receive the same shadow treatment, apart from a decorated fixture
+however long the decorator runs, stays unproven. A Python class handed on as
+a value keeps its registration edge but carries no proven dispatch identity:
+class identity alone does not prove instantiation through the receiving code.
+Fixtures receive the same shadow treatment, apart from a decorated fixture
 received as a test parameter; an undecorated `conftest.py` function is an
 ordinary helper, not a fixture. A nested declaration keeps its identity only when it is
 the nearest binding and has not been replaced.

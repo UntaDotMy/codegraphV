@@ -1361,8 +1361,7 @@ impl ReferenceResolver {
             return false;
         }
         let reference = &r.original;
-        let target_kind = matches!(target.kind, NodeKind::Function | NodeKind::Method)
-            || (reference.language == Language::Python && target.kind == NodeKind::Class);
+        let target_kind = matches!(target.kind, NodeKind::Function | NodeKind::Method);
         if !target_kind {
             return false;
         }

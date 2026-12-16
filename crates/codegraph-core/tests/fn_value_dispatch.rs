@@ -943,7 +943,7 @@ fn hoisted_var_and_top_level_replacement_demote_proven_identity() {
 }
 
 #[test]
-fn python_same_file_class_and_module_replacement_demote_proven_identity() {
+fn python_class_value_and_module_replacement_demote_proven_identity() {
     let fx = index(&[
         ("a.py", "def helper():\n    return 1\n"),
         (
@@ -965,7 +965,7 @@ fn python_same_file_class_and_module_replacement_demote_proven_identity() {
     let shadowed = fx.edges("inner_class", "main.py");
     assert!(!has_proven(&shadowed), "same-file class shadow kept proven identity: {shadowed:?}");
     let kept = fx.edges("run_plain", "main.py");
-    assert!(has_proven(&kept), "unshadowed same-file class lost proven identity: {kept:?}");
+    assert!(!has_proven(&kept), "class-as-value asserted as proven dispatch: {kept:?}");
     let replaced = fx.edges("run_replaced", "replaced.py");
     assert!(!has_proven(&replaced), "module replacement kept imported identity: {replaced:?}");
 }
