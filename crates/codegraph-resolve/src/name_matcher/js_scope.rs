@@ -1768,6 +1768,11 @@ pub(crate) fn js_candidate_binding_encloses_reference(
     }
 }
 
+/// @param candidate: candidate declaration; @param r: reference; @param ctx: resolution context.
+pub(crate) fn js_declaration_visible_at(candidate: &Node, r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    js_candidate_binding_encloses_reference(&candidate.name, r, ctx, candidate)
+}
+
 /// @param name: input; @param r: input; @param ctx: input; @param target: input.
 pub(crate) fn js_binding_around_reference(
     name: &str,

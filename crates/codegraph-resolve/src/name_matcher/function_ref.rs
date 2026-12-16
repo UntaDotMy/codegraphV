@@ -6,7 +6,7 @@ use super::members::infer_member_receiver_type;
 use super::js_imports::{import_binds_other, is_out_of_repo_binding};
 use super::js_scope::{
     is_locally_bound_js_name, js_binding_around_reference, js_candidate_binding_encloses_reference,
-    js_function_local_scope,
+    js_declaration_visible_at, js_function_local_scope,
 };
 use super::method::{receiver_link, resolve_method_on_type, shares_receiver_word};
 use super::go::*;
@@ -275,7 +275,15 @@ pub fn match_function_ref(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
         })
         .cloned()
         .collect();
-    let mut candidates: Vec<NodeRef> = named.iter().filter(|n| is_lexically_reachable(n, r, ctx) && !is_dart_constructor(n, ctx)).cloned().collect();
+    let mut candidates: Vec<NodeRef> = named
+        .iter()
+        .filter(|n| {
+            is_lexically_reachable(n, r, ctx)
+                && !is_dart_constructor(n, ctx)
+                && (!is_js_family(r.language) || js_declaration_visible_at(n, r, ctx))
+        })
+        .cloned()
+        .collect();
     if candidates.is_empty() {
         return None;
     }
