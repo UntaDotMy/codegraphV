@@ -1389,7 +1389,7 @@ pub fn python_class_body_binds(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool
     false
 }
 
-/// @param r: input; @param ctx: input.
+/// @param r: reference; @param ctx: resolution context.
 pub fn python_nested_def_is_nearest_binding(r: &UnresolvedRef, ctx: &Ctx) -> bool {
     let name = &r.reference_name;
     if r.language != Language::Python || !re!(r"^[A-Za-z_]\w*$").is_match(name) {
@@ -1538,7 +1538,7 @@ pub fn python_nested_def_is_nearest_binding(r: &UnresolvedRef, ctx: &Ctx) -> boo
     false
 }
 
-/// @param name: input; @param r: input; @param ctx: input.
+/// @param name: local name; @param r: reference; @param ctx: resolution context.
 fn python_scope_import(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> PythonScopeImport {
     if python_class_body_binds(name, r, ctx) {
         return PythonScopeImport::Local;

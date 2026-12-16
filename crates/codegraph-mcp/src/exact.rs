@@ -1,5 +1,5 @@
-//! P2 exact surface (0.0.17): candidate-filtered, labelled facts for agents
-//! and exact-fact evaluation. Only facts the graph already holds are printed;
+//! Exact surface: candidate-filtered, labelled facts for agents and
+//! exact-fact evaluation, printed only from facts the graph already holds.
 use crate::render::{impact_data, lookup, relation_data};
 use crate::tools::ToolResult;
 use codegraph_core::CodeGraph;
@@ -52,27 +52,27 @@ fn value_context(v: &Value) -> String {
 fn is_call_kind(kind: &str) -> bool {
     matches!(kind, "calls" | "instantiates")
 }
-/// @param e: input.
+/// @param e: edge.
 fn is_fnref_edge(e: &Value) -> bool {
     e["kind"].as_str() == Some("references")
         && e["metadata"]["fnRef"].as_bool() == Some(true)
         && e["metadata"]["fnRefIdentity"].as_str() == Some("proven")
 }
-/// @param metadata: input.
+/// @param metadata: metadata.
 fn is_proven_fnref_metadata(metadata: Option<&Metadata>) -> bool {
     metadata.is_some_and(|m| {
         m.get("fnRef").and_then(Value::as_bool) == Some(true)
             && m.get("fnRefIdentity").and_then(Value::as_str) == Some("proven")
     })
 }
-/// @param metadata: input.
+/// @param metadata: metadata.
 fn is_unproven_fnref_metadata(metadata: Option<&Metadata>) -> bool {
     metadata.is_some_and(|m| {
         m.get("fnRef").and_then(Value::as_bool) == Some(true)
             && m.get("fnRefIdentity").and_then(Value::as_str) != Some("proven")
     })
 }
-/// @param e: input.
+/// @param e: edge.
 fn is_dispatch_edge(e: &Value) -> bool {
     is_call_kind(e["kind"].as_str().unwrap_or_default()) || is_fnref_edge(e)
 }
@@ -152,7 +152,7 @@ pub fn query(cg: &CodeGraph, search: &str, _limit: usize, kind: Option<NodeKind>
     Ok(out)
 }
 
-/// @param cg: input; @param args: input; @param callers: input.
+/// @param cg: cg; @param args: args; @param callers: callers.
 pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResult> {
     let class = if callers { "callers" } else { "callees" };
     let data = relation_data(cg, args, callers)?;
@@ -308,7 +308,7 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
     ))
 }
 
-/// @param cg: input; @param args: input.
+/// @param cg: cg; @param args: args.
 pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     let data = impact_data(cg, args)?;
     let targets: Vec<&Value> = data["targets"].as_array().into_iter().flatten().collect();
@@ -644,7 +644,7 @@ fn named_symbols(cg: &CodeGraph, query: &str) -> Result<Vec<NamedSymbol>> {
     Ok(named)
 }
 
-/// @param cg: input; @param sources: input; @param targets: input; @param wide: input.
+/// @param cg: cg; @param sources: sources; @param targets: targets; @param wide: wide.
 fn shortest_call_path(
     cg: &CodeGraph,
     sources: &[Node],
@@ -729,7 +729,7 @@ fn shortest_call_path(
     Ok(None)
 }
 
-/// @param cg: input; @param query: input.
+/// @param cg: cg; @param query: query.
 pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
     let named = named_symbols(cg, query)?;
     // Candidate pairs in written direction, best tier first: both symbols

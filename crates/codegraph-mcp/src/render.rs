@@ -57,7 +57,7 @@ pub fn search(cg: &CodeGraph, args: &Value) -> Result<String> {
 fn location(n: &Node) -> String {
     format!("{} ({}) — {}:{}", n.name, n.kind, n.file_path, n.start_line)
 }
-/// @param edge: input.
+/// @param edge: edge.
 fn is_proven_fnref(edge: &Edge) -> bool {
     edge.kind == EdgeKind::References
         && edge.metadata.as_ref().is_some_and(|m| {
@@ -65,7 +65,7 @@ fn is_proven_fnref(edge: &Edge) -> bool {
                 && m.get("fnRefIdentity").and_then(Value::as_str) == Some("proven")
         })
 }
-/// @param edge: input.
+/// @param edge: edge.
 fn hop(edge: &Edge) -> String {
     describe_synthesized_hop(Some(edge))
         .map(|h| format!(" — {}", h.summary))
@@ -79,7 +79,7 @@ fn hop(edge: &Edge) -> String {
             }
         })
 }
-/// @param cg: input; @param args: input; @param callers: input.
+/// @param cg: cg; @param args: args; @param callers: callers.
 pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Value> {
     let symbol = args["symbol"].as_str().unwrap_or("");
     let matches = lookup(cg, symbol)?;
@@ -213,7 +213,7 @@ pub fn drift_notice(cg: &CodeGraph, data: &Value) -> Option<String> {
     })
 }
 
-/// @param cg: input; @param args: input; @param callers: input.
+/// @param cg: cg; @param args: args; @param callers: callers.
 pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResult> {
     if let Err(e) = required(args, "symbol") {
         return Ok(ToolResult::text(e.message()));
@@ -287,7 +287,7 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
     }
     Ok(ToolResult::text(out))
 }
-/// @param cg: input; @param args: input.
+/// @param cg: cg; @param args: args.
 pub fn impact_data(cg: &CodeGraph, args: &Value) -> Result<Value> {
     let symbol = args["symbol"].as_str().unwrap_or_default();
     let nodes = lookup(cg, symbol)?;

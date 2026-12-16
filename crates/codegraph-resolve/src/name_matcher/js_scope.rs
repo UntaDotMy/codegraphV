@@ -37,8 +37,8 @@ pub struct LocalBindingSites {
     var_decls: Vec<usize>,
     fn_decls: Vec<usize>,
     arrows: Vec<usize>,
-    /// Names introduced by a declaration or parameter binding pattern anywhere
-    /// in the file. Rename sources, default references, computed keys and
+    /// Names introduced by declaration or parameter binding patterns.
+    /// Non-binding rename sources, defaults, computed keys and types are excluded.
     pattern_names: HashSet<String>,
     pattern_unknown: bool,
 }
@@ -62,7 +62,7 @@ pub struct LocalBindingPatterns {
     pub param: Arc<Re>,
 }
 
-/// @param n: input.
+/// @param n: name.
 fn param_source(n: &str) -> String {
     let part = param_part();
     let destructured = format!(
@@ -73,7 +73,7 @@ fn param_source(n: &str) -> String {
     )
 }
 
-/// @param name: input; @param flags: input.
+/// @param name: local name; @param flags: flags.
 pub fn local_binding_patterns(name: &str, flags: &str) -> LocalBindingPatterns {
     // A sticky pattern is only tried at the sites the scan picks, a few per name: compiling it to
     // machine code costs more than those matches gain (BUG-307).
@@ -124,7 +124,7 @@ fn param_list_at(re: &Re, text: &str, from: usize) -> Option<(usize, usize)> {
 }
 
 #[cfg(test)]
-/// @param name: input; @param text: input.
+/// @param name: local name; @param text: source text.
 fn param_list_matches(name: &str, text: &str) -> Vec<(usize, usize)> {
     let re = param_list_regex(name);
     let mut out = Vec::new();
@@ -162,7 +162,7 @@ pub struct JsPatternBinding {
     namespace_names: Vec<(String, String)>,
 }
 
-/// @param code: input; @param pos: input.
+/// @param code: source text; @param pos: source offset.
 fn skip_js_ws(code: &str, mut pos: usize) -> usize {
     while pos < code.len() {
         let c = code[pos..].chars().next().unwrap();
@@ -174,7 +174,7 @@ fn skip_js_ws(code: &str, mut pos: usize) -> usize {
     pos
 }
 
-/// @param code: input; @param pos: input.
+/// @param code: source text; @param pos: source offset.
 fn js_ident_at(code: &str, pos: usize) -> Option<(&str, usize)> {
     let mut chars = code[pos..].char_indices();
     let (_, first) = chars.next()?;
@@ -191,7 +191,7 @@ fn js_ident_at(code: &str, pos: usize) -> Option<(&str, usize)> {
     Some((&code[pos..end], end))
 }
 
-/// @param code: input; @param pos: input.
+/// @param code: source text; @param pos: source offset.
 fn prev_js_token(code: &str, pos: usize) -> Option<(usize, usize)> {
     let mut end = pos.min(code.len());
     while end > 0 {
@@ -219,7 +219,7 @@ fn prev_js_token(code: &str, pos: usize) -> Option<(usize, usize)> {
     Some((start, end))
 }
 
-/// @param code: input; @param pos: input; @param stops: input.
+/// @param code: source text; @param pos: source offset; @param stops: stops.
 fn skip_js_expression(code: &str, mut pos: usize, stops: &[u8]) -> usize {
     let bytes = code.as_bytes();
     let mut depth = 0i32;
@@ -243,7 +243,7 @@ fn skip_js_expression(code: &str, mut pos: usize, stops: &[u8]) -> usize {
     pos
 }
 
-/// @param code: input; @param pos: input.
+/// @param code: source text; @param pos: source offset.
 fn skip_js_type(code: &str, mut pos: usize) -> usize {
     let bytes = code.as_bytes();
     let mut depth = 0i32;
@@ -299,7 +299,7 @@ fn skip_js_balanced_pattern(code: &str, pos: usize) -> usize {
     at
 }
 
-/// @param code: input; @param pos: input; @param depth: input.
+/// @param code: source text; @param pos: source offset; @param depth: depth.
 fn parse_js_binding_pattern(
     code: &str,
     pos: usize,
@@ -850,14 +850,14 @@ fn js_parameter_pattern_bindings(code: &str) -> Vec<JsPatternBinding> {
     out
 }
 
-/// @param code: input.
+/// @param code: source text.
 fn js_pattern_bindings(code: &str) -> Vec<JsPatternBinding> {
     let mut out = js_declaration_pattern_bindings(code);
     out.extend(js_parameter_pattern_bindings(code));
     out
 }
 
-/// @param ctx: input; @param key: input; @param make_code: input.
+/// @param ctx: resolution context; @param key: memo key; @param make_code: code producer.
 fn js_pattern_bindings_memo(
     ctx: &Ctx,
     key: String,
@@ -899,8 +899,8 @@ fn js_function_code_len(func: &Node, file_path: &str, ctx: &Ctx) -> usize {
     js_function_code(func, file_path, ctx).code.len()
 }
 
-/// @param name: input; @param func: input; @param file_path: input; @param line: input.
-/// @param ctx: input.
+/// @param name: local name; @param func: enclosing function; @param file_path: source file path; @param line: source line.
+/// @param ctx: resolution context.
 pub fn js_code_binds_name(name: &str, func: &Node, file_path: &str, line: u32, ctx: &Ctx) -> bool {
     let key = format!("{file_path}\0{}\0{line}\0{name}", func.start_line);
     memoized::<CodeBindsMemo>(ctx, key, || {
@@ -918,7 +918,7 @@ pub fn js_code_binds_name(name: &str, func: &Node, file_path: &str, line: u32, c
         declared
             || js_pattern_bindings(&blanked)
                 .iter()
-                .any(|binding| binding_shadows_name(binding, name))
+                .any(|binding| binding_shadows_name(binding, name, &blanked, false))
             || Re::cached(
                 &format!(r"(?:^|[(,=\[{{?:]|=>|\b(?:return|async|default|yield|await))\s*{n}\s*=>"),
                 "",
@@ -927,7 +927,7 @@ pub fn js_code_binds_name(name: &str, func: &Node, file_path: &str, line: u32, c
     })
 }
 
-/// @param name: input; @param r: input; @param ctx: input.
+/// @param name: local name; @param r: reference; @param ctx: resolution context.
 pub fn js_function_local_scope(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<Span> {
     if !is_js_family(r.language) || !is_js_ident(name) {
         return None;
@@ -1090,20 +1090,22 @@ pub fn safe_slice(text: &str, from: usize, to: usize) -> &str {
     }
 }
 
-/// @param binding: pattern binding; @param name: local name.
-fn binding_shadows_name(binding: &JsPatternBinding, name: &str) -> bool {
+/// @param binding: pattern binding; @param name: local name; @param code: blanked source; @param include_import_derived: shadow dynamic-import bindings.
+fn binding_shadows_name(binding: &JsPatternBinding, name: &str, code: &str, include_import_derived: bool) -> bool {
     if binding.unknown {
         return true;
     }
     for bound in &binding.names {
-        if bound == name {
+        if bound == name
+            && (include_import_derived || !binding_is_import_derived(binding, name, code))
+        {
             return true;
         }
     }
     false
 }
 
-/// @param code: input; @param func_start_line: input; @param byte: input.
+/// @param code: source text; @param func_start_line: func start line; @param byte: byte offset.
 fn js_code_position(code: &str, func_start_line: u32, byte: usize) -> (u32, u32) {
     let before = &code[..byte.min(code.len())];
     let line = func_start_line + before.matches('\n').count() as u32;
@@ -1111,7 +1113,7 @@ fn js_code_position(code: &str, func_start_line: u32, byte: usize) -> (u32, u32)
     (line, utf16_len(&before[line_start..]) as u32)
 }
 
-/// @param code: input; @param func: input; @param start: input; @param target: input.
+/// @param code: source text; @param func: enclosing function; @param start: start offset; @param target: candidate declaration.
 fn js_declaration_is_target(code: &str, func: &Node, start: usize, target: Option<&Node>) -> bool {
     let Some(target) = target else { return false };
     if target.file_path.is_empty() {
@@ -1123,18 +1125,19 @@ fn js_declaration_is_target(code: &str, func: &Node, start: usize, target: Optio
         && column <= target.start_column.saturating_add(32)
 }
 
-/// @param name: input; @param func: input; @param r: input; @param ctx: input.
+/// @param name: local name; @param func: enclosing function; @param r: reference; @param ctx: resolution context.
 fn js_binding_encloses_reference(name: &str, func: &Node, r: &UnresolvedRef, ctx: &Ctx) -> bool {
-    js_binding_encloses_reference_excluding(name, func, r, ctx, None)
+    js_binding_encloses_reference_excluding(name, func, r, ctx, None, false)
 }
 
-/// @param name: local name; @param func: enclosing function; @param r: reference; @param ctx: resolution context; @param exclude_target: declaration to exclude.
+/// @param name: local name; @param func: enclosing function; @param r: reference; @param ctx: resolution context; @param exclude_target: declaration to exclude; @param include_import_derived: shadow dynamic-import bindings.
 fn js_binding_encloses_reference_excluding(
     name: &str,
     func: &Node,
     r: &UnresolvedRef,
     ctx: &Ctx,
     exclude_target: Option<&Node>,
+    include_import_derived: bool,
 ) -> bool {
     if js_function_code_len(func, &r.file_path, ctx) > JS_SCOPE_SCAN_LIMIT {
         return true;
@@ -1155,7 +1158,7 @@ fn js_binding_encloses_reference_excluding(
         }
     }
     byte_to_unit[code.len()] = unit;
-    /// @param byte: input.
+    /// @param byte: byte offset.
     let unit_at = |byte: usize| byte_to_unit[byte.min(code.len())];
     let mut prefix_depth = vec![0i64; units.len() + 1];
     for (index, &unit) in units.iter().enumerate() {
@@ -1170,7 +1173,7 @@ fn js_binding_encloses_reference_excluding(
     for index in (0..=units.len()).rev() {
         suffix_min_depth[index] = suffix_min_depth[index + 1].min(prefix_depth[index]);
     }
-    /// @param at: input.
+    /// @param at: source offset.
     let block_open = |at: usize| suffix_min_depth[at.min(units.len())] >= prefix_depth[at.min(units.len())];
     let n = escape_regex(name);
     let declaration = Re::cached(&format!(r"\b(?:function\s*\*\s*|function\s+|class\s+){n}(?![\w$])"), "g");
@@ -1181,7 +1184,7 @@ fn js_binding_encloses_reference_excluding(
     });
     let full_code = &cached.0;
     let pattern_bindings = &cached.1;
-    /// @param binding: input.
+    /// @param binding: pattern binding.
     let is_declaration = |binding: &JsPatternBinding| binding.pattern_start != binding.start;
     /// @param binding: pattern binding.
     let binding_is_target = |binding: &JsPatternBinding| {
@@ -1194,23 +1197,27 @@ fn js_binding_encloses_reference_excluding(
                 && (target.start_line, target.start_column) <= (end_line, end_column)
         })
     };
-    let mut declaration_starts: Vec<usize> = pattern_bindings
+    let mut declaration_starts: Vec<(usize, bool)> = pattern_bindings
         .iter()
         .filter(|binding| {
             is_declaration(binding)
                 && binding.start < cut.len()
-                && binding_shadows_name(binding, name)
+                && binding_shadows_name(binding, name, full_code, include_import_derived)
                 && !binding_is_target(binding)
         })
-        .map(|binding| binding.start)
+        .map(|binding| (binding.start, binding.var))
         .collect();
     declaration_starts.extend(
         declaration
             .captures_iter(&code)
             .filter_map(|m| m.get(0).map(|g| g.start()))
-            .filter(|&at| !js_declaration_is_target(&code, func, at, exclude_target)),
+            .filter(|&at| !js_declaration_is_target(&code, func, at, exclude_target))
+            .map(|at| (at, false)),
     );
-    for at in declaration_starts {
+    for (at, is_var) in declaration_starts {
+        if is_var {
+            return true;
+        }
         let in_for_head = re!(r"\bfor\s*(?:await\s*)?\(\s*$").is_match(safe_slice(
             &code,
             at.saturating_sub(16),
@@ -1231,7 +1238,7 @@ fn js_binding_encloses_reference_excluding(
         .iter()
         .filter(|binding| {
             is_declaration(binding)
-                && binding_shadows_name(binding, name)
+                && binding_shadows_name(binding, name, full_code, include_import_derived)
                 && !binding_is_target(binding)
         })
         .map(|binding| (binding.start, binding.var))
@@ -1297,14 +1304,14 @@ fn js_binding_encloses_reference_excluding(
         .filter(|binding| !is_declaration(binding) && binding.end <= cut.len())
         .collect();
     let own_parameter_start = parameter_bindings.iter().map(|binding| binding.start).min();
-    /// @param start: input.
+    /// @param start: start offset.
     let is_own_parameter = |start: usize| {
         exclude_target.is_some()
             && Some(start) == own_parameter_start
             && js_code_position(&code, func.start_line, start).0 == func.start_line
     };
     for binding in parameter_bindings {
-        if !binding_shadows_name(binding, name)
+        if !binding_shadows_name(binding, name, full_code, include_import_derived)
             || is_own_parameter(binding.start)
         {
             continue;
@@ -1373,7 +1380,7 @@ fn js_target_replaced_by_binding(
     let units = blanked_code_units(code, None);
     let mut line_starts = vec![0usize];
     line_starts.extend(code.match_indices('\n').map(|(at, _)| at + 1));
-    /// @param byte: input.
+    /// @param byte: byte offset.
     let position = |byte: usize| {
         let byte = byte.min(code.len());
         let line_index = line_starts.partition_point(|&start| start <= byte) - 1;
@@ -1392,7 +1399,7 @@ fn js_target_replaced_by_binding(
                 && (node.end_line, node.end_column) <= (func.end_line, func.end_column)
         })
         .collect();
-    /// @param byte: input.
+    /// @param byte: byte offset.
     let innermost_nested = |byte: usize| {
         let at = position(byte);
         nested_functions
@@ -1409,7 +1416,7 @@ fn js_target_replaced_by_binding(
                 )
             })
     };
-    /// @param byte: input.
+    /// @param byte: byte offset.
     let effective = |byte: usize| {
         r.from_node_id != func.id || position(byte) < (r.line, r.column)
     };
@@ -1421,7 +1428,7 @@ fn js_target_replaced_by_binding(
         .iter()
         .filter(|binding| binding.pattern_start == binding.start)
         .collect();
-    /// @param binding: input.
+    /// @param binding: pattern binding.
     let binding_is_target = |binding: &JsPatternBinding| {
         let start = position(binding.pattern_start);
         let end = position(binding.pattern_end);
@@ -1431,7 +1438,7 @@ fn js_target_replaced_by_binding(
     for binding in &declaration_bindings {
         if binding.var
             && binding.initializer
-            && binding_shadows_name(binding, name)
+            && binding_shadows_name(binding, name, code, true)
             && !binding_is_target(binding)
             && effective(binding.pattern_start)
             && innermost_nested(binding.pattern_start).is_none()
@@ -1478,12 +1485,12 @@ fn js_target_replaced_by_binding(
         max_end = max_end.max(end);
         pattern_max_end.push(max_end);
     }
-    /// @param byte: input.
+    /// @param byte: byte offset.
     let in_pattern = |byte: usize| {
         let index = pattern_intervals.partition_point(|&(start, _)| start <= byte);
         index > 0 && pattern_max_end[index - 1] > byte
     };
-    /// @param at: input.
+    /// @param at: source offset.
     let assignment_replaces = |at: usize| {
         if !effective(at) {
             return false;
@@ -1498,7 +1505,7 @@ fn js_target_replaced_by_binding(
             nested_start <= start
                 && start <= nested_end
                 && binding.end <= at
-                && binding_shadows_name(binding, name)
+                && binding_shadows_name(binding, name, code, true)
         });
         if parameter_binds {
             return false;
@@ -1508,7 +1515,7 @@ fn js_target_replaced_by_binding(
             if !(nested_start <= start
                 && start <= nested_end
                 && binding.start < at
-                && binding_shadows_name(binding, name)
+                && binding_shadows_name(binding, name, full_code, include_import_derived)
                 && !binding_is_target(binding))
             {
                 return false;
@@ -1602,7 +1609,7 @@ fn js_target_replaced_by_binding(
     false
 }
 
-/// @param result: input; @param r: input; @param ctx: input.
+/// @param result: resolution result; @param r: reference; @param ctx: resolution context.
 pub fn is_import_shadowed_by_js_binding(
     result: &ResolvedRef,
     r: &UnresolvedRef,
@@ -1655,7 +1662,11 @@ pub fn is_import_shadowed_by_js_binding(
     if !member && is_calls(r) && bare_call_receiver(r, ctx).is_some() {
         return false;
     }
-    js_binding_around_reference(name, r, ctx, Some(&*target))
+    if r.reference_kind == ReferenceKind::FunctionRef {
+        js_binding_around_reference_fnref(name, r, ctx, Some(&*target))
+    } else {
+        js_binding_around_reference(name, r, ctx, Some(&*target))
+    }
 }
 
 /// @param name: local name; @param r: reference; @param ctx: resolution context; @param target: candidate declaration.
@@ -1709,7 +1720,7 @@ pub(crate) fn js_candidate_binding_encloses_reference(
     let code = &cached.0;
     let mut line_starts = vec![0usize];
     line_starts.extend(code.match_indices('\n').map(|(at, _)| at + 1));
-    /// @param line: input; @param column: input.
+    /// @param line: source line; @param column: column.
     let offset = |line: u32, column: u32| {
         let index = line.saturating_sub(func.start_line) as usize;
         let Some(&start) = line_starts.get(index) else {
@@ -1778,12 +1789,33 @@ pub(crate) fn js_declaration_visible_at(candidate: &Node, r: &UnresolvedRef, ctx
     js_candidate_binding_encloses_reference(&candidate.name, r, ctx, candidate)
 }
 
-/// @param name: input; @param r: input; @param ctx: input; @param target: input.
+/// @param name: local name; @param r: reference; @param ctx: resolution context; @param target: candidate declaration.
 pub(crate) fn js_binding_around_reference(
     name: &str,
     r: &UnresolvedRef,
     ctx: &Ctx,
     target: Option<&Node>,
+) -> bool {
+    js_binding_around_reference_inner(name, r, ctx, target, false)
+}
+
+/// @param name: local name; @param r: reference; @param ctx: resolution context; @param target: candidate declaration.
+pub(crate) fn js_binding_around_reference_fnref(
+    name: &str,
+    r: &UnresolvedRef,
+    ctx: &Ctx,
+    target: Option<&Node>,
+) -> bool {
+    js_binding_around_reference_inner(name, r, ctx, target, true)
+}
+
+/// @param name: local name; @param r: reference; @param ctx: resolution context; @param target: candidate declaration; @param include_import_derived: shadow dynamic-import bindings.
+fn js_binding_around_reference_inner(
+    name: &str,
+    r: &UnresolvedRef,
+    ctx: &Ctx,
+    target: Option<&Node>,
+    include_import_derived: bool,
 ) -> bool {
     if ctx.class_expressions().is_some_and(|index| {
         index.by_name.get(name).is_some_and(|classes| {
@@ -1815,11 +1847,11 @@ pub(crate) fn js_binding_around_reference(
                 && target.start_line >= func.start_line
                 && target.start_line <= func.end_line
             {
-                return js_binding_encloses_reference_excluding(name, func, r, ctx, Some(target))
+                return js_binding_encloses_reference_excluding(name, func, r, ctx, Some(target), include_import_derived)
                     || js_target_replaced_by_binding(name, func, r, ctx, target);
             }
         }
-        if js_binding_encloses_reference(name, func, r, ctx) {
+        if js_binding_encloses_reference_excluding(name, func, r, ctx, None, include_import_derived) {
             return true;
         }
     }
@@ -1844,7 +1876,7 @@ fn binding_is_import_derived(binding: &JsPatternBinding, name: &str, code: &str)
         || (is_dynamic_import_callback(code, binding.start) && namespace)
 }
 
-/// @param file_path: input; @param source: input; @param ctx: input.
+/// @param file_path: source file path; @param source: source text; @param ctx: resolution context.
 fn local_binding_sites(file_path: &str, source: &str, ctx: &Ctx) -> Rc<LocalBindingSites> {
     memoized::<SitesMemo>(ctx, file_path.to_string(), || {
         let var_decls = re!(r"\b(?:const|let|var)\s", "g")
@@ -1878,12 +1910,12 @@ fn local_binding_sites(file_path: &str, source: &str, ctx: &Ctx) -> Rc<LocalBind
     })
 }
 
-/// @param text: input.
+/// @param text: source text.
 fn import_binding_value(text: &str) -> bool {
     re!(r"^\s*(?:await\s+)?(?:require|import)\s*\(").is_match(text)
 }
 
-/// @param source: input; @param at: input.
+/// @param source: source text; @param at: source offset.
 fn enclosing_open_paren(source: &str, at: usize) -> Option<usize> {
     let mut depth: i64 = 0;
     let mut back = 0usize;
@@ -1907,7 +1939,7 @@ fn enclosing_open_paren(source: &str, at: usize) -> Option<usize> {
     None
 }
 
-/// @param source: input; @param name: input; @param sites: input.
+/// @param source: source text; @param name: local name; @param sites: sites.
 fn binds_at_sites(source: &str, name: &str, sites: &LocalBindingSites) -> bool {
     let patterns = local_binding_patterns(name, "y");
     if sites.pattern_unknown || sites.pattern_names.contains(name) {
@@ -1986,7 +2018,7 @@ fn binds_at_sites(source: &str, name: &str, sites: &LocalBindingSites) -> bool {
     false
 }
 
-/// @param source: input; @param name: input.
+/// @param source: source text; @param name: local name.
 fn binds_anywhere(source: &str, name: &str) -> bool {
     let patterns = local_binding_patterns(name, "");
     for m in patterns.decl.captures_iter(source) {
@@ -1998,7 +2030,7 @@ fn binds_anywhere(source: &str, name: &str) -> bool {
     patterns.fn_.is_match(source) || patterns.param.is_match(source) || Re::cached(&format!(r"(?:^|[^\w$.]){n}\s*=>"), "").is_match(source)
 }
 
-/// @param name: input; @param file_path: input; @param ctx: input.
+/// @param name: local name; @param file_path: source file path; @param ctx: resolution context.
 pub fn is_locally_bound_js_name(name: &str, file_path: &str, ctx: &Ctx) -> bool {
     memoized::<LocalBindingMemo>(ctx, format!("{file_path}\0{name}"), || {
         let source = ctx.read_file(file_path).map(|s| s.to_string()).unwrap_or_default();

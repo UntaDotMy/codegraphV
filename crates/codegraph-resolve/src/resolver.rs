@@ -777,7 +777,7 @@ impl ReferenceResolver {
         self.ctx.with_view(mockless, class_free, || self.resolve_one_in(r))
     }
 
-    /// @param r: input.
+    /// @param r: reference.
     fn resolve_rust_path_value(&self, r: &UnresolvedRef) -> Option<ResolvedRef> {
         let as_call = UnresolvedRef { reference_kind: ReferenceKind::Edge(EdgeKind::Calls), ..r.clone() };
         let hit = self.resolve_one_in(&as_call)?;
@@ -1344,7 +1344,11 @@ impl ReferenceResolver {
         if target.decorators.as_ref().is_some_and(|decorators| !decorators.is_empty())
             || self.fnref_target_decorated(&target)
             || self.fnref_target_rebound(&target)
+            || self.fnref_this_member_rebound(r, &target)
         {
+            return false;
+        }
+        if self.fnref_reference_module_rebound(r, &target) {
             return false;
         }
         let reference = &r.original;
@@ -1359,21 +1363,6 @@ impl ReferenceResolver {
         if r.resolved_by == ResolvedBy::Import && r.confidence >= 0.9 && js_or_python {
             if bare {
                 return true;
-            }
-            if is_js_family(reference.language) {
-                let mut parts = reference.reference_name.split('.');
-                if let (Some(root), Some(member), None) =
-                    (parts.next(), parts.next(), parts.next())
-                {
-                    return target.name == member
-                        && self
-                            .ctx
-                            .get_import_mappings(&reference.file_path, reference.language)
-                            .iter()
-                            .any(|mapping| {
-                                mapping.local_name == root && mapping.is_namespace
-                            });
-                }
             }
             return false;
         }
@@ -1424,6 +1413,48 @@ impl ReferenceResolver {
         false
     }
 
+    /// @param r: resolved reference; @param target: candidate declaration.
+    fn fnref_reference_module_rebound(&self, r: &ResolvedRef, target: &Node) -> bool {
+        let reference = &r.original;
+        if !re!(r"^[A-Za-z_$][\w$]*$").is_match(&reference.reference_name) {
+            return false;
+        }
+        let Some(lines) = self.ctx.get_file_lines(&reference.file_path) else {
+            return false;
+        };
+        let name = escape_regex(&reference.reference_name);
+        let assign = Re::cached(
+            &format!(r"^{name}\s*(?::[^=]+)?=(?![=>])"),
+            "",
+        );
+        let redef = Re::cached(
+            &format!(r"^(?:async\s+)?(?:def|class|function\s*\*?|const|let|var)\s+{name}\b"),
+            "",
+        );
+        lines.iter().enumerate().any(|(index, line)| {
+            let own_declaration = target.file_path == reference.file_path
+                && index as u32 + 1 == target.start_line;
+            !own_declaration && (assign.is_match(line) || redef.is_match(line))
+        })
+    }
+
+    /// @param r: resolved reference; @param target: candidate declaration.
+    fn fnref_this_member_rebound(&self, r: &ResolvedRef, target: &Node) -> bool {
+        let Some(member) = r.original.reference_name.strip_prefix("this.") else {
+            return false;
+        };
+        let Some(lines) = self.ctx.get_file_lines(&target.file_path) else {
+            return false;
+        };
+        let name = escape_regex(member);
+        let assign = Re::cached(&format!(r"\bthis\s*\.\s*{name}\s*=(?![=>])"), "");
+        let field = Re::cached(
+            &format!(r"^\s*(?:public\s+|private\s+|protected\s+|readonly\s+|static\s+)*{name}\s*(?::[^=;]+)?=(?![=>])"),
+            "",
+        );
+        lines.iter().any(|line| assign.is_match(line) || field.is_match(line))
+    }
+
     /// @param target: candidate declaration.
     fn fnref_target_rebound(&self, target: &Node) -> bool {
         crate::name_matcher::util::memoized::<FnRefReboundMemo>(&self.ctx, target.id.clone(), || {
@@ -1464,7 +1495,8 @@ impl ReferenceResolver {
                 }
             }
             let skip = (line_number >= target.start_line && line_number <= target.end_line)
-                || line.starts_with(char::is_whitespace);
+                || (target.language == Language::Python
+                    && line.starts_with(char::is_whitespace));
             if !skip {
                 for pattern in [&assign, &destructure, &increment] {
                     if let Some(found) = pattern.find(&blanked) {
@@ -1476,9 +1508,8 @@ impl ReferenceResolver {
                                 at_depth -= 1;
                             }
                         }
-                        if target.language == Language::Python || at_depth <= 0 {
-                            return true;
-                        }
+                        let _ = at_depth;
+                        return true;
                     }
                 }
             }
@@ -1487,7 +1518,7 @@ impl ReferenceResolver {
         false
     }
 
-    /// @param resolved: input.
+    /// @param resolved: resolved references.
     pub fn create_edges(&self, resolved: &[ResolvedRef]) -> Vec<Edge> {
         let mut edges = Vec::new();
         for r in resolved {
@@ -2626,7 +2657,7 @@ impl ReferenceResolver {
         }
     }
 
-    /// @param r: input.
+    /// @param r: reference.
     fn resolve_this_member_fn_ref(&self, r: &UnresolvedRef) -> Option<ResolvedRef> {
         let ctx = &*self.ctx;
         let member = &r.reference_name["this.".len()..];
@@ -2662,7 +2693,7 @@ impl ReferenceResolver {
         Some(ResolvedRef::new(r, target.id.clone(), confidence, ResolvedBy::FunctionRef))
     }
 
-    /// @param ty: input.
+    /// @param ty: ty.
     fn same_named_value_of_type(&self, ty: &Node) -> Option<NodeRef> {
         const TYPE_COMPANION_VALUE_KINDS: [NodeKind; 5] = [NodeKind::Function, NodeKind::Class, NodeKind::Component, NodeKind::Constant, NodeKind::Variable];
         self.ctx

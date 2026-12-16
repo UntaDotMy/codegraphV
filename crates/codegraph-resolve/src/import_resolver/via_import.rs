@@ -978,7 +978,7 @@ fn resolve_lua_require(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
 
 // -- Object literals -----------------------------------------------------------------------------
 
-/// @param container: input; @param member: input; @param r: input; @param ctx: input.
+/// @param container: container; @param member: member; @param r: reference; @param ctx: resolution context.
 fn resolve_object_literal_alias(container: &Node, member: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     if !matches!(container.kind, NodeKind::Constant | NodeKind::Variable) || !super::exports::is_js_family_path(&container.file_path) {
         return None;
@@ -1126,7 +1126,7 @@ pub fn reaches_ambient_module(r: &UnresolvedRef, specifier: &str, declaring_file
     last_name_kind && mappings.iter().any(|m| leads_to(&m.source, &|_| false))
 }
 
-/// @param r: input; @param ctx: input.
+/// @param r: reference; @param ctx: resolution context.
 pub fn resolve_via_import(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     if let Some(module_file) = js_module_file(r, ctx) {
         if let Some(file_node) = file_node_of(&module_file, ctx) {

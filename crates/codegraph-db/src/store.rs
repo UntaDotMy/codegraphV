@@ -1531,7 +1531,7 @@ impl Store {
         )
     }
 
-    /// @param id: input; @param incoming: input; @param limit: input.
+    /// @param id: id; @param incoming: incoming; @param limit: limit.
     pub fn impact_edges(&self, id: &str, incoming: bool, limit: usize) -> Result<Vec<Edge>> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let (column, filter, peer) = if incoming {

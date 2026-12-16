@@ -35,12 +35,14 @@ lists label them "via callback registration".
 function-as-value edge as `calls` only when the resolver also recorded
 `fnRefIdentity: "proven"`. The marker is an allowlist, not a confidence
 threshold: a non-guessed bare JavaScript/TypeScript or Python import, a
-JavaScript namespace member whose root import mapping is a namespace, a
 unique same-file JavaScript/TypeScript or Python bare reference, a unique
 same-file `this.member`, or a Rust `::` path. Decorated targets, guessed or
 name-only matches, object-literal/static/instance members and other
 languages or shapes remain unproven until each path has its own proof and
-shadow test.
+shadow test. A JavaScript namespace member such as `ns.helper` is not
+currently captured as a function-value reference, so it carries no proven
+identity. A target rebound by assignment, or a `this.member` replaced by a
+field or constructor assignment, likewise stays unproven.
 
 A parameter, local or destructured binding in an enclosing JavaScript,
 TypeScript or Python scope shadows an imported or top-level namesake and

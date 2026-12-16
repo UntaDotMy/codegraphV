@@ -5,7 +5,7 @@ use super::infer::{infer_local_receiver_type, GoReceiverDecl};
 use super::members::infer_member_receiver_type;
 use super::js_imports::{import_binds_other, is_out_of_repo_binding};
 use super::js_scope::{
-    is_locally_bound_js_name, js_binding_around_reference, js_candidate_binding_encloses_reference,
+    is_locally_bound_js_name, js_binding_around_reference_fnref, js_candidate_binding_encloses_reference,
     js_declaration_visible_at, js_function_local_scope,
 };
 use super::method::{receiver_link, resolve_method_on_type, shares_receiver_word};
@@ -226,7 +226,7 @@ fn names_module_of(receiver: &str, f: &NodeRef, ctx: &Ctx) -> bool {
     if stem == "__init__" { folder == Some(last) } else { last == stem }
 }
 
-/// @param r: input; @param ctx: input.
+/// @param r: reference; @param ctx: resolution context.
 pub fn match_function_ref(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     if r.reference_name.starts_with("this.") {
         return None;
@@ -303,7 +303,7 @@ pub fn match_function_ref(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             if n.qualified_name.contains("::") {
                 nested_def_is_nearest
             } else {
-                n.kind != NodeKind::Function
+                !matches!(n.kind, NodeKind::Function | NodeKind::Class)
                     || !super::python::is_python_bound_around_call(r, ctx)
             }
         });
@@ -317,7 +317,7 @@ pub fn match_function_ref(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     {
         candidates.retain(|n| {
             js_candidate_binding_encloses_reference(&r.reference_name, r, ctx, n)
-                && !js_binding_around_reference(&r.reference_name, r, ctx, Some(&**n))
+                && !js_binding_around_reference_fnref(&r.reference_name, r, ctx, Some(&**n))
         });
         if candidates.is_empty() {
             return None;

@@ -21,7 +21,7 @@ memo_map!(OutsideNames, String, bool);
 memo_map!(CommentFreeLines, String, Rc<Vec<String>>);
 memo_map!(TopLevelBound, String, bool);
 
-/// @param result: input; @param r: input; @param ctx: input.
+/// @param result: resolution result; @param r: reference; @param ctx: resolution context.
 pub fn is_import_shadowed_by_python_binding(result: &crate::types::ResolvedRef, r: &UnresolvedRef, ctx: &Ctx) -> bool {
     if r.language != Language::Python || r.reference_kind != codegraph_types::ReferenceKind::FunctionRef || !re!(r"^[A-Za-z_]\w*$").is_match(&r.reference_name) {
         return false;

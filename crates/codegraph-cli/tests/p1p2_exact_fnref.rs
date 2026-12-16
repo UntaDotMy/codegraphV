@@ -1,9 +1,9 @@
-//! Exact fnRef traversal (0.0.17 accuracy): a function handed on as a
-//! value is dispatch for the exact surface only. The graph keeps the
+//! Exact function-value traversal: proven identity is dispatch, unproven
+//! identity is context, and shadowed identity abstains.
 use std::path::Path;
 use std::process::{Command, Output};
 
-/// @param root: input; @param home: input.
+/// @param root: root; @param home: home.
 fn binary(root: &Path, home: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_codegraphV"));
     command
@@ -17,15 +17,15 @@ fn binary(root: &Path, home: &Path) -> Command {
     }
     command
 }
-/// @param output: input.
+/// @param output: output.
 fn out(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
-/// @param output: input.
+/// @param output: output.
 fn err(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
-/// @param files: input.
+/// @param files: fixture files.
 fn project(files: &[(&str, &str)]) -> (tempfile::TempDir, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
@@ -38,7 +38,7 @@ fn project(files: &[(&str, &str)]) -> (tempfile::TempDir, tempfile::TempDir) {
     assert!(init.status.success(), "{} {}", out(&init), err(&init));
     (dir, home)
 }
-/// @param dir: input; @param home: input; @param args: input.
+/// @param dir: dir; @param home: home; @param args: args.
 fn run(dir: &Path, home: &Path, args: &[&str]) -> String {
     let result = binary(dir, home).args(args).output().unwrap();
     assert!(result.status.success(), "{} {}", out(&result), err(&result));

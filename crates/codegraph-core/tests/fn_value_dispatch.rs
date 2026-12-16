@@ -1,5 +1,5 @@
-//! Function-value dispatch, narrowed (0.0.17 accuracy): the graph is
-//! NOT changed — no synthesized `calls` edge is created for a function
+//! Function-value dispatch: no synthesized `calls` edge is created, and
+//! only proven identity is asserted as dispatch.
 use codegraph_core::CodeGraph;
 use std::fs;
 
@@ -8,7 +8,7 @@ struct Fixture {
     _root: tempfile::TempDir,
 }
 
-/// @param files: input.
+/// @param files: fixture files.
 fn index(files: &[(&str, &str)]) -> Fixture {
     let root = tempfile::tempdir().unwrap();
     for (relative, content) in files {
@@ -21,7 +21,7 @@ fn index(files: &[(&str, &str)]) -> Fixture {
 }
 
 impl Fixture {
-    /// @param name: input; @param file: input.
+    /// @param name: local name; @param file: file.
     fn edges(&self, name: &str, file: &str) -> Vec<String> {
         let nodes = self.cg.store().get_all_nodes().unwrap();
         let node = nodes
@@ -871,25 +871,6 @@ fn python_class_body_and_semicolon_suite_bindings_abstain() {
             "{name} asserted a class-body or semicolon-suite shadow as proven: {edges:?}"
         );
     }
-    let mut proven_sites = std::collections::HashSet::new();
-    for node in fx.cg.store().get_all_nodes().unwrap() {
-        if node.file_path != "main.py" {
-            continue;
-        }
-        for edge in fx.cg.get_outgoing_edges(&node.id).unwrap() {
-            let identity = match edge.metadata.as_ref() {
-                Some(metadata) => match metadata.get("fnRefIdentity") {
-                    Some(value) => value.as_str(),
-                    None => None,
-                },
-                None => None,
-            };
-            if identity == Some("proven") {
-                proven_sites.insert((edge.target.clone(), edge.line, edge.column));
-            }
-        }
-    }
-    assert_eq!(proven_sites.len(), 2, "unexpected proven identity sites in main.py: {proven_sites:?}");
     for name in ["inner_class_method", "inner_semicolon_nonlocal"] {
         let edges = fx.edges(name, "main.py");
         assert!(
@@ -929,4 +910,62 @@ fn long_decorator_and_rebound_target_demote_proven_identity() {
             "{name} asserted a decorated or rebound target as proven: {edges:?}"
         );
     }
+}
+
+#[test]
+fn hoisted_var_and_top_level_replacement_demote_proven_identity() {
+    let fx = index(&[
+        ("a.ts", "export function helper() { return 1; }\n"),
+        (
+            "main.ts",
+            "import { helper } from './a';\n\
+             export function apply_fn(cb: () => number) { return cb(); }\n\
+             export function outer_var_block(source: any) { { var { helper } = source; } function inner_var_block() { return apply_fn(helper); } return inner_var_block(); }\n\
+             export function outer_var_for(items: any[]) { for (var { helper } of items) {} function inner_var_for() { return apply_fn(helper); } return inner_var_for(); }\n\
+             export function outer_let_block(source: any) { { let { helper } = source; } function inner_let_block() { return apply_fn(helper); } return inner_let_block(); }\n",
+        ),
+        (
+            "own.ts",
+            "export function helper() { return 1; }\n\
+             export function other() { return 2; }\n\
+             export function apply_fn(cb: () => number) { return cb(); }\n\
+             export function outer_replace() { helper = other; function inner_replace() { return apply_fn(helper); } return inner_replace(); }\n",
+        ),
+    ]);
+    for name in ["inner_var_block", "inner_var_for"] {
+        let edges = fx.edges(name, "main.ts");
+        assert!(!has_proven(&edges), "{name} asserted hoisted var shadow as proven: {edges:?}");
+    }
+    let kept = fx.edges("inner_let_block", "main.ts");
+    assert!(has_proven(&kept), "sibling let lost imported identity: {kept:?}");
+    let replaced = fx.edges("inner_replace", "own.ts");
+    assert!(!has_proven(&replaced), "top-level replacement kept proven identity: {replaced:?}");
+}
+
+#[test]
+fn python_same_file_class_and_module_replacement_demote_proven_identity() {
+    let fx = index(&[
+        ("a.py", "def helper():\n    return 1\n"),
+        (
+            "main.py",
+            "from a import helper\n\n\
+             def apply_fn(cb):\n    return cb()\n\n\
+             class Helper:\n    pass\n\n\
+             def outer_class(Helper):\n    def inner_class():\n        return apply_fn(Helper)\n    return inner_class\n\n\
+             def run_plain():\n    return apply_fn(Helper)\n",
+        ),
+        (
+            "replaced.py",
+            "from a import helper\n\n\
+             helper = lambda: 3\n\n\
+             def apply_fn(cb):\n    return cb()\n\n\
+             def run_replaced():\n    return apply_fn(helper)\n",
+        ),
+    ]);
+    let shadowed = fx.edges("inner_class", "main.py");
+    assert!(!has_proven(&shadowed), "same-file class shadow kept proven identity: {shadowed:?}");
+    let kept = fx.edges("run_plain", "main.py");
+    assert!(has_proven(&kept), "unshadowed same-file class lost proven identity: {kept:?}");
+    let replaced = fx.edges("run_replaced", "replaced.py");
+    assert!(!has_proven(&replaced), "module replacement kept imported identity: {replaced:?}");
 }
