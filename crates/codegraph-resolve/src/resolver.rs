@@ -794,7 +794,13 @@ impl ReferenceResolver {
         if is_rust_other_types_method(&target, ty.strip_prefix("r#").unwrap_or(ty), &self.ctx) {
             return None;
         }
-        Some(ResolvedRef::new(r, target.id.clone(), hit.confidence, ResolvedBy::FunctionRef))
+        let mut resolved = ResolvedRef::new(r, target.id.clone(), hit.confidence, ResolvedBy::FunctionRef);
+        // Rewrapping the call hit must not launder a name-only or ambiguous
+        // resolution into a proven function identity.
+        resolved.by_name = hit.by_name;
+        resolved.also_targets = hit.also_targets;
+        resolved.metadata = hit.metadata;
+        Some(resolved)
     }
 
     fn resolve_one_in(&self, r: &UnresolvedRef) -> Option<ResolvedRef> {
@@ -2511,7 +2517,10 @@ impl ReferenceResolver {
                 target = c.clone();
             }
         }
-        Some(ResolvedRef::new(r, target.id.clone(), 0.95, ResolvedBy::FunctionRef))
+        // Several same-named members (overloads, merged declarations) are not
+        // a proven identity: earliest wins as registration context only.
+        let confidence = if candidates.len() == 1 { 0.95 } else { 0.9 };
+        Some(ResolvedRef::new(r, target.id.clone(), confidence, ResolvedBy::FunctionRef))
     }
 
     // -- Gates ---------------------------------------------------------------------

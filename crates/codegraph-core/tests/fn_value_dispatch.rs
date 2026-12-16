@@ -50,9 +50,15 @@ impl Fixture {
                     .and_then(|m| m.get("synthesizedBy"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
+                let identity = e
+                    .metadata
+                    .as_ref()
+                    .and_then(|m| m.get("fnRefIdentity"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
                 Some(format!(
-                    "{} {}@{} fnRef={} synthesizedBy={}",
-                    e.kind, target.name, target.file_path, fn_ref, synthesized
+                    "{} {}@{} fnRef={} synthesizedBy={} identity={}",
+                    e.kind, target.name, target.file_path, fn_ref, synthesized, identity
                 ))
             })
             .collect();
@@ -86,7 +92,7 @@ fn ts_fn_value_graph_unchanged() {
     // edge, pinned to the imported identity, and gain no calls edge.
     let run_it = fx.edges("run_it", "main.ts");
     assert!(
-        run_it.iter().any(|e| e == "references helper@a.ts fnRef=true synthesizedBy="),
+        run_it.iter().any(|e| e == "references helper@a.ts fnRef=true synthesizedBy= identity=proven"),
         "run_it fnRef reference missing: {run_it:?}"
     );
     assert!(
@@ -99,7 +105,7 @@ fn ts_fn_value_graph_unchanged() {
     );
     let table = fx.edges("table", "main.ts");
     assert!(
-        table.iter().any(|e| e == "references helper@a.ts fnRef=true synthesizedBy="),
+        table.iter().any(|e| e == "references helper@a.ts fnRef=true synthesizedBy= identity=proven"),
         "table fnRef reference missing: {table:?}"
     );
     assert!(
@@ -215,7 +221,7 @@ fn ts_outer_shadow_abstains_and_nested_declaration_keeps_identity() {
     }
     let valid = fx.edges("inner_valid", "main.ts");
     assert!(
-        valid.iter().any(|e| e == "references helper@main.ts fnRef=true synthesizedBy="),
+        valid.iter().any(|e| e == "references helper@main.ts fnRef=true synthesizedBy= identity=proven"),
         "nested declaration identity missing: {valid:?}"
     );
     assert!(
@@ -246,7 +252,7 @@ fn python_outer_shadow_abstains_and_nested_declaration_keeps_identity() {
     }
     let valid = fx.edges("inner_valid", "main.py");
     assert!(
-        valid.iter().any(|e| e == "references helper@main.py fnRef=true synthesizedBy="),
+        valid.iter().any(|e| e == "references helper@main.py fnRef=true synthesizedBy= identity=proven"),
         "nested declaration identity missing: {valid:?}"
     );
     assert!(

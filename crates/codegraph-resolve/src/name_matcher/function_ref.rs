@@ -10,7 +10,7 @@ use super::go::*;
 use super::pending::*;
 use super::python::{
     is_python_module_global, is_python_property, python_binds_locally, python_derives_from, python_field_type, python_global_bindings, python_global_members,
-    python_global_receiver_target, python_import_keys, python_local_type, python_members, python_ref_class, PythonBinding,
+    python_global_receiver_target, python_import_keys, python_local_type, python_members, python_nested_def_is_nearest_binding, python_ref_class, PythonBinding,
 };
 use super::python_scope::{is_fixture_in_reach, is_python_locally_bound, python_from_imports};
 use super::reach::is_lexically_reachable;
@@ -289,7 +289,10 @@ pub fn match_function_ref(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
         && !candidates.iter().any(|n| is_fixture_in_reach(n, &r.file_path, ctx))
         && super::python::is_python_bound_around_call(r, ctx)
     {
-        candidates.retain(|n| n.kind != NodeKind::Function || n.qualified_name.contains("::"));
+        let nested_def_is_nearest = super::python::python_nested_def_is_nearest_binding(r, ctx);
+        candidates.retain(|n| {
+            n.kind != NodeKind::Function || (n.qualified_name.contains("::") && nested_def_is_nearest)
+        });
         if candidates.is_empty() {
             return None;
         }

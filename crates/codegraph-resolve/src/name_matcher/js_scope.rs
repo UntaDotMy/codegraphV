@@ -64,7 +64,7 @@ fn param_source(n: &str) -> String {
     // (`...helper`) or an array element (`[helper]`). A rename source
     // (`{ helper: other }`) binds the other name, not this one.
     let destructured = format!(
-        r"(?:\{{\s*(?:[^{{}}]*?,\s*)?(?:[\w$]+\s*:\s*|\.\.\.\s*)?{n}(?![\w$])\s*(?=[,}}=])[^{{}}]*\}}|\[\s*(?:[^\]]*?,\s*)?(?:\.\.\.\s*)?{n}(?![\w$])\s*(?=[,\]}}])[^\]]*\])"
+        r"(?:\{{\s*(?:[^{{}}]*?,\s*)?(?:[\w$]+\s*:\s*(?:\{{\s*(?:[^{{}}]*?,\s*)?(?:[\w$]+\s*:\s*|\.\.\.\s*)?)?|\.\.\.\s*)?{n}(?![\w$])\s*(?=[,}}=])[^{{}}]*\}}+|\[\s*(?:[^\]]*?,\s*)?(?:\{{\s*(?:[^{{}}]*?,\s*)?(?:[\w$]+\s*:\s*|\.\.\.\s*)?|\.\.\.\s*)?{n}(?![\w$])\s*(?=[,\]}}])[^\]]*\])"
     );
     format!(
         r"\(\s*(?:(?:{PARAM_MODIFIERS}(?:\.\.\.)?[\w$]+|{PARAM_BRACE}|{PARAM_BRACKET})(?:\s*(?:\?\s*)?:{part}+|\s*={part}+|\s*),\s*)*(?:{PARAM_MODIFIERS}{n}(?![\w$])|{destructured})(?:\s*\??\s*:{part}*)?(?:\s*={part}*)?(?:\s*,(?:[^()]|{PARAM_PAREN})*)?\)\s*(?::[^=;{{]*)?(?:=>|\{{)"
@@ -77,7 +77,7 @@ pub fn local_binding_patterns(name: &str, flags: &str) -> LocalBindingPatterns {
     let cached = |source: &str| if flags.contains('y') { Re::cached_interpreted(source, flags) } else { Re::cached(source, flags) };
     let n = escape_regex(name);
     LocalBindingPatterns {
-        decl: cached(&format!(r"\b(?:const|let|var)\s+(?:{n}(?![\w$])|[{{\[][^;=]*?\b{n}(?![\w$])[^;=]*?[}}\]])\s*(?:=\s*([^;\n]*))?")),
+        decl: cached(&format!(r"\b(?:const|let|var)\s+(?:{n}(?![\w$])|[{{\[][^;]*?\b{n}(?![\w$])[^;]*?[}}\]])\s*(?:=\s*([^;\n]*))?")),
         fn_: cached(&format!(r"\b(?:function|class)\s+{n}(?![\w$])")),
         param: cached(&param_source(&n)),
     }
@@ -361,7 +361,7 @@ fn js_binding_encloses_reference(name: &str, func: &Node, r: &UnresolvedRef, ctx
     let n = escape_regex(name);
     let declaration = Re::cached(
         &format!(
-            r"\b(?:(?:const|let|var)\s+(?:{n}(?![\w$])(?!\s*[,\]}}])|\{{[^{{}}]*\b{n}\b[^{{}}]*\}}|\[[^\[\]]*\b{n}\b[^\[\]]*\])(\s*=\s*(?:await\s+)?(?:require|import)\s*\()?|(?:function|class)\s+{n}(?![\w$]))"
+            r"\b(?:(?:const|let|var)\s+(?:{n}(?![\w$])(?!\s*[,\]}}])|\{{(?:[^{{}}]|\{{[^{{}}]*\}})*\b{n}\b(?:[^{{}}]|\{{[^{{}}]*\}})*\}}|\[(?:[^\[\]]|\[[^\[\]]*\])*\b{n}\b(?:[^\[\]]|\[[^\[\]]*\])*\])(\s*=\s*(?:await\s+)?(?:require|import)\s*\()?|(?:function|class)\s+{n}(?![\w$]))"
         ),
         "g",
     );
@@ -374,6 +374,54 @@ fn js_binding_encloses_reference(name: &str, func: &Node, r: &UnresolvedRef, ctx
         let open = if in_for_head { js_for_statement_open_at_end(&units, unit_at(at)) } else { js_block_open_at_end(&units, unit_at(at)) };
         if open {
             return true;
+        }
+    }
+    // A lexical declaration binds its whole block, including a nested function
+    // written before the declaration. Scan the rest of this function for a
+    // declaration whose enclosing block also contains the reference; a `var`
+    // hoists to the function unless it sits in another nested function.
+    let full_through = js_function_code_through(func, &r.file_path, func.end_line, ctx);
+    if utf16_len(&full_through) <= 100_000 {
+        let full_units = blanked_code_units(&full_through, None);
+        let full_code = String::from_utf16_lossy(&full_units);
+        let ref_unit = units.len();
+        for m in declaration.captures_iter(&full_code) {
+            if m.text(1).is_some() {
+                continue;
+            }
+            let whole = m.get(0).unwrap();
+            if whole.start() < cut.len() {
+                continue;
+            }
+            let decl_unit = utf16_len(&full_code[..whole.start()]);
+            let decl_line = func.start_line + full_code[..whole.start()].matches('\n').count() as u32;
+            let in_other_function = ctx.get_nodes_in_file(&r.file_path).iter().any(|node| {
+                node.id != func.id
+                    && matches!(node.kind, NodeKind::Function | NodeKind::Method)
+                    && node.start_line <= decl_line
+                    && node.end_line >= decl_line
+                    && !(node.start_line <= r.line && node.end_line >= r.line)
+            });
+            if in_other_function {
+                continue;
+            }
+            if whole.as_str().starts_with("var") {
+                return true;
+            }
+            let mut stack: Vec<usize> = Vec::new();
+            for (i, &c) in full_units.iter().enumerate().take(decl_unit) {
+                if c == u('{') {
+                    stack.push(i);
+                } else if c == u('}') {
+                    stack.pop();
+                }
+            }
+            if let Some(&block_start) = stack.last() {
+                let block_end = js_block_end(&full_units, block_start + 1);
+                if block_start < ref_unit && ref_unit < block_end {
+                    return true;
+                }
+            }
         }
     }
     for (start, end) in param_list_matches(name, &code) {
@@ -391,7 +439,7 @@ fn js_binding_encloses_reference(name: &str, func: &Node, r: &UnresolvedRef, ctx
     // pattern above cannot see `({ helper }: Props)` or `([helper])`.
     let destructured_param = Re::cached(
         &format!(
-            r"\(\s*(?:(?:[^()]|{PARAM_PAREN})*,\s*)?(?:\{{[^{{}}]*\b{n}\b[^{{}}]*\}}|\[[^\[\]]*\b{n}\b[^\[\]]*\])\s*(?:\?\s*)?(?::(?:[^=;{{}}()]|{PARAM_BRACE}|{PARAM_PAREN})*)?(?:\s*=(?:[^,()]|{PARAM_PAREN})*)?(?:\s*,(?:[^()]|{PARAM_PAREN})*)?\)\s*(?::(?:[^=;{{}}()]|{PARAM_BRACE})*)?(=>|\{{)"
+            r"\(\s*(?:(?:[^()]|{PARAM_PAREN})*,\s*)?(?:\{{(?:[^{{}}]|\{{[^{{}}]*\}})*\b{n}\b(?:[^{{}}]|\{{[^{{}}]*\}})*\}}|\[(?:[^\[\]]|\[[^\[\]]*\])*\b{n}\b(?:[^\[\]]|\[[^\[\]]*\])*\])\s*(?:\?\s*)?(?::(?:[^=;{{}}()]|{PARAM_BRACE}|{PARAM_PAREN})*)?(?:\s*=(?:[^,()]|{PARAM_PAREN})*)?(?:\s*,(?:[^()]|{PARAM_PAREN})*)?\)\s*(?::(?:[^=;{{}}()]|{PARAM_BRACE})*)?(=>|\{{)"
         ),
         "g",
     );

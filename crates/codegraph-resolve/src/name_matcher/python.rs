@@ -1295,6 +1295,78 @@ pub fn is_python_bound_around_call(r: &UnresolvedRef, ctx: &Ctx) -> bool {
     bound
 }
 
+/// Whether the nearest Python binding of the reference's name is a nested `def`/`class`
+/// declaration itself, rather than a nearer parameter, assignment or import that shadows a
+/// declaration in an outer scope. Function-reference resolution may retain a nested declaration
+/// only in this case: `outer` defining `helper` does not make `helper` that declaration inside
+/// `middle(helper)`.
+pub fn python_nested_def_is_nearest_binding(r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    let name = &r.reference_name;
+    if r.language != Language::Python || !re!(r"^[A-Za-z_]\w*$").is_match(name) {
+        return false;
+    }
+    let lines = python_member_lines(&r.file_path, ctx);
+    let statements = python_statement_starts(&r.file_path, ctx);
+    if r.line > 0 && !lines.is_empty() {
+        let mut i = (r.line as usize - 1).min(lines.len() - 1);
+        while i > 0 && !statements[i] {
+            i -= 1;
+        }
+        if python_line_bindings(&lines, i, &statements, name).iter().any(|b| matches!(b, PythonBinding::Other { .. })) {
+            return false;
+        }
+    }
+    let param = Re::cached(&format!(r"[(,]\s*\*{{0,2}}{}\s*[:=,)]", escape_regex(name)), "");
+    let nodes = ctx.get_nodes_in_file(&r.file_path);
+    let mut scopes: Vec<&NodeRef> =
+        nodes.iter().filter(|n| matches!(n.kind, NodeKind::Function | NodeKind::Method) && n.start_line <= r.line && n.end_line >= r.line).collect();
+    scopes.sort_by(|a, b| b.start_line.cmp(&a.start_line));
+    for scope in scopes {
+        let own = python_own_lines(Some(scope), &r.file_path, ctx);
+        let bindings: Vec<PythonBinding> = own.iter().flat_map(|&i| python_line_bindings(&lines, i, &statements, name)).collect();
+        if bindings.iter().any(|b| matches!(b, PythonBinding::Global)) {
+            return false;
+        }
+        let def = own.iter().copied().find(|&i| re!(r"^\s*(?:async\s+)?def\b").is_match(&lines[i]));
+        let mut header = scope.signature.clone().unwrap_or_default();
+        let mut j = def.unwrap_or(lines.len());
+        while j < lines.len() && (Some(j) == def || !statements[j]) {
+            header.push_str(&lines[j]);
+            j += 1;
+        }
+        if param.is_match(&header) {
+            return false;
+        }
+        let nested = nodes.iter().any(|n| {
+            n.name == *name
+                && n.id != scope.id
+                && matches!(n.kind, NodeKind::Function | NodeKind::Method | NodeKind::Class)
+                && n.start_line > scope.start_line
+                && n.end_line <= scope.end_line
+                // The declaration must be a direct child of this scope, not
+                // inside a deeper function that the reference is not part of.
+                && !nodes.iter().any(|other| {
+                    other.id != scope.id
+                        && other.id != n.id
+                        && matches!(other.kind, NodeKind::Function | NodeKind::Method | NodeKind::Class)
+                        && other.start_line > scope.start_line
+                        && other.end_line <= scope.end_line
+                        && other.start_line <= n.start_line
+                        && other.end_line >= n.end_line
+                })
+        });
+        if nested {
+            // An assignment or import of the same name in the same scope can
+            // replace the declaration; identity is then not proven.
+            return bindings.is_empty();
+        }
+        if !bindings.is_empty() {
+            return false;
+        }
+    }
+    false
+}
+
 /// Walks the functions around `r`, innermost first, as `python_binds_locally` does; the first
 /// one that binds `name` decides (upstream's pythonReceiverBinding, read for a bare name).
 fn python_scope_import(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> PythonScopeImport {

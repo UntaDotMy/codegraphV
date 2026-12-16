@@ -33,13 +33,17 @@ lists label them "via callback registration".
 
 **Exact surface.** Exact callers, callees, impact and explore assert a
 function-as-value edge as `calls` only when the resolver also recorded
-`fnRefIdentity: "proven"`: an import-resolved target, or a unique same-scope
-function reference. A parameter, local or destructured binding in an enclosing
-JavaScript, TypeScript or Python scope shadows an imported or top-level
-namesake and abstains; a nested declaration keeps its identity. Unproven
-`fnRef` edges remain registration context and never extend exact impact depth
-or form an exact explore path. No `calls` edge is synthesized. Existing
-indexes need a rebuild to carry the proven-identity marker.
+`fnRefIdentity: "proven"`: a non-guessed import-resolved target, or a unique
+same-scope function reference. A parameter, local or destructured binding in
+an enclosing JavaScript, TypeScript or Python scope shadows an imported or
+top-level namesake and abstains; a nested declaration keeps its identity only
+when it is the nearest binding. Unproven `fnRef` edges remain registration
+context: they never extend exact impact depth and are never asserted as
+`calls`, although wide explore may still show them labelled `references`.
+The default callers/callees lists label only proven edges "via callback
+registration"; an unproven edge reads "via references". No `calls` edge is
+synthesized for a function value. Existing indexes need a rebuild to carry
+the proven-identity marker.
 
 Capture fires from three walkers (a node is only ever visited by one):
 `visitNode` (file/class scope), `visitForCallsAndStructure` (function bodies),

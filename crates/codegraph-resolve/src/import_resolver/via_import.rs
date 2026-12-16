@@ -985,6 +985,9 @@ fn resolve_object_literal_alias(container: &Node, member: &str, r: &UnresolvedRe
     resolve_object_literal_binding(container, member, r, ctx).map(|mut resolved| {
         resolved.confidence = 0.9;
         resolved.resolved_by = ResolvedBy::Import;
+        // Relabelling an object-literal alias as an import does not prove the
+        // function identity for exact dispatch.
+        resolved.by_name = true;
         resolved
     })
 }
@@ -1259,7 +1262,9 @@ pub fn resolve_via_import(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
                 let guessed = through_default && target.as_ref().is_none_or(|t| !is_stated_default_export(t, ctx));
                 if guessed {
                     if let Some(exported) = &exported {
-                        return Some(imported(r, &exported.id, 0.9));
+                        // The module states no default export; this member is a
+                        // guess at its shape, not a proven identity.
+                        return Some(imported(r, &exported.id, 0.9).guessed_by_name());
                     }
                 }
                 if let Some(target) = target {
@@ -1316,7 +1321,14 @@ pub fn resolve_via_import(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
                             continue;
                         }
                     }
-                    return Some(imported(r, &target.id, 0.9));
+                    let resolved = imported(r, &target.id, 0.9);
+                    // A default binding the module never states is a guess at
+                    // its first export, not a proven identity.
+                    return Some(if imp.is_default && is_esm_import_language(r.language) && !is_stated_default_export(&target, ctx) {
+                        resolved.guessed_by_name()
+                    } else {
+                        resolved
+                    });
                 }
             }
         }
