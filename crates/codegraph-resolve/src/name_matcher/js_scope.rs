@@ -1911,7 +1911,7 @@ fn js_file_binding_shadows_reference(
         if !(unknown_named || binding_shadows_name(binding, name, code, true)) {
             continue;
         }
-        if target_offset.is_some_and(|at| binding.pattern_start <= at && at <= binding.pattern_end) {
+        if target_offset.is_some_and(|at| binding.start <= at && at <= binding.end) {
             continue;
         }
         let declaration = binding.pattern_start != binding.start;
