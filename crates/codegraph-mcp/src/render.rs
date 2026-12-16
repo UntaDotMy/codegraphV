@@ -268,9 +268,7 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
                         && ((matches!(e["kind"].as_str(), Some("calls" | "instantiates"))
                                 && !(e["metadata"]["fnRef"].as_bool() == Some(true)
                                     && e["metadata"]["fnRefIdentity"].as_str() != Some("proven")))
-                            || (e["kind"].as_str() == Some("references")
-                                && e["metadata"]["fnRef"].as_bool() == Some(true)
-                                && e["metadata"]["fnRefIdentity"].as_str() == Some("proven")))
+                            )
                 })
         };
         let (calls, references): (Vec<&Value>, Vec<&Value>) = rows.into_iter().partition(|row| called(row));

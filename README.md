@@ -406,9 +406,9 @@ codegraphV migrate              move over from the original codegraph
 
 `query`, `callers`, `callees`, `impact` and `explore` also accept `--exact`, which prints
 compact labelled facts (`!exact` header, `S`/`E` lines, `~` context) instead of prose. In
-exact mode a function handed on as a value counts as dispatch only when its identity is
-proven; a shadowed, replaced, decorated or otherwise uncertain identity stays context or
-abstains rather than asserting a call. Bindings from dynamic `import()` or `require()` are
+exact mode a function handed on as a value is registration context, not dispatch, even
+when its identity is proven; a shadowed, replaced, decorated or otherwise uncertain
+identity stays context or abstains rather than asserting a call. Bindings from dynamic `import()` or `require()` are
 uncertain and abstain; static imports can be proven. Synthesized callback, event and
 Go function-field hops carry the same identity marker, so an unproven handler is not
 promoted to an exact call. Run `codegraphV index` after upgrading so existing

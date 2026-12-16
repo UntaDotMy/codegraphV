@@ -31,9 +31,10 @@ capture (tree-sitter.ts walkers, table-driven per language: src/extraction/funct
 registration sites surface with no graph-layer changes. The MCP callers/callees
 lists label them "via callback registration".
 
-**Exact surface.** Exact callers, callees, impact and explore assert a
-function-as-value edge as `calls` only when the resolver also recorded
-`fnRefIdentity: "proven"`. The marker is an allowlist, not a confidence
+**Exact surface.** Exact callers, callees, impact and explore assert only
+direct or synthesized dispatch as `calls`. A function-as-value edge whose
+identity the resolver recorded as `fnRefIdentity: "proven"` is registration
+context, not proof that the receiving code calls it. The marker is an allowlist, not a confidence
 threshold: a non-guessed bare JavaScript/TypeScript or Python import, a
 unique same-file JavaScript/TypeScript or Python bare reference, a unique
 same-file `this.member`, or a Rust `::` path. Decorated targets, guessed or
@@ -46,7 +47,7 @@ function for a top-level target in its module, unless that function
 declares a local namesake, or a `this.member` replaced by a field or
 constructor assignment, likewise stays unproven. The exact grammar
 is `S <name> <kind> <path>:<line>` for the representative definition,
-`E <source> -calls-> <target>` for an asserted call or proven dispatch,
+`E <source> -calls-> <target>` for an asserted direct or synthesized call,
 `~at <path>:<line>` only for a direct call or instantiation site, and
 `~other <source> -<kind>-> <target>` for context that is not asserted as a
 call. A registration site is never emitted as `~at`. When several same-name
@@ -54,9 +55,9 @@ definitions compete for the representative slot, a definition with a direct
 call link wins over one reached only through a proven function value. Relation
 rows are ordered direct calls first, proven function values second and other
 references last before any limit applies, so registration rows cannot displace
-direct callers or callees. In exact impact, a proven function-value edge is
-asserted only when it points toward the target at a shallower depth; a
-same-depth registration remains context.
+direct callers or callees. A proven function-value edge never extends exact
+impact depth; the registrar remains context unless a direct or synthesized
+call also links it toward the target.
 
 A parameter, local or destructured binding in an enclosing JavaScript,
 TypeScript or Python scope shadows an imported or top-level namesake and
@@ -101,18 +102,18 @@ ordinary helper, not a fixture. A nested declaration keeps its identity only whe
 the nearest binding and has not been replaced.
 
 Recognised shadowed or replaced identities abstain and may leave no edge. An
-existing unproven `fnRef` edge remains registration context: exact relations
-label it `~other`, it never extends exact impact depth, and neither narrow
-nor wide exact explore follows it as an asserted path. When proven and
-unproven edges connect the same pair, the proven edge wins. Default explore
+existing `fnRef` edge remains registration context: exact relations label it
+`~other`, it never extends exact impact depth, narrow exact explore does not
+follow it as a call path, and wide exact explore labels the hop
+`references`. Default explore
 labels a proven hop "via callback registration". Callback-channel synthesis propagates the source function-value identity onto
 the synthesized edge. Event-emitter and Go function-field synthesis carry
 proven identity only from a matching proven function-value reference;
 fallback handler or field resolution is unproven. An unproven synthesized
 edge remains context in exact mode instead of becoming an asserted call.
 Default callees list a
-proven function value with dispatch rather than under "References (not
-calls)", while the default callers list remains a relationship list. No
+proven function value under "References (not calls)", while the default
+callers list remains a relationship list. No
 `calls` edge is synthesized for a function value. Existing indexes need
 `codegraphV index` to carry the proven-identity marker; `codegraphV sync`
 does not rebuild old edges.

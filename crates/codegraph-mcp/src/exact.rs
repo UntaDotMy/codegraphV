@@ -59,13 +59,6 @@ fn is_fnref_edge(e: &Value) -> bool {
         && e["metadata"]["fnRefIdentity"].as_str() == Some("proven")
 }
 /// @param metadata: edge metadata, when present.
-fn is_proven_fnref_metadata(metadata: Option<&Metadata>) -> bool {
-    metadata.is_some_and(|m| {
-        m.get("fnRef").and_then(Value::as_bool) == Some(true)
-            && m.get("fnRefIdentity").and_then(Value::as_str) == Some("proven")
-    })
-}
-/// @param metadata: edge metadata, when present.
 fn is_unproven_fnref_metadata(metadata: Option<&Metadata>) -> bool {
     metadata.is_some_and(|m| {
         m.get("fnRef").and_then(Value::as_bool) == Some(true)
@@ -80,8 +73,7 @@ fn is_unproven_fnref_call(e: &Value) -> bool {
 }
 /// @param e: serialized graph edge.
 fn is_dispatch_edge(e: &Value) -> bool {
-    (is_call_kind(e["kind"].as_str().unwrap_or_default()) && !is_unproven_fnref_call(e))
-        || is_fnref_edge(e)
+    is_call_kind(e["kind"].as_str().unwrap_or_default()) && !is_unproven_fnref_call(e)
 }
 /// @param kind: edge kind; @param metadata: edge metadata, when present.
 fn is_asserted_call(kind: &str, metadata: Option<&Metadata>) -> bool {
@@ -707,12 +699,8 @@ fn shortest_call_path(
         let mut next: Vec<(Node, String)> = Vec::new();
         for edge in cg.get_outgoing_edges(&id)? {
             let kind = edge.kind.as_str();
-            let fnref = kind == "references" && is_proven_fnref_metadata(edge.metadata.as_ref());
             let follow = is_asserted_call(kind, edge.metadata.as_ref())
-                || fnref
                 || (wide
-                    && !(kind == "references"
-                        && is_unproven_fnref_metadata(edge.metadata.as_ref()))
                     && matches!(
                         kind,
                         "references"
@@ -726,7 +714,6 @@ fn shortest_call_path(
             if !follow || parent.contains_key(&edge.target) {
                 continue;
             }
-            let kind = if fnref { "calls" } else { kind };
             if let Some(node) = cg.get_node(&edge.target)? {
                 // Hub nodes are never intermediates; a named target is
                 // still reachable whatever its kind.
@@ -935,9 +922,7 @@ pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
         for node in &nodes {
             for edge in cg.get_outgoing_edges(&node.id)? {
                 if shown_ids.contains(edge.target.as_str())
-                    && (is_asserted_call(edge.kind.as_str(), edge.metadata.as_ref())
-                        || (edge.kind.as_str() == "references"
-                            && is_proven_fnref_metadata(edge.metadata.as_ref())))
+                    && is_asserted_call(edge.kind.as_str(), edge.metadata.as_ref())
                 {
                     dispatch_pairs.insert((node.id.clone(), edge.target.clone()));
                 }
@@ -947,9 +932,7 @@ pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
         for node in &nodes {
             for edge in cg.get_outgoing_edges(&node.id)? {
                 if shown_ids.contains(edge.target.as_str()) && edge.target != node.id {
-                    let fnref = edge.kind.as_str() == "references"
-                        && is_proven_fnref_metadata(edge.metadata.as_ref());
-                    let dispatch = is_asserted_call(edge.kind.as_str(), edge.metadata.as_ref()) || fnref;
+                    let dispatch = is_asserted_call(edge.kind.as_str(), edge.metadata.as_ref());
                     let line = format!(
                         "E {} -{}-> {}",
                         node.name,

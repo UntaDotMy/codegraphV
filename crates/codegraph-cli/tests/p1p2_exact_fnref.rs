@@ -1,4 +1,4 @@
-//! Exact function-value traversal: proven identity is dispatch, unproven
+//! Exact function-value traversal: proven identity is registration context, unproven
 //! identity is context, and shadowed identity abstains.
 use std::path::Path;
 use std::process::{Command, Output};
@@ -71,14 +71,15 @@ fn fixture() -> (tempfile::TempDir, tempfile::TempDir) {
 fn callers_exact_follows_fnref() {
     let (dir, home) = fixture();
     let text = run(dir.path(), home.path(), &["callers", "helper", "--exact"]);
-    assert!(text.contains("S run_it function main.ts:3"), "{text}");
-    assert!(text.contains("E run_it -calls-> helper"), "{text}");
-    assert!(text.contains("E table -calls-> helper"), "{text}");
+    assert!(text.contains("~context run_it function main.ts:3"), "{text}");
+    assert!(text.contains("~other run_it -references-> helper"), "{text}");
+    assert!(text.contains("~other table -references-> helper"), "{text}");
+    assert!(!text.contains("E run_it -calls-> helper"), "{text}");
     assert!(!text.contains("E pick -calls-> helper"), "returned name invented: {text}");
     assert!(!text.contains("E mention -calls-> helper"), "{text}");
     assert!(!text.contains("E compare -calls-> helper"), "{text}");
     assert_eq!(
-        text.lines().filter(|l| *l == "E run_it -calls-> helper").count(),
+        text.lines().filter(|l| *l == "~other run_it -references-> helper").count(),
         1,
         "duplicate identity asserted twice: {text}"
     );
@@ -92,7 +93,7 @@ fn callers_exact_follows_fnref() {
 fn callees_exact_follows_fnref() {
     let (dir, home) = fixture();
     let text = run(dir.path(), home.path(), &["callees", "run_it", "--exact"]);
-    assert!(text.contains("E run_it -calls-> helper"), "{text}");
+    assert!(text.contains("~other run_it -references-> helper"), "{text}");
     assert!(text.contains("E run_it -calls-> apply_fn"), "{text}");
 }
 
@@ -100,8 +101,8 @@ fn callees_exact_follows_fnref() {
 fn impact_exact_follows_fnref() {
     let (dir, home) = fixture();
     let text = run(dir.path(), home.path(), &["impact", "helper", "-d", "2", "--exact"]);
-    assert!(text.contains("E run_it -calls-> helper"), "{text}");
-    assert!(text.contains("E top -calls-> run_it"), "depth-2 through fnRef: {text}");
+    assert!(!text.contains("E run_it -calls-> helper"), "{text}");
+    assert!(!text.contains("E top -calls-> run_it"), "fnRef extended impact depth: {text}");
     assert!(!text.contains("E pick -calls-> helper"), "{text}");
 }
 
@@ -113,8 +114,9 @@ fn explore_exact_follows_fnref() {
         home.path(),
         &["explore", "how does top reach helper", "--exact"],
     );
-    assert!(text.contains("P[calls] top -> run_it -> helper"), "{text}");
-    assert!(text.contains("E run_it -calls-> helper"), "{text}");
+    assert!(text.contains("P[mixed] top -> run_it -> helper"), "{text}");
+    assert!(text.contains("E run_it -references-> helper"), "{text}");
+    assert!(!text.contains("E run_it -calls-> helper"), "{text}");
 }
 
 #[test]
@@ -175,7 +177,7 @@ fn exact_unproven_fnref_is_context_on_every_surface() {
 }
 
 #[test]
-fn exact_proven_fnref_wins_over_unproven_same_pair() {
+fn exact_proven_fnref_is_registration_context() {
     let (dir, home) = project(&[
         ("a.ts", "export function helper() { return 1; }\n"),
         (
@@ -187,9 +189,9 @@ fn exact_proven_fnref_wins_over_unproven_same_pair() {
         ),
     ]);
     let callees = run(dir.path(), home.path(), &["callees", "run_both", "--exact"]);
-    assert!(callees.contains("E run_both -calls-> helper"), "{callees}");
+    assert!(!callees.contains("E run_both -calls-> helper"), "{callees}");
     assert!(
-        !callees.contains("~other run_both -references-> helper"),
+        callees.contains("~other run_both -references-> helper"),
         "{callees}"
     );
     let explore = run(
@@ -197,17 +199,17 @@ fn exact_proven_fnref_wins_over_unproven_same_pair() {
         home.path(),
         &["explore", "how does run_both reach helper", "--exact"],
     );
-    assert!(explore.contains("E run_both -calls-> helper"), "{explore}");
-    assert!(!explore.contains("~other run_both -references-> helper"), "{explore}");
+    assert!(!explore.contains("E run_both -calls-> helper"), "{explore}");
+    assert!(explore.contains("E run_both -references-> helper"), "{explore}");
 }
 
 #[test]
-fn default_callees_lists_proven_fnref_as_dispatch() {
+fn default_callees_lists_proven_fnref_as_reference() {
     let (dir, home) = fixture();
     let text = run(dir.path(), home.path(), &["callees", "run_it"]);
     let helper_at = text.find("helper").unwrap_or(usize::MAX);
     let references_at = text.find("References (not calls):").unwrap_or(usize::MAX);
-    assert!(helper_at < references_at, "{text}");
+    assert!(helper_at > references_at, "{text}");
 }
 
 #[test]
