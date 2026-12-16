@@ -900,7 +900,7 @@ pub fn js_code_binds_name(name: &str, func: &Node, file_path: &str, line: u32, c
             "",
         )
         .is_match(&text);
-        let blanked = String::from_utf16_lossy(&blanked_code_units(&text, None)).into_owned();
+        let blanked = String::from_utf16_lossy(&blanked_code_units(&text, None));
         declared
             || js_pattern_bindings(&blanked)
                 .iter()
@@ -1155,7 +1155,7 @@ fn js_binding_encloses_reference_excluding(
     let tail = utf16_prefix(&through[line_start..], r.column as usize);
     let cut = format!("{}{}", &through[..line_start], tail);
     let units = blanked_code_units(&cut, None);
-    let code = String::from_utf16_lossy(&units).into_owned();
+    let code = String::from_utf16_lossy(&units);
     let mut byte_to_unit = vec![0usize; code.len() + 1];
     for (byte, ch) in code.char_indices() {
         for slot in byte_to_unit.iter_mut().take(byte + ch.len_utf8()).skip(byte + 1) {
@@ -1187,7 +1187,7 @@ fn js_binding_encloses_reference_excluding(
     let full_key = format!("{}\0{}\0{}", r.file_path, func.start_line, func.end_line);
     let cached = js_pattern_bindings_memo(ctx, full_key, || {
         let full = js_function_code_through(func, &r.file_path, func.end_line, ctx);
-        String::from_utf16_lossy(&blanked_code_units(&full, None)).into_owned()
+        String::from_utf16_lossy(&blanked_code_units(&full, None))
     });
     let full_code = &cached.0;
     let pattern_bindings = &cached.1;
@@ -1374,7 +1374,7 @@ fn js_target_replaced_by_binding(
     let full_key = format!("{}\0{}\0{}", r.file_path, func.start_line, func.end_line);
     let cached = js_pattern_bindings_memo(ctx, full_key, || {
         let full = js_function_code_through(func, &r.file_path, func.end_line, ctx);
-        String::from_utf16_lossy(&blanked_code_units(&full, None)).into_owned()
+        String::from_utf16_lossy(&blanked_code_units(&full, None))
     });
     let code = &cached.0;
     let pattern_bindings = &cached.1;
@@ -1708,7 +1708,7 @@ pub(crate) fn js_candidate_binding_encloses_reference(
     let full_key = format!("{}\0{}\0{}", r.file_path, func.start_line, func.end_line);
     let cached = js_pattern_bindings_memo(ctx, full_key, || {
         let full = js_function_code_through(func, &r.file_path, func.end_line, ctx);
-        String::from_utf16_lossy(&blanked_code_units(&full, None)).into_owned()
+        String::from_utf16_lossy(&blanked_code_units(&full, None))
     });
     let code = &cached.0;
     let mut line_starts = vec![0usize];
@@ -1836,7 +1836,7 @@ fn local_binding_sites(file_path: &str, source: &str, ctx: &Ctx) -> Rc<LocalBind
             .collect();
         let arrows = source.match_indices("=>").map(|(i, _)| i).collect();
         let blanked =
-            String::from_utf16_lossy(&blanked_code_units(source, Some("javascript"))).into_owned();
+            String::from_utf16_lossy(&blanked_code_units(source, Some("javascript")));
         let mut pattern_names = HashSet::new();
         let mut pattern_unknown = false;
         for binding in js_pattern_bindings(&blanked) {
