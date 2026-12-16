@@ -4,16 +4,13 @@ use super::csharp::is_csharp_type_kind;
 use super::infer::{infer_local_receiver_type, GoReceiverDecl};
 use super::members::infer_member_receiver_type;
 use super::js_imports::{import_binds_other, is_out_of_repo_binding};
-use super::js_scope::{
-    is_locally_bound_js_name, js_binding_around_reference, js_candidate_binding_encloses_reference,
-    js_function_local_scope,
-};
+use super::js_scope::{is_locally_bound_js_name, js_binding_around_reference, js_declaration_visible_at, js_function_local_scope};
 use super::method::{receiver_link, resolve_method_on_type, shares_receiver_word};
 use super::go::*;
 use super::pending::*;
 use super::python::{
     is_python_module_global, is_python_property, python_binds_locally, python_derives_from, python_field_type, python_global_bindings, python_global_members,
-    python_global_receiver_target, python_import_keys, python_local_type, python_members, python_ref_class, PythonBinding,
+    python_global_receiver_target, python_import_keys, python_local_type, python_members, python_nested_def_is_nearest_binding, python_ref_class, PythonBinding,
 };
 use super::python_scope::{is_fixture_in_reach, is_python_locally_bound, python_from_imports};
 use super::reach::is_lexically_reachable;
@@ -226,7 +223,6 @@ fn names_module_of(receiver: &str, f: &NodeRef, ctx: &Ctx) -> bool {
     if stem == "__init__" { folder == Some(last) } else { last == stem }
 }
 
-/// @param r: input; @param ctx: input.
 pub fn match_function_ref(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     if r.reference_name.starts_with("this.") {
         return None;
@@ -275,7 +271,15 @@ pub fn match_function_ref(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
         })
         .cloned()
         .collect();
-    let mut candidates: Vec<NodeRef> = named.iter().filter(|n| is_lexically_reachable(n, r, ctx) && !is_dart_constructor(n, ctx)).cloned().collect();
+    let mut candidates: Vec<NodeRef> = named
+        .iter()
+        .filter(|n| {
+            is_lexically_reachable(n, r, ctx)
+                && !is_dart_constructor(n, ctx)
+                && (!is_js_family(r.language) || js_declaration_visible_at(n, r, ctx))
+        })
+        .cloned()
+        .collect();
     if candidates.is_empty() {
         return None;
     }
@@ -285,31 +289,31 @@ pub fn match_function_ref(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     {
         return None;
     }
+    // Where the code around the reference binds the name itself, no imported or module-level
+    // namesake is meant either. A def nested where the reference can see it is that binding
+    // (upstream #3430). A class keeps its link: a local named like a class the file imports is
+    // that class as a rule (`BaseModel = import_cached_base_model()`).
     if r.language == Language::Python
         && !candidates.iter().any(|n| is_fixture_in_reach(n, &r.file_path, ctx))
-        && (super::python::is_python_bound_around_call(r, ctx)
-            || candidates.iter().any(|n| n.qualified_name.contains("::")))
+        && super::python::is_python_bound_around_call(r, ctx)
     {
         let nested_def_is_nearest = super::python::python_nested_def_is_nearest_binding(r, ctx);
         candidates.retain(|n| {
-            if n.qualified_name.contains("::") {
-                nested_def_is_nearest
-            } else {
-                n.kind != NodeKind::Function
-                    || !super::python::is_python_bound_around_call(r, ctx)
-            }
+            n.kind != NodeKind::Function || (n.qualified_name.contains("::") && nested_def_is_nearest)
         });
         if candidates.is_empty() {
             return None;
         }
     }
+    // A binding in any enclosing JS/TS scope shadows an imported or top-level namesake, even
+    // when the reference sits in a nested function. Keep only a same-file declaration that is
+    // itself that binding and is not shadowed by a nearer one; otherwise abstain.
     if is_js_family(r.language)
-        && (is_locally_bound_js_name(&r.reference_name, &r.file_path, ctx)
-            || candidates.iter().any(|n| n.file_path == r.file_path))
+        && is_locally_bound_js_name(&r.reference_name, &r.file_path, ctx)
+        && js_binding_around_reference(&r.reference_name, r, ctx, None)
     {
         candidates.retain(|n| {
-            js_candidate_binding_encloses_reference(&r.reference_name, r, ctx, n)
-                && !js_binding_around_reference(&r.reference_name, r, ctx, Some(&**n))
+            n.file_path == r.file_path && !js_binding_around_reference(&r.reference_name, r, ctx, Some(&**n))
         });
         if candidates.is_empty() {
             return None;
