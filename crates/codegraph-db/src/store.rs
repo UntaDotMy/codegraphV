@@ -1539,7 +1539,7 @@ impl Store {
         } else {
             ("source", "kind = 'contains'", "target")
         };
-        self.query_edges(&format!("SELECT {EDGE_COLS} FROM edges WHERE {column} = ? AND {filter} ORDER BY CASE WHEN kind IN ('calls', 'instantiates') THEN 0 WHEN kind = 'references' AND metadata LIKE '%\"fnRefIdentity\":\"proven\"%' THEN 1 ELSE 2 END, kind, {peer}, line, col LIMIT {limit}"), &[&id])
+        self.query_edges(&format!("SELECT {EDGE_COLS} FROM edges WHERE {column} = ? AND {filter} ORDER BY kind, CASE WHEN kind = 'references' AND metadata LIKE '%\"fnRefIdentity\":\"proven\"%' THEN 0 ELSE 1 END, {peer}, line, col LIMIT {limit}"), &[&id])
     }
 
     /// Outgoing edges from a node. Preserves the source/kind index order (calls

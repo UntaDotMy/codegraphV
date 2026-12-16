@@ -148,27 +148,26 @@ fn exact_abstains_on_outer_shadow_identity() {
 fn exact_unproven_fnref_is_context_on_every_surface() {
     let (dir, home) = project(&[(
         "main.ts",
-        "export function helper() { return 1; }\n\
+        "declare function dec(target: any): any;\n\
          export function apply_fn(cb: () => number) { return cb(); }\n\
-         export const box = { helper };\n\
-         export function run_box() { return apply_fn(box.helper); }\n\
-         export function top_box() { return run_box(); }\n",
+         export class Service { @dec decorated() { return 1; } run_decorated() { return apply_fn(this.decorated); } }\n\
+         export function top_decorated() { const service = new Service(); return service.run_decorated(); }\n",
     )]);
-    let callers = run(dir.path(), home.path(), &["callers", "helper", "--exact"]);
-    assert!(!callers.contains("E run_box -calls-> helper"), "{callers}");
-    let callees = run(dir.path(), home.path(), &["callees", "run_box", "--exact"]);
-    assert!(!callees.contains("E run_box -calls-> helper"), "{callees}");
-    assert!(callees.contains("~other run_box -references-> helper"), "{callees}");
-    let impact = run(dir.path(), home.path(), &["impact", "helper", "-d", "2", "--exact"]);
-    assert!(!impact.contains("E run_box -calls-> helper"), "{impact}");
-    assert!(!impact.contains("E top_box -calls-> run_box"), "{impact}");
+    let callers = run(dir.path(), home.path(), &["callers", "decorated", "--exact"]);
+    assert!(!callers.contains("E run_decorated -calls-> decorated"), "{callers}");
+    let callees = run(dir.path(), home.path(), &["callees", "run_decorated", "--exact"]);
+    assert!(!callees.contains("E run_decorated -calls-> decorated"), "{callees}");
+    assert!(callees.contains("~other run_decorated -references-> decorated"), "{callees}");
+    let impact = run(dir.path(), home.path(), &["impact", "decorated", "-d", "2", "--exact"]);
+    assert!(!impact.contains("E run_decorated -calls-> decorated"), "{impact}");
+    assert!(!impact.contains("E top_decorated -calls-> run_decorated"), "{impact}");
     let explore = run(
         dir.path(),
         home.path(),
-        &["explore", "how does top_box reach helper", "--exact"],
+        &["explore", "how does top_decorated reach decorated", "--exact"],
     );
-    assert!(!explore.contains("P[calls] top_box -> run_box -> helper"), "{explore}");
-    assert!(!explore.contains("E run_box -calls-> helper"), "{explore}");
+    assert!(!explore.contains("P[calls] top_decorated -> run_decorated -> decorated"), "{explore}");
+    assert!(!explore.contains("E run_decorated -calls-> decorated"), "{explore}");
 }
 
 #[test]

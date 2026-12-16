@@ -53,7 +53,12 @@ pub fn is_import_shadowed_by_python_binding(result: &crate::types::ResolvedRef, 
                     .is_match(signature)
                 })
             });
-        return !(test_parameter && is_fixture_in_reach(&target, &r.file_path, ctx));
+        let explicitly_imported = ctx
+            .get_import_mappings(&r.file_path, r.language)
+            .iter()
+            .any(|mapping| mapping.local_name == r.reference_name);
+        return !(test_parameter
+            && (explicitly_imported || is_fixture_in_reach(&target, &r.file_path, ctx)));
     }
     super::python::is_python_bound_around_call(r, ctx)
 }

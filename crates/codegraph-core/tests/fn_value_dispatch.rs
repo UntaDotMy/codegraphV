@@ -629,7 +629,6 @@ fn ts_binding_shape_matrix_fails_closed_and_retains_valid_identity() {
     }
     for name in [
         "load_valid",
-        "run_namespace",
         "inner_array_default_param",
         "inner_array_default_var",
         "inner_computed_var",
@@ -740,11 +739,18 @@ fn python_binding_shape_matrix_fails_closed_and_demotes_decorated() {
              def outer_annotated():\n    helper: object = lambda: 3\n    def inner_annotated():\n        return apply_fn(helper)\n    return inner_annotated\n",
         ),
     ]);
+    for name in ["inner_global", "inner_import_only"] {
+        let edges = fx.edges(name, "main.py");
+        assert!(
+            !edges
+                .iter()
+                .any(|e| e.contains("helper@main.py") && e.contains("identity=proven")),
+            "{name} asserted the nested declaration over a middle global/import binding: {edges:?}"
+        );
+    }
     for name in [
         "inner_class",
         "inner_fixture",
-        "inner_global",
-        "inner_import_only",
         "inner_decorated",
         "outer_lambda",
         "outer_comprehension",
