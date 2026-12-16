@@ -868,6 +868,16 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertEqual([], self.scan("lib.rs", "/// @param value: v.\ntype F = Pair<[u8; 1], &Option<fn(value: u8)>>;\n"))
         self.assertEqual([], self.scan("lib.rs", "/// @param value: v.\ntype F = Pair<[u8; 1], &mut (u8, fn(value: u8))>;\n"))
 
+    def test_rust_doc_nested_ref_generic_attribute_and_const_escape_regressions(self):
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: v.\n#[allow(dead_code)]\ntype F<U = move |value: u8| value> = u8;\n")))
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: v.\nconst F: Pair<U = async move |value: u8| value> = todo!();\n")))
+        for text in (
+            "/// @param value: v.\ntype F = Pair<Vec<[u8; 1]>, &Option<fn(value: u8)>>;\n",
+            "/// @param value: v.\ntype F = Pair<[u8; 1], &::std::option::Option<fn(value: u8)>>;\n",
+            "/// @param value: v.\ntype F = Pair<[u8; 1], r#async<fn(value: u8)>>;\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
 
 if __name__ == "__main__":
     unittest.main()
