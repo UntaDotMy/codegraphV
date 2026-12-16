@@ -743,6 +743,15 @@ class CodeCommentGateTests(unittest.TestCase):
             self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
         self.assertEqual([], self.scan("lib.rs", "fn run() {\n/// @param value: input value.\nif match 1 { _ => true } { let fs = [|value: u8| value]; }\n}\n"))
 
+    def test_rust_doc_continuation_top_level_escapes(self):
+        for text in (
+            "fn run() {\n/// @param value: input value. @param other: other value.\nlet f = |other: u8| { other }, [|value: u8| value];\n}\n",
+            "fn run() {\n/// @param value: input value.\nlet x = match 1 { _ => 1 } { let fs = [|value: u8| value]; }\n}\n",
+            "/// @param value: input value.\nconst F: Vec<u8> = { Vec::new() }, let fs = [|value: u8| value];\n",
+            "/// @param value: input value.\nstruct S<const N: usize = { 2 }, let fs = [|value: u8| value]> {}\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+
 
 if __name__ == "__main__":
     unittest.main()

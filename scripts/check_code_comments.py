@@ -1375,19 +1375,19 @@ def rust_doc_applies(code, doc_end, pos):
             following = code[index + 1:pos].lstrip()
             segment = code[closed[2]:closed[3]]
             item = rust_item_match(segment)
-            header_generic = bool(item) and segment.rstrip().endswith("=") and "<" in segment[item[1].start():]
+            header_generic = bool(item) and item[0] in {"type", "trait", "fn", "impl"} and segment.rstrip().endswith("=") and "<" in segment[item[1].start():]
             if closed[1] == "closure":
-                continuation = following[:1] in ",])}"
+                continuation = following[:1] in "])}" or (following[:1] == "," and bool(re.search(r"(?:^|[\[\(,{:]|=>)\s*\|[^|]*\|\s*$", segment)))
             elif re.match(r"else\b", following):
                 continuation = closed[1] == "block" and bool(re.search(r"\bif\b", segment)) and bool(re.match(r"else\s*(?:\{|if\b)", following))
             elif following[:1] == "{":
                 matches = list(re.finditer(r"\bmatch\b", segment))
-                scrutinee = bool(matches) and ("=>" not in code[closed[3]:index] or len(matches) > 1 or "=" in segment[:matches[0].start()] or bool(re.search(r"\breturn\b", segment[:matches[0].start()])))
-                continuation = closed[1] == "block" and (scrutinee or segment.rstrip().endswith(("if", "while")) or bool(re.search(r"\b(?:if|while)\b.*\bmatch\b", segment, re.S)))
+                scrutinee = bool(matches) and "{" not in segment and ("=>" not in code[closed[3]:index] or len(matches) > 1)
+                continuation = closed[1] == "block" and "{" not in segment and (scrutinee or segment.rstrip().endswith(("if", "while")) or bool(re.search(r"\b(?:if|while)\b.*\bmatch\b", segment, re.S)))
             elif following[:1] == ">":
                 continuation = header_generic and bool(re.match(r">\s*(?:\{|\(|;|where\b)", following))
             elif following[:1] == ",":
-                continuation = header_generic and bool(re.match(r",\s*(?:const\b|['A-Za-z_])", following))
+                continuation = header_generic and bool(re.match(r",\s*(?:const\s+[A-Za-z_]\w*\s*:|'[A-Za-z_]\w*|(?!(?:let|fn|struct|enum|trait|impl|mod)\b)[A-Za-z_]\w*\s*(?::|=|,|>))", following))
             elif following[:1] in ".+-*/%&|^<>=!?:":
                 continuation = closed[1] == "block" and ("=" in segment or bool(re.search(r"\breturn\b", segment))) and not re.match(r"\s*(?:if|while|for|loop|match|unsafe)\b", segment)
             else:
