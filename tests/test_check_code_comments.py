@@ -378,6 +378,12 @@ class CodeCommentGateTests(unittest.TestCase):
             link.symlink_to(root / "evil.rs")
             self.assertTrue(CHECKER.scan_file(link.resolve(), None, ".rs"))
 
+    def test_inline_rust_closure_is_not_a_stored_function(self):
+        text = "/// @param values: input values.\nfn run(values: &[u8]) -> usize { values.iter().filter(|value| **value > 0).count() }\n"
+        self.assertEqual([], self.scan("lib.rs", text))
+        stored = "let pick = |value: u8| value + 1;\n"
+        self.assertIn("C003", self.codes(self.scan("lib.rs", stored)))
+
 
 if __name__ == "__main__":
     unittest.main()

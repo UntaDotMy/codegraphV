@@ -1365,8 +1365,10 @@ def find_functions(path, lines, code_lines=None):
             functions.append((match.group(1), index + 1, body_end, parameter_names(params_text, suffix), doc, doc_range))
         if suffix == ".rs":
             for closure in re.finditer(r"(?:async\s+)?(?:move\s+)?\|([^|]{1,160})\|", code):
+                prefix = code[:closure.start()].rstrip()
+                stored = re.search(r"(?:\b(?:let|static|const)\s+(?:mut\s+)?[A-Za-z_]\w*\s*(?::[^=;]+)?=|[\w.\]]+\s*(?::|=)|\breturn|\bBox::new\s*\()\s*(?:move\s*)?$", prefix)
                 params_text = closure.group(1).strip()
-                if not params_text or any(token in params_text for token in ("==", "&&", "=>", ";")):
+                if not stored or not params_text or any(token in params_text for token in ("==", "&&", "=>", ";")):
                     continue
                 if not re.fullmatch(r"[\w\s:,&<>()\[\]{}._#*]+", params_text):
                     continue
@@ -1375,6 +1377,9 @@ def find_functions(path, lines, code_lines=None):
                     doc, doc_range = preceding_doc(lines, index, suffix)
                     functions.append(("closure", index + 1, index + 1, names, doc, doc_range))
             for pointer in re.finditer(r"\b(?:fn|Fn|FnMut|FnOnce)\s*\(", code):
+                prefix = code[:pointer.start()].rstrip()
+                if not re.search(r"(?:\b(?:type|struct|let|static|const)\b[^;{}]*|[\w.\]]+\s*:)\s*(?:unsafe\s+)?(?:extern\s+\S+\s+)?$", prefix):
+                    continue
                 open_index = pointer.end() - 1
                 end = balanced_end(code_lines, index, open_index)
                 if not end:
