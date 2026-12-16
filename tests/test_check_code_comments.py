@@ -725,6 +725,14 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_rust_doc_does_not_leak_into_following_bare_block(self):
+        for text in (
+            "fn run() {\n/// @param value: input value.\nstruct S { x: u8 }\n{ let fs = [|value: u8| value]; }\n}\n",
+            "fn run() {\n/// @param value: input value.\nif true {}\n{ let fs = [|value: u8| value]; }\n}\n",
+            "fn run() {\n/// @param value: input value.\nmatch 1 { _ => {} }\n{ let fs = [|value: u8| value]; }\n}\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+
 
 if __name__ == "__main__":
     unittest.main()

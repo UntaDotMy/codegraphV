@@ -1361,7 +1361,7 @@ def rust_doc_applies(code, doc_end, pos):
                 kind = "item"
             elif char == "{" and code[segment_start:index].rstrip().endswith("|"):
                 kind = "closure"
-            stack.append((char, kind, segment_start))
+            stack.append((char, kind, segment_start, index))
             segment_start = index + 1
         elif char in pairs:
             if not stack or stack[-1][0] != pairs[char]:
@@ -1369,14 +1369,25 @@ def rust_doc_applies(code, doc_end, pos):
             closed = stack.pop()
             segment_start = closed[2]
             following = code[index + 1:pos].lstrip()
-            continuation = following[:1] in "{>.,+-*/%&|^<>=!?:" or re.match(r"else\b", following)
+            segment = code[closed[2]:closed[3]]
+            header_generic = segment.rstrip().endswith("=") and "<" in segment
+            if re.match(r"else\b", following):
+                continuation = closed[1] == "block" and bool(re.search(r"\bif\b", segment))
+            elif following[:1] == "{":
+                continuation = closed[1] == "block" and ((bool(re.search(r"\bmatch\b", segment)) and "=>" not in code[closed[3]:index]) or segment.rstrip().endswith(("if", "while")))
+            elif following[:1] in ">,":
+                continuation = header_generic
+            elif following[:1] in ".+-*/%&|^<>=!?:":
+                continuation = closed[1] == "block" and ("=" in segment or bool(re.search(r"\breturn\b", segment))) and not re.match(r"\s*(?:if|while|for|loop|match|unsafe)\b", segment)
+            else:
+                continuation = False
             if char == "}" and not stack and closed[1] != "closure" and not continuation:
                 completed_top_brace = True
         elif char == ";":
             if not stack:
                 return False
             segment_start = index + 1
-    return not any(kind == "function" for _, kind, _ in stack) and not completed_top_brace
+    return not any(entry[1] == "function" for entry in stack) and not completed_top_brace
 
 
 def rust_closure_doc(lines, string_code, code, offsets, pos, names):
