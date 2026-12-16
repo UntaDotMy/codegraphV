@@ -1735,6 +1735,9 @@ pub(crate) fn js_candidate_binding_encloses_reference(
         if binding.var {
             return true;
         }
+        if reference_offset < binding.pattern_end {
+            return false;
+        }
         if re!(r"\bfor\s*(?:await\s*)?\(\s*$").is_match(safe_slice(
             code,
             binding.start.saturating_sub(16),
@@ -1746,6 +1749,12 @@ pub(crate) fn js_candidate_binding_encloses_reference(
             return decl_unit <= ref_unit
                 && js_for_statement_open_at_end(&units[..ref_unit.min(units.len())], decl_unit);
         }
+    }
+    if declaration.is_none()
+        && target.kind == NodeKind::Class
+        && reference_offset < target_offset
+    {
+        return false;
     }
     let declaration_offset = declaration.map_or(target_offset, |binding| binding.start);
     let units = blanked_code_units(code, None);
