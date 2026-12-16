@@ -562,7 +562,7 @@ fn local_binding_sites(file_path: &str, source: &str, ctx: &Ctx) -> Rc<LocalBind
 /// matched; collecting the spans once per file spares compiling that pattern for every name
 /// (BUG-303).
 fn destructured_param_spans(source: &str) -> Vec<(usize, usize)> {
-    let at = re!(r"\(\s*(?:\{((?:[^{}]|\{[^{}]*\})*)\}|\[([^\[\]]*)\])\s*(?::[^)=]*)?\)", "y");
+    let at = re!(r"\(\s*(?:\{((?:[^{}]|\{[^{}]*\})*)\}|\[([^\[\]]*)\])\s*(?::(?:[^)=]|=>)*)?\)", "y");
     source
         .match_indices('(')
         .filter_map(|(i, _)| {
@@ -583,6 +583,27 @@ fn has_word_in(source: &str, (start, end): (usize, usize), name: &str) -> bool {
         let before = at.checked_sub(1).map(|j| bytes[j]);
         let after = bytes.get(at + name.len()).copied();
         is_word(before) != is_word(first) && is_word(last) != is_word(after)
+    })
+}
+
+/// As `has_word_in`, but a rename source (`{ helper: other }`, `{ a: { b } }`)
+/// binds the target name, not the source name before the colon.
+fn has_bound_word_in(source: &str, span: (usize, usize), name: &str) -> bool {
+    let is_word = |b: Option<u8>| b.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_');
+    let bytes = source.as_bytes();
+    let (first, last) = (name.as_bytes().first().copied(), name.as_bytes().last().copied());
+    source[span.0..span.1].match_indices(name).any(|(i, _)| {
+        let at = span.0 + i;
+        let before = at.checked_sub(1).map(|j| bytes[j]);
+        let after = bytes.get(at + name.len()).copied();
+        if !(is_word(before) != is_word(first) && is_word(last) != is_word(after)) {
+            return false;
+        }
+        let mut next = at + name.len();
+        while next < span.1 && matches!(bytes[next], b' ' | b'\t' | b'\n' | b'\r') {
+            next += 1;
+        }
+        bytes.get(next) != Some(&b':')
     })
 }
 
@@ -617,7 +638,7 @@ fn enclosing_open_paren(source: &str, at: usize) -> Option<usize> {
 fn binds_at_sites(source: &str, name: &str, sites: &LocalBindingSites) -> bool {
     let patterns = local_binding_patterns(name, "y");
     // A destructured parameter (`({ document }: Props)`) binds its members too.
-    if sites.destructured.iter().any(|&span| has_word_in(source, span, name)) {
+    if sites.destructured.iter().any(|&span| has_bound_word_in(source, span, name)) {
         return true;
     }
     let mut from = 0usize;
@@ -798,7 +819,7 @@ mod tests {
             for name in *names {
                 let n = escape_regex(name);
                 let per_name =
-                    Re::new(&format!(r"\(\s*(?:\{{[^{{}}]*\b{n}\b[^{{}}]*\}}|\[[^\[\]]*\b{n}\b[^\[\]]*\])\s*(?::[^)=]*)?\)"), "m");
+                    Re::new(&format!(r"\(\s*(?:\{{(?:[^{{}}]|\{{[^{{}}]*\}})*\b{n}\b(?:[^{{}}]|\{{[^{{}}]*\}})*\}}|\[[^\[\]]*\b{n}\b[^\[\]]*\])\s*(?::(?:[^)=]|=>)*)?\)"), "m");
                 let spanned = spans.iter().any(|&span| has_word_in(source, span, name));
                 assert_eq!(spanned, per_name.is_match(source), "{name:?} in {source:?}");
             }

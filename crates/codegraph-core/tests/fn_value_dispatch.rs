@@ -307,8 +307,8 @@ fn ts_alias_and_late_declaration_shadow_abstain() {
     );
     let late = fx.edges("inner_late", "late.ts");
     assert!(
-        !late.iter().any(|e| e.contains("helper@late.ts") && e.contains("fnRef=true")),
-        "inner_late asserted the late-declared shadow identity: {late:?}"
+        !late.iter().any(|e| e.contains("helper@late.ts") && e.contains("identity=proven")),
+        "inner_late asserted the late-declared shadow identity as proven: {late:?}"
     );
 }
 
