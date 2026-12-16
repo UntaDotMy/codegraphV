@@ -778,6 +778,19 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_rust_doc_compound_operator_and_generic_guard_regressions(self):
+        for text in (
+            "fn run() {\n/// @param value: v.\nif match 1 { _ => true } == true {} { let fs = [|value: u8| value]; }\n}\n",
+            "/// @param value: v.\nunsafe impl<T = Vec<u8>, let fs = [|value: u8| value]> Send for S<T> {}\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        for text in (
+            "fn run() {\n/// @param value: v.\nif match 1 { _ => 1 } > 0 { let fs = [|value: u8| value]; }\n}\n",
+            "/// @param value: v.\ntype F<T = Vec<u8>, U = [u8; 2]> = fn(value: u8);\n",
+            "/// @param value: v.\ntype F<T = Vec<u8>> = [fn(value: u8); 2];\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
 
 if __name__ == "__main__":
     unittest.main()

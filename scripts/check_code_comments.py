@@ -1351,7 +1351,7 @@ def rust_type_alias_pointer_offsets(code):
 def rust_doc_applies(code, doc_end, pos):
     """@param code: masked Rust source. @param doc_end: documentation end offset. @param pos: callable offset."""
     prefix = code[doc_end:pos]
-    if re.match(r"\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:type|struct|enum|union|trait|impl|fn)\b", prefix) and (re.search(r"\blet\b", prefix) or re.search(r"(?:,|>)\s*(?:[A-Za-z_]\w*\s*)?=\s*\[", prefix)):
+    if code[pos:pos + 1] == "|" and re.match(r"\s*(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|extern|default)\s+)*(?:type|struct|enum|union|trait|impl|fn)\b", prefix) and (re.search(r"\blet\b", prefix) or re.search(r"(?:,|>)\s*(?:[A-Za-z_]\w*\s*)?=\s*\[$", prefix.rstrip())):
         return False
     stack = []
     pairs = {")": "(", "]": "[", "}": "{"}
@@ -1400,11 +1400,12 @@ def rust_doc_applies(code, doc_end, pos):
                 arrow_groups = min(segment.count("{"), segment.count("=>"))
                 body_segment = bool(re.search(r"\b(?:if|while)\s+(?!match\b)\S", segment)) and not segment.rstrip().endswith(("if", "while", "="))
                 else_if_body = bool(re.search(r"\belse\s+if\b", segment)) and (segment.rstrip().endswith("}") or bool(re.search(r"\belse\s+if\s+(?!match\b)\S", segment)))
-                compound_body = bool(re.search(r"\}\s*(?:&&|\|\|)(?!\s*match\b)", segment))
+                compound_body = bool(re.search(r"\}\s*(?:&&|\|\||==|!=|<=|>=|<|>)(?!\s*match\b)", segment))
                 consumed = (1 if "=>" in code[closed[3]:index] or segment.rstrip().endswith("}") or body_segment else 0) + (1 if else_if_body else 0) + (1 if compound_body else 0)
                 continuation = closed[1] == "block" and keywords - arrow_groups - consumed > 0
             elif following[:1] == ">":
-                continuation = header_generic and bool(re.match(r">\s*(?:\{|\(|;|=|where\b)", following))
+                condition_operator = bool(re.search(r"\b(?:if|while)\b.*\bmatch\b", segment, re.S))
+                continuation = condition_operator or (header_generic and bool(re.match(r">\s*(?:\{|\(|;|=|where\b)", following)))
             elif following[:1] == ",":
                 continuation = header_generic and bool(re.match(r",\s*(?:const\s+[A-Za-z_]\w*\s*:|'[A-Za-z_]\w*|(?!(?:let|fn|struct|enum|trait|impl|mod)\b)[A-Za-z_]\w*\s*(?::|=|,|>))", following))
             elif following[:1] in ".+-*/%&|^<>=!?:":
