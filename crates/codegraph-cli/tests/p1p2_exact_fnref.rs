@@ -45,7 +45,6 @@ fn run(dir: &Path, home: &Path, args: &[&str]) -> String {
     out(&result)
 }
 
-/// @param tempfile: input.
 fn fixture() -> (tempfile::TempDir, tempfile::TempDir) {
     project(&[
         (

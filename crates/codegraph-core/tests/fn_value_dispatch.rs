@@ -643,10 +643,10 @@ fn ts_binding_shape_matrix_fails_closed_and_retains_valid_identity() {
             "{name} lost a valid imported identity: {edges:?}"
         );
     }
-    let box = fx.edges("run_box", "main.ts");
+    let box_edges = fx.edges("run_box", "main.ts");
     assert!(
-        !box.iter().any(|e| e.contains("identity=proven")),
-        "object-literal member identity was proven without property proof: {box:?}"
+        !box_edges.iter().any(|e| e.contains("identity=proven")),
+        "object-literal member identity was proven without property proof: {box_edges:?}"
     );
     let this_valid = fx.edges("run_this", "main.ts");
     assert!(

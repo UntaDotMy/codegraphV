@@ -645,7 +645,6 @@ fn named_symbols(cg: &CodeGraph, query: &str) -> Result<Vec<NamedSymbol>> {
 }
 
 /// @param cg: input; @param sources: input; @param targets: input; @param wide: input.
-/// @param String: input.
 fn shortest_call_path(
     cg: &CodeGraph,
     sources: &[Node],

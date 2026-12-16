@@ -298,7 +298,7 @@ fn skip_js_balanced_pattern(code: &str, pos: usize) -> usize {
     at
 }
 
-/// @param code: input; @param pos: input; @param depth: input; @param String: input.
+/// @param code: input; @param pos: input; @param depth: input.
 fn parse_js_binding_pattern(
     code: &str,
     pos: usize,
@@ -856,7 +856,7 @@ fn js_pattern_bindings(code: &str) -> Vec<JsPatternBinding> {
     out
 }
 
-/// @param ctx: input; @param key: input; @param make_code: input; @param JsPatternBinding: input.
+/// @param ctx: input; @param key: input; @param make_code: input.
 fn js_pattern_bindings_memo(
     ctx: &Ctx,
     key: String,
