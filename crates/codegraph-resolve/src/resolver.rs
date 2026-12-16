@@ -1643,9 +1643,14 @@ impl ReferenceResolver {
                     && node.start_line < line_number
                     && line_number <= node.end_line
             });
+            let in_any_function = file_nodes.iter().any(|node| {
+                matches!(node.kind, NodeKind::Function | NodeKind::Method)
+                    && node.start_line <= line_number
+                    && line_number <= node.end_line
+            });
             let skip = (line_number >= target.start_line && line_number <= target.end_line)
                 || in_function
-                || (target.language == Language::Python && in_class_or_enum)
+                || (target.language == Language::Python && (in_any_function || in_class_or_enum))
                 || (is_js_family(target.language) && in_class_or_enum);
             if !skip {
                 for pattern in [&assign, &destructure, &increment] {

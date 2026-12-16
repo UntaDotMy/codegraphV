@@ -1107,6 +1107,10 @@ fn event_emitter_synthesis_propagates_fnref_identity() {
         ("a.ts", "export function helper() { return 1; }\n"),
         ("other.ts", "export function helper() { return 2; }\n"),
         (
+            "decorated.ts",
+            "function dec(fn: any) { return fn; }\n@dec\nexport function helper() { return 2; }\n",
+        ),
+        (
             "proven.ts",
             "import { helper } from './a';\n\
              export class Bus {\n\
@@ -1116,7 +1120,7 @@ fn event_emitter_synthesis_propagates_fnref_identity() {
         ),
         (
             "unproven.ts",
-            "const { helper } = await import('./other');\n\
+            "import { helper } from './decorated';\n\
              export class Bus {\n\
                register() { (this as any).on('ready', helper); }\n\
                fire() { (this as any).emit('ready'); }\n\

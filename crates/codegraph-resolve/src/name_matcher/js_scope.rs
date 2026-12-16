@@ -1883,6 +1883,9 @@ fn js_file_binding_shadows_reference(
     let target_offset = target
         .filter(|target| target.file_path == r.file_path)
         .map(|target| offset(target.start_line, target.start_column));
+    let target_end = target
+        .filter(|target| target.file_path == r.file_path)
+        .map(|target| offset(target.end_line, target.end_column));
     let closes = js_matching_closes(code);
     /// @param at: byte offset inside the scope.
     let enclosing_brace = |at: usize| {
@@ -1890,19 +1893,6 @@ fn js_file_binding_shadows_reference(
             .filter_map(|(open, _)| closes.get(open).copied().flatten().map(|close| (open, close)))
             .filter(|&(open, close)| open < at && at < close)
             .max_by_key(|&(open, _)| open)
-    };
-    let nodes = ctx.get_nodes_in_file(&r.file_path);
-    /// @param at: byte offset inside the function.
-    let function_at = |at: usize| {
-        let (line, column) = js_code_position(code, 1, at);
-        nodes
-            .iter()
-            .filter(|node| {
-                matches!(node.kind, NodeKind::Function | NodeKind::Method)
-                    && (node.start_line, node.start_column) <= (line, column)
-                    && (line, column) <= (node.end_line, node.end_column)
-            })
-            .min_by_key(|node| node.end_line.saturating_sub(node.start_line))
     };
     for binding in &cached.1 {
         let pattern = safe_slice(code, binding.pattern_start, binding.pattern_end);
@@ -1916,13 +1906,26 @@ fn js_file_binding_shadows_reference(
         }
         let declaration = binding.pattern_start != binding.start;
         if declaration && binding.var {
-            match function_at(binding.start) {
-                None => return true,
-                Some(func) => {
-                    if (func.start_line, func.start_column) <= (r.line, r.column)
-                        && (r.line, r.column) <= (func.end_line, func.end_column)
-                    {
+            match enclosing_brace(binding.start) {
+                None => {
+                    if target_offset.is_none() {
                         return true;
+                    }
+                }
+                Some((open, close)) => {
+                    if open < reference && reference < close {
+                        return true;
+                    }
+                    let prev = prev_js_token(code, open).map(|(start, end)| &code[start..end]);
+                    if !matches!(prev, Some(")" | "=>")) {
+                        match enclosing_brace(open) {
+                            None => return true,
+                            Some((outer_open, outer_close)) => {
+                                if outer_open < reference && reference < outer_close {
+                                    return true;
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1955,9 +1958,14 @@ fn js_file_binding_shadows_reference(
                 continue;
             }
             match enclosing_brace(binding.start) {
-                None => return true,
+                None => {
+                    if target_offset.is_none() {
+                        return true;
+                    }
+                }
                 Some((open, close)) => {
-                    if open < reference && reference < close {
+                    let contains_target = target_offset.is_some_and(|at| open < at && at < close);
+                    if !contains_target && open < reference && reference < close {
                         return true;
                     }
                 }
@@ -1991,7 +1999,10 @@ fn js_file_binding_shadows_reference(
     );
     for found in declaration.captures_iter(code) {
         let at = found.get(0).unwrap().start();
-        if target_offset.is_some_and(|target| at <= target && target <= at + 32) {
+        if target_offset.is_some_and(|target| {
+            (at <= target && target <= at + 32)
+                || target_end.is_some_and(|end| target <= at && at <= end)
+        }) {
             continue;
         }
         let prev = prev_js_token(code, at).map(|(start, end)| &code[start..end]);
@@ -2011,9 +2022,14 @@ fn js_file_binding_shadows_reference(
             continue;
         }
         match enclosing_brace(at) {
-            None => return true,
+            None => {
+                if target_offset.is_none() {
+                    return true;
+                }
+            }
             Some((open, close)) => {
-                if open < reference && reference < close {
+                let contains_target = target_offset.is_some_and(|target| open < target && target < close);
+                if !contains_target && open < reference && reference < close {
                     return true;
                 }
             }
