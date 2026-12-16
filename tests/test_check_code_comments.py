@@ -858,6 +858,11 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_rust_doc_triple_nested_array_and_generic_assignment_escape_regressions(self):
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: v.\ntype F<U = (|value: u8| value)> = u8;\n")))
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: v.\ntype F<U = Some(|value: u8| value)> = u8;\n")))
+        self.assertEqual([], self.scan("lib.rs", "/// @param value: v.\ntype F<T> = Triple<Vec<[u8; 1]>, [u8; 2], &mut [fn(value: u8)]>;\n"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1354,7 +1354,8 @@ def rust_doc_applies(code, doc_end, pos):
     angle_depth = 0
     brace_depth = 0
     generic_let = False
-    for match in re.finditer(r"->|=>|<<|<=|>=|<|>|{|}|\blet\b", prefix):
+    generic_assignment = False
+    for match in re.finditer(r"->|=>|<<|<=|>=|<|>|{|}|\blet\b|=(?![=>])", prefix):
         token = match.group(0)
         if token == "<":
             angle_depth += 1
@@ -1366,8 +1367,10 @@ def rust_doc_applies(code, doc_end, pos):
             brace_depth -= 1
         elif token == "let" and angle_depth > 0 and brace_depth == 0:
             generic_let = True
+        elif token == "=" and angle_depth > 0 and brace_depth == 0:
+            generic_assignment = True
     generic_assignment_bracket = angle_depth > 0 and brace_depth == 0 and bool(re.search(r"=\s*\[$", prefix.rstrip()))
-    if re.match(r"\s*(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|extern|default)\s+)*(?:type|struct|enum|union|trait|impl|fn|let|static)\b", prefix) and (generic_let or (code[pos:pos + 1] == "|" and (generic_assignment_bracket or re.search(r"(?:,|>)\s*(?:[A-Za-z_]\w*\s*)?=\s*\[$", prefix.rstrip())))):
+    if re.match(r"\s*(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|extern|default)\s+)*(?:type|struct|enum|union|trait|impl|fn|let|static)\b", prefix) and (generic_let or (code[pos:pos + 1] == "|" and (generic_assignment or generic_assignment_bracket or re.search(r"(?:,|>)\s*(?:[A-Za-z_]\w*\s*)?=\s*\[$", prefix.rstrip())))):
         return False
     stack = []
     pairs = {")": "(", "]": "[", "}": "{"}
@@ -1400,7 +1403,7 @@ def rust_doc_applies(code, doc_end, pos):
                 if following[:1] == ",":
                     continuation = (generic_segment or ("<" in segment and bool(re.search(r"\b(?:let|static|const)\b|::", segment)))) and not re.search(r">\s*=(?!=)[^<]*$", segment) and bool(re.match(r",\s*(?:const\s+[A-Za-z_]\w*\s*:|'[A-Za-z_]\w*|(?:unsafe\s+|extern(?:\s+\"[^\"]*\")?\s+|&\s*(?:'[A-Za-z_]\w*\s+)?(?:mut\s+)?|\*\s*(?:const|mut)\s+)*fn\s*\(|(?:unsafe\s+|extern(?:\s+\"[^\"]*\")?\s+|&\s*(?:'[A-Za-z_]\w*\s+)?(?:mut\s+)?|\*\s*(?:const|mut)\s+|unsafe|extern|&|\*\s*(?:const|mut))+\s*$|(?!(?:let|fn|struct|enum|trait|impl|mod)\b)(?:::)?[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*\s*(?::|=|,|>|<)|\(\s*(?:.|\n)*$|(?:&\s*(?:'[A-Za-z_]\w*\s+)?(?:mut\s+)?|\*\s*(?:const|mut)\s+)\[|\[|\s*$)", following))
                 elif following[:1] == ">":
-                    continuation = bool(re.search(r"\b(?:if|while|for)\b.*\bmatch\b", segment, re.S)) or ((generic_segment or bool(re.search(r"\b(?:let|static|const)\b[^;]*:", segment))) and bool(re.match(r">+\s*(?:\{|\(|;|=|where\b|,\s*(?:const\s+[A-Za-z_]\w*\s*:|'[A-Za-z_]\w*|(?:unsafe\s+|extern(?:\s+\"[^\"]*\")?\s+|&\s*(?:'[A-Za-z_]\w*\s+)?(?:mut\s+)?|\*\s*(?:const|mut)\s+)*fn\s*\(|(?:unsafe\s+|extern(?:\s+\"[^\"]*\")?\s+|&\s*(?:'[A-Za-z_]\w*\s+)?(?:mut\s+)?|\*\s*(?:const|mut)\s+|unsafe|extern|&|\*\s*(?:const|mut))+\s*$|[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*\s*(?::|=|,|>|<)|\(\s*(?:.|\n)*$|(?:&\s*(?:'[A-Za-z_]\w*\s+)?(?:mut\s+)?|\*\s*(?:const|mut)\s+)\[|\s*$))", following)))
+                    continuation = bool(re.search(r"\b(?:if|while|for)\b.*\bmatch\b", segment, re.S)) or ((generic_segment or bool(re.search(r"\b(?:let|static|const)\b[^;]*:", segment))) and bool(re.match(r">+\s*(?:\{|\(|;|=|where\b|,\s*(?:const\s+[A-Za-z_]\w*\s*:|'[A-Za-z_]\w*|(?:unsafe\s+|extern(?:\s+\"[^\"]*\")?\s+|&\s*(?:'[A-Za-z_]\w*\s+)?(?:mut\s+)?|\*\s*(?:const|mut)\s+)*fn\s*\(|(?:unsafe\s+|extern(?:\s+\"[^\"]*\")?\s+|&\s*(?:'[A-Za-z_]\w*\s+)?(?:mut\s+)?|\*\s*(?:const|mut)\s+|unsafe|extern|&|\*\s*(?:const|mut))+\s*$|[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*\s*(?::|=|,|>|<)|\(\s*(?:.|\n)*$|(?:&\s*(?:'[A-Za-z_]\w*\s+)?(?:mut\s+)?|\*\s*(?:const|mut)\s+)\[|\[|\s*$))", following)))
                 elif following[:1] == "{":
                     continuation = bool(re.search(r"\b(?:if|while|match|for)\b", segment))
                 elif following[:1] in ".+-*/%&|^<>=!?:":
