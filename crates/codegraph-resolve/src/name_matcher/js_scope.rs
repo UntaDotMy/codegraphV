@@ -152,7 +152,7 @@ fn has_param_list(name: &str, text: &str) -> bool {
 // patterns. Callers pass code with comments and string contents blanked.
 
 #[derive(Debug, Clone)]
-struct JsPatternBinding {
+pub struct JsPatternBinding {
     /// Declaration keyword, or the opening parenthesis of a parameter list.
     start: usize,
     pattern_start: usize,
