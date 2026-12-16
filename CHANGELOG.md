@@ -24,6 +24,8 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Konteks @param di atas call, direktif Go embed/linkname/noinline, destructure rename JS, macro Rust 2.0 dan SPDX LicenseRef.
+
 - Konteks @returns arrow/lambda/interface, parameter shell dalam expansion bersarang dan fungsi anonymous zsh.
 
 - Doc terpisah oleh baris kosong/atribut multiline, pola @ Rust, arrow satu parameter JS, method abstract/computed TS/JS, docblock terapung dan BOM.
