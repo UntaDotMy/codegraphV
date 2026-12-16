@@ -1157,14 +1157,15 @@ fn js_binding_encloses_reference_excluding(
     let units = blanked_code_units(&cut, None);
     let code = String::from_utf16_lossy(&units);
     let mut byte_to_unit = vec![0usize; code.len() + 1];
+    let mut unit = 0usize;
     for (byte, ch) in code.char_indices() {
+        byte_to_unit[byte] = unit;
+        unit += ch.len_utf16();
         for slot in byte_to_unit.iter_mut().take(byte + ch.len_utf8()).skip(byte + 1) {
-            *slot = byte_to_unit[byte] + ch.len_utf16();
-        }
-        if byte + ch.len_utf8() < byte_to_unit.len() {
-            byte_to_unit[byte + ch.len_utf8()] = byte_to_unit[byte] + ch.len_utf16();
+            *slot = unit;
         }
     }
+    byte_to_unit[code.len()] = unit;
     /// @param byte: input.
     let unit_at = |byte: usize| byte_to_unit[byte.min(code.len())];
     let mut prefix_depth = vec![0i64; units.len() + 1];
