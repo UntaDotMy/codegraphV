@@ -913,6 +913,24 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: v.\nmod m { type F = <T as Trait<Assoc<U = move |value: u8| value>>>::Out; }\n")))
         self.assertEqual([], self.scan("lib.rs", "/// @param value: v.\ntype F<'a> = Pair<[u8; 1], &<T as Trait<Assoc<'a> = fn(value: u8)>>::Out>;\n"))
 
+    def test_rust_doc_item_container_leak_and_braced_assoc_regressions(self):
+        for container in ("mod m { %s }", "pub(crate) mod m { %s }", "mod a { mod b { %s } }", "#[cfg(test)] mod m { %s }", "unsafe extern \"C\" { %s }", "impl S { %s }", "unsafe impl Send for S { %s }", "trait Tr { %s }"):
+            for inner in ("fn g(value: u8) {}", "type F = fn(value: u8);", "type F = <T as Trait<Assoc = fn(value: u8)>>::Out;", "const F: fn(value: u8) = todo!();", "static F: fn(u8) = |value: u8| value;"):
+                for text in ("/// @param value: v.\n" + (container % inner) + "\n", "/// @param value: v.\n" + (container % ("\n " + inner + "\n")) + "\n"):
+                    self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        for text in (
+            "/// @param value: v.\nstruct S {\n f: fn(value: u8),\n}\n",
+            "/// @param value: v.\nunion U { f: fn(value: u8) }\n",
+            "mod m {\n/// @param value: v.\nfn g(value: u8) {}\n}\n",
+            "/// @param value: v.\ntype F = Pair<[u8; 1], &<T as Trait<Assoc<{ 2 }> = fn(value: u8)>>::Out>;\n",
+            "/// @param value: v.\ntype F = <T as Trait<Assoc<{ 2 }, 'a> = fn(value: u8)>>::Out;\n",
+            "/// @param value: v.\ntype F = <T as Trait<Assoc<{ S { x: 1 }.x }> = fn(value: u8)>>::Out;\n",
+            "/// @param value: v.\nfn make() -> <T as Trait<Assoc<{2}> = fn(value: u8)>>::Out { todo!() }\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "type F = <T as Trait<Assoc<{2}> = fn(value: u8)>>::Out;\n")))
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: v.\ntype F = <T as Trait<Assoc<{ 2 }, U = move |value: u8| value>>::Out;\n")))
+
 
 if __name__ == "__main__":
     unittest.main()

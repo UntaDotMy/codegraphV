@@ -30,7 +30,10 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `try_send`, does not demand `@param` for unnamed function-pointer
   parameters, and rescans the included Rust target subtree whose own or
   ancestor `mod`, `include!`, path or controlling attribute declaration
-  changed, without rescanning sibling targets.
+  changed, without rescanning sibling targets. Documentation above a
+  `mod`, `impl`, `trait`, `extern` or macro item no longer credits a
+  callable inside it, and braced const-generic associated-type arguments
+  keep legitimate documentation credit.
 - The code comment checker now fails closed on unknown, double, trailing
   and Unicode suffixes, with the trailing suffix deciding the language so a
   stem cannot spoof another language. It full-scans rename, copy and mode

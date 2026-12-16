@@ -121,7 +121,9 @@ never or binding-pattern types. Place its
 `@param` doc comment above the enclosing statement or container, or as a
 same-line block comment immediately before the closure; the checker
 recognises both placements, including one doc comment covering sibling
-closures or function-pointer fields in the same container. An unnamed
+closures or function-pointer fields in the same field container. A doc
+comment above a `mod`, `impl`, `trait`, `extern` or macro item does not
+cover a callable inside that item; the inner callable carries its own. An unnamed
 function-pointer parameter such as `type F = fn(u8) -> u8;` has no
 parameter name to document, while a named parameter such as
 `fn(value: u8)` does. When a changed Rust file declares included modules,
