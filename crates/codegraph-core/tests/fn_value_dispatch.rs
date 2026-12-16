@@ -137,3 +137,80 @@ fn ts_fn_value_graph_unchanged() {
         }
     }
 }
+
+#[test]
+fn ts_outer_shadow_abstains_and_nested_declaration_keeps_identity() {
+    let fx = index(&[
+        ("a.ts", "export function helper() { return 1; }\n"),
+        (
+            "main.ts",
+            "import { helper } from './a';\n\
+             export function apply_fn(cb: () => number) { return cb(); }\n\
+             export function outer_param(helper: () => number) {\n\
+               function inner_param() { return apply_fn(helper); }\n\
+               return inner_param();\n\
+             }\n\
+             export function outer_var() {\n\
+               const helper = () => 3;\n\
+               function inner_var() { return apply_fn(helper); }\n\
+               return inner_var();\n\
+             }\n\
+             export function outer_destructured({ helper }: { helper: () => number }) {\n\
+               function inner_destructured() { return apply_fn(helper); }\n\
+               return inner_destructured();\n\
+             }\n\
+             export function outer_valid() {\n\
+               function helper() { return 3; }\n\
+               function inner_valid() { return apply_fn(helper); }\n\
+               return inner_valid();\n\
+             }\n",
+        ),
+    ]);
+    for name in ["inner_param", "inner_var", "inner_destructured"] {
+        let edges = fx.edges(name, "main.ts");
+        assert!(
+            !edges.iter().any(|e| e.contains("helper@a.ts") && e.contains("fnRef=true")),
+            "{name} asserted the shadowed import identity: {edges:?}"
+        );
+    }
+    let valid = fx.edges("inner_valid", "main.ts");
+    assert!(
+        valid.iter().any(|e| e == "references helper@main.ts fnRef=true synthesizedBy="),
+        "nested declaration identity missing: {valid:?}"
+    );
+    assert!(
+        !valid.iter().any(|e| e.contains("helper@a.ts")),
+        "nested declaration leaked to the import identity: {valid:?}"
+    );
+}
+
+#[test]
+fn python_outer_shadow_abstains_and_nested_declaration_keeps_identity() {
+    let fx = index(&[
+        ("a.py", "def helper():\n    return 1\n"),
+        (
+            "main.py",
+            "from a import helper\n\n\
+             def apply_fn(cb):\n    return cb()\n\n\
+             def outer_param(helper):\n    def inner_param():\n        return apply_fn(helper)\n    return inner_param\n\n\
+             def outer_local():\n    helper = lambda: 3\n    def inner_local():\n        return apply_fn(helper)\n    return inner_local\n\n\
+             def outer_valid():\n    def helper():\n        return 3\n    def inner_valid():\n        return apply_fn(helper)\n    return inner_valid\n",
+        ),
+    ]);
+    for name in ["inner_param", "inner_local"] {
+        let edges = fx.edges(name, "main.py");
+        assert!(
+            !edges.iter().any(|e| e.contains("helper@a.py") && e.contains("fnRef=true")),
+            "{name} asserted the shadowed import identity: {edges:?}"
+        );
+    }
+    let valid = fx.edges("inner_valid", "main.py");
+    assert!(
+        valid.iter().any(|e| e == "references helper@main.py fnRef=true synthesizedBy="),
+        "nested declaration identity missing: {valid:?}"
+    );
+    assert!(
+        !valid.iter().any(|e| e.contains("helper@a.py")),
+        "nested declaration leaked to the import identity: {valid:?}"
+    );
+}

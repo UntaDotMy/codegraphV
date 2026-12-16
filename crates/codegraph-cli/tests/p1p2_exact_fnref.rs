@@ -113,3 +113,34 @@ fn explore_exact_follows_fnref() {
     assert!(text.contains("P[calls] top -> run_it -> helper"), "{text}");
     assert!(text.contains("E run_it -calls-> helper"), "{text}");
 }
+
+#[test]
+fn exact_abstains_on_outer_shadow_identity() {
+    let (dir, home) = project(&[
+        ("a.ts", "export function helper() { return 1; }\n"),
+        (
+            "main.ts",
+            "import { helper } from './a';\n\
+             export function apply_fn(cb: () => number) { return cb(); }\n\
+             export function outer_param(helper: () => number) {\n\
+               function inner_param() { return apply_fn(helper); }\n\
+               return inner_param();\n\
+             }\n",
+        ),
+    ]);
+    let callers = run(dir.path(), home.path(), &["callers", "helper", "--exact"]);
+    assert!(
+        !callers.contains("E inner_param -calls-> helper"),
+        "shadowed identity asserted by callers: {callers}"
+    );
+    let callees = run(dir.path(), home.path(), &["callees", "inner_param", "--exact"]);
+    assert!(
+        !callees.contains("E inner_param -calls-> helper"),
+        "shadowed identity asserted by callees: {callees}"
+    );
+    let impact = run(dir.path(), home.path(), &["impact", "helper", "-d", "2", "--exact"]);
+    assert!(
+        !impact.contains("E inner_param -calls-> helper"),
+        "shadowed identity asserted by impact: {impact}"
+    );
+}
