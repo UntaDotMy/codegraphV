@@ -56,7 +56,8 @@ call link wins over one reached only through a proven function value. Relation
 rows are ordered direct calls first, proven function values and proven
 synthesized dispatch second and other references last before any limit
 applies, so registration rows cannot displace direct callers or callees.
-Synthesized dispatch lines are never emitted as `~at`. A proven function-value edge never extends exact
+Synthesized dispatch lines are never emitted as `~at`, and a later
+registration never inherits identity from an earlier use of the same name. A proven function-value edge never extends exact
 impact depth; the registrar remains context unless a direct or synthesized
 call also links it toward the target.
 

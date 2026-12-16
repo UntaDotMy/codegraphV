@@ -1762,8 +1762,14 @@ impl ReferenceResolver {
                 || (is_js_family(target.language) && (in_class_or_enum || local_shadow || (target_nested && in_function)));
             if !skip {
                 for pattern in [&assign, &destructure, &increment] {
-                    for found in pattern.find_iter(&blanked) {
-                        let prefix = blanked[..found.start()].trim_end();
+                    let mut offset = 0usize;
+                    while offset < blanked.len() {
+                        let Some(found) = pattern.find(&blanked[offset..]) else {
+                            break;
+                        };
+                        let start = offset + found.start();
+                        offset = offset + found.end().max(found.start() + 1);
+                        let prefix = blanked[..start].trim_end();
                         if ["const", "let", "var", "function", "class"]
                             .iter()
                             .any(|keyword| prefix.ends_with(keyword))
@@ -1771,7 +1777,7 @@ impl ReferenceResolver {
                             continue;
                         }
                         let mut at_depth = depth;
-                        for ch in blanked[..found.start()].chars() {
+                        for ch in blanked[..start].chars() {
                             if ch == '{' {
                                 at_depth += 1;
                             } else if ch == '}' {
