@@ -106,6 +106,16 @@ approval. An exception expires on its stated date.
 
 Enforcement covers Go receivers, function types and literals, shell subshell and nested functions, Python lambdas and split documentation, strict licence/directive forms, and `.bash`, `.zsh`, `.pyi`, `.mjs`, `.cjs`, `.mts` and `.cts` sources. Parameter documentation must carry a description and live in one documentation unit of at most two lines.
 
+In Rust, an inline iterator or argument closure is not a stored callable and
+does not require `@param`; a closure stored in a binding, tuple, array,
+`vec!`, `Some`, `Box`/`Rc`/`Arc::new`, collection insert/push, match arm or
+return position does. An unnamed function-pointer parameter such as
+`type F = fn(u8) -> u8;` has no parameter name to document. When a changed
+Rust file declares an included module, the included target is scanned only
+if that declaration itself changed, including a declaration split across
+lines; an unchanged declaration does not make untouched legacy code in the
+target fail an unrelated change.
+
 ## Repository enforcement settings
 
 The workflow alone is advisory until a repository ruleset protects `main`.

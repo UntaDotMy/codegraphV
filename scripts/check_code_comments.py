@@ -1362,11 +1362,16 @@ def find_functions(path, lines, code_lines=None):
                 if py_doc:
                     doc = "\n".join(part for part in (doc, py_doc) if part)
                     doc_range = (min(doc_range[0], py_range[0]), max(doc_range[1], py_range[1])) if doc_range else py_range
-            functions.append((match.group(1), index + 1, body_end, parameter_names(params_text, suffix), doc, doc_range))
+            named_params = params_text
+            if suffix == ".rs" and re.match(r"\s*(?:pub\s+)?type\s+", code):
+                named_params = ", ".join(part for part in split_top_level(params_text) if ":" in part)
+            functions.append((match.group(1), index + 1, body_end, parameter_names(named_params, suffix), doc, doc_range))
         if suffix == ".rs":
             for closure in re.finditer(r"(?:async\s+)?(?:move\s+)?\|([^|]{1,160})\|", code):
+                prefix = code[:closure.start()].rstrip()
+                stored = re.search(r"(?:\b(?:let|static|const)\s+(?:mut\s+)?[A-Za-z_]\w*\s*(?::[^=;]+)?=\s*[\(\[]?|[\w.\]]+\s*(?::|=)|\breturn|=>|\b(?:Box|Rc|Arc)::new\s*\(|\bSome\s*\(|\bvec!\s*\[|\.(?:insert|push)\s*\([^;]*,?|\b(?:let|static|const)\b[^;]*=\s*[\(\[][^;]*,)\s*(?:move\s*)?$", prefix) or prefix in {"", "{"}
                 params_text = closure.group(1).strip()
-                if not params_text or any(token in params_text for token in ("==", "&&", "=>", ";")):
+                if not stored or not params_text or any(token in params_text for token in ("==", "&&", "=>", ";")):
                     continue
                 if not re.fullmatch(r"[\w\s:,&<>()\[\]{}._#*]+", params_text):
                     continue
@@ -1375,6 +1380,9 @@ def find_functions(path, lines, code_lines=None):
                     doc, doc_range = preceding_doc(lines, index, suffix)
                     functions.append(("closure", index + 1, index + 1, names, doc, doc_range))
             for pointer in re.finditer(r"\b(?:fn|Fn|FnMut|FnOnce)\s*\(", code):
+                prefix = code[:pointer.start()].rstrip()
+                if not re.search(r"(?:\b(?:type|struct|let|static|const)\b[^;{}]*|[\w.\]]+\s*:)\s*(?:unsafe\s+)?(?:extern\s+\S+\s+)?$", prefix):
+                    continue
                 open_index = pointer.end() - 1
                 end = balanced_end(code_lines, index, open_index)
                 if not end:
@@ -1653,8 +1661,15 @@ def include_targets(path):
     return targets
 
 
-def scan_included(path, seen):
-    """@param path: source path. @param seen: visited real paths."""
+def scan_included(path, seen, changed=None):
+    """@param path: source path. @param seen: visited real paths. @param changed: changed lines."""
+    if changed is not None:
+        lines = path.read_text(errors="ignore").splitlines()
+        declaration = re.compile(r"\b(?:include\s*!|mod\s+(?:r#)?\w+\s*;|#\s*\[\s*(?:cfg_attr\(.*?,\s*)?path\s*=)", re.S)
+        joined = "\n".join(lines)
+        spans = [(joined.count("\n", 0, m.start()) + 1, joined.count("\n", 0, m.end()) + 1) for m in declaration.finditer(joined)]
+        if not any(start <= line <= end for start, end in spans for line in changed):
+            return []
     findings = []
     for include in include_targets(path):
         target = (path.parent / include).resolve()
@@ -1703,7 +1718,7 @@ def main(argv=None):
                                 findings.extend(scan_included(resolved, {resolved}))
             elif path.is_file() and is_source(path) and (not excluded(Path(name), args.exclude) or name in moved_source):
                 findings.extend(scan_file(path, None if name in full_scan else lines))
-                findings.extend(scan_included(path, {path.resolve()}))
+                findings.extend(scan_included(path, {path.resolve()}, None if name in full_scan else lines))
                 if re.search(r'include\s*!\s*[\(\{\[]\s*(?:concat!\s*\([^)]*env!|[A-Za-z_]\w*\s*[\)\}\]])', path.read_text(errors="ignore")):
                     findings.append(Finding(str(path), 1, "C005", "unresolved include target requires reviewer classification"))
         changed_targets = {(root / name).resolve() for name in changed if (root / name).is_file()}

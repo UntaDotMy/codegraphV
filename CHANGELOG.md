@@ -24,6 +24,10 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The code comment checker now distinguishes inline Rust closures from
+  stored closures, does not demand `@param` for unnamed function-pointer
+  parameters, and rescans an included Rust module only when its `mod`,
+  `include!` or path declaration changed.
 - The code comment checker now fails closed on unknown, double, trailing
   and Unicode suffixes, with the trailing suffix deciding the language so a
   stem cannot spoof another language. It full-scans rename, copy and mode

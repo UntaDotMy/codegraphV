@@ -378,6 +378,38 @@ class CodeCommentGateTests(unittest.TestCase):
             link.symlink_to(root / "evil.rs")
             self.assertTrue(CHECKER.scan_file(link.resolve(), None, ".rs"))
 
+    def test_inline_rust_closure_is_not_a_stored_function(self):
+        text = "/// @param values: input values.\nfn run(values: &[u8]) -> usize { values.iter().filter(|value| **value > 0).count() }\n"
+        self.assertEqual([], self.scan("lib.rs", text))
+        stored = "let pick = |value: u8| value + 1;\n"
+        self.assertIn("C003", self.codes(self.scan("lib.rs", stored)))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "resolver").mkdir()
+            (root / "resolver.rs").write_text("mod sync;\n/// @param value: input value.\nfn run(value: u8) {}\n")
+            (root / "resolver" / "sync.rs").write_text("// Summary explains logic.\nfn legacy(value: u8) {}\n")
+            self.assertEqual([], CHECKER.scan_included(root / "resolver.rs", {(root / "resolver.rs").resolve()}, {2, 3}))
+            self.assertTrue(CHECKER.scan_included(root / "resolver.rs", {(root / "resolver.rs").resolve()}, {1}))
+
+    def test_stored_closure_contexts_and_split_mod_declaration(self):
+        for text in (
+            "let pair = (|value: u8| value, 1);\n",
+            "let xs = vec![|value: u8| value];\n",
+            "let xs = Some(|value: u8| value);\n",
+            "fn run() { handlers.insert(1, |value: u8| value); }\n",
+            "fn run() { match x { _ => |value: u8| value } }\n",
+            "fn run() { handlers.push(|value: u8| value); }\n",
+            "let handlers = [|value: u8| value, |value: u8| value + 1];\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        self.assertEqual([], self.scan("lib.rs", "type F = fn(u8) -> u8;\n"))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "resolver").mkdir()
+            (root / "resolver.rs").write_text("mod\n    sync;\n")
+            (root / "resolver" / "sync.rs").write_text("// Summary explains logic.\nfn legacy(value: u8) {}\n")
+            self.assertTrue(CHECKER.scan_included(root / "resolver.rs", {(root / "resolver.rs").resolve()}, {1}))
+
 
 if __name__ == "__main__":
     unittest.main()
