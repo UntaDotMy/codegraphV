@@ -22,6 +22,10 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Code comment checker false positives and bypasses for Python docstrings and string literals, licence lines hiding summaries, shell functions/heredocs/positional parameters, and Go `@param`, unnamed/grouped parameters, interface methods, function types and raw strings.
+
 ### Added
 
 - Code comment gate: new or changed comment blocks are limited to two lines, summary `//` comments are prohibited, every named parameter requires `@param`, and documentation is mandatory in the same change. Enforced on pull-request diffs by the `Code comment gate` workflow; see `docs/code-comment-standard.md` and `CONTRIBUTING.md`.
