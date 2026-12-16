@@ -1340,7 +1340,9 @@ impl ReferenceResolver {
         let Some(target) = self.node_by_id(target_id) else {
             return false;
         };
-        if target.decorators.as_ref().is_some_and(|decorators| !decorators.is_empty()) {
+        if target.decorators.as_ref().is_some_and(|decorators| !decorators.is_empty())
+            || self.fnref_target_decorated(&target)
+        {
             return false;
         }
         let reference = &r.original;
@@ -1390,6 +1392,34 @@ impl ReferenceResolver {
             && reference.reference_name.contains("::")
             && re!(r"^(?:[A-Za-z_]\w*::)+[A-Za-z_]\w*$")
                 .is_match(&reference.reference_name)
+    }
+
+    /// @param target: candidate declaration.
+    fn fnref_target_decorated(&self, target: &Node) -> bool {
+        let Some(lines) = self.ctx.get_file_lines(&target.file_path) else {
+            return false;
+        };
+        let start = target.start_line.saturating_sub(1) as usize;
+        if lines.get(start).is_some_and(|line| {
+            line.chars().take(target.start_column as usize).any(|c| c == '@')
+        }) {
+            return true;
+        }
+        let mut open = 0i64;
+        for line in lines.iter().take(start).rev().take(8) {
+            let text = line.trim();
+            open += text.matches(')').count() as i64 - text.matches('(').count() as i64;
+            if open > 0 {
+                continue;
+            }
+            if text.starts_with('@') {
+                return true;
+            }
+            if !text.is_empty() {
+                break;
+            }
+        }
+        false
     }
 
     /// @param resolved: input.
