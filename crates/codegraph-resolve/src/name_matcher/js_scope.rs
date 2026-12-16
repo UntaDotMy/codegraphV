@@ -333,6 +333,14 @@ pub fn safe_slice(text: &str, from: usize, to: usize) -> &str {
     }
 }
 
+/// A destructured parameter of a dynamic-import callback binds the imported
+/// names themselves (`import('./m').then(({ URL }) => new URL())`), so it
+/// does not shadow the import identity.
+fn is_dynamic_import_callback(code: &str, at: usize) -> bool {
+    let prefix = safe_slice(code, at.saturating_sub(300), at);
+    re!(r"\bimport\s*\([\s\S]*\)\s*\.\s*then\s*\(\s*(?:async\s*)?$").is_match(prefix)
+}
+
 /// Does a declaration of `name` that is still open at the reference enclose it? (An inner block
 /// scope, a parameter list whose body is still open, or a lone arrow parameter.)
 fn js_binding_encloses_reference(name: &str, func: &Node, r: &UnresolvedRef, ctx: &Ctx) -> bool {
@@ -364,7 +372,10 @@ fn js_binding_encloses_reference(name: &str, func: &Node, r: &UnresolvedRef, ctx
             return true;
         }
     }
-    for (_, end) in param_list_matches(name, &code) {
+    for (start, end) in param_list_matches(name, &code) {
+        if is_dynamic_import_callback(&code, start) {
+            continue;
+        }
         let end_unit = unit_at(end);
         let opens_block = end_unit > 0 && units.get(end_unit - 1) == Some(&u('{'));
         let open = if opens_block { js_block_open_at_end(&units, end_unit) } else { js_body_open_at_end(&units, end_unit) };
@@ -382,6 +393,9 @@ fn js_binding_encloses_reference(name: &str, func: &Node, r: &UnresolvedRef, ctx
     );
     for m in destructured_param.captures_iter(&code) {
         let whole = m.get(0).unwrap();
+        if is_dynamic_import_callback(&code, whole.start()) {
+            continue;
+        }
         let end_unit = unit_at(whole.end());
         let open = if m.text(1) == Some("{") {
             js_block_open_at_end(&units, end_unit)
