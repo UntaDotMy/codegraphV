@@ -378,6 +378,559 @@ class CodeCommentGateTests(unittest.TestCase):
             link.symlink_to(root / "evil.rs")
             self.assertTrue(CHECKER.scan_file(link.resolve(), None, ".rs"))
 
+    def test_inline_rust_closure_is_not_a_stored_function(self):
+        text = "/// @param values: input values.\nfn run(values: &[u8]) -> usize { values.iter().filter(|value| **value > 0).count() }\n"
+        self.assertEqual([], self.scan("lib.rs", text))
+        stored = "let pick = |value: u8| value + 1;\n"
+        self.assertIn("C003", self.codes(self.scan("lib.rs", stored)))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "resolver").mkdir()
+            (root / "resolver.rs").write_text("mod sync;\n/// @param value: input value.\nfn run(value: u8) {}\n")
+            (root / "resolver" / "sync.rs").write_text("// Summary explains logic.\nfn legacy(value: u8) {}\n")
+            self.assertEqual([], CHECKER.scan_included(root / "resolver.rs", {(root / "resolver.rs").resolve()}, {2, 3}))
+            self.assertTrue(CHECKER.scan_included(root / "resolver.rs", {(root / "resolver.rs").resolve()}, {1}))
+
+    def test_stored_closure_contexts_and_split_mod_declaration(self):
+        for text in (
+            "let pair = (|value: u8| value, 1);\n",
+            "let xs = vec![|value: u8| value];\n",
+            "let xs = Some(|value: u8| value);\n",
+            "fn run() { handlers.insert(1, |value: u8| value); }\n",
+            "fn run() { match x { _ => |value: u8| value } }\n",
+            "fn run() { handlers.push(|value: u8| value); }\n",
+            "let handlers = [|value: u8| value, |value: u8| value + 1];\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        self.assertEqual([], self.scan("lib.rs", "type F = fn(u8) -> u8;\n"))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "resolver").mkdir()
+            (root / "resolver.rs").write_text("mod\n    sync;\n")
+            (root / "resolver" / "sync.rs").write_text("// Summary explains logic.\nfn legacy(value: u8) {}\n")
+            self.assertTrue(CHECKER.scan_included(root / "resolver.rs", {(root / "resolver.rs").resolve()}, {1}))
+
+    def test_rust_closure_and_include_review_regressions(self):
+        inline = (
+            "/// @param values: input values.\nfn run(values: &[u8]) { values.iter().filter(\n |value| *value > 0\n).count(); }\n",
+            "fn run() { let y = (|value: u8| value)(1); }\n",
+            "/// @param values: input values.\nfn run(values: &[u8]) { let n =\n values.iter().filter(|value| *value > 0).count(); }\n",
+        )
+        for text in inline:
+            self.assertEqual([], self.scan("lib.rs", text), text)
+        stored = (
+            "fn make() -> [fn(u8) -> u8; 2] { return [|value| value, |other| other]; }\n",
+            "fn make() -> fn(u8) -> u8 { return (|value| value); }\n",
+            "fn run() { let mut handlers = [|value: u8| value]; handlers = [|other: u8| other]; }\n",
+            "struct S { handlers: [fn(u8) -> u8; 1] }\nfn run() { let s = S { handlers: [|value: u8| value] }; }\n",
+            "fn run() { let xs = vec![|value: u8| value, |other: u8| other]; }\n",
+            "fn run() { let (f, g) = (|value: u8| value, |other: u8| other); }\n",
+            "fn make() -> impl Fn(u8) -> u8 { |value| value }\n",
+            "fn run() { let f = { |value: u8| value }; }\n",
+            "fn run(c: bool) { let f = if c { |value: u8| value } else { |other: u8| other }; }\n",
+            "fn run(x: u8) { let f = match x { _ => { |value: u8| value } }; }\n",
+            "fn run() { let f = Box::pin(|value: u8| value); }\n",
+            "fn run() { let f = Rc::from(|value: u8| value); }\n",
+            "fn run() { let mut m = std::collections::HashMap::new(); m.entry(1).or_insert(|value: u8| value); }\n",
+            "fn run() { let mut q = std::collections::VecDeque::new(); q.push_back(|value: u8| value); }\n",
+            "fn run() { let mut xs = Vec::new(); xs.extend([|value: u8| value]); }\n",
+        )
+        for text in stored:
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        for text in (
+            "type F = fn(std::collections::HashMap<String, u8>) -> u8;\n",
+            "pub(crate) type F = fn(String) -> u8;\n",
+            "type F = fn(_: u8) -> u8;\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+        named = self.scan("lib.rs", "type F = fn(value: u8) -> u8;\n")
+        self.assertEqual(1, len([item for item in named if item.code == "C003"]))
+        for text in (
+            "type F =\n fn(value: u8) -> u8;\n",
+            "enum E { F(fn(value: u8)) }\n",
+            "fn make() -> Vec<fn(value: u8)> { Vec::new() }\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        documented = (
+            "fn run() {\n /// @param value: input value.\n let handlers = [\n  |value: u8| value,\n ];\n}\n",
+            "fn run() { let handlers = [/* @param value: input value. */ |value: u8| value]; }\n",
+        )
+        for text in documented:
+            self.assertEqual([], self.scan("lib.rs", text), text)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            legacy = "// Summary explains logic.\nfn legacy(value: u8) {}\n"
+            clean = "/// @param value: input value.\nfn clean(value: u8) {}\n"
+            (root / "a.rs").write_text(clean)
+            (root / "b.rs").write_text(legacy)
+            (root / "lib.rs").write_text("mod a;\nmod b;\n")
+            self.assertEqual([], CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}))
+            self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {2}))
+            (root / "legacy.rs").write_text(legacy)
+            for text, changed in (
+                ('#[path = "legacy.rs"]\nmod x;\n', {1}),
+                ('#[cfg(feature = "x")]\nmod b;\n', {1}),
+                ('include!(\n "legacy.rs"\n);\n', {2}),
+                ("mod\n b;\n", {2}),
+            ):
+                (root / "lib.rs").write_text(text)
+                self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, changed), text)
+            for text in ("// mod b;\nfn run() {}\n", 'fn run() { let s = "mod b;"; }\n'):
+                (root / "lib.rs").write_text(text)
+                self.assertEqual([], CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}), text)
+
+
+    def test_rust_closure_identity_and_include_siblings(self):
+        stored = (
+            "/// @param value: input value.\nfn run(value: u8) { let mut handlers = Vec::new(); handlers.push(|value: u8| value); }\n",
+            "/// @param value: input value.\nfn run(value: fn(value: u8)) {}\n",
+            "fn run() { let mut handlers = Vec::new(); handlers.push(|\n value: u8\n| value); }\n",
+            "let f = |\n a: u8,\n b: u8,\n c: u8,\n d: u8,\n e: u8,\n f: u8,\n g: u8\n | a;\n",
+            "fn run() { let f = Cell::new(|value: u8| value); }\n",
+            "fn run() { let f = Mutex::new(|value: u8| value); }\n",
+            "fn run() { let f = loop { break |value: u8| value; }; }\n",
+            "fn run() { let mut xs = Vec::new(); xs.extend(std::iter::once(|value: u8| value)); }\n",
+            "fn run() { let mut m = std::collections::HashMap::new(); m.entry(1).or_insert_with(|| |value: u8| value); }\n",
+            "fn run() { cell.set(|value: u8| value); tx.send(|value: u8| value); }\n",
+        )
+        for text in stored:
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        long_params = "fn run() { let mut h = Vec::new(); h.push(|" + ", ".join(f"p{i}: u8" for i in range(30)) + "| p0); }\n"
+        self.assertIn("C003", self.codes(self.scan("lib.rs", long_params)))
+        documented = (
+            "fn run() {\n /// @param value: input value. @param other: other value.\n let handlers = [\n  |value: u8| value,\n  |other: u8| other,\n ];\n}\n",
+            "/// @param a: first value. @param b: second value.\nstruct S {\n f: fn(a: u8),\n g: fn(b: u8),\n}\n",
+        )
+        for text in documented:
+            self.assertEqual([], self.scan("lib.rs", text), text)
+        inline = (
+            "fn register(f: fn(u8) -> u8) {}\nfn run(c: bool) { register(if c { |value: u8| value } else { |other: u8| other }); }\n",
+            "fn register(f: fn(u8) -> u8) {}\nfn run(x: u8) { register(match x { _ => |value: u8| value }); }\n",
+            "fn run() { let y = (|value: u8| value).call((1,)); }\n",
+        )
+        for text in inline:
+            self.assertNotIn("closure missing", " ".join(item.message for item in self.scan("lib.rs", text)), text)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            legacy = "// Summary explains logic.\nfn legacy(value: u8) {}\n"
+            clean = "/// @param value: input value.\nfn clean(value: u8) {}\n"
+            (root / "a.rs").write_text(clean)
+            (root / "legacy.rs").write_text(legacy)
+            (root / "lib.rs").write_text('#[cfg_attr(feature = "a", path = "a.rs")]\n#[cfg_attr(feature = "b", path = "legacy.rs")]\nmod x;\n')
+            self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {2}))
+            (root / "lib.rs").write_text('#[cfg(feature = "x")]\ninclude!("legacy.rs");\n')
+            self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}))
+            (root / "outer").mkdir()
+            (root / "outer" / "inner.rs").write_text(legacy)
+            (root / "lib.rs").write_text('#[cfg(feature = "x")]\nmod outer { mod inner; }\n')
+            self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}))
+            (root / "fake.rs").write_text(clean)
+            (root / "lib.rs").write_text('include!(/* "fake.rs" */ "legacy.rs");\n')
+            self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}))
+            (root / "foo").mkdir()
+            (root / "foo.rs").write_text("mod bar;\n")
+            (root / "bar.rs").write_text(clean)
+            (root / "foo" / "bar.rs").write_text(legacy)
+            self.assertTrue(CHECKER.scan_included(root / "foo.rs", {(root / "foo.rs").resolve()}, {1}))
+            (root / "inner.rs").write_text(clean)
+            (root / "lib.rs").write_text('mod outer { #[path = "inner.rs"] mod inner; }\n')
+            self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}))
+            (root / "dir").mkdir()
+            (root / "dir" / "inner.rs").write_text(legacy)
+            (root / "outer" / "inner.rs").write_text(clean)
+            (root / "lib.rs").write_text('#[path = "dir"] mod outer { mod inner; }\n')
+            self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}))
+            (root / "lib.rs").write_text('#[path = "/tmp/nope-legacy.rs"] mod x;\n')
+            self.assertEqual([], CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}))
+
+
+    def test_rust_closure_doc_and_context_sibling_regressions(self):
+        for text in (
+            "/// @param value: input value.\ntype F = fn(value: u8); struct S { f: fn(value: u8) }\n",
+            "/// @param value: input value.\ntype F = fn(value: u8); enum E { G(fn(value: u8)) }\n",
+            "fn run() { let a = /* @param value: input value. */ |value: u8| value; let b = |value: u8| value; }\n",
+            "struct S { f: /* @param value: input value. */ fn(value: u8) } struct T { g: fn(value: u8) }\n",
+            "fn run() { let h = [/* @param value: input value. @param bogus: wrong value. */ |value: u8| value]; let g = |bogus: u8| bogus; }\n",
+            "let f = |value: [u8; 3]| value;\n",
+            "let f = |value: &'static str| value;\n",
+            "let f = |value: Box<dyn Fn(u8) + Send>| value;\n",
+            "let f = |value @ Some(inner): Option<u8>| value;\n",
+            "let f = |value: fn(u8) -> u8| value;\n",
+            "let f = |value: !| value;\n",
+            "/// @param bogus: wrong value.\nlet f = |value: [u8; 3]| value;\n",
+            "fn run() { let f = 'outer: loop { break 'outer (|value: u8| value); }; }\n",
+            "fn run() { tx.try_send(|value: u8| value); }\n",
+            "fn run() { let f = match x { _ => { |value: u8| value } }; }\n",
+            "fn run() { let f = if let Some(_) = x { |value: u8| value } else { |other: u8| other }; }\n",
+            "fn run() { let f = unsafe { |value: u8| value }; }\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        long_params = "let f = |" + ", ".join(f"p{i}: [u8; 3]" for i in range(900)) + "| p0;\n"
+        self.assertGreater(len(long_params), 10000)
+        self.assertIn("C003", self.codes(self.scan("lib.rs", long_params)))
+        inline = (
+            "fn run() { register(match x { _ => { |value: u8| value } }); }\n",
+            "fn run() { register(if let Some(_) = x { |value: u8| value } else { |other: u8| other }); }\n",
+            "fn run() { register(unsafe { |value: u8| value }); }\n",
+            "fn run() { register({ |value: u8| value }); }\n",
+        )
+        for text in inline:
+            self.assertNotIn("closure missing", " ".join(item.message for item in self.scan("lib.rs", text)), text)
+        documented = (
+            "fn run() {\n /// @param value: input value. @param other: other value.\n let handlers = [\n  |value: u8| {\n   let x = value;\n   x\n  },\n  |other: u8| other,\n ];\n}\n",
+            "fn run() { let handlers = [/* @param value: input value. @param other: other value. */ |value: u8| { let x = value; x }, |other: u8| other]; }\n",
+            "/// @param callback: callback value. @param value: input value.\nfn run(callback: fn(value: u8)) {}\n",
+        )
+        for text in documented:
+            self.assertEqual([], self.scan("lib.rs", text), text)
+        long_function = "fn run(value: u8) {\n" + " let x = value;\n" * 600 + "}\n"
+        self.assertIn("C003", self.codes(self.scan("lib.rs", long_function, {602})))
+        escaped = 'fn run() { let s = "first\nstill \\" string // Summary\nfn fake(x: u8) {}\n"; }\n'
+        self.assertEqual([], self.scan("lib.rs", escaped))
+        escaped_end = 'fn run() { let s = "first \\"\nstill // Summary\n"; }\n'
+        self.assertEqual([], self.scan("lib.rs", escaped_end))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            legacy = "// Summary explains logic.\nfn legacy(value: u8) {}\n"
+            clean = "/// @param value: input value.\nfn clean(value: u8) {}\n"
+            (root / "legacy.rs").write_text(legacy)
+            (root / "lib.rs").write_text('#[cfg(feature = "x")]\nmod outer { include!("legacy.rs"); }\n')
+            self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}))
+            (root / "dir").mkdir()
+            (root / "foo").mkdir()
+            (root / "foo" / "dir").mkdir()
+            (root / "dir" / "inner.rs").write_text(legacy)
+            (root / "foo" / "dir" / "inner.rs").write_text(clean)
+            (root / "foo.rs").write_text('#[path = "dir"]\nmod outer { mod inner; }\n')
+            self.assertTrue(CHECKER.scan_included(root / "foo.rs", {(root / "foo.rs").resolve()}, {1}))
+
+    def test_rust_declaration_doc_and_context_sibling_regressions(self):
+        for text in (
+            "/// @param value: input value.\nfn a(value: u8) {} fn b(value: u8) {}\n",
+            "/// @param value: input value.\ntype F = fn(value: u8); type G = fn(value: u8);\n",
+            "fn run<\n T,\n>(value: T) {}\n",
+            "fn run(value: [u8; 1 << 3], other: u8) {}\n",
+            "let f = |value: [u8; { 1 << 3 }], other: u8| value;\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        long_split = "fn run<\n T,\n>(value: T) {\n" + " let x = value;\n" * 600 + "}\n"
+        self.assertIn("C003", self.codes(self.scan("lib.rs", long_split, {604})))
+        inline = (
+            "fn run() { register::<u8>(|value: u8| value); }\n",
+            "fn run() { xs.iter().map::<u8>(|value| value); }\n",
+            "fn run() { register(if c { |value: u8| value } else if let Some(_) = x { |other: u8| other } else { |third: u8| third }); }\n",
+        )
+        for text in inline:
+            self.assertNotIn("closure missing", " ".join(item.message for item in self.scan("lib.rs", text)), text)
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "fn run() { tx.try_send::<fn(u8)>(|value: u8| value); }\n")))
+        documented = (
+            "/// @param value: input value. @param other: other value.\nlet f = |(Some(value), other): (Option<u8>, u8)| other;\n",
+            "/// @param value: input value.\nlet f = |(Some(value) | None): Option<u8>| value;\n",
+            "/// @param value: input value.\nlet f = |S { x: Some(value) }: S| value;\n",
+            "fn run() {\n /// @param value: input value. @param other: other value.\n let h = [/* @param value: input value. */ |value: u8| value, |other: u8| other];\n}\n",
+        )
+        for text in documented:
+            self.assertEqual([], self.scan("lib.rs", text), text)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            legacy = "// Summary explains logic.\nfn legacy(value: u8) {}\n"
+            clean = "/// @param value: input value.\nfn clean(value: u8) {}\n"
+            (root / "da").mkdir()
+            (root / "db").mkdir()
+            (root / "da" / "inner.rs").write_text(clean)
+            (root / "db" / "inner.rs").write_text(legacy)
+            (root / "lib.rs").write_text('#[cfg_attr(feature = "a", path = "da")]\n#[cfg_attr(feature = "b", path = "db")]\nmod outer { mod inner; }\n')
+            self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {2}))
+            (root / "legacy.rs").write_text(legacy)
+            for text in (
+                '#[cfg(feature = "x")]\nfn run() { include!("legacy.rs"); }\n',
+                '#[cfg(feature = "x")]\nimpl S { fn run(&self) { include!("legacy.rs"); } }\n',
+            ):
+                (root / "lib.rs").write_text(text)
+                self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}), text)
+
+    def test_rust_turbofish_construction_and_ancestor_item_regressions(self):
+        for text in (
+            "fn run() { let f = Box::<dyn Fn(u8)>::new(|value: u8| value); }\n",
+            "fn run() { let f = Rc::<dyn Fn(u8)>::new(|value: u8| value); }\n",
+            "fn run() { let f = Arc::<dyn Fn(u8)>::from(|value: u8| value); }\n",
+            "fn run() { let f = Cell::<fn(u8)>::new(|value: u8| value); }\n",
+            "fn run() { let f = Mutex::<fn(u8)>::new(|value: u8| value); }\n",
+            "fn run() { let f = Box::<dyn Fn(u8)>::pin(|value: u8| value); }\n",
+            "fn run() { let f = std::boxed::Box::<dyn Fn(u8)>::new(|value: u8| value); }\n",
+            "fn run() { let f = <Box<dyn Fn(u8)>>::new(|value: u8| value); }\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "legacy.rs").write_text("// Summary explains logic.\nfn legacy(value: u8) {}\n")
+            for text in (
+                '#[cfg(feature = "x")]\nasync fn run() { include!("legacy.rs"); }\n',
+                '#[cfg(feature = "x")]\npub unsafe async fn run() { include!("legacy.rs"); }\n',
+                '#[cfg(feature = "x")]\nunsafe impl S { fn run(&self) { include!("legacy.rs"); } }\n',
+                '#[cfg(feature = "x")]\nfn run<T, U>() { include!("legacy.rs"); }\n',
+                '#[cfg(feature = "x")]\nfn run<T>() where T: Clone, U: Send { include!("legacy.rs"); }\n',
+                '#[cfg(feature = "x")]\nconst F: u8 = { include!("legacy.rs"); 1 };\n',
+            ):
+                (root / "lib.rs").write_text(text)
+                self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}), text)
+
+    def test_rust_array_type_and_sibling_item_regressions(self):
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: input value.\nfn run(value: u8) -> [u8; 2] { let f = |value: u8| value; [value, value] }\n")))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "legacy.rs").write_text("// Summary explains logic.\nfn legacy(value: u8) {}\n")
+            for text in (
+                '#[cfg(feature = "x")]\nconst F: [u8; 2] = { include!("legacy.rs"); [1, 2] };\n',
+                '#[cfg(feature = "x")]\nfn run() -> [u8; 2] { include!("legacy.rs"); [1, 2] }\n',
+                '#[cfg(feature = "x")]\nimpl S<[u8; 2]> { fn run(&self) { include!("legacy.rs"); } }\n',
+            ):
+                (root / "lib.rs").write_text(text)
+                self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}), text)
+            (root / "lib.rs").write_text('fn other() {\n let x = 1;\n}\nfn run() { include!("legacy.rs"); }\n')
+            self.assertEqual([], CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1, 2}))
+
+    def test_rust_nested_array_doc_and_ancestor_item_regressions(self):
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: input value.\nfn run(value: u8) -> [[u8; 2]; 3] { let f = |value: u8| value; [[value, value]; 3] }\n")))
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "fn run() {\n/// @param value: input value.\nfn other(value: u8) {}\nlet f = |value: u8| value;\n}\n")))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "legacy.rs").write_text("// Summary explains logic.\nfn legacy(value: u8) {}\n")
+            for text in (
+                '#[cfg(feature = "x")]\nconst F: [[u8; 2]; 3] = { include!("legacy.rs"); [[1, 2]; 3] };\n',
+                '#[cfg(feature = "x")]\nconst F: [u8; 2] = [{ include!("legacy.rs"); 1 }, 2];\n',
+                '#[cfg(feature = "x")]\nfn run<const N: usize = { 2 }>() { include!("legacy.rs"); }\n',
+                '#[cfg(feature = "x")]\nstruct S { include!("legacy.rs") }\n',
+                '#[cfg(feature = "x")]\nenum E { include!("legacy.rs") }\n',
+                '#[cfg(feature = "x")]\nextern "C" { include!("legacy.rs"); }\n',
+            ):
+                (root / "lib.rs").write_text(text)
+                self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}), text)
+            (root / "lib.rs").write_text('const F: [[u8; 2]; 3] = [[1, 2]; 3];\nfn run() { include!("legacy.rs"); }\n')
+            self.assertEqual([], CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}))
+
+    def test_rust_completed_item_doc_does_not_leak_into_container(self):
+        for text in (
+            "/// @param value: input value.\nfn other(value: u8) {}\nlet fs = [|value: u8| value];\n",
+            "fn run() {\n/// @param value: input value.\nstruct S { x: u8 }\nlet f = match 1 { _ => |value: u8| value };\n}\n",
+            "/// @param value: input value.\nstruct S { a: fn(value: u8) }\nstruct T { b: fn(value: u8) }\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+
+    def test_rust_doc_credit_statement_prefix_braces(self):
+        for text in (
+            "/// @param value: input value. @param other: other value.\nlet f = if true { |value: u8| value } else { |other: u8| other };\n",
+            "/// @param value: input value.\nlet f = match { 1 } { _ => |value: u8| value };\n",
+            "/// @param value: input value.\nstruct S<const N: usize = { 2 }> { f: fn(value: u8) }\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
+    def test_rust_doc_does_not_leak_into_following_bare_block(self):
+        for text in (
+            "fn run() {\n/// @param value: input value.\nstruct S { x: u8 }\n{ let fs = [|value: u8| value]; }\n}\n",
+            "fn run() {\n/// @param value: input value.\nif true {}\n{ let fs = [|value: u8| value]; }\n}\n",
+            "fn run() {\n/// @param value: input value.\nmatch 1 { _ => {} }\n{ let fs = [|value: u8| value]; }\n}\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+
+    def test_rust_doc_continuation_escape_and_nested_match_regressions(self):
+        for text in (
+            "fn run() {\n/// @param value: input value.\nlet x: Vec<u8> = { Vec::new() }, [|value: u8| value];\n}\n",
+            "fn run() {\n/// @param value: input value.\nstruct S<const N: usize = { 2 }> [|value: u8| value];\n}\n",
+            "fn run() {\n/// @param value: input value.\nif true {} else let fs = [|value: u8| value];\n}\n",
+            "fn run() {\n/// @param value: v. @param other: o.\nlet f = |other: u8| { other } { let fs = [|value: u8| value]; }\n}\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        self.assertEqual([], self.scan("lib.rs", "fn run() {\n/// @param value: input value.\nif match 1 { _ => true } { let fs = [|value: u8| value]; }\n}\n"))
+
+    def test_rust_doc_continuation_top_level_escapes(self):
+        for text in (
+            "fn run() {\n/// @param value: input value. @param other: other value.\nlet f = |other: u8| { other }, [|value: u8| value];\n}\n",
+            "fn run() {\n/// @param value: input value.\nlet x = match 1 { _ => 1 } { let fs = [|value: u8| value]; }\n}\n",
+            "/// @param value: input value.\nconst F: Vec<u8> = { Vec::new() }, let fs = [|value: u8| value];\n",
+            "/// @param value: input value.\nstruct S<const N: usize = { 2 }, let fs = [|value: u8| value]> {}\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+
+    def test_rust_doc_completed_container_and_nested_match_regressions(self):
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "fn run() {\n/// @param value: input value. @param other: other value.\nlet f = [|other: u8| { other }], [|value: u8| value];\n}\n")))
+        self.assertEqual([], self.scan("lib.rs", "fn run() {\n/// @param value: input value.\nif match match 1 { _ => true } { _ => true } { let fs = [|value: u8| value]; }\n}\n"))
+        self.assertEqual([], self.scan("lib.rs", "/// @param value: input value.\ntype F<const N: usize = { 2 }> = fn(value: u8);\n"))
+
+    def test_rust_doc_generic_delimiter_compound_and_same_line_regressions(self):
+        for text in (
+            "/// @param value: v.\ntype F<T = [u8; 2], let fs = [|value: u8| value]> = u8;\n",
+            "fn run() {\n/// @param value: v.\nif true {} else if true {} { let fs = [|value: u8| value]; }\n}\n",
+            "/// @param value: v.\ntype F<T = (u8, u8)> = u8; type G = fn(value: u8);\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        self.assertEqual([], self.scan("lib.rs", "fn run() {\n/// @param value: v.\nif match 1 { _ => true } && match 2 { _ => true } { let fs = [|value: u8| value]; }\n}\n"))
+
+    def test_rust_doc_generic_let_compound_and_let_body_regressions(self):
+        for text in (
+            "/// @param value: v.\ntype F<T = Vec<u8>, let fs = [|value: u8| value]> = u8;\n",
+            "fn run() {\n/// @param value: v.\nif match 1 { _ => true } && x {} { let fs = [|value: u8| value]; }\n}\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        for text in (
+            "fn run() {\n/// @param value: v.\nif true {} else if let Some(_) = x { let fs = [|value: u8| value]; }\n}\n",
+            "fn run() {\n/// @param value: v.\nif (match 1 { _ => true }) && (match 2 { _ => true }) { let fs = [|value: u8| value]; }\n}\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
+    def test_rust_doc_compound_operator_and_generic_guard_regressions(self):
+        for text in (
+            "fn run() {\n/// @param value: v.\nif match 1 { _ => true } == true {} { let fs = [|value: u8| value]; }\n}\n",
+            "/// @param value: v.\nunsafe impl<T = Vec<u8>, let fs = [|value: u8| value]> Send for S<T> {}\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        for text in (
+            "fn run() {\n/// @param value: v.\nif match 1 { _ => 1 } > 0 { let fs = [|value: u8| value]; }\n}\n",
+            "/// @param value: v.\ntype F<T = Vec<u8>, U = [u8; 2]> = fn(value: u8);\n",
+            "/// @param value: v.\ntype F<T = Vec<u8>> = [fn(value: u8); 2];\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
+    def test_rust_doc_operator_typed_binding_and_generic_guard_regressions(self):
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: v.\ntype F<T = Vec<u8>, let x = fn(value: u8)> = u8;\n")))
+        for text in (
+            "fn run() {\n/// @param value: v.\nif match 1 { _ => 1 } + 1 > 0 { let fs = [|value: u8| value]; }\n}\n",
+            "/// @param value: v.\nlet f: fn(u8) = |value: u8| value;\n",
+            "/// @param value: v.\npub(crate) type F<T = [u8; 2]> = fn(value: u8);\n",
+            "/// @param value: v.\nstruct S<T = Box<dyn Fn(u8)>> { f: fn(value: u8) }\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
+    def test_rust_doc_generic_comma_and_block_operand_regressions(self):
+        for text in (
+            "/// @param value: v.\nlet f: Result<fn(u8), ()> = Ok(|value: u8| value);\n",
+            "fn run() {\n/// @param value: v.\nif match 1 { _ => true } == { true } { let fs = [|value: u8| value]; }\n}\n",
+            "fn run() {\n/// @param value: v.\nif { true } == match 1 { _ => true } { let fs = [|value: u8| value]; }\n}\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
+    def test_rust_doc_delimiter_comma_fn_and_reverse_block_regressions(self):
+        for text in (
+            "/// @param value: v.\nlet f: Pair<[u8; 1], fn(value: u8)> = todo!();\n",
+            "fn run() {\n/// @param value: v.\nif { 0 } > match 1 { _ => 1 } { let fs = [|value: u8| value]; }\n}\n",
+            "fn run() {\n/// @param value: v.\nif { 0 } <= match 1 { _ => 1 } { let fs = [|value: u8| value]; }\n}\n",
+            "fn run() {\n/// @param value: v.\nif match 1 { _ => true } == unsafe { true } { let fs = [|value: u8| value]; }\n}\n",
+            "fn run() {\n/// @param value: v.\nif { true } == x { let fs = [|value: u8| value]; }\n}\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
+    def test_rust_doc_nested_generic_prefix_and_unsafe_block_regressions(self):
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "fn run() {\n/// @param value: v.\nif true {} == { let fs = [|value: u8| value]; }\n}\n")))
+        for text in (
+            "/// @param value: v.\nlet f: Pair<[u8; 1], Option<fn(value: u8)>> = todo!();\n",
+            "/// @param value: v.\nlet f: Pair<[u8; 1], unsafe fn(value: u8)> = todo!();\n",
+            "fn run() {\n/// @param value: v.\nif unsafe { true } { let fs = [|value: u8| value]; }\n}\n",
+            "fn run() {\n/// @param value: v.\nif !{ true } { let fs = [|value: u8| value]; }\n}\n",
+            "fn run() {\n/// @param value: v.\nif let Some(x) = unsafe { Some(1) } { let fs = [|value: u8| value]; }\n}\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
+    def test_rust_doc_compound_prefix_nested_delimiter_and_operand_regressions(self):
+        for text in (
+            "/// @param value: v.\nlet f: Pair<[u8; 1], unsafe extern \"C\" fn(value: u8)> = todo!();\n",
+            "/// @param value: v.\nlet f: Pair<Vec<[u8; 1]>, Option<fn(value: u8)>> = todo!();\n",
+            "fn run() {\n/// @param value: v.\nif unsafe { true } && !{ false } { let fs = [|value: u8| value]; }\n}\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
+    def test_rust_doc_mut_ref_tuple_nested_and_unary_operand_regressions(self):
+        for text in (
+            "/// @param value: v.\ntype F = Pair<[u8; 1], (u8, fn(value: u8))>;\n",
+            "/// @param value: v.\ntype F = Pair<[u8; 1], &mut unsafe fn(value: u8)>;\n",
+            "/// @param value: v.\ntype F = Triple<[u8; 1], Vec<[u8; 2]>, unsafe extern \"C\" fn(value: u8)>;\n",
+            "fn run() {\n/// @param value: v.\nlet f: Result<Pair<[u8; 1], fn(u8)>, ()> = Pair(todo!(), |value: u8| value);\n}\n",
+            "fn run() {\n/// @param value: v.\nif unsafe { true } && !loop { break false } { let fs = [|value: u8| value]; }\n}\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
+    def test_rust_doc_declared_generics_ref_slice_and_generic_escape_regressions(self):
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: v.\nlet f: Pair<[u8; 1], (u8, let fs = [|value: u8| value])> = todo!();\n")))
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: v.\ntype F<T = [u8; 1], const N: usize = [|value: u8| value]> = u8;\n")))
+        for text in (
+            "/// @param value: v.\ntype F<T> = Pair<[u8; 1], fn(value: u8)>;\n",
+            "/// @param value: v.\ntype F<'a> = Pair<[u8; 1], &'a mut unsafe extern \"C\" fn(value: u8)>;\n",
+            "/// @param value: v.\ntype F = Pair<[u8; 1], &mut [fn(value: u8)]>;\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
+    def test_rust_doc_triple_nested_array_and_generic_assignment_escape_regressions(self):
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: v.\ntype F<U = (|value: u8| value)> = u8;\n")))
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: v.\ntype F<U = Some(|value: u8| value)> = u8;\n")))
+        self.assertEqual([], self.scan("lib.rs", "/// @param value: v.\ntype F<T> = Triple<Vec<[u8; 1]>, [u8; 2], &mut [fn(value: u8)]>;\n"))
+
+    def test_rust_doc_ref_generic_after_array_and_move_closure_escape_regressions(self):
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: v.\ntype F<U = move |value: u8| value> = u8;\n")))
+        self.assertEqual([], self.scan("lib.rs", "/// @param value: v.\ntype F = Pair<[u8; 1], &Option<fn(value: u8)>>;\n"))
+        self.assertEqual([], self.scan("lib.rs", "/// @param value: v.\ntype F = Pair<[u8; 1], &mut (u8, fn(value: u8))>;\n"))
+
+    def test_rust_doc_nested_ref_generic_attribute_and_const_escape_regressions(self):
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: v.\n#[allow(dead_code)]\ntype F<U = move |value: u8| value> = u8;\n")))
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: v.\nconst F: Pair<U = async move |value: u8| value> = todo!();\n")))
+        for text in (
+            "/// @param value: v.\ntype F = Pair<Vec<[u8; 1]>, &Option<fn(value: u8)>>;\n",
+            "/// @param value: v.\ntype F = Pair<[u8; 1], &::std::option::Option<fn(value: u8)>>;\n",
+            "/// @param value: v.\ntype F = Pair<[u8; 1], r#async<fn(value: u8)>>;\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
+    def test_rust_doc_raw_let_and_qualified_assoc_regressions(self):
+        for text in (
+            "/// @param value: v.\ntype F = Pair<[u8; 1], r#let<fn(value: u8)>>;\n",
+            "/// @param value: v.\ntype F = Pair<[u8; 1], <T as Trait>::Assoc<fn(value: u8)>>;\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
+    def test_rust_doc_ref_qualified_self_generic_and_assoc_binding_regressions(self):
+        for text in (
+            "/// @param value: v.\ntype F = Pair<[u8; 1], &<T as Trait>::Assoc<fn(value: u8)>>;\n",
+            "/// @param value: v.\ntype F = <Vec<[u8; 1]> as Trait>::Assoc<fn(value: u8)>;\n",
+            "/// @param value: v.\ntype F = Pair<[u8; 1], <T as Trait<Assoc = fn(value: u8)>>::Out>;\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
+    def test_rust_doc_ref_self_and_nested_assoc_binding_regressions(self):
+        for text in (
+            "/// @param value: v.\ntype F = Pair<[u8; 1], &<T as Trait<Assoc = fn(value: u8)>>::Out>;\n",
+            "/// @param value: v.\ntype F = <Vec<[u8; 1]> as Trait<Assoc = fn(value: u8)>>::Out;\n",
+            "/// @param value: v.\ntype F = Pair<[u8; 1], <T as Trait<Assoc = Option<fn(value: u8)>>>::Out>;\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
+    def test_rust_doc_generic_assoc_declared_brace_leak_and_return_fn_regressions(self):
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: v.\nstruct S { f: <T as Trait<Assoc<U = move |value: u8| value>>>::Out }\n")))
+        for text in (
+            "/// @param value: v.\ntype F<'a> = <T as Trait<Assoc<'a> = fn(value: u8)>>::Out;\n",
+            "/// @param value: v.\nfn make() -> Pair<[u8; 1], &<T as Trait<Assoc = fn(value: u8)>>::Out> { todo!() }\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
+    def test_rust_doc_array_generic_assoc_and_mod_extern_leak_regressions(self):
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: v.\nmod m { type F = <T as Trait<Assoc<U = move |value: u8| value>>>::Out; }\n")))
+        self.assertEqual([], self.scan("lib.rs", "/// @param value: v.\ntype F<'a> = Pair<[u8; 1], &<T as Trait<Assoc<'a> = fn(value: u8)>>::Out>;\n"))
+
+    def test_rust_doc_item_container_leak_and_braced_assoc_regressions(self):
+        for container in ("mod m { %s }", "pub(crate) mod m { %s }", "mod a { mod b { %s } }", "#[cfg(test)] mod m { %s }", "unsafe extern \"C\" { %s }", "impl S { %s }", "unsafe impl Send for S { %s }", "trait Tr { %s }"):
+            for inner in ("fn g(value: u8) {}", "type F = fn(value: u8);", "type F = <T as Trait<Assoc = fn(value: u8)>>::Out;", "const F: fn(value: u8) = todo!();", "static F: fn(u8) = |value: u8| value;"):
+                for text in ("/// @param value: v.\n" + (container % inner) + "\n", "/// @param value: v.\n" + (container % ("\n " + inner + "\n")) + "\n"):
+                    self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        for text in (
+            "/// @param value: v.\nstruct S {\n f: fn(value: u8),\n}\n",
+            "/// @param value: v.\nunion U { f: fn(value: u8) }\n",
+            "mod m {\n/// @param value: v.\nfn g(value: u8) {}\n}\n",
+            "/// @param value: v.\ntype F = Pair<[u8; 1], &<T as Trait<Assoc<{ 2 }> = fn(value: u8)>>::Out>;\n",
+            "/// @param value: v.\ntype F = <T as Trait<Assoc<{ 2 }, 'a> = fn(value: u8)>>::Out;\n",
+            "/// @param value: v.\ntype F = <T as Trait<Assoc<{ S { x: 1 }.x }> = fn(value: u8)>>::Out;\n",
+            "/// @param value: v.\nfn make() -> <T as Trait<Assoc<{2}> = fn(value: u8)>>::Out { todo!() }\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "type F = <T as Trait<Assoc<{2}> = fn(value: u8)>>::Out;\n")))
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: v.\ntype F = <T as Trait<Assoc<{ 2 }, U = move |value: u8| value>>::Out;\n")))
+
 
 if __name__ == "__main__":
     unittest.main()
