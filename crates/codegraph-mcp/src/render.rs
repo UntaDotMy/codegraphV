@@ -103,7 +103,23 @@ pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Valu
                 }
                 union.entry(id.clone()).or_insert_with(|| row.node.clone());
                 for edge in &row.edges {
-                    edges.entry(format!("{}|{}|{}", edge.source, edge.target, edge.kind)).or_insert_with(|| edge.clone());
+                    // One edge per (source, target, kind); an fnRef
+                    // references edge wins over a plain one so exact
+                    // traversal does not lose the dispatch marker.
+                    let key = format!("{}|{}|{}", edge.source, edge.target, edge.kind);
+                    let fnref = |e: &Edge| {
+                        e.metadata
+                            .as_ref()
+                            .and_then(|m| m.get("fnRef"))
+                            .and_then(Value::as_bool)
+                            == Some(true)
+                    };
+                    match edges.get(&key) {
+                        Some(existing) if fnref(existing) || !fnref(edge) => {}
+                        _ => {
+                            edges.insert(key, edge.clone());
+                        }
+                    }
                 }
                 let entry = per_definition.entry(id).or_insert_with(|| (row.node, Vec::new(), row.recursive));
                 entry.1.extend(row.edges);
@@ -121,10 +137,19 @@ pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Valu
             lines.dedup();
             // Call-site lines only: import/reference edges to the same
             // target are not call sites, and exact ~at must never assert
-            // an import line as one.
+            // an import line as one. An fnRef references edge is the
+            // exception: its line is where the function was handed on.
             let mut call_lines: Vec<u32> = row_edges
                 .iter()
-                .filter(|e| matches!(e.kind, EdgeKind::Calls | EdgeKind::Instantiates))
+                .filter(|e| {
+                    matches!(e.kind, EdgeKind::Calls | EdgeKind::Instantiates)
+                        || (e.kind == EdgeKind::References
+                            && e.metadata
+                                .as_ref()
+                                .and_then(|m| m.get("fnRef"))
+                                .and_then(Value::as_bool)
+                                == Some(true))
+                })
                 .filter_map(|e| e.line)
                 .collect();
             call_lines.sort_unstable();
@@ -303,8 +328,22 @@ pub fn impact_data(cg: &CodeGraph, args: &Value) -> Result<Value> {
                 affected.insert(id, n);
             }
             for e in graph.edges {
-                edges.insert(format!("{}|{}|{}", e.source, e.target, e.kind), e.clone());
-                es.insert(format!("{}|{}|{}", e.source, e.target, e.kind), e);
+                // As in relation_data: keep the fnRef marker when a
+                // pair has both plain and fnRef references edges.
+                let key = format!("{}|{}|{}", e.source, e.target, e.kind);
+                let fnref = |x: &Edge| {
+                    x.metadata
+                        .as_ref()
+                        .and_then(|m| m.get("fnRef"))
+                        .and_then(Value::as_bool)
+                        == Some(true)
+                };
+                if edges.get(&key).is_none_or(|existing| !fnref(existing) && fnref(&e)) {
+                    edges.insert(key.clone(), e.clone());
+                }
+                if es.get(&key).is_none_or(|existing| !fnref(existing) && fnref(&e)) {
+                    es.insert(key, e);
+                }
             }
         }
         definitions.push(json!({"definition":group[0],"roots":group.iter().map(|n|&n.id).collect::<Vec<_>>(),"affected":affected.values().collect::<Vec<_>>(),"edges":es.values().collect::<Vec<_>>()}));

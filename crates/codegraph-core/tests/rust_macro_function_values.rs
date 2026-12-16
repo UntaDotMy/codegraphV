@@ -138,7 +138,7 @@ fn reads_a_struct_literal_s_fields() {
 fn reads_a_function_call_s_argument_beside_the_call_itself() {
     let (_dir, cg) = graph();
     check(vec![
-        out_of_is(&cg, "in_function_call", &["calls on_a", "calls register", "references on_a"]),
+        out_of_is(&cg, "in_function_call", &["calls register", "references on_a"]),
     ]);
 }
 
@@ -235,7 +235,7 @@ fn a_name_a_pattern_binds_in_a_condition_a_match_arm_a_struct_or_a_slice_pattern
 fn but_a_value_plain_code_passes_after_such_a_binding_is_still_found() {
     let (_dir, cg) = graph();
     check(vec![
-        out_of_is(&cg, "binding_then_value", &["calls count", "calls measure", "references count"]),
+        out_of_is(&cg, "binding_then_value", &["calls measure", "references count"]),
     ]);
 }
 

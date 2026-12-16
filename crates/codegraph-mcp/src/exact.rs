@@ -25,7 +25,12 @@
 //!
 //! Non-call relationships, targets and call sites are `~` context so an
 //! evaluator never counts them as facts, while the agent still sees them.
-//! The default surfaces are unchanged.
+//! The default surfaces are unchanged. One exception: a `references`
+//! edge the resolver marked `fnRef` (a function handed on as a value,
+//! identity already pinned there) is dispatch for this surface only —
+//! exact callers/callees/impact/explore follow it and assert it as
+//! `calls`. The graph itself is not changed and no `calls` edge is
+//! synthesized; a plain reference without `fnRef` stays context.
 use crate::render::{impact_data, lookup, relation_data};
 use crate::tools::ToolResult;
 use codegraph_core::CodeGraph;
@@ -77,6 +82,16 @@ fn value_context(v: &Value) -> String {
 }
 fn is_call_kind(kind: &str) -> bool {
     matches!(kind, "calls" | "instantiates")
+}
+/// A function handed on as a value: the resolver recorded a
+/// `references` edge and marked it `fnRef`. Exact traversal follows
+/// that existing edge as dispatch; nothing is synthesized.
+fn is_fnref_edge(e: &Value) -> bool {
+    e["kind"].as_str() == Some("references")
+        && e["metadata"]["fnRef"].as_bool() == Some(true)
+}
+fn is_dispatch_edge(e: &Value) -> bool {
+    is_call_kind(e["kind"].as_str().unwrap_or_default()) || is_fnref_edge(e)
 }
 /// Container kinds whose contained children share the container's
 /// impact depth. Mirrors `is_impact_container` in the graph traversal
@@ -187,7 +202,7 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
             let row_id = row["id"].as_str().unwrap_or_default();
             let call_linked = edges.iter().any(|e| {
                 let (src, dst) = (e["source"].as_str().unwrap_or_default(), e["target"].as_str().unwrap_or_default());
-                is_call_kind(e["kind"].as_str().unwrap_or_default())
+                is_dispatch_edge(e)
                     && if callers { src == row_id && target_ids.contains(dst) } else { dst == row_id && target_ids.contains(src) }
             });
             if !call_linked || !is_assertion_kind(row["kind"].as_str().unwrap_or_default()) {
@@ -234,7 +249,7 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
             // context, not an asserted caller/callee symbol.
             let call_linked = edges.iter().any(|e| {
                 let (src, dst) = (e["source"].as_str().unwrap_or_default(), e["target"].as_str().unwrap_or_default());
-                is_call_kind(e["kind"].as_str().unwrap_or_default())
+                is_dispatch_edge(e)
                     && if callers { src == row_id && target_ids.contains(dst) } else { dst == row_id && target_ids.contains(src) }
             });
             if seen_s.insert(row_id.into()) {
@@ -271,13 +286,14 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
                 if !linked {
                     continue;
                 }
+                let dispatch = is_dispatch_edge(e);
                 let line = format!(
                     "E {} -{}-> {}",
                     names.get(src).map_or(src, String::as_str),
-                    edge_label(kind),
+                    if dispatch { "calls" } else { edge_label(kind) },
                     names.get(dst).map_or(dst, String::as_str)
                 );
-                if is_call_kind(kind) {
+                if dispatch {
                     if seen_e.insert(line.clone()) {
                         body.push_str(&line);
                         body.push('\n');
@@ -358,9 +374,7 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     while let Some(id) = queue.pop_front() {
         let d = depth[&id];
         for e in &edges {
-            if e["target"].as_str() == Some(id.as_str())
-                && is_call_kind(e["kind"].as_str().unwrap_or_default())
-            {
+            if e["target"].as_str() == Some(id.as_str()) && is_dispatch_edge(e) {
                 if let Some(src) = e["source"].as_str() {
                     if by_id.contains_key(src) && !depth.contains_key(src) {
                         depth.insert(src.to_string(), d + 1);
@@ -451,17 +465,16 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
             // that placed it at its depth: a depth-1 caller that also
             // calls another depth-1 caller is part of the blast radius.
             for e in &edges {
-                let (src, dst, kind) = (
+                let (src, dst) = (
                     e["source"].as_str().unwrap_or_default(),
                     e["target"].as_str().unwrap_or_default(),
-                    e["kind"].as_str().unwrap_or_default(),
                 );
                 if src == id
-                    && is_call_kind(kind)
+                    && is_dispatch_edge(e)
                     && depth.get(dst).is_some_and(|&dd| dd + 1 <= requested_depth)
                     && name_of(src) != name_of(dst)
                 {
-                    let line = format!("E {} -{}-> {}", name_of(src), edge_label(kind), name_of(dst));
+                    let line = format!("E {} -calls-> {}", name_of(src), name_of(dst));
                     if seen_e.insert(line.clone()) {
                         body.push_str(&line);
                         body.push('\n');
@@ -692,7 +705,17 @@ fn shortest_call_path(
         let mut next: Vec<(Node, String)> = Vec::new();
         for edge in cg.get_outgoing_edges(&id)? {
             let kind = edge.kind.as_str();
+            // An fnRef references edge is dispatch in both modes: the
+            // function was handed on as a value at that site.
+            let fnref = kind == "references"
+                && edge
+                    .metadata
+                    .as_ref()
+                    .and_then(|m| m.get("fnRef"))
+                    .and_then(Value::as_bool)
+                    == Some(true);
             let follow = is_call_kind(kind)
+                || fnref
                 || (wide
                     && matches!(
                         kind,
@@ -707,6 +730,7 @@ fn shortest_call_path(
             if !follow || parent.contains_key(&edge.target) {
                 continue;
             }
+            let kind = if fnref { "calls" } else { kind };
             if let Some(node) = cg.get_node(&edge.target)? {
                 // Hub nodes are never intermediates; a named target is
                 // still reachable whatever its kind.
@@ -925,13 +949,21 @@ pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
         for node in &nodes {
             for edge in cg.get_outgoing_edges(&node.id)? {
                 if shown_ids.contains(edge.target.as_str()) && edge.target != node.id {
+                    let fnref = edge.kind.as_str() == "references"
+                        && edge
+                            .metadata
+                            .as_ref()
+                            .and_then(|m| m.get("fnRef"))
+                            .and_then(Value::as_bool)
+                            == Some(true);
+                    let dispatch = is_call_kind(edge.kind.as_str()) || fnref;
                     let line = format!(
                         "E {} -{}-> {}",
                         node.name,
-                        edge_label(edge.kind.as_str()),
+                        if dispatch { "calls" } else { edge_label(edge.kind.as_str()) },
                         name_of[edge.target.as_str()]
                     );
-                    if is_call_kind(edge.kind.as_str()) {
+                    if dispatch {
                         if seen_e.insert(line.clone()) {
                             body.push_str(&line);
                             body.push('\n');
