@@ -617,6 +617,8 @@ fn ts_binding_shape_matrix_fails_closed_and_retains_valid_identity() {
         "inner_class_expression",
         "load_nested",
         "load_namespace",
+        "load_valid",
+        "inner_await_import",
         "inner_namespace_shadow",
     ] {
         let edges = fx.edges(name, "main.ts");
@@ -628,11 +630,9 @@ fn ts_binding_shape_matrix_fails_closed_and_retains_valid_identity() {
         );
     }
     for name in [
-        "load_valid",
         "inner_array_default_param",
         "inner_array_default_var",
         "inner_computed_var",
-        "inner_await_import",
     ] {
         let edges = fx.edges(name, "main.ts");
         assert!(
@@ -782,4 +782,141 @@ fn oversized_js_scope_abstains_from_proven_identity() {
         !edges.iter().any(|e| e.contains("identity=proven")),
         "oversized scope asserted proven identity: {edges:?}"
     );
+}
+
+/// @param edges: edge summaries.
+fn has_proven(edges: &[String]) -> bool {
+    for edge in edges {
+        if edge.contains("identity=proven") {
+            return true;
+        }
+    }
+    false
+}
+
+/// @param edges: edge summaries; @param exact: expected edge summary.
+fn has_exact(edges: &[String], exact: &str) -> bool {
+    for edge in edges {
+        if edge == exact {
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+fn ts_dynamic_import_and_require_bindings_abstain_from_proven_identity() {
+    let fx = index(&[
+        ("a.ts", "export function helper() { return 1; }\n"),
+        ("other.ts", "export function helper() { return 2; }\n"),
+        (
+            "main.ts",
+            "import { helper } from './a';\n\
+             export function apply_fn(cb: () => number) { return cb(); }\n\
+             export function run_plain() { return apply_fn(helper); }\n\
+             export async function load_other() { return import('./other').then(({ helper }) => apply_fn(helper)); }\n\
+             export async function load_chained() { return import('./other').then((m) => m).then(({ helper }) => apply_fn(helper)); }\n\
+             export async function load_rename() { return import('./other').then(({ helper: renamed }) => apply_fn(renamed)); }\n\
+             export async function outer_await_other() { const { helper } = await import('./other'); function inner_await_other() { return apply_fn(helper); } return inner_await_other(); }\n\
+             export function outer_require_other() { const { helper } = require('./other'); function inner_require_other() { return apply_fn(helper); } return inner_require_other(); }\n\
+             export function outer_require_same() { const { helper } = require('./a'); function inner_require_same() { return apply_fn(helper); } return inner_require_same(); }\n",
+        ),
+    ]);
+    let plain = fx.edges("run_plain", "main.ts");
+    assert!(
+        has_exact(&plain, "references helper@a.ts fnRef=true synthesizedBy= identity=proven"),
+        "static import identity lost: {plain:?}"
+    );
+    for name in [
+        "load_other",
+        "load_chained",
+        "load_rename",
+        "inner_await_other",
+        "inner_require_other",
+        "inner_require_same",
+    ] {
+        let edges = fx.edges(name, "main.ts");
+        assert!(
+            !has_proven(&edges),
+            "{name} asserted a dynamic-import or require binding as proven: {edges:?}"
+        );
+    }
+}
+
+#[test]
+fn python_class_body_and_semicolon_suite_bindings_abstain() {
+    let fx = index(&[(
+        "main.py",
+        "def apply_fn(cb):\n    return cb()\n\n\
+         def outer_class_body():\n    def helper():\n        return 3\n    class C:\n        helper = lambda: 4\n        value = apply_fn(helper)\n    return C\n\n\
+         def outer_class_method():\n    def helper():\n        return 3\n    class C:\n        helper = lambda: 4\n        def inner_class_method(self):\n            return apply_fn(helper)\n    return C\n\n\
+         def outer_semicolon_global():\n    def helper():\n        return 3\n    def middle():\n        marker = 1; global helper\n        def inner_semicolon_global():\n            return apply_fn(helper)\n        return inner_semicolon_global\n    return middle\n\n\
+         def outer_semicolon_nonlocal():\n    def helper():\n        return 3\n    def middle():\n        nonlocal helper; marker = 1\n        def inner_semicolon_nonlocal():\n            return apply_fn(helper)\n        return inner_semicolon_nonlocal\n    return middle\n\n\
+         def outer_semicolon_nonlocal_assign():\n    def helper():\n        return 3\n    def middle():\n        nonlocal helper; helper = lambda: 4\n        def inner_semicolon_nonlocal_assign():\n            return apply_fn(helper)\n        return inner_semicolon_nonlocal_assign\n    return middle\n",
+    )]);
+    for name in ["outer_class_body", "inner_semicolon_global", "inner_semicolon_nonlocal_assign"] {
+        let edges = fx.edges(name, "main.py");
+        assert!(
+            !has_proven(&edges),
+            "{name} asserted a class-body or semicolon-suite shadow as proven: {edges:?}"
+        );
+    }
+    let mut proven_count = 0usize;
+    for node in fx.cg.store().get_all_nodes().unwrap() {
+        if node.file_path != "main.py" {
+            continue;
+        }
+        for edge in fx.cg.get_outgoing_edges(&node.id).unwrap() {
+            let identity = match edge.metadata.as_ref() {
+                Some(metadata) => match metadata.get("fnRefIdentity") {
+                    Some(value) => value.as_str(),
+                    None => None,
+                },
+                None => None,
+            };
+            if identity == Some("proven") {
+                proven_count += 1;
+            }
+        }
+    }
+    assert_eq!(proven_count, 2, "unexpected proven identity count in main.py");
+    for name in ["inner_class_method", "inner_semicolon_nonlocal"] {
+        let edges = fx.edges(name, "main.py");
+        assert!(
+            has_exact(&edges, "references helper@main.py fnRef=true synthesizedBy= identity=proven"),
+            "{name} lost the enclosing identity: {edges:?}"
+        );
+    }
+}
+
+#[test]
+fn long_decorator_and_rebound_target_demote_proven_identity() {
+    let mut decorator_args = String::new();
+    for i in 0..12 {
+        decorator_args.push_str(&format!("        option_{i}=True,\n"));
+    }
+    let a = format!(
+        "def dec(fn):\n    return fn\n\n@dec(\n{decorator_args}    )\ndef helper():\n    return 1\n"
+    );
+    let fx = index(&[
+        ("a.py", &a),
+        (
+            "b.py",
+            "def helper():\n    return 1\n\nhelper = lambda: 2\n",
+        ),
+        (
+            "main.py",
+            "from a import helper as decorated_helper\nfrom b import helper as rebound_helper\n\n\
+             def apply_fn(cb):\n    return cb()\n\n\
+             def run_decorated():\n    return apply_fn(decorated_helper)\n\n\
+             def run_rebound():\n    return apply_fn(rebound_helper)\n",
+        ),
+    ]);
+    for name in ["run_decorated", "run_rebound"] {
+        let edges = fx.edges(name, "main.py");
+        assert!(
+            !has_proven(&edges),
+            "{name} asserted a decorated or rebound target as proven: {edges:?}"
+        );
+    }
 }

@@ -155,10 +155,12 @@ pub struct JsPatternBinding {
     end: usize,
     var: bool,
     initializer: bool,
+    #[allow(dead_code)]
     import_initializer: bool,
     arrow: bool,
     unknown: bool,
     names: Vec<String>,
+    #[allow(dead_code)]
     namespace_names: Vec<(String, String)>,
 }
 
@@ -918,7 +920,7 @@ pub fn js_code_binds_name(name: &str, func: &Node, file_path: &str, line: u32, c
         declared
             || js_pattern_bindings(&blanked)
                 .iter()
-                .any(|binding| binding_shadows_name(binding, name, &blanked, None))
+                .any(|binding| binding_shadows_name(binding, name))
             || Re::cached(
                 &format!(r"(?:^|[(,=\[{{?:]|=>|\b(?:return|async|default|yield|await))\s*{n}\s*=>"),
                 "",
@@ -1090,45 +1092,17 @@ pub fn safe_slice(text: &str, from: usize, to: usize) -> &str {
     }
 }
 
-/// @param code: blanked source; @param at: parameter-list start.
-fn is_dynamic_import_callback(code: &str, at: usize) -> bool {
-    let prefix = safe_slice(code, at.saturating_sub(300), at);
-    re!(r"\bimport\s*\([\s\S]*\)\s*\.\s*then\s*\(\s*(?:async\s*)?$").is_match(prefix)
-}
-
-/// @param binding: pattern binding; @param name: local name; @param code: blanked source; @param target_name: declaration name when known.
-fn binding_is_import_identity(
-    binding: &JsPatternBinding,
-    name: &str,
-    code: &str,
-    target_name: Option<&str>,
-) -> bool {
-    let namespace = binding
-        .namespace_names
-        .iter()
-        .any(|(source, target)| {
-            target == name
-                && (source.is_empty()
-                    || target_name.is_none_or(|declaration| source == declaration))
-        });
-    (binding.import_initializer && namespace)
-        || (is_dynamic_import_callback(code, binding.start)
-            && binding.namespace_names.iter().any(|(source, target)| {
-                target == name
-                    && (source == name
-                        || target_name.is_some_and(|declaration| source == declaration))
-            }))
-}
-
-/// @param binding: pattern binding; @param name: local name; @param code: blanked source; @param target_name: declaration name when known.
-fn binding_shadows_name(
-    binding: &JsPatternBinding,
-    name: &str,
-    code: &str,
-    target_name: Option<&str>,
-) -> bool {
-    (binding.unknown || binding.names.iter().any(|bound| bound == name))
-        && !binding_is_import_identity(binding, name, code, target_name)
+/// @param binding: pattern binding; @param name: local name.
+fn binding_shadows_name(binding: &JsPatternBinding, name: &str) -> bool {
+    if binding.unknown {
+        return true;
+    }
+    for bound in &binding.names {
+        if bound == name {
+            return true;
+        }
+    }
+    false
 }
 
 /// @param code: input; @param func_start_line: input; @param byte: input.
@@ -1211,7 +1185,6 @@ fn js_binding_encloses_reference_excluding(
     let pattern_bindings = &cached.1;
     /// @param binding: input.
     let is_declaration = |binding: &JsPatternBinding| binding.pattern_start != binding.start;
-    let target_name = exclude_target.map(|target| target.name.as_str());
     /// @param binding: pattern binding.
     let binding_is_target = |binding: &JsPatternBinding| {
         exclude_target.is_some_and(|target| {
@@ -1228,7 +1201,7 @@ fn js_binding_encloses_reference_excluding(
         .filter(|binding| {
             is_declaration(binding)
                 && binding.start < cut.len()
-                && binding_shadows_name(binding, name, full_code, target_name)
+                && binding_shadows_name(binding, name)
                 && !binding_is_target(binding)
         })
         .map(|binding| binding.start)
@@ -1260,7 +1233,7 @@ fn js_binding_encloses_reference_excluding(
         .iter()
         .filter(|binding| {
             is_declaration(binding)
-                && binding_shadows_name(binding, name, full_code, target_name)
+                && binding_shadows_name(binding, name)
                 && !binding_is_target(binding)
         })
         .map(|binding| (binding.start, binding.var))
@@ -1333,7 +1306,7 @@ fn js_binding_encloses_reference_excluding(
             && js_code_position(&code, func.start_line, start).0 == func.start_line
     };
     for binding in parameter_bindings {
-        if !binding_shadows_name(binding, name, full_code, target_name)
+        if !binding_shadows_name(binding, name)
             || is_own_parameter(binding.start)
         {
             continue;
@@ -1460,7 +1433,7 @@ fn js_target_replaced_by_binding(
     for binding in &declaration_bindings {
         if binding.var
             && binding.initializer
-            && binding_shadows_name(binding, name, code, Some(&target.name))
+            && binding_shadows_name(binding, name)
             && !binding_is_target(binding)
             && effective(binding.pattern_start)
             && innermost_nested(binding.pattern_start).is_none()
@@ -1527,7 +1500,7 @@ fn js_target_replaced_by_binding(
             nested_start <= start
                 && start <= nested_end
                 && binding.end <= at
-                && binding_shadows_name(binding, name, code, Some(&target.name))
+                && binding_shadows_name(binding, name)
         });
         if parameter_binds {
             return false;
@@ -1537,7 +1510,7 @@ fn js_target_replaced_by_binding(
             if !(nested_start <= start
                 && start <= nested_end
                 && binding.start < at
-                && binding_shadows_name(binding, name, code, Some(&target.name))
+                && binding_shadows_name(binding, name)
                 && !binding_is_target(binding))
             {
                 return false;
@@ -1875,9 +1848,7 @@ fn local_binding_sites(file_path: &str, source: &str, ctx: &Ctx) -> Rc<LocalBind
         for binding in js_pattern_bindings(&blanked) {
             pattern_unknown |= binding.unknown;
             for name in &binding.names {
-                if !binding_is_import_identity(&binding, name, &blanked, None) {
-                    pattern_names.insert(name.clone());
-                }
+                pattern_names.insert(name.clone());
             }
         }
         Rc::new(LocalBindingSites {

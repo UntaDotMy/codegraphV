@@ -56,13 +56,20 @@ identity. A JavaScript/TypeScript file or enclosing function larger than the
 cannot make identity proof quadratic in file size. A late lexical declaration binds its whole block, a sibling block
 does not, and a replacing assignment, destructuring assignment, `for...of`
 assignment or nested mutator defeats proof for a nested declaration. A
-top-level dynamic-import destructuring shorthand or rename keeps the imported
-identity; a nested pattern or bare namespace parameter does not.
+binding derived from a dynamic `import()` or `require()` call abstains: the
+scope scan does not resolve the module specifier, so it cannot prove the
+binding is the statically imported namesake rather than another module's
+export of the same name. Static imports keep their identity proof.
 
 In Python, a binding anywhere in a middle scope owns the name for closures
 inside it, including `global`, an import-only binding, lambda and
 comprehension variables, walrus, `except ... as`, case capture and annotated
-assignment; `nonlocal` follows the enclosing binding. Imported classes and
+assignment; `nonlocal` follows the enclosing binding. `global` and `nonlocal`
+are recognised in semicolon and colon suites as well as on their own line. A
+binding in a class body shadows references in that class body, while a method
+of the class still reads the enclosing function scope. A target rebound by
+assignment in its own module, or decorated however long the decorator runs,
+stays unproven. Imported classes and
 fixtures receive the same shadow treatment, apart from a fixture received as
 a test parameter. A nested declaration keeps its identity only when it is
 the nearest binding and has not been replaced.

@@ -63,6 +63,7 @@ pub enum PythonTargetSource {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PythonBinding {
     Global,
+    Nonlocal,
     Assign { ty: Option<String>, value: String, line: usize },
     Import { key: String },
     /// Any other binding. A loop or `with` target says what it is bound from when that can be
@@ -691,9 +692,8 @@ pub fn python_line_bindings(lines: &[String], index: usize, statements: &[bool],
     python_line_bindings_with(lines, index, statements, name, false)
 }
 
-/// [`python_line_bindings`]. With `sources`, a loop or `with` target also says what it is bound
-/// from: only the reader that types a local asks (python_scope_bindings, kept per def and name),
-/// since whether a name is bound at all is asked for every reference.
+/// @param lines: source lines; @param index: line index; @param statements: statement starts.
+/// @param name: local name; @param sources: also read what a loop or `with` target binds from.
 pub fn python_line_bindings_with(lines: &[String], index: usize, statements: &[bool], name: &str, sources: bool) -> Vec<PythonBinding> {
     let mut line = lines[index].clone();
     if statements[index] {
@@ -753,13 +753,31 @@ pub fn python_line_bindings_with(lines: &[String], index: usize, statements: &[b
     if !word.is_match(&line) {
         return out;
     }
-    if let Some(declared) = re!(r"^\s*(global|nonlocal)\s+([\w\s,]+)$").captures(&line) {
+    let declared_re = re!(r"(?:^|[;:])\s*(global|nonlocal)\s+([\w]+(?:\s*,\s*[\w]+)*)\s*(?:;|$)");
+    if let Some(declared) = declared_re.captures(&line) {
         let names = declared.text(2).unwrap_or("");
-        return if names.split(',').any(|s| js_trim(s) == name) {
-            vec![if declared.text(1) == Some("global") { PythonBinding::Global } else { PythonBinding::OTHER }]
-        } else {
-            Vec::new()
-        };
+        let mut declared_name = false;
+        for part in names.split(',') {
+            if js_trim(part) == name {
+                declared_name = true;
+            }
+        }
+        if declared_name {
+            let kind = if declared.text(1) == Some("global") {
+                PythonBinding::Global
+            } else {
+                PythonBinding::Nonlocal
+            };
+            let mut declared_out = vec![kind];
+            let assigned = Re::cached(
+                &format!(r"(?:^|;)\s*{}\s*(?::[^=;]+)?=(?!=)", escape_regex(name)),
+                "",
+            );
+            if assigned.is_match(&line) {
+                declared_out.push(PythonBinding::OTHER);
+            }
+            return declared_out;
+        }
     }
     if statements[index] {
         if re!(r"^\s*case\b").is_match(&line) {
@@ -1022,8 +1040,11 @@ fn python_top_level_as(code: &[u8], from: usize, to: usize) -> Option<usize> {
     at
 }
 
-/// Is `name` bound by the function(s) enclosing the reference (parameter or local)?
+/// @param name: local name; @param r: reference; @param ctx: resolution context; @param imports_bind: count imports as bindings.
 pub fn python_binds_locally(name: &str, r: &UnresolvedRef, ctx: &Ctx, imports_bind: bool) -> bool {
+    if python_class_body_binds(name, r, ctx) {
+        return true;
+    }
     let lines = python_member_lines(&r.file_path, ctx);
     let statements = python_statement_starts(&r.file_path, ctx);
     let param = Re::cached(&format!(r"[(,]\s*\*{{0,2}}{}\s*[:=,)]", escape_regex(name)), "");
@@ -1295,10 +1316,86 @@ pub fn is_python_bound_around_call(r: &UnresolvedRef, ctx: &Ctx) -> bool {
     bound
 }
 
+/// @param name: local name; @param r: reference; @param ctx: resolution context.
+pub fn python_class_body_binds(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    let nodes = ctx.get_nodes_in_file(&r.file_path);
+    let mut class: Option<&NodeRef> = None;
+    for node in nodes.iter() {
+        if node.kind == NodeKind::Class && node.start_line <= r.line && r.line <= node.end_line {
+            let replace = match class {
+                Some(current) => node.start_line > current.start_line,
+                None => true,
+            };
+            if replace {
+                class = Some(node);
+            }
+        }
+    }
+    let Some(class) = class else {
+        return false;
+    };
+    for node in nodes.iter() {
+        let in_method = (node.kind == NodeKind::Function || node.kind == NodeKind::Method)
+            && node.start_line > class.start_line
+            && node.start_line <= r.line
+            && r.line <= node.end_line
+            && node.end_line <= class.end_line;
+        if in_method {
+            return false;
+        }
+    }
+    let lines = python_member_lines(&r.file_path, ctx);
+    let statements = python_statement_starts(&r.file_path, ctx);
+    let own = python_own_lines(Some(class), &r.file_path, ctx);
+    for &index in own.iter() {
+        if (index as u32 + 1) < r.line
+            && !python_line_bindings(&lines, index, &statements, name).is_empty()
+        {
+            return true;
+        }
+    }
+    for node in nodes.iter() {
+        let direct = node.name == name
+            && node.id != class.id
+            && (node.kind == NodeKind::Function
+                || node.kind == NodeKind::Method
+                || node.kind == NodeKind::Class)
+            && node.start_line > class.start_line
+            && node.start_line < r.line
+            && node.end_line <= class.end_line;
+        if !direct {
+            continue;
+        }
+        let mut nested_inside_other = false;
+        for other in nodes.iter() {
+            let between = other.id != class.id
+                && other.id != node.id
+                && (other.kind == NodeKind::Function
+                    || other.kind == NodeKind::Method
+                    || other.kind == NodeKind::Class)
+                && other.start_line > class.start_line
+                && other.start_line <= node.start_line
+                && other.end_line >= node.end_line
+                && other.end_line <= class.end_line;
+            if between {
+                nested_inside_other = true;
+                break;
+            }
+        }
+        if !nested_inside_other {
+            return true;
+        }
+    }
+    false
+}
+
 /// @param r: input; @param ctx: input.
 pub fn python_nested_def_is_nearest_binding(r: &UnresolvedRef, ctx: &Ctx) -> bool {
     let name = &r.reference_name;
     if r.language != Language::Python || !re!(r"^[A-Za-z_]\w*$").is_match(name) {
+        return false;
+    }
+    if python_class_body_binds(name, r, ctx) {
         return false;
     }
     let lines = python_member_lines(&r.file_path, ctx);
@@ -1315,10 +1412,6 @@ pub fn python_nested_def_is_nearest_binding(r: &UnresolvedRef, ctx: &Ctx) -> boo
             return false;
         }
     }
-    let nonlocal = Re::cached(
-        &format!(r"^\s*nonlocal\s+(?:[\w\s,]*,\s*)?{}\b", escape_regex(name)),
-        "",
-    );
     let param = Re::cached(
         &format!(r"[(,]\s*\*{{0,2}}{}\s*[:=,)]", escape_regex(name)),
         "",
@@ -1340,16 +1433,23 @@ pub fn python_nested_def_is_nearest_binding(r: &UnresolvedRef, ctx: &Ctx) -> boo
         });
     for (scope_index, scope) in scopes.iter().enumerate() {
         let own = python_own_lines(Some(scope), &r.file_path, ctx);
-        let has_nonlocal = own.iter().any(|&i| nonlocal.is_match(&lines[i]));
-        let bindings: Vec<(usize, PythonBinding)> = own
+        let all_bindings: Vec<(usize, PythonBinding)> = own
             .iter()
-            .filter(|&&i| !nonlocal.is_match(&lines[i]))
             .flat_map(|&i| {
                 python_line_bindings(&lines, i, &statements, name)
                     .into_iter()
                     .map(move |b| (i, b))
             })
             .collect();
+        let mut has_nonlocal = false;
+        let mut bindings: Vec<(usize, PythonBinding)> = Vec::new();
+        for (index, binding) in all_bindings {
+            if matches!(binding, PythonBinding::Nonlocal) {
+                has_nonlocal = true;
+            } else {
+                bindings.push((index, binding));
+            }
+        }
         let has_global = bindings
             .iter()
             .any(|(_, b)| matches!(b, PythonBinding::Global));
@@ -1368,7 +1468,9 @@ pub fn python_nested_def_is_nearest_binding(r: &UnresolvedRef, ctx: &Ctx) -> boo
                     && !nodes.iter().any(|other| {
                         other.id != scope.id
                             && other.id != n.id
-                            && matches!(other.kind, NodeKind::Function | NodeKind::Method | NodeKind::Class)
+                            && (other.kind == NodeKind::Function
+                    || other.kind == NodeKind::Method
+                    || other.kind == NodeKind::Class)
                             && other.start_line > scope.start_line
                             && other.end_line <= scope.end_line
                             && other.start_line <= n.start_line
@@ -1438,6 +1540,9 @@ pub fn python_nested_def_is_nearest_binding(r: &UnresolvedRef, ctx: &Ctx) -> boo
 
 /// @param name: input; @param r: input; @param ctx: input.
 fn python_scope_import(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> PythonScopeImport {
+    if python_class_body_binds(name, r, ctx) {
+        return PythonScopeImport::Local;
+    }
     let lines = python_member_lines(&r.file_path, ctx);
     let statements = python_statement_starts(&r.file_path, ctx);
     if r.line > 0 && !lines.is_empty() {

@@ -39,7 +39,7 @@ use crate::types::{
 };
 use crate::vbnet_receivers::{is_vb_member_read, is_vb_path_call, match_vb_member_read, match_vb_path_call};
 use codegraph_db::Store;
-use codegraph_jsre::{re, Re};
+use codegraph_jsre::{escape_regex, re, Re};
 use codegraph_types::log::log_debug;
 use codegraph_types::{Edge, EdgeKind, Language, Metadata, Node, NodeKind, ReferenceKind, UnresolvedReference};
 use indexmap::IndexMap;
@@ -1342,6 +1342,7 @@ impl ReferenceResolver {
         };
         if target.decorators.as_ref().is_some_and(|decorators| !decorators.is_empty())
             || self.fnref_target_decorated(&target)
+            || self.fnref_target_rebound(&target)
         {
             return false;
         }
@@ -1406,7 +1407,7 @@ impl ReferenceResolver {
             return true;
         }
         let mut open = 0i64;
-        for line in lines.iter().take(start).rev().take(8) {
+        for line in lines.iter().take(start).rev().take(64) {
             let text = line.trim();
             open += text.matches(')').count() as i64 - text.matches('(').count() as i64;
             if open > 0 {
@@ -1417,6 +1418,36 @@ impl ReferenceResolver {
             }
             if !text.is_empty() {
                 break;
+            }
+        }
+        false
+    }
+
+    /// @param target: candidate declaration.
+    fn fnref_target_rebound(&self, target: &Node) -> bool {
+        if target.language != Language::Python && !is_js_family(target.language) {
+            return false;
+        }
+        let Some(lines) = self.ctx.get_file_lines(&target.file_path) else {
+            return false;
+        };
+        let name = escape_regex(&target.name);
+        let assign = Re::cached(
+            &format!(r"(?:^|[;{{}}])\s*{name}\s*(?:\*\*|>>>?|<<|&&|\|\||\?\?|[+\-*/%&|^])?=(?![=>])"),
+            "",
+        );
+        let destructure = Re::cached(&format!(r"\{{\s*{name}\s*\}}\s*=(?![=>])"), "");
+        let increment = Re::cached(
+            &format!(r"(?:^|[;{{}}])\s*(?:\+\+|--)\s*{name}\b|(?:^|[;{{}}])\s*{name}\s*(?:\+\+|--)"),
+            "",
+        );
+        for (index, line) in lines.iter().enumerate() {
+            let line_number = index as u32 + 1;
+            if line_number >= target.start_line && line_number <= target.end_line {
+                continue;
+            }
+            if assign.is_match(line) || destructure.is_match(line) || increment.is_match(line) {
+                return true;
             }
         }
         false
