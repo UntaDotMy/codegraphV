@@ -1443,6 +1443,31 @@ impl ReferenceResolver {
             "",
         );
         let python = reference.language == Language::Python;
+        if target.file_path == reference.file_path {
+            let nested = if python {
+                lines
+                    .get(target.start_line.saturating_sub(1) as usize)
+                    .is_some_and(|line| line.starts_with(char::is_whitespace))
+            } else {
+                let mut target_depth = 0i64;
+                for line in lines.iter().take(target.start_line.saturating_sub(1) as usize) {
+                    let blanked = String::from_utf16_lossy(
+                        &crate::name_matcher::js_scope::blanked_code_units(line, None),
+                    );
+                    for ch in blanked.chars() {
+                        if ch == '{' {
+                            target_depth += 1;
+                        } else if ch == '}' {
+                            target_depth -= 1;
+                        }
+                    }
+                }
+                target_depth > 0
+            };
+            if nested {
+                return false;
+            }
+        }
         let mut depth = 0i64;
         for (index, line) in lines.iter().enumerate() {
             let blanked = String::from_utf16_lossy(
