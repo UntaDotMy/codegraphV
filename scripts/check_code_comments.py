@@ -1185,13 +1185,38 @@ def rust_match_stored(code, opener, end):
     return rust_value_stored(code, segment_start + matches[-1].start(), end)
 
 
+def rust_item_match(segment):
+    """@param segment: masked Rust declaration segment."""
+    patterns = (("fn", r"\bfn\s+(?:r#)?[A-Za-z_]\w*\b"), ("impl", r"\bimpl\b"), ("trait", r"\btrait\s+(?:r#)?[A-Za-z_]\w*\b"), ("mod", r"\bmod\s+(?:r#)?[A-Za-z_]\w*\s*$"), ("const", r"\b(?:const|static)\s+(?:mut\s+)?(?:r#)?[A-Za-z_]\w*\b"), ("type", r"\b(?:struct|enum|union)\s+(?:r#)?[A-Za-z_]\w*\b"), ("extern", r"\bextern\b"), ("macro", r"\bmacro_rules!\s+(?:r#)?[A-Za-z_]\w*\b"))
+    for kind, pattern in patterns:
+        item = re.search(pattern, segment)
+        if not item:
+            continue
+        depth = {"(": 0, "[": 0}
+        valid = True
+        for char in segment[item.start():]:
+            if char in depth:
+                depth[char] += 1
+            elif char == ")" and depth["("] > 0:
+                depth["("] -= 1
+            elif char == "]" and depth["["] > 0:
+                depth["["] -= 1
+            elif char == ";" and not any(depth.values()):
+                valid = False
+                break
+        if valid:
+            return kind, item
+    return None
+
+
 def rust_block_stored(code, opener, end):
     """@param code: masked Rust source. @param opener: block brace offset. @param end: value end offset."""
     stack, segment_start = rust_delimiter_stack(code, opener)
     segment = code[segment_start:opener]
     if "=>" in segment:
         return rust_match_stored(code, stack[-1][1], end) if stack and stack[-1][0] == "{" else True
-    if re.search(r"\bfn\s+(?:r#)?[A-Za-z_]\w*\s*(?:<.*>)?\s*\(.*\)(?:\[[^\]]*\]|[^;{}\[\]])*$", segment, re.S):
+    item = rust_item_match(segment)
+    if item and item[0] == "fn":
         return True
     return rust_value_stored(code, opener, end)
 
@@ -1324,23 +1349,32 @@ def rust_doc_applies(code, doc_end, pos):
     stack = []
     pairs = {")": "(", "]": "[", "}": "{"}
     segment_start = doc_end
+    completed_top_brace = False
     for index in range(doc_end, pos):
         char = code[index]
         if char in "([{":
             kind = "block"
-            if char == "{" and re.search(r"\bfn\s+(?:r#)?[A-Za-z_]\w*\s*(?:<.*>)?\s*\(.*\)(?:\[[^\]]*\]|[^;{}\[\]])*$", code[segment_start:index], re.S):
+            item = rust_item_match(code[segment_start:index]) if char == "{" else None
+            if item and item[0] == "fn":
                 kind = "function"
+            elif item:
+                kind = "item"
+            elif char == "{" and code[segment_start:index].rstrip().endswith("|"):
+                kind = "closure"
             stack.append((char, kind, segment_start))
             segment_start = index + 1
         elif char in pairs:
             if not stack or stack[-1][0] != pairs[char]:
                 return False
-            segment_start = stack.pop()[2]
+            closed = stack.pop()
+            segment_start = closed[2]
+            if char == "}" and not stack and closed[1] != "closure":
+                completed_top_brace = True
         elif char == ";":
             if not stack:
                 return False
             segment_start = index + 1
-    return not any(kind == "function" for _, kind, _ in stack)
+    return not any(kind == "function" for _, kind, _ in stack) and not (completed_top_brace and not stack)
 
 
 def rust_closure_doc(lines, string_code, code, offsets, pos, names):
@@ -2310,24 +2344,20 @@ def rust_enclosing_item_spans(code, pos):
     for index, char in enumerate(code[:pos]):
         if char in "([{":
             span = None
-            if char == "{":
-                segment = code[segment_start:index]
-                item = None
-                for pattern in (r"\bfn\s+(?:r#)?[A-Za-z_]\w*\s*(?:<.*>)?\s*\(.*\)(?:\[[^\]]*\]|[^;{}\[\]])*$", r"\bimpl\b(?:\[[^\]]*\]|[^;{}\[\]])*$", r"\btrait\s+(?:r#)?[A-Za-z_]\w*\b(?:\[[^\]]*\]|[^;{}\[\]])*$", r"\bmod\s+(?:r#)?[A-Za-z_]\w*\s*$", r"\b(?:const|static)\s+(?:mut\s+)?(?:r#)?[A-Za-z_]\w*\b(?:\[[^\]]*\]|[^;{}\[\]])*$"):
-                    item = re.search(pattern, segment, re.S)
-                    if item:
-                        break
-                if item:
-                    keyword = segment_start + item.start()
-                    qualifier = re.search(r"(?:\b(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|extern(?:\s+[A-Za-z_]\w*)?|default)\s+)+$", code[:keyword])
-                    start = rust_attribute_start(code, qualifier.start() if qualifier else keyword)
-                    span = (code.count("\n", 0, start) + 1, code.count("\n", 0, index) + 1)
+            segment = code[segment_start:index]
+            found = rust_item_match(segment)
+            if found and (char == "{" or found[0] == "const"):
+                keyword = segment_start + found[1].start()
+                qualifier = re.search(r"(?:\b(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|extern(?:\s+[A-Za-z_]\w*)?|default)\s+)+$", code[:keyword])
+                start = rust_attribute_start(code, qualifier.start() if qualifier else keyword)
+                span = (code.count("\n", 0, start) + 1, code.count("\n", 0, index) + 1)
             stack.append((char, span, segment_start))
             segment_start = index + 1
         elif char in pairs:
             if stack and stack[-1][0] == pairs[char]:
                 restored = stack.pop()[2]
-                segment_start = index + 1 if char == "}" else restored
+                following = code[index + 1:pos].lstrip()[:1]
+                segment_start = restored if char != "}" or following in ">)],.+-*/%&|^<>=!?:" else index + 1
         elif char == ";":
             segment_start = index + 1
     return [span for _, span, _ in stack if span]

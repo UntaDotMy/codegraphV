@@ -690,6 +690,25 @@ class CodeCommentGateTests(unittest.TestCase):
             (root / "lib.rs").write_text('fn other() {\n let x = 1;\n}\nfn run() { include!("legacy.rs"); }\n')
             self.assertEqual([], CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1, 2}))
 
+    def test_rust_nested_array_doc_and_ancestor_item_regressions(self):
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: input value.\nfn run(value: u8) -> [[u8; 2]; 3] { let f = |value: u8| value; [[value, value]; 3] }\n")))
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "fn run() {\n/// @param value: input value.\nfn other(value: u8) {}\nlet f = |value: u8| value;\n}\n")))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "legacy.rs").write_text("// Summary explains logic.\nfn legacy(value: u8) {}\n")
+            for text in (
+                '#[cfg(feature = "x")]\nconst F: [[u8; 2]; 3] = { include!("legacy.rs"); [[1, 2]; 3] };\n',
+                '#[cfg(feature = "x")]\nconst F: [u8; 2] = [{ include!("legacy.rs"); 1 }, 2];\n',
+                '#[cfg(feature = "x")]\nfn run<const N: usize = { 2 }>() { include!("legacy.rs"); }\n',
+                '#[cfg(feature = "x")]\nstruct S { include!("legacy.rs") }\n',
+                '#[cfg(feature = "x")]\nenum E { include!("legacy.rs") }\n',
+                '#[cfg(feature = "x")]\nextern "C" { include!("legacy.rs"); }\n',
+            ):
+                (root / "lib.rs").write_text(text)
+                self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}), text)
+            (root / "lib.rs").write_text('const F: [[u8; 2]; 3] = [[1, 2]; 3];\nfn run() { include!("legacy.rs"); }\n')
+            self.assertEqual([], CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}))
+
 
 if __name__ == "__main__":
     unittest.main()
