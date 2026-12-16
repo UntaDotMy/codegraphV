@@ -931,6 +931,27 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertIn("C003", self.codes(self.scan("lib.rs", "type F = <T as Trait<Assoc<{2}> = fn(value: u8)>>::Out;\n")))
         self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: v.\ntype F = <T as Trait<Assoc<{ 2 }, U = move |value: u8| value>>::Out;\n")))
 
+    def test_rust_doc_block_container_braced_pair_and_macro_block_regressions(self):
+        for text in (
+            "/** @param value: v. */ mod m { fn g(value: u8) {} }\n",
+            "/** @param value: v. */ impl S { fn g(&self, value: u8) {} }\n",
+            "/* @param value: v. */ pub mod m { type F = fn(value: u8); }\n",
+            "/** @param value: v. */ mod m {\nfn g(value: u8) {}\n}\n",
+            "/// @param value: v.\nm! { fn g(value: u8) {} }\n",
+            "/// @param value: v.\n{ fn g(value: u8) {} }\n",
+            "/// @param value: v.\nconst F: u8 = { fn g(value: u8) {} 1 };\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        for text in (
+            "/** @param value: v. */ fn g(value: u8) {}\n",
+            "/** @param value: v. */ struct S { f: fn(value: u8) }\n",
+            "mod m { /// @param value: v.\nfn g(value: u8) {} }\n",
+            "impl S { /// @param value: v.\ntype F = fn(value: u8); }\n",
+            "/// @param value: v.\ntype F = <T as Trait<Assoc<{2}, {3}> = fn(value: u8)>>::Out;\n",
+            "/// @param value: v.\nfn make() -> <T as Trait<Assoc<'a, {2}, {3}> = fn(value: u8)>>::Out { todo!() }\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
 
 if __name__ == "__main__":
     unittest.main()
