@@ -480,6 +480,70 @@ class CodeCommentGateTests(unittest.TestCase):
                 self.assertEqual([], CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}), text)
 
 
+    def test_rust_closure_identity_and_include_siblings(self):
+        stored = (
+            "/// @param value: input value.\nfn run(value: u8) { let mut handlers = Vec::new(); handlers.push(|value: u8| value); }\n",
+            "/// @param value: input value.\nfn run(value: fn(value: u8)) {}\n",
+            "fn run() { let mut handlers = Vec::new(); handlers.push(|\n value: u8\n| value); }\n",
+            "let f = |\n a: u8,\n b: u8,\n c: u8,\n d: u8,\n e: u8,\n f: u8,\n g: u8\n | a;\n",
+            "fn run() { let f = Cell::new(|value: u8| value); }\n",
+            "fn run() { let f = Mutex::new(|value: u8| value); }\n",
+            "fn run() { let f = loop { break |value: u8| value; }; }\n",
+            "fn run() { let mut xs = Vec::new(); xs.extend(std::iter::once(|value: u8| value)); }\n",
+            "fn run() { let mut m = std::collections::HashMap::new(); m.entry(1).or_insert_with(|| |value: u8| value); }\n",
+            "fn run() { cell.set(|value: u8| value); tx.send(|value: u8| value); }\n",
+        )
+        for text in stored:
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        long_params = "fn run() { let mut h = Vec::new(); h.push(|" + ", ".join(f"p{i}: u8" for i in range(30)) + "| p0); }\n"
+        self.assertIn("C003", self.codes(self.scan("lib.rs", long_params)))
+        documented = (
+            "fn run() {\n /// @param value: input value. @param other: other value.\n let handlers = [\n  |value: u8| value,\n  |other: u8| other,\n ];\n}\n",
+            "/// @param a: first value. @param b: second value.\nstruct S {\n f: fn(a: u8),\n g: fn(b: u8),\n}\n",
+        )
+        for text in documented:
+            self.assertEqual([], self.scan("lib.rs", text), text)
+        inline = (
+            "fn register(f: fn(u8) -> u8) {}\nfn run(c: bool) { register(if c { |value: u8| value } else { |other: u8| other }); }\n",
+            "fn register(f: fn(u8) -> u8) {}\nfn run(x: u8) { register(match x { _ => |value: u8| value }); }\n",
+            "fn run() { let y = (|value: u8| value).call((1,)); }\n",
+        )
+        for text in inline:
+            self.assertNotIn("closure missing", " ".join(item.message for item in self.scan("lib.rs", text)), text)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            legacy = "// Summary explains logic.\nfn legacy(value: u8) {}\n"
+            clean = "/// @param value: input value.\nfn clean(value: u8) {}\n"
+            (root / "a.rs").write_text(clean)
+            (root / "legacy.rs").write_text(legacy)
+            (root / "lib.rs").write_text('#[cfg_attr(feature = "a", path = "a.rs")]\n#[cfg_attr(feature = "b", path = "legacy.rs")]\nmod x;\n')
+            self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {2}))
+            (root / "lib.rs").write_text('#[cfg(feature = "x")]\ninclude!("legacy.rs");\n')
+            self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}))
+            (root / "outer").mkdir()
+            (root / "outer" / "inner.rs").write_text(legacy)
+            (root / "lib.rs").write_text('#[cfg(feature = "x")]\nmod outer { mod inner; }\n')
+            self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}))
+            (root / "fake.rs").write_text(clean)
+            (root / "lib.rs").write_text('include!(/* "fake.rs" */ "legacy.rs");\n')
+            self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}))
+            (root / "foo").mkdir()
+            (root / "foo.rs").write_text("mod bar;\n")
+            (root / "bar.rs").write_text(clean)
+            (root / "foo" / "bar.rs").write_text(legacy)
+            self.assertTrue(CHECKER.scan_included(root / "foo.rs", {(root / "foo.rs").resolve()}, {1}))
+            (root / "inner.rs").write_text(clean)
+            (root / "lib.rs").write_text('mod outer { #[path = "inner.rs"] mod inner; }\n')
+            self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}))
+            (root / "dir").mkdir()
+            (root / "dir" / "inner.rs").write_text(legacy)
+            (root / "outer" / "inner.rs").write_text(clean)
+            (root / "lib.rs").write_text('#[path = "dir"] mod outer { mod inner; }\n')
+            self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}))
+            (root / "lib.rs").write_text('#[path = "/tmp/nope-legacy.rs"] mod x;\n')
+            self.assertEqual([], CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}))
+
+
 
 if __name__ == "__main__":
     unittest.main()
