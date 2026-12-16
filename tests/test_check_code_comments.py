@@ -848,6 +848,16 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_rust_doc_declared_generics_ref_slice_and_generic_escape_regressions(self):
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: v.\nlet f: Pair<[u8; 1], (u8, let fs = [|value: u8| value])> = todo!();\n")))
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: v.\ntype F<T = [u8; 1], const N: usize = [|value: u8| value]> = u8;\n")))
+        for text in (
+            "/// @param value: v.\ntype F<T> = Pair<[u8; 1], fn(value: u8)>;\n",
+            "/// @param value: v.\ntype F<'a> = Pair<[u8; 1], &'a mut unsafe extern \"C\" fn(value: u8)>;\n",
+            "/// @param value: v.\ntype F = Pair<[u8; 1], &mut [fn(value: u8)]>;\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
 
 if __name__ == "__main__":
     unittest.main()
