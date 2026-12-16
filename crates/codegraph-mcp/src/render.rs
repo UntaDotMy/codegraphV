@@ -120,9 +120,24 @@ pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Valu
                 entry.2 |= row.recursive;
             }
         }
+        let mut ordered: Vec<&(Node, Vec<Edge>, bool)> = per_definition.values().collect();
+        ordered.sort_by(|a, b| {
+            /// @param edges: relation edges for one row.
+            let rank = |edges: &[Edge]| {
+                if edges.iter().any(|e| matches!(e.kind, EdgeKind::Calls | EdgeKind::Instantiates)) {
+                    0
+                } else if edges.iter().any(is_proven_fnref) {
+                    1
+                } else {
+                    2
+                }
+            };
+            (rank(&a.1), &a.0.file_path, a.0.start_line, &a.0.name, &a.0.id)
+                .cmp(&(rank(&b.1), &b.0.file_path, b.0.start_line, &b.0.name, &b.0.id))
+        });
         let mut references = Vec::new();
         let mut rows = Vec::new();
-        for (node, row_edges, recursive) in per_definition.values() {
+        for (node, row_edges, recursive) in ordered {
             if let Some(edge) = row_edges.first() {
                 references.push(json!({"node":node,"edge":edge}));
             }
@@ -211,7 +226,7 @@ pub fn drift_notice(cg: &CodeGraph, data: &Value) -> Option<String> {
     })
 }
 
-/// @param cg: cg; @param args: args; @param callers: callers.
+/// @param cg: indexed graph; @param args: symbol, file and limit arguments; @param callers: incoming direction when true.
 pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResult> {
     if let Err(e) = required(args, "symbol") {
         return Ok(ToolResult::text(e.message()));
@@ -285,7 +300,7 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
     }
     Ok(ToolResult::text(out))
 }
-/// @param cg: cg; @param args: args.
+/// @param cg: indexed graph; @param args: symbol, file and depth arguments.
 pub fn impact_data(cg: &CodeGraph, args: &Value) -> Result<Value> {
     let symbol = args["symbol"].as_str().unwrap_or_default();
     let nodes = lookup(cg, symbol)?;

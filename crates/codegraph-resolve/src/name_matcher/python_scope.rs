@@ -63,23 +63,23 @@ pub fn is_import_shadowed_by_python_binding(result: &crate::types::ResolvedRef, 
     super::python::is_python_bound_around_call(r, ctx)
 }
 
+/// @param n: candidate function node; @param ctx: resolution context for source lookup.
 pub fn is_pytest_fixture(n: &Node, ctx: &Ctx) -> bool {
-    if re!(r"(?:^|/)conftest\.py$").is_match(&n.file_path)
-        || n.decorators.as_ref().is_some_and(|ds| ds.iter().any(|d| re!(r"(?:^|\.)fixture\b").is_match(d)))
-    {
+    if n.decorators.as_ref().is_some_and(|ds| ds.iter().any(|d| re!(r"(?:^|\.)fixture\b").is_match(d))) {
         return true;
     }
     is_decorated_fixture(n, ctx)
 }
 
-/// A fixture the file can see: its own, a `conftest.py` above it, or one a plugin module provides.
+/// @param n: candidate fixture node; @param file_path: referencing file; @param ctx: resolution context.
 pub fn is_fixture_in_reach(n: &Node, file_path: &str, ctx: &Ctx) -> bool {
     if n.file_path == file_path {
         return is_pytest_fixture(n, ctx);
     }
     if let Some(conftest) = re!(r"^(.*?)(?:^|/)conftest\.py$").captures(&n.file_path) {
         let base = conftest.text(1).unwrap_or("");
-        return base.is_empty() || file_path.starts_with(&format!("{base}/"));
+        return is_pytest_fixture(n, ctx)
+            && (base.is_empty() || file_path.starts_with(&format!("{base}/")));
     }
     if !is_pytest_fixture(n, ctx) {
         return false;

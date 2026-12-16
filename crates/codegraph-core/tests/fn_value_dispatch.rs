@@ -1138,3 +1138,19 @@ fn event_emitter_synthesis_propagates_fnref_identity() {
         "unproven handler was laundered by event synthesis: {unproven:?}"
     );
 }
+
+#[test]
+fn undecorated_conftest_function_is_not_a_fixture() {
+    let fx = index(&[
+        ("conftest.py", "def helper():\n    return lambda: 1\n"),
+        (
+            "test_main.py",
+            "def apply_fn(cb):\n    return cb()\n\ndef test_case(helper):\n    return apply_fn(helper)\n",
+        ),
+    ]);
+    let edges = fx.edges("test_case", "test_main.py");
+    assert!(
+        !edges.iter().any(|e| e.contains("helper@conftest.py") && e.contains("identity=proven")),
+        "undecorated conftest helper asserted as fixture identity: {edges:?}"
+    );
+}

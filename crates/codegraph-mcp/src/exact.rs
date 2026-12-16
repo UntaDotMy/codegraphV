@@ -480,6 +480,7 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
                 if src == id
                     && is_dispatch_edge(e)
                     && depth.get(dst).is_some_and(|&dd| dd + 1 <= requested_depth)
+                    && (!is_fnref_edge(e) || depth.get(dst).is_some_and(|&dd| dd < d))
                     && name_of(src) != name_of(dst)
                 {
                     let line = format!("E {} -calls-> {}", name_of(src), name_of(dst));
@@ -669,7 +670,7 @@ fn named_symbols(cg: &CodeGraph, query: &str) -> Result<Vec<NamedSymbol>> {
     Ok(named)
 }
 
-/// @param cg: cg; @param sources: sources; @param targets: targets; @param wide: wide.
+/// @param cg: indexed graph; @param sources: starting definitions; @param targets: target definition ids; @param wide: follow context edges when true.
 fn shortest_call_path(
     cg: &CodeGraph,
     sources: &[Node],
@@ -754,7 +755,7 @@ fn shortest_call_path(
     Ok(None)
 }
 
-/// @param cg: cg; @param query: query.
+/// @param cg: indexed graph; @param query: exact explore question text.
 pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
     let named = named_symbols(cg, query)?;
     // Candidate pairs in written direction, best tier first: both symbols

@@ -209,3 +209,46 @@ fn default_callees_lists_proven_fnref_as_dispatch() {
     let references_at = text.find("References (not calls):").unwrap_or(usize::MAX);
     assert!(helper_at < references_at, "{text}");
 }
+
+#[test]
+fn exact_callers_limit_keeps_direct_callers_over_fnref_rows() {
+    let mut registrants = String::from(
+        "import { helper } from './target';\nexport function apply_fn(cb: () => number) { return cb(); }\n",
+    );
+    for i in 0..25 {
+        registrants.push_str(&format!(
+            "export function register_{i}() {{ return apply_fn(helper); }}\n"
+        ));
+    }
+    let (dir, home) = project(&[
+        ("target.ts", "export function helper() { return 1; }\n"),
+        ("aaa.ts", &registrants),
+        (
+            "zzz.ts",
+            "import { helper } from './target';\nexport function direct_caller() { return helper(); }\n",
+        ),
+    ]);
+    let text = run(dir.path(), home.path(), &["callers", "helper", "--exact"]);
+    assert!(text.contains("S direct_caller function zzz.ts:2"), "{text}");
+    assert!(text.contains("E direct_caller -calls-> helper"), "{text}");
+}
+
+#[test]
+fn exact_impact_fnref_edge_must_point_toward_target() {
+    let (dir, home) = project(&[
+        ("a.ts", "export function helper() { return 1; }\n"),
+        (
+            "main.ts",
+            "import { helper } from './a';\n\
+             export function apply_fn(cb: () => number) { return cb(); }\n\
+             export function peer() { return helper(); }\n\
+             export function registrar() { apply_fn(peer); return helper(); }\n",
+        ),
+    ]);
+    let text = run(dir.path(), home.path(), &["impact", "helper", "-d", "2", "--exact"]);
+    assert!(text.contains("E registrar -calls-> helper"), "{text}");
+    assert!(
+        !text.contains("E registrar -calls-> peer"),
+        "same-depth registration asserted as impact dispatch: {text}"
+    );
+}

@@ -49,7 +49,12 @@ is `S <name> <kind> <path>:<line>` for the representative definition,
 `~other <source> -<kind>-> <target>` for context that is not asserted as a
 call. A registration site is never emitted as `~at`. When several same-name
 definitions compete for the representative slot, a definition with a direct
-call link wins over one reached only through a proven function value.
+call link wins over one reached only through a proven function value. Relation
+rows are ordered direct calls first, proven function values second and other
+references last before any limit applies, so registration rows cannot displace
+direct callers or callees. In exact impact, a proven function-value edge is
+asserted only when it points toward the target at a shallower depth; a
+same-depth registration remains context.
 
 A parameter, local or destructured binding in an enclosing JavaScript,
 TypeScript or Python scope shadows an imported or top-level namesake and
@@ -85,8 +90,9 @@ enclosing function scope. A target rebound in its own module by assignment,
 augmented or tuple assignment, a `for` or `with` target, a second import,
 `del`, a conditional module binding or a `global` assignment, or decorated
 however long the decorator runs, stays unproven. Imported classes and
-fixtures receive the same shadow treatment, apart from a fixture received as
-a test parameter. A nested declaration keeps its identity only when it is
+fixtures receive the same shadow treatment, apart from a decorated fixture
+received as a test parameter; an undecorated `conftest.py` function is an
+ordinary helper, not a fixture. A nested declaration keeps its identity only when it is
 the nearest binding and has not been replaced.
 
 Recognised shadowed or replaced identities abstain and may leave no edge. An
