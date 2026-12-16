@@ -1072,35 +1072,60 @@ def rust_delimiter_stack(code, pos):
     return stack, segment_start
 
 
+def rust_angle_end(text, start):
+    """@param text: masked Rust source. @param start: opening angle offset."""
+    depth = {"(": 0, "[": 0, "{": 0}
+    pairs = {")": "(", "]": "[", "}": "{"}
+    angle_depth = 0
+    index = start
+    while index < len(text):
+        char = text[index]
+        if char in depth:
+            depth[char] += 1
+        elif char in pairs and depth[pairs[char]] > 0:
+            depth[pairs[char]] -= 1
+        elif char == "<" and not any(depth.values()):
+            if text[index:index + 2] in {"<<", "<="}:
+                index += 1
+            else:
+                angle_depth += 1
+        elif char == ">" and not any(depth.values()) and angle_depth > 0:
+            if text[index - 1:index] not in {"-", "="} and text[index:index + 2] != ">=":
+                angle_depth -= 1
+                if angle_depth == 0:
+                    return index + 1
+        index += 1
+    return None
+
+
+def rust_strip_turbofish(text):
+    """@param text: masked Rust callee prefix."""
+    output = []
+    index = 0
+    while index < len(text):
+        if text.startswith("::<", index):
+            end = rust_angle_end(text, index + 2)
+            if end:
+                index = end
+                continue
+        if text[index] == "<":
+            end = rust_angle_end(text, index)
+            if end and (text[end:end + 2] == "::" or end == len(text)):
+                if output and (output[-1].isalnum() or output[-1] == "_"):
+                    index = end
+                    continue
+                if text[end:end + 2] == "::":
+                    output.extend(rust_strip_turbofish(text[index + 1:end - 1]))
+                    index = end
+                    continue
+        output.append(text[index])
+        index += 1
+    return "".join(output)
+
+
 def rust_callee(code, opener):
     """@param code: masked Rust source. @param opener: call parenthesis offset."""
-    before = code[:opener].rstrip()
-    if before.endswith(">"):
-        for turbofish in reversed(list(re.finditer(r"::<", before))):
-            depth = {"(": 0, "[": 0, "{": 0}
-            pairs = {")": "(", "]": "[", "}": "{"}
-            angle_depth = 0
-            index = turbofish.end() - 1
-            while index < len(before):
-                char = before[index]
-                if char in depth:
-                    depth[char] += 1
-                elif char in pairs and depth[pairs[char]] > 0:
-                    depth[pairs[char]] -= 1
-                elif char == "<" and not any(depth.values()):
-                    if before[index:index + 2] in {"<<", "<="}:
-                        index += 1
-                    else:
-                        angle_depth += 1
-                elif char == ">" and not any(depth.values()) and angle_depth > 0:
-                    if before[index - 1:index] not in {"-", "="} and before[index:index + 2] != ">=":
-                        angle_depth -= 1
-                        if angle_depth == 0:
-                            break
-                index += 1
-            if angle_depth == 0 and index == len(before) - 1:
-                before = before[:turbofish.start()]
-                break
+    before = rust_strip_turbofish(code[:opener].rstrip())
     match = re.search(r"([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)\s*$", before)
     if not match or (match.start() > 0 and before[match.start() - 1] == "'"):
         return []
@@ -1314,8 +1339,6 @@ def rust_doc_applies(code, doc_end, pos):
         elif char == ";":
             if not stack:
                 return False
-            segment_start = index + 1
-        elif char == "," and not stack:
             segment_start = index + 1
     return not any(kind == "function" for _, kind, _ in stack)
 
@@ -2290,14 +2313,14 @@ def rust_enclosing_item_spans(code, pos):
             if char == "{":
                 segment = code[segment_start:index]
                 item = None
-                for pattern in (r"\bfn\s+(?:r#)?[A-Za-z_]\w*\s*(?:<.*>)?\s*\(.*\)[^;{}]*$", r"\bimpl\b[^;{}]*$", r"\btrait\s+(?:r#)?[A-Za-z_]\w*\b[^;{}]*$", r"\bmod\s+(?:r#)?[A-Za-z_]\w*\s*$"):
+                for pattern in (r"\bfn\s+(?:r#)?[A-Za-z_]\w*\s*(?:<.*>)?\s*\(.*\)[^;{}]*$", r"\bimpl\b[^;{}]*$", r"\btrait\s+(?:r#)?[A-Za-z_]\w*\b[^;{}]*$", r"\bmod\s+(?:r#)?[A-Za-z_]\w*\s*$", r"\b(?:const|static)\s+(?:mut\s+)?(?:r#)?[A-Za-z_]\w*\b[^;{}]*$"):
                     item = re.search(pattern, segment, re.S)
                     if item:
                         break
                 if item:
                     keyword = segment_start + item.start()
-                    visibility = re.search(r"\bpub(?:\s*\([^)]*\))?\s+$", code[:keyword])
-                    start = rust_attribute_start(code, visibility.start() if visibility else keyword)
+                    qualifier = re.search(r"(?:\b(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|extern(?:\s+[A-Za-z_]\w*)?|default)\s+)+$", code[:keyword])
+                    start = rust_attribute_start(code, qualifier.start() if qualifier else keyword)
                     span = (code.count("\n", 0, start) + 1, code.count("\n", 0, index) + 1)
             stack.append((char, span, segment_start))
             segment_start = index + 1
@@ -2305,8 +2328,6 @@ def rust_enclosing_item_spans(code, pos):
             if stack and stack[-1][0] == pairs[char]:
                 segment_start = stack.pop()[2]
         elif char == ";":
-            segment_start = index + 1
-        elif char == "," and not stack:
             segment_start = index + 1
     return [span for _, span, _ in stack if span]
 

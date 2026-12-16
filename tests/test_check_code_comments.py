@@ -649,6 +649,32 @@ class CodeCommentGateTests(unittest.TestCase):
                 (root / "lib.rs").write_text(text)
                 self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}), text)
 
+    def test_rust_turbofish_construction_and_ancestor_item_regressions(self):
+        for text in (
+            "fn run() { let f = Box::<dyn Fn(u8)>::new(|value: u8| value); }\n",
+            "fn run() { let f = Rc::<dyn Fn(u8)>::new(|value: u8| value); }\n",
+            "fn run() { let f = Arc::<dyn Fn(u8)>::from(|value: u8| value); }\n",
+            "fn run() { let f = Cell::<fn(u8)>::new(|value: u8| value); }\n",
+            "fn run() { let f = Mutex::<fn(u8)>::new(|value: u8| value); }\n",
+            "fn run() { let f = Box::<dyn Fn(u8)>::pin(|value: u8| value); }\n",
+            "fn run() { let f = std::boxed::Box::<dyn Fn(u8)>::new(|value: u8| value); }\n",
+            "fn run() { let f = <Box<dyn Fn(u8)>>::new(|value: u8| value); }\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "legacy.rs").write_text("// Summary explains logic.\nfn legacy(value: u8) {}\n")
+            for text in (
+                '#[cfg(feature = "x")]\nasync fn run() { include!("legacy.rs"); }\n',
+                '#[cfg(feature = "x")]\npub unsafe async fn run() { include!("legacy.rs"); }\n',
+                '#[cfg(feature = "x")]\nunsafe impl S { fn run(&self) { include!("legacy.rs"); } }\n',
+                '#[cfg(feature = "x")]\nfn run<T, U>() { include!("legacy.rs"); }\n',
+                '#[cfg(feature = "x")]\nfn run<T>() where T: Clone, U: Send { include!("legacy.rs"); }\n',
+                '#[cfg(feature = "x")]\nconst F: u8 = { include!("legacy.rs"); 1 };\n',
+            ):
+                (root / "lib.rs").write_text(text)
+                self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}), text)
+
 
 if __name__ == "__main__":
     unittest.main()

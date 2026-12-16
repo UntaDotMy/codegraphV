@@ -128,7 +128,8 @@ parameter name to document, while a named parameter such as
 the target subtree whose own or ancestor `mod`, `include!`, `#[path]` or
 controlling attribute declaration changed is rescanned, including
 declarations split across lines and every `cfg_attr` path; sibling targets
-do not fail an unrelated change. Declaration detection is line-granular,
+do not fail an unrelated change, while `cfg_attr` alternatives of one
+declaration rescan together. Declaration detection is line-granular,
 so two declarations on one changed line both rescan.
 
 ## Repository enforcement settings
