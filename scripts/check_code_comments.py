@@ -1368,7 +1368,9 @@ def rust_doc_applies(code, doc_end, pos):
                 return False
             closed = stack.pop()
             segment_start = closed[2]
-            if char == "}" and not stack and closed[1] != "closure":
+            following = code[index + 1:pos].lstrip()
+            continuation = following[:1] in "{>.,+-*/%&|^<>=!?:" or re.match(r"else\b", following)
+            if char == "}" and not stack and closed[1] != "closure" and not continuation:
                 completed_top_brace = True
         elif char == ";":
             if not stack:

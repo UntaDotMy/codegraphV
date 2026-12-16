@@ -717,6 +717,14 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
 
+    def test_rust_doc_credit_statement_prefix_braces(self):
+        for text in (
+            "/// @param value: input value. @param other: other value.\nlet f = if true { |value: u8| value } else { |other: u8| other };\n",
+            "/// @param value: input value.\nlet f = match { 1 } { _ => |value: u8| value };\n",
+            "/// @param value: input value.\nstruct S<const N: usize = { 2 }> { f: fn(value: u8) }\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
 
 if __name__ == "__main__":
     unittest.main()
