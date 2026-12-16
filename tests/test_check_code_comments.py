@@ -410,6 +410,76 @@ class CodeCommentGateTests(unittest.TestCase):
             (root / "resolver" / "sync.rs").write_text("// Summary explains logic.\nfn legacy(value: u8) {}\n")
             self.assertTrue(CHECKER.scan_included(root / "resolver.rs", {(root / "resolver.rs").resolve()}, {1}))
 
+    def test_rust_closure_and_include_review_regressions(self):
+        inline = (
+            "/// @param values: input values.\nfn run(values: &[u8]) { values.iter().filter(\n |value| *value > 0\n).count(); }\n",
+            "fn run() { let y = (|value: u8| value)(1); }\n",
+            "/// @param values: input values.\nfn run(values: &[u8]) { let n =\n values.iter().filter(|value| *value > 0).count(); }\n",
+        )
+        for text in inline:
+            self.assertEqual([], self.scan("lib.rs", text), text)
+        stored = (
+            "fn make() -> [fn(u8) -> u8; 2] { return [|value| value, |other| other]; }\n",
+            "fn make() -> fn(u8) -> u8 { return (|value| value); }\n",
+            "fn run() { let mut handlers = [|value: u8| value]; handlers = [|other: u8| other]; }\n",
+            "struct S { handlers: [fn(u8) -> u8; 1] }\nfn run() { let s = S { handlers: [|value: u8| value] }; }\n",
+            "fn run() { let xs = vec![|value: u8| value, |other: u8| other]; }\n",
+            "fn run() { let (f, g) = (|value: u8| value, |other: u8| other); }\n",
+            "fn make() -> impl Fn(u8) -> u8 { |value| value }\n",
+            "fn run() { let f = { |value: u8| value }; }\n",
+            "fn run(c: bool) { let f = if c { |value: u8| value } else { |other: u8| other }; }\n",
+            "fn run(x: u8) { let f = match x { _ => { |value: u8| value } }; }\n",
+            "fn run() { let f = Box::pin(|value: u8| value); }\n",
+            "fn run() { let f = Rc::from(|value: u8| value); }\n",
+            "fn run() { let mut m = std::collections::HashMap::new(); m.entry(1).or_insert(|value: u8| value); }\n",
+            "fn run() { let mut q = std::collections::VecDeque::new(); q.push_back(|value: u8| value); }\n",
+            "fn run() { let mut xs = Vec::new(); xs.extend([|value: u8| value]); }\n",
+        )
+        for text in stored:
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        for text in (
+            "type F = fn(std::collections::HashMap<String, u8>) -> u8;\n",
+            "pub(crate) type F = fn(String) -> u8;\n",
+            "type F = fn(_: u8) -> u8;\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+        named = self.scan("lib.rs", "type F = fn(value: u8) -> u8;\n")
+        self.assertEqual(1, len([item for item in named if item.code == "C003"]))
+        for text in (
+            "type F =\n fn(value: u8) -> u8;\n",
+            "enum E { F(fn(value: u8)) }\n",
+            "fn make() -> Vec<fn(value: u8)> { Vec::new() }\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        documented = (
+            "fn run() {\n /// @param value: input value.\n let handlers = [\n  |value: u8| value,\n ];\n}\n",
+            "fn run() { let handlers = [/* @param value: input value. */ |value: u8| value]; }\n",
+        )
+        for text in documented:
+            self.assertEqual([], self.scan("lib.rs", text), text)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            legacy = "// Summary explains logic.\nfn legacy(value: u8) {}\n"
+            clean = "/// @param value: input value.\nfn clean(value: u8) {}\n"
+            (root / "a.rs").write_text(clean)
+            (root / "b.rs").write_text(legacy)
+            (root / "lib.rs").write_text("mod a;\nmod b;\n")
+            self.assertEqual([], CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}))
+            self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {2}))
+            (root / "legacy.rs").write_text(legacy)
+            for text, changed in (
+                ('#[path = "legacy.rs"]\nmod x;\n', {1}),
+                ('#[cfg(feature = "x")]\nmod b;\n', {1}),
+                ('include!(\n "legacy.rs"\n);\n', {2}),
+                ("mod\n b;\n", {2}),
+            ):
+                (root / "lib.rs").write_text(text)
+                self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, changed), text)
+            for text in ("// mod b;\nfn run() {}\n", 'fn run() { let s = "mod b;"; }\n'):
+                (root / "lib.rs").write_text(text)
+                self.assertEqual([], CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}), text)
+
+
 
 if __name__ == "__main__":
     unittest.main()

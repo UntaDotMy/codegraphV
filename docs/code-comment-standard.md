@@ -106,15 +106,20 @@ approval. An exception expires on its stated date.
 
 Enforcement covers Go receivers, function types and literals, shell subshell and nested functions, Python lambdas and split documentation, strict licence/directive forms, and `.bash`, `.zsh`, `.pyi`, `.mjs`, `.cjs`, `.mts` and `.cts` sources. Parameter documentation must carry a description and live in one documentation unit of at most two lines.
 
-In Rust, an inline iterator or argument closure is not a stored callable and
-does not require `@param`; a closure stored in a binding, tuple, array,
-`vec!`, `Some`, `Box`/`Rc`/`Arc::new`, collection insert/push, match arm or
-return position does. An unnamed function-pointer parameter such as
-`type F = fn(u8) -> u8;` has no parameter name to document. When a changed
-Rust file declares an included module, the included target is scanned only
-if that declaration itself changed, including a declaration split across
-lines; an unchanged declaration does not make untouched legacy code in the
-target fail an unrelated change.
+In Rust, an inline iterator or argument closure, including one formatted
+across lines or immediately invoked, is not a stored callable and does not
+require `@param`. A closure in a binding, assignment, field, tuple, array,
+`vec!`, `Some`/`Ok`/`Err`, `Box`/`Rc`/`Arc` construction, collection
+insert/push/or-insert, match arm, return or tail/block position is stored
+and does. Place its `@param` doc comment above the enclosing statement or
+container, or as a same-line block comment immediately before the closure;
+the checker recognises both placements. An unnamed function-pointer
+parameter such as `type F = fn(u8) -> u8;` has no parameter name to
+document, while a named parameter such as `fn(value: u8)` does. When a
+changed Rust file declares included modules, only the target whose own
+`mod`, `include!`, `#[path]` or controlling attribute declaration changed
+is rescanned, including declarations split across lines; sibling targets
+and untouched legacy code do not fail an unrelated change.
 
 ## Repository enforcement settings
 
