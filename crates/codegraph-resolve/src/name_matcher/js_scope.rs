@@ -904,9 +904,6 @@ fn js_function_code_len(func: &Node, file_path: &str, ctx: &Ctx) -> usize {
 pub fn js_code_binds_name(name: &str, func: &Node, file_path: &str, line: u32, ctx: &Ctx) -> bool {
     let key = format!("{file_path}\0{}\0{line}\0{name}", func.start_line);
     memoized::<CodeBindsMemo>(ctx, key, || {
-        if js_function_code_len(func, file_path, ctx) > JS_SCOPE_SCAN_LIMIT {
-            return false;
-        }
         let text = js_function_code_through(func, file_path, line, ctx);
         let n = escape_regex(name);
         let declared = Re::cached(
@@ -2267,9 +2264,6 @@ fn binds_anywhere(source: &str, name: &str) -> bool {
 pub fn is_locally_bound_js_name(name: &str, file_path: &str, ctx: &Ctx) -> bool {
     memoized::<LocalBindingMemo>(ctx, format!("{file_path}\0{name}"), || {
         let source = ctx.read_file(file_path).map(|s| s.to_string()).unwrap_or_default();
-        if source.len() > JS_SCOPE_SCAN_LIMIT {
-            return false;
-        }
         let simple = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
         if simple {
             binds_at_sites(&source, name, &local_binding_sites(file_path, &source, ctx))

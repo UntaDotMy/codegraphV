@@ -42,7 +42,7 @@ languages or shapes remain unproven until each path has its own proof and
 shadow test. A JavaScript namespace member such as `ns.helper` is not
 currently captured as a function-value reference, so it carries no proven
 identity. A target rebound by assignment, including assignment inside a mutator
-function in the target module, or a `this.member` replaced by a field or
+function for a top-level target in its module, or a `this.member` replaced by a field or
 constructor assignment, likewise stays unproven. The exact grammar
 is `S <name> <kind> <path>:<line>` for the representative definition,
 `E <source> -calls-> <target>` for an asserted call or proven dispatch,
@@ -70,7 +70,8 @@ identity; uncertainty withholds the proven marker without deleting an
 ordinary call or reference edge. A JavaScript/TypeScript file or enclosing
 function larger than the 262,144-byte scope-scan limit likewise abstains
 from identity proof, so bundled or minified code cannot make proof quadratic
-in file size; ordinary call and reference resolution still proceeds. A late lexical declaration binds its whole block, a sibling
+in file size; ordinary call and reference resolution keeps its existing
+scope scan. A late lexical declaration binds its whole block, a sibling
 block does not, and a replacing assignment, destructuring assignment,
 `for...of` assignment or nested mutator defeats proof for a nested
 declaration. A binding derived from a dynamic `import()` or `require()` call

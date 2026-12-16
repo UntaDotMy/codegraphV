@@ -1181,7 +1181,7 @@ fn synthesis_fallback_and_mutator_do_not_launder_identity() {
         ),
         (
             "main.py",
-            "from a import helper\n\ndef apply_fn(cb):\n    return cb()\n\nclass C:\n    helper = lambda: 4\n    f = lambda: apply_fn(helper)\n",
+            "from a import helper\n\ndef apply_fn(cb):\n    return cb()\n\ndef outer():\n    class C:\n        helper = lambda: 4\n        f = lambda: apply_fn(helper)\n    return C\n",
         ),
     ]);
     let fire = fx.edges("fire", "event.ts");
@@ -1194,7 +1194,7 @@ fn synthesis_fallback_and_mutator_do_not_launder_identity() {
         !run_it.iter().any(|e| e.contains("helper@a.ts") && e.contains("identity=proven")),
         "mutator rebound kept proven identity: {run_it:?}"
     );
-    let class_lambda = fx.edges("f", "main.py");
+    let class_lambda = fx.edges("outer", "main.py");
     assert!(
         class_lambda.iter().any(|e| e.contains("helper@a.py") && e.contains("identity=proven")),
         "class-body binding shadowed lambda body: {class_lambda:?}"

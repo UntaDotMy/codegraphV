@@ -1616,6 +1616,12 @@ impl ReferenceResolver {
             "",
         );
         let file_nodes = self.ctx.get_nodes_in_file(&target.file_path);
+        let target_nested = file_nodes.iter().any(|node| {
+            node.id != target.id
+                && matches!(node.kind, NodeKind::Function | NodeKind::Method | NodeKind::Class)
+                && node.start_line <= target.start_line
+                && target.end_line <= node.end_line
+        });
         let mut depth = 0i64;
         for (index, line) in lines.iter().enumerate() {
             let line_number = index as u32 + 1;
@@ -1650,9 +1656,27 @@ impl ReferenceResolver {
                     && node.start_line <= line_number
                     && line_number <= node.end_line
             });
+            let local_shadow = is_js_family(target.language)
+                && file_nodes
+                    .iter()
+                    .filter(|node| {
+                        matches!(node.kind, NodeKind::Function | NodeKind::Method)
+                            && node.start_line <= line_number
+                            && line_number <= node.end_line
+                    })
+                    .min_by_key(|node| node.end_line.saturating_sub(node.start_line))
+                    .is_some_and(|func| {
+                        crate::name_matcher::js_scope::js_code_binds_name(
+                            &target.name,
+                            func,
+                            &target.file_path,
+                            line_number,
+                            &self.ctx,
+                        )
+                    });
             let skip = (line_number >= target.start_line && line_number <= target.end_line)
                 || (target.language == Language::Python && (in_function || in_any_function || in_class_or_enum))
-                || (is_js_family(target.language) && in_class_or_enum);
+                || (is_js_family(target.language) && (in_class_or_enum || local_shadow || (target_nested && in_function)));
             if !skip {
                 for pattern in [&assign, &destructure, &increment] {
                     if let Some(found) = pattern.find(&blanked) {
