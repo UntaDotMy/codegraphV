@@ -24,6 +24,8 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Konteks @returns arrow/lambda/interface, parameter shell dalam expansion bersarang dan fungsi anonymous zsh.
+
 - Doc terpisah oleh baris kosong/atribut multiline, pola @ Rust, arrow satu parameter JS, method abstract/computed TS/JS, docblock terapung dan BOM.
 
 - Doc terpisah oleh atribut/decorator, konteks @returns dan @param bukan fungsi, arrow/function expression JS tanpa nama, serta fungsi shell bersarang dalam if/case/operator logik.
