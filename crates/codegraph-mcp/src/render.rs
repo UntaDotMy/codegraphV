@@ -57,6 +57,7 @@ pub fn search(cg: &CodeGraph, args: &Value) -> Result<String> {
 fn location(n: &Node) -> String {
     format!("{} ({}) — {}:{}", n.name, n.kind, n.file_path, n.start_line)
 }
+/// @param edge: input.
 fn is_proven_fnref(edge: &Edge) -> bool {
     edge.kind == EdgeKind::References
         && edge.metadata.as_ref().is_some_and(|m| {
@@ -64,6 +65,7 @@ fn is_proven_fnref(edge: &Edge) -> bool {
                 && m.get("fnRefIdentity").and_then(Value::as_str) == Some("proven")
         })
 }
+/// @param edge: input.
 fn hop(edge: &Edge) -> String {
     describe_synthesized_hop(Some(edge))
         .map(|h| format!(" — {}", h.summary))
@@ -77,6 +79,7 @@ fn hop(edge: &Edge) -> String {
             }
         })
 }
+/// @param cg: input; @param args: input; @param callers: input.
 pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Value> {
     let symbol = args["symbol"].as_str().unwrap_or("");
     let matches = lookup(cg, symbol)?;
@@ -104,9 +107,6 @@ pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Valu
                 }
                 union.entry(id.clone()).or_insert_with(|| row.node.clone());
                 for edge in &row.edges {
-                    // One edge per (source, target, kind); a proven fnRef
-                    // references edge wins over a plain or unproven one so
-                    // exact traversal does not lose the dispatch marker.
                     let key = format!("{}|{}|{}", edge.source, edge.target, edge.kind);
                     match edges.get(&key) {
                         Some(existing) if is_proven_fnref(existing) || !is_proven_fnref(edge) => {}
@@ -131,8 +131,6 @@ pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Valu
             lines.dedup();
             // Call-site lines only: import/reference edges to the same
             // target are not call sites, and exact ~at must never assert
-            // an import line as one. A proven fnRef references edge is
-            // the exception: its line is where the function was handed on.
             let mut call_lines: Vec<u32> = row_edges
                 .iter()
                 .filter(|e| matches!(e.kind, EdgeKind::Calls | EdgeKind::Instantiates) || is_proven_fnref(e))
@@ -215,6 +213,7 @@ pub fn drift_notice(cg: &CodeGraph, data: &Value) -> Option<String> {
     })
 }
 
+/// @param cg: input; @param args: input; @param callers: input.
 pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResult> {
     if let Err(e) = required(args, "symbol") {
         return Ok(ToolResult::text(e.message()));
@@ -244,7 +243,11 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
         let called = |row: &Value| {
             callers
                 || data["edges"].as_array().into_iter().flatten().any(|e| {
-                    e["target"] == row["id"] && matches!(e["kind"].as_str(), Some("calls" | "instantiates"))
+                    e["target"] == row["id"]
+                        && (matches!(e["kind"].as_str(), Some("calls" | "instantiates"))
+                            || (e["kind"].as_str() == Some("references")
+                                && e["metadata"]["fnRef"].as_bool() == Some(true)
+                                && e["metadata"]["fnRefIdentity"].as_str() == Some("proven")))
                 })
         };
         let (calls, references): (Vec<&Value>, Vec<&Value>) = rows.into_iter().partition(|row| called(row));
@@ -284,6 +287,7 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
     }
     Ok(ToolResult::text(out))
 }
+/// @param cg: input; @param args: input.
 pub fn impact_data(cg: &CodeGraph, args: &Value) -> Result<Value> {
     let symbol = args["symbol"].as_str().unwrap_or_default();
     let nodes = lookup(cg, symbol)?;
@@ -314,8 +318,6 @@ pub fn impact_data(cg: &CodeGraph, args: &Value) -> Result<Value> {
                 affected.insert(id, n);
             }
             for e in graph.edges {
-                // As in relation_data: keep the proven fnRef marker when a
-                // pair has plain, unproven and proven references edges.
                 let key = format!("{}|{}|{}", e.source, e.target, e.kind);
                 if edges.get(&key).is_none_or(|existing| !is_proven_fnref(existing) && is_proven_fnref(&e)) {
                     edges.insert(key.clone(), e.clone());

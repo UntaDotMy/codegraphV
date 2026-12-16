@@ -776,12 +776,7 @@ impl ReferenceResolver {
         self.ctx.with_view(mockless, class_free, || self.resolve_one_in(r))
     }
 
-    /// A Rust function passed through its path (`map(Graph::counts)`, upstream b2862791, their
-    /// #3254) names what the same path written as a call names, gates included: the call's module,
-    /// `use` and `Self` rules decide, and a std type that only shares a project type's name reaches
-    /// nothing. Only a function, an inherent method or a trait's own method counts, never one in an
-    /// `impl Trait for T` block (`is_rust_trait_impl_member`), nor another project type's inherent
-    /// method (`is_rust_other_types_method`).
+    /// @param r: input.
     fn resolve_rust_path_value(&self, r: &UnresolvedRef) -> Option<ResolvedRef> {
         let as_call = UnresolvedRef { reference_kind: ReferenceKind::Edge(EdgeKind::Calls), ..r.clone() };
         let hit = self.resolve_one_in(&as_call)?;
@@ -795,8 +790,6 @@ impl ReferenceResolver {
             return None;
         }
         let mut resolved = ResolvedRef::new(r, target.id.clone(), hit.confidence, ResolvedBy::FunctionRef);
-        // Rewrapping the call hit must not launder a name-only or ambiguous
-        // resolution into a proven function identity.
         resolved.by_name = hit.by_name;
         resolved.also_targets = hit.also_targets;
         resolved.metadata = hit.metadata;
@@ -1339,7 +1332,67 @@ impl ReferenceResolver {
         best_candidate(candidates)
     }
 
-    /// Turn resolved references into edges.
+    /// @param r: resolved reference; @param target_id: edge target identifier.
+    fn fnref_identity_proven(&self, r: &ResolvedRef, target_id: &str) -> bool {
+        if r.by_name || r.also_targets.as_ref().is_some_and(|also| !also.is_empty()) {
+            return false;
+        }
+        let Some(target) = self.node_by_id(target_id) else {
+            return false;
+        };
+        if target.decorators.as_ref().is_some_and(|decorators| !decorators.is_empty()) {
+            return false;
+        }
+        let reference = &r.original;
+        let target_kind = matches!(target.kind, NodeKind::Function | NodeKind::Method)
+            || (reference.language == Language::Python && target.kind == NodeKind::Class);
+        if !target_kind {
+            return false;
+        }
+        let bare = re!(r"^[A-Za-z_$][\w$]*$").is_match(&reference.reference_name);
+        let js_or_python = is_js_family(reference.language)
+            || reference.language == Language::Python;
+        if r.resolved_by == ResolvedBy::Import && r.confidence >= 0.9 && js_or_python {
+            if bare {
+                return true;
+            }
+            if is_js_family(reference.language) {
+                let mut parts = reference.reference_name.split('.');
+                if let (Some(root), Some(member), None) =
+                    (parts.next(), parts.next(), parts.next())
+                {
+                    return target.name == member
+                        && self
+                            .ctx
+                            .get_import_mappings(&reference.file_path, reference.language)
+                            .iter()
+                            .any(|mapping| {
+                                mapping.local_name == root && mapping.is_namespace
+                            });
+                }
+            }
+            return false;
+        }
+        if r.resolved_by != ResolvedBy::FunctionRef || r.confidence < 0.95 {
+            return false;
+        }
+        if js_or_python && bare && target.file_path == reference.file_path {
+            return true;
+        }
+        if is_js_family(reference.language)
+            && reference.reference_name.starts_with("this.")
+            && target.file_path == reference.file_path
+            && target.name == reference.reference_name["this.".len()..]
+        {
+            return true;
+        }
+        reference.language == Language::Rust
+            && reference.reference_name.contains("::")
+            && re!(r"^(?:[A-Za-z_]\w*::)+[A-Za-z_]\w*$")
+                .is_match(&reference.reference_name)
+    }
+
+    /// @param resolved: input.
     pub fn create_edges(&self, resolved: &[ResolvedRef]) -> Vec<Edge> {
         let mut edges = Vec::new();
         for r in resolved {
@@ -1401,14 +1454,7 @@ impl ReferenceResolver {
                 }
                 if r.original.reference_kind == ReferenceKind::FunctionRef {
                     meta.insert("fnRef".to_string(), Value::Bool(true));
-                    // Exact traversal may assert dispatch only for a proven identity: an
-                    // import-resolved target, or a unique same-scope function reference.
-                    // Name-only and lower-confidence matches stay plain references there.
-                    let proven_identity = !r.by_name
-                        && r.also_targets.as_ref().is_none_or(|also| also.is_empty())
-                        && (r.resolved_by == ResolvedBy::Import
-                            || (r.resolved_by == ResolvedBy::FunctionRef && r.confidence >= 0.95));
-                    if proven_identity {
+                    if self.fnref_identity_proven(r, target) {
                         meta.insert("fnRefIdentity".to_string(), Value::String("proven".to_string()));
                     }
                 }
@@ -2485,7 +2531,7 @@ impl ReferenceResolver {
         }
     }
 
-    /// `this.method` passed as a value: the method on the enclosing class.
+    /// @param r: input.
     fn resolve_this_member_fn_ref(&self, r: &UnresolvedRef) -> Option<ResolvedRef> {
         let ctx = &*self.ctx;
         let member = &r.reference_name["this.".len()..];
@@ -2517,17 +2563,11 @@ impl ReferenceResolver {
                 target = c.clone();
             }
         }
-        // Several same-named members (overloads, merged declarations) are not
-        // a proven identity: earliest wins as registration context only.
         let confidence = if candidates.len() == 1 { 0.95 } else { 0.9 };
         Some(ResolvedRef::new(r, target.id.clone(), confidence, ResolvedBy::FunctionRef))
     }
 
-    // -- Gates ---------------------------------------------------------------------
-
-    /// The value a file declares beside a type of the same name — `export function Ok()` beside
-    /// `export interface Ok`, a class merged with an interface — which a call or `new` written
-    /// with the name reaches. The first by position; `None` when the file declares none.
+    /// @param ty: input.
     fn same_named_value_of_type(&self, ty: &Node) -> Option<NodeRef> {
         const TYPE_COMPANION_VALUE_KINDS: [NodeKind; 5] = [NodeKind::Function, NodeKind::Class, NodeKind::Component, NodeKind::Constant, NodeKind::Variable];
         self.ctx

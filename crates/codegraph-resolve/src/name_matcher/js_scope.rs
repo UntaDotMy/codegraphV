@@ -39,8 +39,8 @@ pub struct LocalBindingSites {
     arrows: Vec<usize>,
     /// Names introduced by a declaration or parameter binding pattern anywhere
     /// in the file. Rename sources, default references, computed keys and
-    /// type-only names are not introduced names.
     pattern_names: HashSet<String>,
+    pattern_unknown: bool,
 }
 
 // -- Binding patterns -------------------------------------------------------------------------
@@ -61,12 +61,9 @@ pub struct LocalBindingPatterns {
     pub param: Arc<Re>,
 }
 
+/// @param n: input.
 fn param_source(n: &str) -> String {
     let part = param_part();
-    // A destructured parameter binds the name it introduces: shorthand
-    // (`{ helper }`), a rename target (`{ other: helper }`), a rest
-    // (`...helper`) or an array element (`[helper]`). A rename source
-    // (`{ helper: other }`) binds the other name, not this one.
     let destructured = format!(
         r"(?:\{{\s*(?:[^{{}}]*?,\s*)?(?:[\w$]+\s*:\s*(?:\{{\s*(?:[^{{}}]*?,\s*)?(?:[\w$]+\s*:\s*|\.\.\.\s*)?)?|\.\.\.\s*)?{n}(?![\w$])\s*(?=[,}}=])[^{{}}]*\}}+|\[\s*(?:[^\]]*?,\s*)?(?:\{{\s*(?:[^{{}}]*?,\s*)?(?:[\w$]+\s*:\s*|\.\.\.\s*)?|\.\.\.\s*)?{n}(?![\w$])\s*(?=[,\]}}])[^\]]*\])"
     );
@@ -75,6 +72,7 @@ fn param_source(n: &str) -> String {
     )
 }
 
+/// @param name: input; @param flags: input.
 pub fn local_binding_patterns(name: &str, flags: &str) -> LocalBindingPatterns {
     // A sticky pattern is only tried at the sites the scan picks, a few per name: compiling it to
     // machine code costs more than those matches gain (BUG-307).
@@ -82,7 +80,7 @@ pub fn local_binding_patterns(name: &str, flags: &str) -> LocalBindingPatterns {
     let n = escape_regex(name);
     LocalBindingPatterns {
         decl: cached(&format!(r"\b(?:const|let|var)\s+(?:{n}(?![\w$])|[{{\[][^;]*?\b{n}(?![\w$])[^;]*?[}}\]])\s*(?:=\s*([^;\n]*))?")),
-        fn_: cached(&format!(r"\b(?:function|class)\s+{n}(?![\w$])")),
+        fn_: cached(&format!(r"\b(?:function\s*\*\s*|function\s+|class\s+){n}(?![\w$])")),
         param: cached(&param_source(&n)),
     }
 }
@@ -124,6 +122,8 @@ fn param_list_at(re: &Re, text: &str, from: usize) -> Option<(usize, usize)> {
     None
 }
 
+#[cfg(test)]
+/// @param name: input; @param text: input.
 fn param_list_matches(name: &str, text: &str) -> Vec<(usize, usize)> {
     let re = param_list_regex(name);
     let mut out = Vec::new();
@@ -143,13 +143,6 @@ fn has_param_list(name: &str, text: &str) -> bool {
     param_list_at(&param_list_regex(name), text, 0).is_some()
 }
 
-// -- Binding-pattern parser -------------------------------------------------------------------
-//
-// The regular expressions above are deliberately shallow. They cannot tell a
-// name a destructuring pattern introduces from a rename source, a default
-// reference, a computed key or a type-only name once patterns nest, so the
-// shadow checks use this small balanced parser for declaration and parameter
-// patterns. Callers pass code with comments and string contents blanked.
 
 #[derive(Debug, Clone)]
 pub struct JsPatternBinding {
@@ -163,9 +156,12 @@ pub struct JsPatternBinding {
     initializer: bool,
     import_initializer: bool,
     arrow: bool,
+    unknown: bool,
     names: Vec<String>,
+    namespace_names: Vec<(String, String)>,
 }
 
+/// @param code: input; @param pos: input.
 fn skip_js_ws(code: &str, mut pos: usize) -> usize {
     while pos < code.len() {
         let c = code[pos..].chars().next().unwrap();
@@ -177,6 +173,7 @@ fn skip_js_ws(code: &str, mut pos: usize) -> usize {
     pos
 }
 
+/// @param code: input; @param pos: input.
 fn js_ident_at(code: &str, pos: usize) -> Option<(&str, usize)> {
     let mut chars = code[pos..].char_indices();
     let (_, first) = chars.next()?;
@@ -193,6 +190,7 @@ fn js_ident_at(code: &str, pos: usize) -> Option<(&str, usize)> {
     Some((&code[pos..end], end))
 }
 
+/// @param code: input; @param pos: input.
 fn prev_js_token(code: &str, pos: usize) -> Option<(usize, usize)> {
     let mut end = pos.min(code.len());
     while end > 0 {
@@ -220,8 +218,7 @@ fn prev_js_token(code: &str, pos: usize) -> Option<(usize, usize)> {
     Some((start, end))
 }
 
-/// Skip an expression until a stop byte at delimiter depth zero. The stop
-/// byte itself is not consumed.
+/// @param code: input; @param pos: input; @param stops: input.
 fn skip_js_expression(code: &str, mut pos: usize, stops: &[u8]) -> usize {
     let bytes = code.as_bytes();
     let mut depth = 0i32;
@@ -245,8 +242,7 @@ fn skip_js_expression(code: &str, mut pos: usize, stops: &[u8]) -> usize {
     pos
 }
 
-/// Skip a TypeScript type annotation, stopping at the default, separator or
-/// closing parenthesis that follows it at depth zero.
+/// @param code: input; @param pos: input.
 fn skip_js_type(code: &str, mut pos: usize) -> usize {
     let bytes = code.as_bytes();
     let mut depth = 0i32;
@@ -278,32 +274,65 @@ fn skip_js_type(code: &str, mut pos: usize) -> usize {
     pos
 }
 
-fn parse_js_binding_pattern(code: &str, pos: usize, depth: usize) -> Option<(usize, Vec<String>)> {
-    if depth > 64 {
-        return None;
+/// @param code: blanked source; @param pos: pattern start.
+fn skip_js_balanced_pattern(code: &str, pos: usize) -> usize {
+    let bytes = code.as_bytes();
+    let mut depth = 0i32;
+    let mut at = pos;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'{' | b'[' | b'(' => depth += 1,
+            b'}' | b']' | b')' => {
+                depth -= 1;
+                at += 1;
+                if depth <= 0 {
+                    break;
+                }
+                continue;
+            }
+            b',' | b';' if depth == 0 => break,
+            _ => {}
+        }
+        at += 1;
     }
+    at
+}
+
+/// @param code: input; @param pos: input; @param depth: input; @param String: input.
+fn parse_js_binding_pattern(
+    code: &str,
+    pos: usize,
+    depth: usize,
+) -> Option<(usize, Vec<String>, bool, Vec<(String, String)>)> {
     let pos = skip_js_ws(code, pos);
     let bytes = code.as_bytes();
+    if depth > 64 {
+        return Some((skip_js_balanced_pattern(code, pos), Vec::new(), true, Vec::new()));
+    }
     match bytes.get(pos).copied()? {
         b'{' => {
             let mut pos = pos + 1;
             let mut names = Vec::new();
+            let mut unknown = false;
+            let mut namespace_names = Vec::new();
             loop {
                 pos = skip_js_ws(code, pos);
                 match bytes.get(pos).copied()? {
-                    b'}' => return Some((pos + 1, names)),
+                    b'}' => return Some((pos + 1, names, unknown, namespace_names)),
                     b',' => {
                         pos += 1;
                         continue;
                     }
                     _ => {}
                 }
+                let namespace_before = namespace_names.len();
                 if code[pos..].starts_with("...") {
-                    let (end, mut bound) = parse_js_binding_pattern(code, pos + 3, depth + 1)?;
+                    let (end, mut bound, nested_unknown, _) =
+                        parse_js_binding_pattern(code, pos + 3, depth + 1)?;
                     names.append(&mut bound);
+                    unknown |= nested_unknown;
                     pos = end;
                 } else if bytes[pos] == b'[' {
-                    // A computed key is a reference, never a binding.
                     pos = skip_js_expression(code, pos + 1, &[b']']);
                     if bytes.get(pos) != Some(&b']') {
                         return None;
@@ -312,8 +341,10 @@ fn parse_js_binding_pattern(code: &str, pos: usize, depth: usize) -> Option<(usi
                     if bytes.get(pos) != Some(&b':') {
                         return None;
                     }
-                    let (end, mut bound) = parse_js_binding_pattern(code, pos + 1, depth + 1)?;
+                    let (end, mut bound, nested_unknown, _) =
+                        parse_js_binding_pattern(code, pos + 1, depth + 1)?;
                     names.append(&mut bound);
+                    unknown |= nested_unknown;
                     pos = end;
                 } else if matches!(bytes[pos], b'\'' | b'"') {
                     let quote = bytes[pos];
@@ -325,26 +356,54 @@ fn parse_js_binding_pattern(code: &str, pos: usize, depth: usize) -> Option<(usi
                     if bytes.get(pos) != Some(&b':') {
                         return None;
                     }
-                    let (end, mut bound) = parse_js_binding_pattern(code, pos + 1, depth + 1)?;
+                    let (end, mut bound, nested_unknown, _) =
+                        parse_js_binding_pattern(code, pos + 1, depth + 1)?;
                     names.append(&mut bound);
+                    unknown |= nested_unknown;
+                    pos = end;
+                } else if bytes[pos].is_ascii_digit() {
+                    while pos < bytes.len()
+                        && (bytes[pos].is_ascii_alphanumeric() || matches!(bytes[pos], b'.' | b'_'))
+                    {
+                        pos += 1;
+                    }
+                    pos = skip_js_ws(code, pos);
+                    if bytes.get(pos) != Some(&b':') {
+                        return None;
+                    }
+                    let (end, mut bound, nested_unknown, _) =
+                        parse_js_binding_pattern(code, pos + 1, depth + 1)?;
+                    names.append(&mut bound);
+                    unknown |= nested_unknown;
                     pos = end;
                 } else {
                     let (key, after_key) = js_ident_at(code, pos)?;
                     let after = skip_js_ws(code, after_key);
                     if bytes.get(after) == Some(&b':') {
-                        // Rename source: only the target pattern binds.
-                        let (end, mut bound) =
+                        let target_start = skip_js_ws(code, after + 1);
+                        let (end, mut bound, nested_unknown, _) =
                             parse_js_binding_pattern(code, after + 1, depth + 1)?;
+                        if depth == 0 && bound.len() == 1 {
+                            if let Some((target, target_end)) = js_ident_at(code, target_start) {
+                                if target_end == end && target == bound[0] {
+                                    namespace_names.push((key.to_string(), target.to_string()));
+                                }
+                            }
+                        }
                         names.append(&mut bound);
+                        unknown |= nested_unknown;
                         pos = end;
                     } else {
                         names.push(key.to_string());
+                        if depth == 0 {
+                            namespace_names.push((key.to_string(), key.to_string()));
+                        }
                         pos = after_key;
                     }
                 }
                 pos = skip_js_ws(code, pos);
                 if bytes.get(pos) == Some(&b'=') && bytes.get(pos + 1) != Some(&b'>') {
-                    // A default is a reference expression, not a binding.
+                    namespace_names.truncate(namespace_before);
                     pos = skip_js_expression(code, pos + 1, &[b',', b'}']);
                 }
             }
@@ -352,10 +411,11 @@ fn parse_js_binding_pattern(code: &str, pos: usize, depth: usize) -> Option<(usi
         b'[' => {
             let mut pos = pos + 1;
             let mut names = Vec::new();
+            let mut unknown = false;
             loop {
                 pos = skip_js_ws(code, pos);
                 match bytes.get(pos).copied()? {
-                    b']' => return Some((pos + 1, names)),
+                    b']' => return Some((pos + 1, names, unknown, Vec::new())),
                     b',' => {
                         pos += 1;
                         continue;
@@ -363,12 +423,16 @@ fn parse_js_binding_pattern(code: &str, pos: usize, depth: usize) -> Option<(usi
                     _ => {}
                 }
                 if code[pos..].starts_with("...") {
-                    let (end, mut bound) = parse_js_binding_pattern(code, pos + 3, depth + 1)?;
+                    let (end, mut bound, nested_unknown, _) =
+                        parse_js_binding_pattern(code, pos + 3, depth + 1)?;
                     names.append(&mut bound);
+                    unknown |= nested_unknown;
                     pos = end;
                 } else {
-                    let (end, mut bound) = parse_js_binding_pattern(code, pos, depth + 1)?;
+                    let (end, mut bound, nested_unknown, _) =
+                        parse_js_binding_pattern(code, pos, depth + 1)?;
                     names.append(&mut bound);
+                    unknown |= nested_unknown;
                     pos = end;
                 }
                 pos = skip_js_ws(code, pos);
@@ -379,11 +443,12 @@ fn parse_js_binding_pattern(code: &str, pos: usize, depth: usize) -> Option<(usi
         }
         _ => {
             let (name, end) = js_ident_at(code, pos)?;
-            Some((end, vec![name.to_string()]))
+            Some((end, vec![name.to_string()], false, Vec::new()))
         }
     }
 }
 
+/// @param code: blanked source.
 fn js_declaration_pattern_bindings(code: &str) -> Vec<JsPatternBinding> {
     let mut out = Vec::new();
     let mut pos = 0usize;
@@ -403,9 +468,31 @@ fn js_declaration_pattern_bindings(code: &str) -> Vec<JsPatternBinding> {
         let mut declarator = after_word;
         loop {
             let pattern_start = skip_js_ws(code, declarator);
-            let Some((pattern_end, names)) = parse_js_binding_pattern(code, pattern_start, 0)
-            else {
-                break;
+            let parsed = parse_js_binding_pattern(code, pattern_start, 0);
+            let (pattern_end, names, unknown, mut namespace_names) = match parsed {
+                Some(parsed) => parsed,
+                None => {
+                    let end = skip_js_expression(code, pattern_start, &[b',', b';', b')']);
+                    out.push(JsPatternBinding {
+                        start: keyword_start,
+                        pattern_start,
+                        pattern_end: end,
+                        end,
+                        var: word == "var",
+                        initializer: false,
+                        import_initializer: false,
+                        arrow: false,
+                        unknown: true,
+                        names: Vec::new(),
+                        namespace_names: Vec::new(),
+                    });
+                    let end = skip_js_ws(code, end);
+                    if code.as_bytes().get(end) == Some(&b',') {
+                        declarator = end + 1;
+                        continue;
+                    }
+                    break;
+                }
             };
             let mut end = skip_js_ws(code, pattern_end);
             if code.as_bytes().get(end) == Some(&b'?') {
@@ -421,13 +508,24 @@ fn js_declaration_pattern_bindings(code: &str) -> Vec<JsPatternBinding> {
                 && code.as_bytes().get(end + 1) != Some(&b'>')
             {
                 initializer = true;
-                let value = skip_js_ws(code, end + 1);
+                let mut value = skip_js_ws(code, end + 1);
+                if let Some((await_word, after_await)) = js_ident_at(code, value) {
+                    if await_word == "await" {
+                        value = skip_js_ws(code, after_await);
+                    }
+                }
                 import_initializer = ["require", "import"].iter().any(|keyword| {
-                    code[value..].starts_with(keyword)
-                        && js_ident_at(code, value).is_some_and(|(ident, _)| ident == *keyword)
+                    js_ident_at(code, value).is_some_and(|(ident, _)| ident == *keyword)
                         && code.as_bytes().get(skip_js_ws(code, value + keyword.len()))
                             == Some(&b'(')
                 });
+                if import_initializer
+                    && namespace_names.is_empty()
+                    && names.len() == 1
+                    && !matches!(code.as_bytes().get(pattern_start), Some(b'{') | Some(b'['))
+                {
+                    namespace_names.push((String::new(), names[0].clone()));
+                }
                 end = skip_js_expression(code, value, &[b',', b';', b')']);
             }
             out.push(JsPatternBinding {
@@ -439,7 +537,9 @@ fn js_declaration_pattern_bindings(code: &str) -> Vec<JsPatternBinding> {
                 initializer,
                 import_initializer,
                 arrow: false,
+                unknown,
                 names,
+                namespace_names,
             });
             end = skip_js_ws(code, end);
             if code.as_bytes().get(end) == Some(&b',') {
@@ -452,46 +552,154 @@ fn js_declaration_pattern_bindings(code: &str) -> Vec<JsPatternBinding> {
     out
 }
 
-fn js_parameter_pattern_bindings(code: &str) -> Vec<JsPatternBinding> {
+/// @param code: blanked source.
+fn js_matching_closes(code: &str) -> Vec<Option<usize>> {
     let bytes = code.as_bytes();
-    let mut out = Vec::new();
-    for (open, _) in code.match_indices('(') {
-        // Most parentheses are calls. Find the matching close and require a
-        // function body after it before parsing or allocating any names.
-        let mut depth = 0i32;
-        let mut close = None;
-        for (offset, &b) in bytes[open..].iter().enumerate() {
-            match b {
-                b'(' | b'[' | b'{' => depth += 1,
-                b')' | b']' | b'}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        if b == b')' {
-                            close = Some(open + offset);
-                        }
+    let mut closes = vec![None; bytes.len()];
+    let mut stack: Vec<(u8, usize)> = Vec::new();
+    for (at, &byte) in bytes.iter().enumerate() {
+        match byte {
+            b'(' | b'[' | b'{' => stack.push((byte, at)),
+            b')' | b']' | b'}' => {
+                let opener = match byte {
+                    b')' => b'(',
+                    b']' => b'[',
+                    _ => b'{',
+                };
+                while let Some((kind, open)) = stack.pop() {
+                    if kind == opener {
+                        closes[open] = Some(at);
                         break;
                     }
                 }
-                _ => {}
+            }
+            _ => {}
+        }
+    }
+    closes
+}
+
+/// @param code: blanked source; @param pos: decorator start; @param closes: matching closes.
+fn skip_js_decorator(code: &str, pos: usize, closes: &[Option<usize>]) -> usize {
+    let bytes = code.as_bytes();
+    let mut at = skip_js_ws(code, pos + 1);
+    loop {
+        let Some((_, after)) = js_ident_at(code, at) else {
+            return at;
+        };
+        at = skip_js_ws(code, after);
+        if bytes.get(at) == Some(&b'.') {
+            at = skip_js_ws(code, at + 1);
+            continue;
+        }
+        break;
+    }
+    if bytes.get(at) == Some(&b'(') {
+        if let Some(close) = closes.get(at).copied().flatten() {
+            return skip_js_ws(code, close + 1);
+        }
+        return code.len();
+    }
+    at
+}
+
+/// @param code: blanked source; @param pos: return-type start.
+fn skip_js_return_type(code: &str, pos: usize) -> usize {
+    let bytes = code.as_bytes();
+    let mut at = pos;
+    let mut paren = 0i32;
+    let mut bracket = 0i32;
+    let mut angle = 0i32;
+    let mut brace = 0i32;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        if paren == 0 && bracket == 0 && angle == 0 && brace == 0 {
+            if byte == b';' {
+                return at;
+            }
+            if byte == b'=' && bytes.get(at + 1) == Some(&b'>') {
+                let before = prev_js_token(code, at).map(|(s, e)| &code[s..e]);
+                if !matches!(before, Some(")" | "]" | "}" | ">")) {
+                    return at;
+                }
+                let after = skip_js_ws(code, at + 2);
+                if matches!(bytes.get(after), Some(b'{')) {
+                    let close = skip_js_balanced_pattern(code, after);
+                    let next = skip_js_ws(code, close);
+                    if bytes.get(next) == Some(&b'{') || code[next..].starts_with("=>") {
+                        at = after;
+                        continue;
+                    }
+                    return at;
+                }
+                let mut lookahead = after;
+                let mut lookahead_depth = 0i32;
+                while lookahead < bytes.len() && lookahead < at + 512 {
+                    match bytes[lookahead] {
+                        b'(' | b'[' | b'<' => lookahead_depth += 1,
+                        b')' | b']' | b'>' => lookahead_depth -= 1,
+                        b'{' if lookahead_depth == 0 => {
+                            at = after;
+                            break;
+                        }
+                        b';' | b',' if lookahead_depth == 0 => break,
+                        _ => {}
+                    }
+                    lookahead += 1;
+                }
+                if at != after {
+                    return at;
+                }
+                continue;
+            }
+            if byte == b'{' {
+                let before = prev_js_token(code, at).map(|(s, e)| &code[s..e]);
+                if matches!(
+                    before,
+                    Some(
+                        ":" | "|" | "&" | "<" | "(" | "[" | "," | "?" | "extends" | "readonly"
+                            | "keyof" | "typeof" | "infer" | "is" | "asserts"
+                    ) || code[..at].trim_end().ends_with("=>")
+                ) {
+                    brace += 1;
+                    at += 1;
+                    continue;
+                }
+                return at;
             }
         }
-        let Some(close) = close else { continue };
+        match byte {
+            b'(' => paren += 1,
+            b')' => paren -= 1,
+            b'[' => bracket += 1,
+            b']' => bracket -= 1,
+            b'<' if paren == 0 && bracket == 0 && brace == 0 => angle += 1,
+            b'>' if paren == 0 && bracket == 0 && brace == 0 && angle > 0 => {
+                if at == 0 || bytes[at - 1] != b'=' {
+                    angle -= 1;
+                }
+            }
+            b'{' => brace += 1,
+            b'}' => brace -= 1,
+            _ => {}
+        }
+        at += 1;
+    }
+    at
+}
+
+/// @param code: blanked source.
+fn js_parameter_pattern_bindings(code: &str) -> Vec<JsPatternBinding> {
+    let bytes = code.as_bytes();
+    let closes = js_matching_closes(code);
+    let mut out = Vec::new();
+    for (open, _) in code.match_indices('(') {
+        let Some(close) = closes.get(open).copied().flatten() else {
+            continue;
+        };
         let mut end = skip_js_ws(code, close + 1);
         if bytes.get(end) == Some(&b':') {
-            let mut type_depth = 0i32;
-            end += 1;
-            while end < bytes.len() {
-                match bytes[end] {
-                    b'(' | b'[' => type_depth += 1,
-                    b')' | b']' => type_depth -= 1,
-                    b'{' if type_depth == 0 => break,
-                    b'=' if type_depth == 0 && bytes.get(end + 1) == Some(&b'>') => break,
-                    b';' if type_depth == 0 => break,
-                    _ => {}
-                }
-                end += 1;
-            }
-            end = skip_js_ws(code, end);
+            end = skip_js_ws(code, skip_js_return_type(code, end + 1));
         }
         let arrow = code[end..].starts_with("=>");
         if !arrow && bytes.get(end) != Some(&b'{') {
@@ -505,7 +713,10 @@ fn js_parameter_pattern_bindings(code: &str) -> Vec<JsPatternBinding> {
         if arrow {
             if prev.is_some_and(|token| {
                 token.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$')
-                    && !matches!(token, "async" | "return" | "typeof" | "await" | "yield" | "case" | "default")
+                    && !matches!(
+                        token,
+                        "async" | "return" | "typeof" | "await" | "yield" | "case" | "default"
+                    )
             }) {
                 continue;
             }
@@ -519,7 +730,9 @@ fn js_parameter_pattern_bindings(code: &str) -> Vec<JsPatternBinding> {
         }
         let mut pos = open + 1;
         let mut names = Vec::new();
-        let mut parsed = true;
+        let mut namespace_names = Vec::new();
+        let mut unknown = false;
+        let mut parameter_index = 0usize;
         loop {
             let iteration_start = pos;
             pos = skip_js_ws(code, pos);
@@ -533,24 +746,14 @@ fn js_parameter_pattern_bindings(code: &str) -> Vec<JsPatternBinding> {
                     continue;
                 }
                 None => {
-                    parsed = false;
+                    unknown = true;
                     break;
                 }
                 _ => {}
             }
-            // Parameter decorators are expressions before the binding.
             while bytes.get(pos) == Some(&b'@') {
-                pos = skip_js_expression(code, pos + 1, &[b',', b')']);
-                // A decorator call's closing parenthesis is part of the
-                // decorator; skip_js_expression stops at the list's own
-                // separators only at depth zero, so a following pattern is
-                // still read below when one is present.
-                pos = skip_js_ws(code, pos);
-                if bytes.get(pos) == Some(&b',') || bytes.get(pos) == Some(&b')') {
-                    break;
-                }
+                pos = skip_js_ws(code, skip_js_decorator(code, pos, &closes));
             }
-            // TypeScript parameter-property modifiers precede the binding.
             loop {
                 let Some((word, after)) = js_ident_at(code, pos) else {
                     break;
@@ -570,26 +773,39 @@ fn js_parameter_pattern_bindings(code: &str) -> Vec<JsPatternBinding> {
                     break;
                 }
             }
+            let mut parameter_namespace = Vec::new();
             if code[pos..].starts_with("...") {
-                let Some((end, mut bound)) = parse_js_binding_pattern(code, pos + 3, 0) else {
-                    parsed = false;
-                    break;
-                };
-                names.append(&mut bound);
-                pos = end;
+                match parse_js_binding_pattern(code, pos + 3, 0) {
+                    Some((pattern_end, mut bound, nested_unknown, _)) => {
+                        names.append(&mut bound);
+                        unknown |= nested_unknown;
+                        pos = pattern_end;
+                    }
+                    None => {
+                        unknown = true;
+                        pos = skip_js_expression(code, pos, &[b',', b')']);
+                    }
+                }
             } else if matches!(bytes.get(pos), Some(b'{') | Some(b'[')) {
-                let Some((end, mut bound)) = parse_js_binding_pattern(code, pos, 0) else {
-                    parsed = false;
-                    break;
-                };
-                names.append(&mut bound);
-                pos = end;
-            } else if let Some((name, end)) = js_ident_at(code, pos) {
+                match parse_js_binding_pattern(code, pos, 0) {
+                    Some((pattern_end, mut bound, nested_unknown, namespace)) => {
+                        names.append(&mut bound);
+                        unknown |= nested_unknown;
+                        parameter_namespace = namespace;
+                        pos = pattern_end;
+                    }
+                    None => {
+                        unknown = true;
+                        pos = skip_js_expression(code, pos, &[b',', b')']);
+                    }
+                }
+            } else if let Some((name, name_end)) = js_ident_at(code, pos) {
                 if name != "this" {
                     names.push(name.to_string());
                 }
-                pos = end;
+                pos = name_end;
             } else {
+                unknown = true;
                 pos = skip_js_expression(code, pos, &[b',', b')']);
             }
             pos = skip_js_ws(code, pos);
@@ -601,14 +817,19 @@ fn js_parameter_pattern_bindings(code: &str) -> Vec<JsPatternBinding> {
             }
             pos = skip_js_ws(code, pos);
             if bytes.get(pos) == Some(&b'=') && bytes.get(pos + 1) != Some(&b'>') {
+                parameter_namespace.clear();
                 pos = skip_js_expression(code, pos + 1, &[b',', b')']);
             }
+            if parameter_index == 0 {
+                namespace_names = parameter_namespace;
+            }
+            parameter_index += 1;
             if pos <= iteration_start {
-                parsed = false;
+                unknown = true;
                 break;
             }
         }
-        if !parsed || names.is_empty() {
+        if names.is_empty() && !unknown {
             continue;
         }
         out.push(JsPatternBinding {
@@ -620,18 +841,22 @@ fn js_parameter_pattern_bindings(code: &str) -> Vec<JsPatternBinding> {
             initializer: false,
             import_initializer: false,
             arrow,
+            unknown,
             names,
+            namespace_names,
         });
     }
     out
 }
 
+/// @param code: input.
 fn js_pattern_bindings(code: &str) -> Vec<JsPatternBinding> {
     let mut out = js_declaration_pattern_bindings(code);
     out.extend(js_parameter_pattern_bindings(code));
     out
 }
 
+/// @param ctx: input; @param key: input; @param make_code: input; @param JsPatternBinding: input.
 fn js_pattern_bindings_memo(
     ctx: &Ctx,
     key: String,
@@ -644,9 +869,7 @@ fn js_pattern_bindings_memo(
     })
 }
 
-// -- Function-local scope ---------------------------------------------------------------------
-
-/// A function's source up to the end of line `line`, comments blanked.
+/// @param func: input; @param file_path: input; @param line: input; @param ctx: input.
 pub fn js_function_code_through(func: &Node, file_path: &str, line: u32, ctx: &Ctx) -> String {
     let key = format!("{file_path}\0{}\0{}", func.start_line, func.end_line);
     let own = memoized::<FnCodeMemo>(ctx, key, || {
@@ -665,7 +888,8 @@ pub fn js_function_code_through(func: &Node, file_path: &str, line: u32, ctx: &C
     own.code[..own.line_ends[last as usize]].to_string()
 }
 
-/// Is `name` declared by `func` (before `line`) as a local `const`/`let`/`var` or a parameter?
+/// @param name: input; @param func: input; @param file_path: input; @param line: input.
+/// @param ctx: input.
 pub fn js_code_binds_name(name: &str, func: &Node, file_path: &str, line: u32, ctx: &Ctx) -> bool {
     let key = format!("{file_path}\0{}\0{line}\0{name}", func.start_line);
     memoized::<CodeBindsMemo>(ctx, key, || {
@@ -676,21 +900,20 @@ pub fn js_code_binds_name(name: &str, func: &Node, file_path: &str, line: u32, c
             "",
         )
         .is_match(&text);
+        let blanked = String::from_utf16_lossy(&blanked_code_units(&text, None)).into_owned();
         declared
-            || js_pattern_bindings(&String::from_utf16_lossy(&blanked_code_units(&text, None)))
+            || js_pattern_bindings(&blanked)
                 .iter()
-                .any(|binding| {
-                    binding.names.iter().any(|bound| bound == name)
-                        && !binding.import_initializer
-                        && !is_dynamic_import_callback(&text, binding.start)
-                })
-            || param_list_matches(name, &text)
-                .iter()
-                .any(|(start, _)| !is_dynamic_import_callback(&text, *start))
+                .any(|binding| binding_shadows_name(binding, name, &blanked, None))
+            || Re::cached(
+                &format!(r"(?:^|[(,=\[{{?:]|=>|\b(?:return|async|default|yield|await))\s*{n}\s*=>"),
+                "",
+            )
+            .is_match(&blanked)
     })
 }
 
-/// The function that declares `name` locally, when the reference sits inside it.
+/// @param name: input; @param r: input; @param ctx: input.
 pub fn js_function_local_scope(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<Span> {
     if !is_js_family(r.language) || !is_js_ident(name) {
         return None;
@@ -853,14 +1076,48 @@ pub fn safe_slice(text: &str, from: usize, to: usize) -> &str {
     }
 }
 
-/// A destructured parameter of a dynamic-import callback binds the imported
-/// names themselves (`import('./m').then(({ URL }) => new URL())`), so it
-/// does not shadow the import identity.
+/// @param code: blanked source; @param at: parameter-list start.
 fn is_dynamic_import_callback(code: &str, at: usize) -> bool {
     let prefix = safe_slice(code, at.saturating_sub(300), at);
     re!(r"\bimport\s*\([\s\S]*\)\s*\.\s*then\s*\(\s*(?:async\s*)?$").is_match(prefix)
 }
 
+/// @param binding: pattern binding; @param name: local name; @param code: blanked source; @param target_name: declaration name when known.
+fn binding_is_import_identity(
+    binding: &JsPatternBinding,
+    name: &str,
+    code: &str,
+    target_name: Option<&str>,
+) -> bool {
+    let namespace = binding
+        .namespace_names
+        .iter()
+        .any(|(source, target)| {
+            target == name
+                && (source.is_empty()
+                    || target_name.is_none_or(|declaration| source == declaration))
+        });
+    (binding.import_initializer && namespace)
+        || (is_dynamic_import_callback(code, binding.start)
+            && binding.namespace_names.iter().any(|(source, target)| {
+                target == name
+                    && (source == name
+                        || target_name.is_some_and(|declaration| source == declaration))
+            }))
+}
+
+/// @param binding: pattern binding; @param name: local name; @param code: blanked source; @param target_name: declaration name when known.
+fn binding_shadows_name(
+    binding: &JsPatternBinding,
+    name: &str,
+    code: &str,
+    target_name: Option<&str>,
+) -> bool {
+    (binding.unknown || binding.names.iter().any(|bound| bound == name))
+        && !binding_is_import_identity(binding, name, code, target_name)
+}
+
+/// @param code: input; @param func_start_line: input; @param byte: input.
 fn js_code_position(code: &str, func_start_line: u32, byte: usize) -> (u32, u32) {
     let before = &code[..byte.min(code.len())];
     let line = func_start_line + before.matches('\n').count() as u32;
@@ -868,6 +1125,7 @@ fn js_code_position(code: &str, func_start_line: u32, byte: usize) -> (u32, u32)
     (line, utf16_len(&before[line_start..]) as u32)
 }
 
+/// @param code: input; @param func: input; @param start: input; @param target: input.
 fn js_declaration_is_target(code: &str, func: &Node, start: usize, target: Option<&Node>) -> bool {
     let Some(target) = target else { return false };
     if target.file_path.is_empty() {
@@ -879,12 +1137,12 @@ fn js_declaration_is_target(code: &str, func: &Node, start: usize, target: Optio
         && column <= target.start_column.saturating_add(32)
 }
 
-/// Does a declaration of `name` that is still open at the reference enclose it? (An inner block
-/// scope, a parameter list whose body is still open, or a lone arrow parameter.)
+/// @param name: input; @param func: input; @param r: input; @param ctx: input.
 fn js_binding_encloses_reference(name: &str, func: &Node, r: &UnresolvedRef, ctx: &Ctx) -> bool {
     js_binding_encloses_reference_excluding(name, func, r, ctx, None)
 }
 
+/// @param name: local name; @param func: enclosing function; @param r: reference; @param ctx: resolution context; @param exclude_target: declaration to exclude.
 fn js_binding_encloses_reference_excluding(
     name: &str,
     func: &Node,
@@ -896,30 +1154,64 @@ fn js_binding_encloses_reference_excluding(
     let line_start = through.rfind('\n').map_or(0, |p| p + 1);
     let tail = utf16_prefix(&through[line_start..], r.column as usize);
     let cut = format!("{}{}", &through[..line_start], tail);
-    if utf16_len(&cut) > 100_000 {
-        return false;
-    }
     let units = blanked_code_units(&cut, None);
-    let code = String::from_utf16_lossy(&units);
-    let unit_at = |byte: usize| utf16_len(&code[..byte]);
+    let code = String::from_utf16_lossy(&units).into_owned();
+    let mut byte_to_unit = vec![0usize; code.len() + 1];
+    for (byte, ch) in code.char_indices() {
+        for slot in byte_to_unit.iter_mut().take(byte + ch.len_utf8()).skip(byte + 1) {
+            *slot = byte_to_unit[byte] + ch.len_utf16();
+        }
+        if byte + ch.len_utf8() < byte_to_unit.len() {
+            byte_to_unit[byte + ch.len_utf8()] = byte_to_unit[byte] + ch.len_utf16();
+        }
+    }
+    /// @param byte: input.
+    let unit_at = |byte: usize| byte_to_unit[byte.min(code.len())];
+    let mut prefix_depth = vec![0i64; units.len() + 1];
+    for (index, &unit) in units.iter().enumerate() {
+        prefix_depth[index + 1] = prefix_depth[index]
+            + match unit {
+                x if x == u('{') => 1,
+                x if x == u('}') => -1,
+                _ => 0,
+            };
+    }
+    let mut suffix_min_depth = vec![i64::MAX; units.len() + 2];
+    for index in (0..=units.len()).rev() {
+        suffix_min_depth[index] = suffix_min_depth[index + 1].min(prefix_depth[index]);
+    }
+    /// @param at: input.
+    let block_open = |at: usize| suffix_min_depth[at.min(units.len())] >= prefix_depth[at.min(units.len())];
     let n = escape_regex(name);
-    let declaration = Re::cached(&format!(r"\b(?:function|class)\s+{n}(?![\w$])"), "g");
+    let declaration = Re::cached(&format!(r"\b(?:function\s*\*\s*|function\s+|class\s+){n}(?![\w$])"), "g");
     let full_key = format!("{}\0{}\0{}", r.file_path, func.start_line, func.end_line);
     let cached = js_pattern_bindings_memo(ctx, full_key, || {
         let full = js_function_code_through(func, &r.file_path, func.end_line, ctx);
-        String::from_utf16_lossy(&blanked_code_units(&full, None)).to_string()
+        String::from_utf16_lossy(&blanked_code_units(&full, None)).into_owned()
     });
     let full_code = &cached.0;
     let pattern_bindings = &cached.1;
+    /// @param binding: input.
     let is_declaration = |binding: &JsPatternBinding| binding.pattern_start != binding.start;
+    let target_name = exclude_target.map(|target| target.name.as_str());
+    /// @param binding: pattern binding.
+    let binding_is_target = |binding: &JsPatternBinding| {
+        exclude_target.is_some_and(|target| {
+            let (line, column) = js_code_position(full_code, func.start_line, binding.pattern_start);
+            let (end_line, end_column) =
+                js_code_position(full_code, func.start_line, binding.pattern_end);
+            target.file_path == r.file_path
+                && (line, column) <= (target.start_line, target.start_column)
+                && (target.start_line, target.start_column) <= (end_line, end_column)
+        })
+    };
     let mut declaration_starts: Vec<usize> = pattern_bindings
         .iter()
         .filter(|binding| {
             is_declaration(binding)
                 && binding.start < cut.len()
-                && binding.names.iter().any(|bound| bound == name)
-                && !binding.import_initializer
-                && !js_declaration_is_target(&code, func, binding.start, exclude_target)
+                && binding_shadows_name(binding, name, full_code, target_name)
+                && !binding_is_target(binding)
         })
         .map(|binding| binding.start)
         .collect();
@@ -938,111 +1230,92 @@ fn js_binding_encloses_reference_excluding(
         let open = if in_for_head {
             js_for_statement_open_at_end(&units, unit_at(at))
         } else {
-            js_block_open_at_end(&units, unit_at(at))
+            block_open(unit_at(at))
         };
         if open {
             return true;
         }
     }
-    // A lexical declaration binds its whole block, including a nested function
-    // written before the declaration. Scan the rest of this function for a
-    // declaration whose enclosing block also contains the reference; a `var`
-    // hoists to the function unless it sits in another nested function.
-    if utf16_len(full_code) <= 100_000 {
-        let full_units = blanked_code_units(full_code, None);
-        let ref_unit = units.len();
-        let mut late_declarations: Vec<(usize, bool)> = pattern_bindings
-            .iter()
-            .filter(|binding| {
-                is_declaration(binding)
-                    && binding.names.iter().any(|bound| bound == name)
-                    && !binding.import_initializer
-                    && !js_declaration_is_target(full_code, func, binding.start, exclude_target)
-            })
-            .map(|binding| (binding.start, binding.var))
-            .collect();
-        late_declarations.extend(
-            declaration
-                .captures_iter(full_code)
-                .filter_map(|m| m.get(0).map(|g| g.start()))
-                .filter(|&at| !js_declaration_is_target(full_code, func, at, exclude_target))
-                .map(|at| (at, false)),
-        );
-        for (decl_start, is_var) in late_declarations {
-            if decl_start < cut.len() {
-                continue;
+    let full_units = blanked_code_units(full_code, None);
+    let ref_unit = units.len();
+    let mut late_declarations: Vec<(usize, bool)> = pattern_bindings
+        .iter()
+        .filter(|binding| {
+            is_declaration(binding)
+                && binding_shadows_name(binding, name, full_code, target_name)
+                && !binding_is_target(binding)
+        })
+        .map(|binding| (binding.start, binding.var))
+        .collect();
+    late_declarations.extend(
+        declaration
+            .captures_iter(full_code)
+            .filter_map(|m| m.get(0).map(|g| g.start()))
+            .filter(|&at| !js_declaration_is_target(full_code, func, at, exclude_target))
+            .map(|at| (at, false)),
+    );
+    late_declarations.sort_unstable();
+    let nodes = ctx.get_nodes_in_file(&r.file_path);
+    let mut brace_stack: Vec<usize> = Vec::new();
+    let mut scanned = 0usize;
+    for (decl_start, is_var) in late_declarations {
+        if decl_start < cut.len() {
+            continue;
+        }
+        if re!(r"\bfor\s*(?:await\s*)?\(\s*$").is_match(safe_slice(
+            full_code,
+            decl_start.saturating_sub(16),
+            decl_start,
+        )) {
+            continue;
+        }
+        let decl_unit = utf16_len(&full_code[..decl_start.min(full_code.len())]);
+        let (decl_line, decl_column) = js_code_position(full_code, func.start_line, decl_start);
+        let in_other_function = nodes.iter().any(|node| {
+            node.id != func.id
+                && matches!(node.kind, NodeKind::Function | NodeKind::Method)
+                && (node.start_line, node.start_column) <= (decl_line, decl_column)
+                && (decl_line, decl_column) <= (node.end_line, node.end_column)
+                && (node.start_line, node.start_column) != (decl_line, decl_column)
+                && !((node.start_line, node.start_column) <= (r.line, r.column)
+                    && (r.line, r.column) <= (node.end_line, node.end_column))
+        });
+        if in_other_function {
+            continue;
+        }
+        if is_var {
+            return true;
+        }
+        while scanned < decl_unit.min(full_units.len()) {
+            match full_units[scanned] {
+                x if x == u('{') => brace_stack.push(scanned),
+                x if x == u('}') => {
+                    brace_stack.pop();
+                }
+                _ => {}
             }
-            let decl_unit = utf16_len(&full_code[..decl_start]);
-            let (decl_line, decl_column) =
-                js_code_position(full_code, func.start_line, decl_start);
-            let in_other_function = ctx.get_nodes_in_file(&r.file_path).iter().any(|node| {
-                node.id != func.id
-                    && matches!(node.kind, NodeKind::Function | NodeKind::Method)
-                    && node.start_line <= decl_line
-                    && node.end_line >= decl_line
-                    // The declaration's own arrow/function node starts at or
-                    // after the declaration; it is not another function
-                    // containing the declaration.
-                    && !(node.start_line == decl_line && node.start_column >= decl_column)
-                    && !(node.start_line <= r.line && node.end_line >= r.line)
-            });
-            if in_other_function {
-                continue;
-            }
-            if is_var {
+            scanned += 1;
+        }
+        if let Some(&block_start) = brace_stack.last() {
+            let block_end = js_block_end(&full_units, block_start + 1);
+            if block_start < ref_unit && ref_unit < block_end {
                 return true;
-            }
-            let mut stack: Vec<usize> = Vec::new();
-            for (i, &c) in full_units.iter().enumerate().take(decl_unit) {
-                if c == u('{') {
-                    stack.push(i);
-                } else if c == u('}') {
-                    stack.pop();
-                }
-            }
-            if let Some(&block_start) = stack.last() {
-                let block_end = js_block_end(&full_units, block_start + 1);
-                if block_start < ref_unit && ref_unit < block_end {
-                    return true;
-                }
             }
         }
     }
-    // When the target declaration itself sits in this function, the
-    // function's own parameter list does not shadow that declaration: a
-    // nested function declaration is instantiated over a same-named
-    // parameter. Parameter lists of functions inside it still shadow.
     let parameter_bindings: Vec<&JsPatternBinding> = pattern_bindings
         .iter()
         .filter(|binding| !is_declaration(binding) && binding.end <= cut.len())
         .collect();
     let own_parameter_start = parameter_bindings.iter().map(|binding| binding.start).min();
+    /// @param start: input.
     let is_own_parameter = |start: usize| {
         exclude_target.is_some()
             && Some(start) == own_parameter_start
             && js_code_position(&code, func.start_line, start).0 == func.start_line
     };
-    for (start, end) in param_list_matches(name, &code) {
-        if is_dynamic_import_callback(&code, start) || is_own_parameter(start) {
-            continue;
-        }
-        let end_unit = unit_at(end);
-        let opens_block = end_unit > 0 && units.get(end_unit - 1) == Some(&u('{'));
-        let open = if opens_block {
-            js_block_open_at_end(&units, end_unit)
-        } else {
-            js_body_open_at_end(&units, end_unit)
-        };
-        if open {
-            return true;
-        }
-    }
-    // A destructured parameter binds only the names its pattern introduces,
-    // at any nesting depth; rename sources, defaults and type-only names do
-    // not bind.
     for binding in parameter_bindings {
-        if !binding.names.iter().any(|bound| bound == name)
-            || is_dynamic_import_callback(&code, binding.start)
+        if !binding_shadows_name(binding, name, full_code, target_name)
             || is_own_parameter(binding.start)
         {
             continue;
@@ -1051,7 +1324,7 @@ fn js_binding_encloses_reference_excluding(
         let open = if binding.arrow {
             js_body_open_at_end(&units, end_unit)
         } else {
-            js_block_open_at_end(&units, end_unit)
+            block_open(end_unit)
         };
         if open {
             return true;
@@ -1090,11 +1363,7 @@ fn js_binding_encloses_reference_excluding(
     false
 }
 
-/// Whether an assignment in `func` replaces the nested declaration `target`
-/// before the reference can be proven to read it. A direct reference reads
-/// the value at its own position; a reference in a nested function reads the
-/// cell when that function is called, so an assignment anywhere in the
-/// enclosing function outside another nested function defeats proof.
+/// @param name: local name; @param func: declaring function; @param r: reference; @param ctx: resolution context; @param target: nested declaration.
 fn js_target_replaced_by_binding(
     name: &str,
     func: &Node,
@@ -1102,96 +1371,189 @@ fn js_target_replaced_by_binding(
     ctx: &Ctx,
     target: &Node,
 ) -> bool {
-    let full_through = js_function_code_through(func, &r.file_path, func.end_line, ctx);
-    if utf16_len(&full_through) > 100_000 {
-        return false;
-    }
-    let units = blanked_code_units(&full_through, None);
-    let code = String::from_utf16_lossy(&units);
+    let full_key = format!("{}\0{}\0{}", r.file_path, func.start_line, func.end_line);
+    let cached = js_pattern_bindings_memo(ctx, full_key, || {
+        let full = js_function_code_through(func, &r.file_path, func.end_line, ctx);
+        String::from_utf16_lossy(&blanked_code_units(&full, None)).into_owned()
+    });
+    let code = &cached.0;
+    let pattern_bindings = &cached.1;
+    let units = blanked_code_units(code, None);
+    let mut line_starts = vec![0usize];
+    line_starts.extend(code.match_indices('\n').map(|(at, _)| at + 1));
+    /// @param byte: input.
+    let position = |byte: usize| {
+        let byte = byte.min(code.len());
+        let line_index = line_starts.partition_point(|&start| start <= byte) - 1;
+        (
+            func.start_line + line_index as u32,
+            utf16_len(&code[line_starts[line_index]..byte]) as u32,
+        )
+    };
     let nodes = ctx.get_nodes_in_file(&r.file_path);
-    let in_nested_function = |byte: usize| {
-        let (line, column) = js_code_position(&code, func.start_line, byte);
-        nodes.iter().any(|node| {
+    let nested_functions: Vec<&NodeRef> = nodes
+        .iter()
+        .filter(|node| {
             node.id != func.id
                 && matches!(node.kind, NodeKind::Function | NodeKind::Method)
-                && (node.start_line > func.start_line
-                    || (node.start_line == func.start_line
-                        && node.start_column > func.start_column))
-                && node.end_line <= func.end_line
-                && (node.start_line < line
-                    || (node.start_line == line && node.start_column <= column))
-                && (node.end_line > line || (node.end_line == line && node.end_column >= column))
+                && (node.start_line, node.start_column) >= (func.start_line, func.start_column)
+                && (node.end_line, node.end_column) <= (func.end_line, func.end_column)
         })
+        .collect();
+    /// @param byte: input.
+    let innermost_nested = |byte: usize| {
+        let at = position(byte);
+        nested_functions
+            .iter()
+            .copied()
+            .filter(|node| {
+                (node.start_line, node.start_column) <= at
+                    && at <= (node.end_line, node.end_column)
+            })
+            .min_by_key(|node| {
+                (
+                    node.end_line.saturating_sub(node.start_line),
+                    std::cmp::Reverse(node.start_line),
+                )
+            })
     };
+    /// @param byte: input.
     let effective = |byte: usize| {
-        if r.from_node_id != func.id {
-            return true;
-        }
-        js_code_position(&code, func.start_line, byte) < (r.line, r.column)
+        r.from_node_id != func.id || position(byte) < (r.line, r.column)
     };
-    let declaration_bindings = js_declaration_pattern_bindings(&code);
-    let parameter_bindings = js_parameter_pattern_bindings(&code);
+    let declaration_bindings: Vec<&JsPatternBinding> = pattern_bindings
+        .iter()
+        .filter(|binding| binding.pattern_start != binding.start)
+        .collect();
+    let parameter_bindings: Vec<&JsPatternBinding> = pattern_bindings
+        .iter()
+        .filter(|binding| binding.pattern_start == binding.start)
+        .collect();
+    /// @param binding: input.
+    let binding_is_target = |binding: &JsPatternBinding| {
+        let start = position(binding.pattern_start);
+        let end = position(binding.pattern_end);
+        start <= (target.start_line, target.start_column)
+            && (target.start_line, target.start_column) <= end
+    };
     for binding in &declaration_bindings {
         if binding.var
             && binding.initializer
-            && !binding.import_initializer
-            && binding.names.iter().any(|bound| bound == name)
-            && !js_declaration_is_target(&code, func, binding.start, Some(target))
+            && binding_shadows_name(binding, name, code, Some(&target.name))
+            && !binding_is_target(binding)
             && effective(binding.pattern_start)
-            && !in_nested_function(binding.pattern_start)
+            && innermost_nested(binding.pattern_start).is_none()
         {
             return true;
         }
     }
-    // A second top-level function declaration of the name is the one
-    // instantiated for the whole function.
+    let mut prefix_depth = vec![0i64; units.len() + 1];
+    for (index, &unit) in units.iter().enumerate() {
+        prefix_depth[index + 1] = prefix_depth[index]
+            + match unit {
+                x if x == u('{') => 1,
+                x if x == u('}') => -1,
+                _ => 0,
+            };
+    }
     let n = escape_regex(name);
-    let function_declaration = Re::cached(&format!(r"\bfunction\s+{n}(?![\w$])"), "g");
-    for m in function_declaration.captures_iter(&code) {
+    let function_declaration = Re::cached(&format!(r"\bfunction(?:\s*\*\s*|\s+){n}(?![\w$])"), "g");
+    for m in function_declaration.captures_iter(code) {
         let at = m.get(0).unwrap().start();
-        if js_declaration_is_target(&code, func, at, Some(target)) || in_nested_function(at) {
+        if js_declaration_is_target(code, func, at, Some(target))
+            || innermost_nested(at).is_some()
+        {
             continue;
         }
-        let mut depth = 0i32;
-        for &unit in units.iter().take(utf16_len(&code[..at])) {
-            if unit == u('{') {
-                depth += 1;
-            } else if unit == u('}') {
-                depth -= 1;
-            }
-        }
-        if depth <= 1 {
+        let unit = utf16_len(&code[..at.min(code.len())]);
+        if prefix_depth[unit.min(units.len())] <= 1 {
             return true;
         }
     }
-    let in_pattern = |byte: usize| {
-        declaration_bindings
-            .iter()
-            .any(|binding| byte >= binding.pattern_start && byte < binding.pattern_end)
-            || parameter_bindings
+    let mut pattern_intervals: Vec<(usize, usize)> = declaration_bindings
+        .iter()
+        .map(|binding| (binding.pattern_start, binding.pattern_end))
+        .chain(
+            parameter_bindings
                 .iter()
-                .any(|binding| byte >= binding.start && byte < binding.end)
+                .map(|binding| (binding.start, binding.end)),
+        )
+        .collect();
+    pattern_intervals.sort_unstable();
+    let mut pattern_max_end = Vec::with_capacity(pattern_intervals.len());
+    let mut max_end = 0usize;
+    for &(_, end) in &pattern_intervals {
+        max_end = max_end.max(end);
+        pattern_max_end.push(max_end);
+    }
+    /// @param byte: input.
+    let in_pattern = |byte: usize| {
+        let index = pattern_intervals.partition_point(|&(start, _)| start <= byte);
+        index > 0 && pattern_max_end[index - 1] > byte
     };
-    // Plain, augmented, increment and for-of/in assignment to the name.
+    /// @param at: input.
+    let assignment_replaces = |at: usize| {
+        if !effective(at) {
+            return false;
+        }
+        let Some(nested) = innermost_nested(at) else {
+            return true;
+        };
+        let nested_start = (nested.start_line, nested.start_column);
+        let nested_end = (nested.end_line, nested.end_column);
+        let parameter_binds = parameter_bindings.iter().any(|binding| {
+            let start = position(binding.start);
+            nested_start <= start
+                && start <= nested_end
+                && binding.end <= at
+                && binding_shadows_name(binding, name, code, Some(&target.name))
+        });
+        if parameter_binds {
+            return false;
+        }
+        let declaration_binds = declaration_bindings.iter().any(|binding| {
+            let start = position(binding.start);
+            if !(nested_start <= start
+                && start <= nested_end
+                && binding.start < at
+                && binding_shadows_name(binding, name, code, Some(&target.name))
+                && !binding_is_target(binding))
+            {
+                return false;
+            }
+            if binding.var {
+                return true;
+            }
+            let from = utf16_len(&code[..binding.start.min(code.len())]).min(units.len());
+            let to = utf16_len(&code[..at.min(code.len())]).min(units.len());
+            prefix_depth[from..=to]
+                .iter()
+                .all(|&depth| depth >= prefix_depth[from])
+        });
+        !declaration_binds
+    };
     let mut pos = 0usize;
     while pos < code.len() {
-        let Some((word, after)) = js_ident_at(&code, pos) else {
+        let Some((word, after)) = js_ident_at(code, pos) else {
             pos += code[pos..].chars().next().map_or(1, |c| c.len_utf8());
             continue;
         };
         pos = after;
-        if word != name || in_pattern(pos - word.len()) {
+        if word != name {
             continue;
         }
         let at = pos - word.len();
-        let prev = prev_js_token(&code, at).map(|(s, e)| &code[s..e]);
+        if in_pattern(at) {
+            continue;
+        }
+        let prev = prev_js_token(code, at).map(|(s, e)| &code[s..e]);
         if matches!(
             prev,
-            Some("." | "const" | "let" | "var" | "function" | "class")
+            Some("." | "const" | "let" | "var" | "function" | "class" | "*")
         ) {
             continue;
         }
-        let next = skip_js_ws(&code, after);
+        let next = skip_js_ws(code, after);
         let rest = &code[next..];
         let assignment = [
             "**=", ">>>=", ">>=", "<<=", "&&=", "||=", "??=", "+=", "-=", "*=", "/=", "%=", "&=",
@@ -1205,36 +1567,50 @@ fn js_target_replaced_by_binding(
             || code[..at].trim_end().ends_with("++")
             || code[..at].trim_end().ends_with("--")
             || (prev == Some("(")
-                && js_ident_at(&code, next)
+                && js_ident_at(code, next)
                     .is_some_and(|(keyword, _)| matches!(keyword, "of" | "in")));
-        if assignment && effective(at) && !in_nested_function(at) {
+        if assignment && assignment_replaces(at) {
             return true;
         }
     }
-    // Destructuring assignment replaces the existing binding.
+    let mut parse_work = 0usize;
     for (at, _) in code.match_indices(['{', '[']) {
         if in_pattern(at) {
             continue;
         }
-        let Some((pattern_end, names)) = parse_js_binding_pattern(&code, at, 0) else {
-            continue;
-        };
-        if !names.iter().any(|bound| bound == name) {
+        let prev = prev_js_token(code, at).map(|(s, e)| &code[s..e]);
+        if prev.is_some_and(|token| {
+            token.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+                && !matches!(token, "return" | "case" | "typeof" | "await" | "yield" | "else" | "do")
+        }) {
             continue;
         }
-        let next = skip_js_ws(&code, pattern_end);
-        if code.as_bytes().get(next) == Some(&b'=')
-            && code.as_bytes().get(next + 1) != Some(&b'>')
-            && effective(at)
-            && !in_nested_function(at)
-        {
+        let Some((pattern_end, names, unknown, _)) = parse_js_binding_pattern(code, at, 0)
+        else {
+            continue;
+        };
+        parse_work += pattern_end.saturating_sub(at);
+        if parse_work > code.len().saturating_mul(8).saturating_add(8192) {
+            return true;
+        }
+        if !unknown && !names.iter().any(|bound| bound == name) {
+            continue;
+        }
+        let next = skip_js_ws(code, pattern_end);
+        let assigned = code.as_bytes().get(next) == Some(&b'=')
+            && code.as_bytes().get(next + 1) != Some(&b'>');
+        let for_target = js_ident_at(code, next)
+            .is_some_and(|(keyword, _)| matches!(keyword, "of" | "in"))
+            && re!(r"\bfor\s*(?:await\s*)?\(\s*$")
+                .is_match(safe_slice(code, at.saturating_sub(16), at));
+        if (assigned || for_target) && assignment_replaces(at) {
             return true;
         }
     }
     false
 }
 
-/// A resolved reference whose target a local binding of the same name in an enclosing scope shadows.
+/// @param result: input; @param r: input; @param ctx: input.
 pub fn is_import_shadowed_by_js_binding(
     result: &ResolvedRef,
     r: &UnresolvedRef,
@@ -1255,18 +1631,13 @@ pub fn is_import_shadowed_by_js_binding(
     }
     let name = r.reference_name.split('.').next().unwrap_or("");
     let member = name.len() < r.reference_name.len();
-    if member && !is_calls(r) {
+    if member && !is_calls(r) && r.reference_kind != ReferenceKind::FunctionRef {
         return false;
     }
     let Some(target) = ctx.node_by_id(&result.target_node_id) else {
         return false;
     };
     // (A parameter or local is a value: it hides no interface or type alias, `let coords: Bounds`.)
-    // An import alias (`helper as util`, including one forwarded through a
-    // re-export) is shadowed by a binding of the local name even though the
-    // target keeps its original declaration name. This check is only called
-    // for an import-resolved result, so a mapping for the local name is the
-    // binding that result came through.
     let alias_of_target = ctx
         .get_import_mappings(&r.file_path, r.language)
         .iter()
@@ -1294,17 +1665,126 @@ pub fn is_import_shadowed_by_js_binding(
     js_binding_around_reference(name, r, ctx, Some(&*target))
 }
 
-/// Whether a binding of `name` holds at a JS/TS reference in the function it is made in or in
-/// any function around that one (#2949: `skipValue`'s call of the `skipString` its enclosing
-/// function declares), read innermost first, each through `js_binding_encloses_reference`. A
-/// function holding `target`, the declaration the import resolved to, ends the walk: what it
-/// binds is that.
+/// @param name: local name; @param r: reference; @param ctx: resolution context; @param target: candidate declaration.
+pub(crate) fn js_candidate_binding_encloses_reference(
+    name: &str,
+    r: &UnresolvedRef,
+    ctx: &Ctx,
+    target: &Node,
+) -> bool {
+    if target.file_path != r.file_path {
+        return true;
+    }
+    if crate::js_class_expressions::is_js_class_expression(target) {
+        return crate::js_class_expressions::written_in(target, r);
+    }
+    let nodes = ctx.get_nodes_in_file(&r.file_path);
+    let target_at = (target.start_line, target.start_column);
+    let reference_at = (r.line, r.column);
+    let mut declaring: Vec<&NodeRef> = nodes
+        .iter()
+        .filter(|node| {
+            node.id != target.id
+                && matches!(node.kind, NodeKind::Function | NodeKind::Method)
+                && (node.start_line, node.start_column) <= target_at
+                && target_at <= (node.end_line, node.end_column)
+        })
+        .collect();
+    if declaring.is_empty() {
+        return true;
+    }
+    declaring.sort_by_key(|node| {
+        (
+            node.end_line.saturating_sub(node.start_line),
+            std::cmp::Reverse(node.start_line),
+        )
+    });
+    let func = declaring[0];
+    if !((func.start_line, func.start_column) <= reference_at
+        && reference_at <= (func.end_line, func.end_column))
+    {
+        return false;
+    }
+    let full_key = format!("{}\0{}\0{}", r.file_path, func.start_line, func.end_line);
+    let cached = js_pattern_bindings_memo(ctx, full_key, || {
+        let full = js_function_code_through(func, &r.file_path, func.end_line, ctx);
+        String::from_utf16_lossy(&blanked_code_units(&full, None)).into_owned()
+    });
+    let code = &cached.0;
+    let mut line_starts = vec![0usize];
+    line_starts.extend(code.match_indices('\n').map(|(at, _)| at + 1));
+    /// @param line: input; @param column: input.
+    let offset = |line: u32, column: u32| {
+        let index = line.saturating_sub(func.start_line) as usize;
+        let Some(&start) = line_starts.get(index) else {
+            return code.len();
+        };
+        let end = line_starts.get(index + 1).copied().unwrap_or(code.len());
+        start + utf16_prefix(&code[start..end], column as usize).len()
+    };
+    let target_offset = offset(target.start_line, target.start_column);
+    let reference_offset = offset(r.line, r.column);
+    let declaration = cached.1.iter().find(|binding| {
+        binding.pattern_start != binding.start
+            && binding.pattern_start <= target_offset
+            && target_offset <= binding.pattern_end
+            && (binding.unknown || binding.names.iter().any(|bound| bound == name))
+    });
+    if let Some(binding) = declaration {
+        if binding.var {
+            return true;
+        }
+        if re!(r"\bfor\s*(?:await\s*)?\(\s*$").is_match(safe_slice(
+            code,
+            binding.start.saturating_sub(16),
+            binding.start,
+        )) {
+            let units = blanked_code_units(code, None);
+            let decl_unit = utf16_len(&code[..binding.start.min(code.len())]);
+            let ref_unit = utf16_len(&code[..reference_offset.min(code.len())]);
+            return decl_unit <= ref_unit
+                && js_for_statement_open_at_end(&units[..ref_unit.min(units.len())], decl_unit);
+        }
+    }
+    let declaration_offset = declaration.map_or(target_offset, |binding| binding.start);
+    let units = blanked_code_units(code, None);
+    let decl_unit = utf16_len(&code[..declaration_offset.min(code.len())]).min(units.len());
+    let ref_unit = utf16_len(&code[..reference_offset.min(code.len())]).min(units.len());
+    let mut stack: Vec<usize> = Vec::new();
+    for (index, &unit) in units.iter().enumerate().take(decl_unit) {
+        match unit {
+            x if x == u('{') => stack.push(index),
+            x if x == u('}') => {
+                stack.pop();
+            }
+            _ => {}
+        }
+    }
+    match stack.last() {
+        Some(&block_start) => {
+            block_start < ref_unit && ref_unit < js_block_end(&units, block_start + 1)
+        }
+        None => true,
+    }
+}
+
+/// @param name: input; @param r: input; @param ctx: input; @param target: input.
 pub(crate) fn js_binding_around_reference(
     name: &str,
     r: &UnresolvedRef,
     ctx: &Ctx,
     target: Option<&Node>,
 ) -> bool {
+    if ctx.class_expressions().is_some_and(|index| {
+        index.by_name.get(name).is_some_and(|classes| {
+            classes.iter().any(|class| {
+                crate::js_class_expressions::written_in(class, r)
+                    && target.is_none_or(|target| target.id != class.id)
+            })
+        })
+    }) {
+        return true;
+    }
     let nodes = ctx.get_nodes_in_file(&r.file_path);
     let mut scopes: Vec<&NodeRef> = nodes
         .iter()
@@ -1325,9 +1805,6 @@ pub(crate) fn js_binding_around_reference(
                 && target.start_line >= func.start_line
                 && target.start_line <= func.end_line
             {
-                // The target declaration itself and this function's own
-                // parameter list do not shadow it, but a nearer lexical
-                // binding or a replacing assignment in this function does.
                 return js_binding_encloses_reference_excluding(name, func, r, ctx, Some(target))
                     || js_target_replaced_by_binding(name, func, r, ctx, target);
             }
@@ -1341,39 +1818,46 @@ pub(crate) fn js_binding_around_reference(
 
 // -- File-wide binding scan -------------------------------------------------------------------
 
+/// @param file_path: input; @param source: input; @param ctx: input.
 fn local_binding_sites(file_path: &str, source: &str, ctx: &Ctx) -> Rc<LocalBindingSites> {
     memoized::<SitesMemo>(ctx, file_path.to_string(), || {
         let var_decls = re!(r"\b(?:const|let|var)\s", "g")
             .captures_iter(source)
             .filter_map(|c| c.get(0).map(|m| m.start()))
             .collect();
-        let fn_decls = re!(r"\b(?:function|class)\s", "g")
+        let fn_decls = re!(r"\b(?:function(?:\s*\*\s*|\s+)|class\s+)", "g")
             .captures_iter(source)
             .filter_map(|c| c.get(0).map(|m| m.start()))
             .collect();
         let arrows = source.match_indices("=>").map(|(i, _)| i).collect();
-        let blanked = String::from_utf16_lossy(&blanked_code_units(source, Some("javascript")));
+        let blanked =
+            String::from_utf16_lossy(&blanked_code_units(source, Some("javascript"))).into_owned();
         let mut pattern_names = HashSet::new();
+        let mut pattern_unknown = false;
         for binding in js_pattern_bindings(&blanked) {
-            if binding.import_initializer || is_dynamic_import_callback(&blanked, binding.start) {
-                continue;
+            pattern_unknown |= binding.unknown;
+            for name in &binding.names {
+                if !binding_is_import_identity(&binding, name, &blanked, None) {
+                    pattern_names.insert(name.clone());
+                }
             }
-            pattern_names.extend(binding.names);
         }
         Rc::new(LocalBindingSites {
             var_decls,
             fn_decls,
             arrows,
             pattern_names,
+            pattern_unknown,
         })
     })
 }
 
+/// @param text: input.
 fn import_binding_value(text: &str) -> bool {
     re!(r"^\s*(?:await\s+)?(?:require|import)\s*\(").is_match(text)
 }
 
-/// The `(` that opens the innermost unclosed parenthesis before `at`, within 2000 units.
+/// @param source: input; @param at: input.
 fn enclosing_open_paren(source: &str, at: usize) -> Option<usize> {
     let mut depth: i64 = 0;
     let mut back = 0usize;
@@ -1397,10 +1881,10 @@ fn enclosing_open_paren(source: &str, at: usize) -> Option<usize> {
     None
 }
 
+/// @param source: input; @param name: input; @param sites: input.
 fn binds_at_sites(source: &str, name: &str, sites: &LocalBindingSites) -> bool {
     let patterns = local_binding_patterns(name, "y");
-    // Declaration and parameter patterns bind only the names they introduce.
-    if sites.pattern_names.contains(name) {
+    if sites.pattern_unknown || sites.pattern_names.contains(name) {
         return true;
     }
     let mut from = 0usize;
@@ -1408,9 +1892,6 @@ fn binds_at_sites(source: &str, name: &str, sites: &LocalBindingSites) -> bool {
         if at < from {
             continue;
         }
-        // The declaration regex cannot distinguish a destructured binding
-        // from a rename source or default reference; the pattern parser
-        // above has already answered for destructured declarations.
         let after_keyword = source[at..]
             .find(|c: char| c.is_whitespace())
             .map_or(source.len(), |offset| at + offset);
@@ -1479,6 +1960,7 @@ fn binds_at_sites(source: &str, name: &str, sites: &LocalBindingSites) -> bool {
     false
 }
 
+/// @param source: input; @param name: input.
 fn binds_anywhere(source: &str, name: &str) -> bool {
     let patterns = local_binding_patterns(name, "");
     for m in patterns.decl.captures_iter(source) {
@@ -1490,7 +1972,7 @@ fn binds_anywhere(source: &str, name: &str) -> bool {
     patterns.fn_.is_match(source) || patterns.param.is_match(source) || Re::cached(&format!(r"(?:^|[^\w$.]){n}\s*=>"), "").is_match(source)
 }
 
-/// Does the file declare `name` locally anywhere (a `const`, a function, a parameter)?
+/// @param name: input; @param file_path: input; @param ctx: input.
 pub fn is_locally_bound_js_name(name: &str, file_path: &str, ctx: &Ctx) -> bool {
     memoized::<LocalBindingMemo>(ctx, format!("{file_path}\0{name}"), || {
         let source = ctx.read_file(file_path).map(|s| s.to_string()).unwrap_or_default();
@@ -1531,7 +2013,6 @@ mod tests {
         assert!(has_param_list("helper", "function f({ other: helper }: T) {"));
         assert!(has_param_list("helper", "function f([helper, x]: T) {"));
         assert!(has_param_list("helper", "const g = ({ helper }: T) => helper;"));
-        // A rename source binds the other name; a call argument binds nothing.
         assert!(!has_param_list("helper", "function f({ helper: other }: T) {"));
         assert!(!has_param_list("helper", "call({ helper })"));
         assert!(!has_param_list("helper", "function f(x: { helper: () => number }) {"));
@@ -1606,7 +2087,7 @@ mod tests {
         for (source, bound, unbound) in cases {
             let names: HashSet<String> = js_pattern_bindings(source)
                 .into_iter()
-                .filter(|binding| !binding.import_initializer)
+                .filter(|binding| !binding.import_initializer || binding.namespace_names.is_empty())
                 .flat_map(|binding| binding.names)
                 .collect();
             for name in *bound {
@@ -1638,6 +2119,7 @@ mod tests {
                 .collect(),
             arrows: Vec::new(),
             pattern_names: HashSet::new(),
+            pattern_unknown: false,
         };
         assert!(binds_at_sites(src, "x", &sites));
         assert!(binds_at_sites(src, "g", &sites));

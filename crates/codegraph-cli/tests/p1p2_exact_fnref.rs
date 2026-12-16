@@ -1,14 +1,9 @@
 //! Exact fnRef traversal (0.0.17 accuracy): a function handed on as a
 //! value is dispatch for the exact surface only. The graph keeps the
-//! resolver's `references` edge with `fnRef` metadata and gains no
-//! synthesized `calls` edge (core graph-unchanged test); exact
-//! callers/callees/impact/explore follow that existing fnRef edge and
-//! assert it as `calls`. Mentions and comparisons record no fnRef
-//! edge, so they assert nothing. A returned bare name records no
-//! reference and is not invented.
 use std::path::Path;
 use std::process::{Command, Output};
 
+/// @param root: input; @param home: input.
 fn binary(root: &Path, home: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_codegraphV"));
     command
@@ -22,12 +17,15 @@ fn binary(root: &Path, home: &Path) -> Command {
     }
     command
 }
+/// @param output: input.
 fn out(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
+/// @param output: input.
 fn err(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
+/// @param files: input.
 fn project(files: &[(&str, &str)]) -> (tempfile::TempDir, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
@@ -40,12 +38,14 @@ fn project(files: &[(&str, &str)]) -> (tempfile::TempDir, tempfile::TempDir) {
     assert!(init.status.success(), "{} {}", out(&init), err(&init));
     (dir, home)
 }
+/// @param dir: input; @param home: input; @param args: input.
 fn run(dir: &Path, home: &Path, args: &[&str]) -> String {
     let result = binary(dir, home).args(args).output().unwrap();
     assert!(result.status.success(), "{} {}", out(&result), err(&result));
     out(&result)
 }
 
+/// @param tempfile: input.
 fn fixture() -> (tempfile::TempDir, tempfile::TempDir) {
     project(&[
         (
@@ -143,4 +143,67 @@ fn exact_abstains_on_outer_shadow_identity() {
         !impact.contains("E inner_param -calls-> helper"),
         "shadowed identity asserted by impact: {impact}"
     );
+}
+
+#[test]
+fn exact_unproven_fnref_is_context_on_every_surface() {
+    let (dir, home) = project(&[(
+        "main.ts",
+        "export function helper() { return 1; }\n\
+         export function apply_fn(cb: () => number) { return cb(); }\n\
+         export const box = { helper };\n\
+         export function run_box() { return apply_fn(box.helper); }\n\
+         export function top_box() { return run_box(); }\n",
+    )]);
+    let callers = run(dir.path(), home.path(), &["callers", "helper", "--exact"]);
+    assert!(!callers.contains("E run_box -calls-> helper"), "{callers}");
+    let callees = run(dir.path(), home.path(), &["callees", "run_box", "--exact"]);
+    assert!(!callees.contains("E run_box -calls-> helper"), "{callees}");
+    assert!(callees.contains("~other run_box -references-> helper"), "{callees}");
+    let impact = run(dir.path(), home.path(), &["impact", "helper", "-d", "2", "--exact"]);
+    assert!(!impact.contains("E run_box -calls-> helper"), "{impact}");
+    assert!(!impact.contains("E top_box -calls-> run_box"), "{impact}");
+    let explore = run(
+        dir.path(),
+        home.path(),
+        &["explore", "how does top_box reach helper", "--exact"],
+    );
+    assert!(!explore.contains("P[calls] top_box -> run_box -> helper"), "{explore}");
+    assert!(!explore.contains("E run_box -calls-> helper"), "{explore}");
+}
+
+#[test]
+fn exact_proven_fnref_wins_over_unproven_same_pair() {
+    let (dir, home) = project(&[
+        ("a.ts", "export function helper() { return 1; }\n"),
+        (
+            "main.ts",
+            "import { helper } from './a';\n\
+             export function apply_fn(cb: () => number) { return cb(); }\n\
+             export const box = { helper };\n\
+             export function run_both() { apply_fn(box.helper); return apply_fn(helper); }\n",
+        ),
+    ]);
+    let callees = run(dir.path(), home.path(), &["callees", "run_both", "--exact"]);
+    assert!(callees.contains("E run_both -calls-> helper"), "{callees}");
+    assert!(
+        !callees.contains("~other run_both -references-> helper"),
+        "{callees}"
+    );
+    let explore = run(
+        dir.path(),
+        home.path(),
+        &["explore", "how does run_both reach helper", "--exact"],
+    );
+    assert!(explore.contains("E run_both -calls-> helper"), "{explore}");
+    assert!(!explore.contains("~other run_both -references-> helper"), "{explore}");
+}
+
+#[test]
+fn default_callees_lists_proven_fnref_as_dispatch() {
+    let (dir, home) = fixture();
+    let text = run(dir.path(), home.path(), &["callees", "run_it"]);
+    let helper_at = text.find("helper").unwrap_or(usize::MAX);
+    let references_at = text.find("References (not calls):").unwrap_or(usize::MAX);
+    assert!(helper_at < references_at, "{text}");
 }

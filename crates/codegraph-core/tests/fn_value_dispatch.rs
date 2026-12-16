@@ -1,9 +1,5 @@
 //! Function-value dispatch, narrowed (0.0.17 accuracy): the graph is
 //! NOT changed — no synthesized `calls` edge is created for a function
-//! handed on as a value. The resolver's existing `references` edge with
-//! `fnRef` metadata is the only record; exact traversal follows it
-//! (see the CLI exact fnRef tests). A returned bare name (`return
-//! util;`) records no reference, so nothing is invented for it here.
 use codegraph_core::CodeGraph;
 use std::fs;
 
@@ -12,6 +8,7 @@ struct Fixture {
     _root: tempfile::TempDir,
 }
 
+/// @param files: input.
 fn index(files: &[(&str, &str)]) -> Fixture {
     let root = tempfile::tempdir().unwrap();
     for (relative, content) in files {
@@ -24,7 +21,7 @@ fn index(files: &[(&str, &str)]) -> Fixture {
 }
 
 impl Fixture {
-    /// `kind name@file fnRef=<bool>` outgoing edges of `name` in `file`.
+    /// @param name: input; @param file: input.
     fn edges(&self, name: &str, file: &str) -> Vec<String> {
         let nodes = self.cg.store().get_all_nodes().unwrap();
         let node = nodes
@@ -88,8 +85,6 @@ fn ts_fn_value_graph_unchanged() {
              export function compare() { return util === other; }\n",
         ),
     ]);
-    // The hand-on sites keep exactly the resolver's fnRef references
-    // edge, pinned to the imported identity, and gain no calls edge.
     let run_it = fx.edges("run_it", "main.ts");
     assert!(
         run_it.iter().any(|e| e == "references helper@a.ts fnRef=true synthesizedBy= identity=proven"),
@@ -112,13 +107,11 @@ fn ts_fn_value_graph_unchanged() {
         !table.iter().any(|e| e.starts_with("calls helper@") || e.starts_with("calls other@")),
         "graph changed: synthesized calls edge for table: {table:?}"
     );
-    // A returned bare name records no reference; nothing is invented.
     let pick = fx.edges("pick", "main.ts");
     assert!(
         !pick.iter().any(|e| e.contains("helper@")),
         "returned name invented an edge: {pick:?}"
     );
-    // Mentions and comparisons record no fnRef edge at all.
     for name in ["mention", "compare"] {
         let edges = fx.edges(name, "main.ts");
         assert!(
@@ -126,7 +119,6 @@ fn ts_fn_value_graph_unchanged() {
             "{name} gained an fnRef edge: {edges:?}"
         );
     }
-    // No fn-value synthesis anywhere in the graph.
     let nodes = fx.cg.store().get_all_nodes().unwrap();
     for node in &nodes {
         for edge in fx.cg.get_outgoing_edges(&node.id).unwrap() {
@@ -572,6 +564,199 @@ fn python_middle_late_binding_and_nonlocal() {
         assert!(
             edges.iter().any(|e| e == "references helper@main.py fnRef=true synthesizedBy= identity=proven"),
             "{name} lost the nested declaration identity: {edges:?}"
+        );
+    }
+}
+
+#[test]
+fn ts_binding_shape_matrix_fails_closed_and_retains_valid_identity() {
+    let deep_pattern = format!(
+        "const {}helper{} = source;",
+        "{ a: ".repeat(70),
+        " }".repeat(70)
+    );
+    let main = format!(
+        "import {{ helper }} from './a';\n\
+         import * as ns from './a';\n\
+         declare function Inject(): any;\n\
+         declare function dec(target: any): any;\n\
+         export function apply_fn(cb: () => number) {{ return cb(); }}\n\
+         export function outer_numeric_var(source: any) {{ const {{ 0: helper }} = source; function inner_numeric_var() {{ return apply_fn(helper); }} return inner_numeric_var(); }}\n\
+         export function outer_numeric_param({{ 0: helper }}: any) {{ function inner_numeric_param() {{ return apply_fn(helper); }} return inner_numeric_param(); }}\n\
+         export function outer_deep_return({{ a: {{ b: {{ helper }} }} }}: any): {{ ok: boolean }} {{ function inner_deep_return() {{ return apply_fn(helper); }} void inner_deep_return(); return {{ ok: true }}; }}\n\
+         export async function outer_promise_return({{ a: {{ helper }} }}: any): Promise<{{ ok: boolean }}> {{ function inner_promise_return() {{ return apply_fn(helper); }} void inner_promise_return(); return {{ ok: true }}; }}\n\
+         export class Service {{ constructor(@Inject() helper: () => number) {{ function inner_decorated_param() {{ return apply_fn(helper); }} void inner_decorated_param(); }} }}\n\
+         export function outer_generator() {{ function* helper() {{ yield 3; }} function inner_generator() {{ return apply_fn(helper); }} return inner_generator(); }}\n\
+         export function outer_deep_unknown(source: any) {{ {deep_pattern} function inner_deep_unknown() {{ return apply_fn(helper); }} return inner_deep_unknown(); }}\n\
+         export const C = class helper {{ method() {{ function inner_class_expression() {{ return apply_fn(helper); }} return inner_class_expression(); }} }};\n\
+         export async function load_valid() {{ return import('./a').then(({{ helper }}) => apply_fn(helper)); }}\n\
+         export async function load_nested() {{ return import('./a').then(({{ a: {{ helper }} }}: any) => apply_fn(helper)); }}\n\
+         export async function load_namespace() {{ return import('./a').then((helper: any) => apply_fn(helper)); }}\n\
+         export function run_namespace() {{ return apply_fn(ns.helper); }}\n\
+         export function outer_namespace_shadow(ns: any) {{ function inner_namespace_shadow() {{ return apply_fn(ns.helper); }} return inner_namespace_shadow(); }}\n\
+         export const box = {{ helper }};\n\
+         export function run_box() {{ return apply_fn(box.helper); }}\n\
+         export class ThisService {{ helper() {{ return 1; }} run_this() {{ return apply_fn(this.helper); }} @dec decorated() {{ return 2; }} run_decorated() {{ return apply_fn(this.decorated); }} }}\n\
+         export function outer_array_default_param([{{ other = helper }}]: any[]) {{ function inner_array_default_param() {{ return apply_fn(helper); }} return inner_array_default_param(); }}\n\
+         export function outer_array_default_var(source: any[]) {{ const [{{ other = helper }}] = source; function inner_array_default_var() {{ return apply_fn(helper); }} return inner_array_default_var(); }}\n\
+         export function outer_computed_var(source: any) {{ const {{ [helper]: renamed }} = source; void renamed; function inner_computed_var() {{ return apply_fn(helper); }} return inner_computed_var(); }}\n\
+         export async function outer_await_import() {{ const {{ helper }} = await import('./a'); function inner_await_import() {{ return apply_fn(helper); }} return inner_await_import(); }}\n"
+    );
+    let fx = index(&[
+        ("a.ts", "export function helper() { return 1; }\n"),
+        ("main.ts", &main),
+    ]);
+    for name in [
+        "inner_numeric_var",
+        "inner_numeric_param",
+        "inner_deep_return",
+        "inner_promise_return",
+        "inner_decorated_param",
+        "inner_generator",
+        "inner_deep_unknown",
+        "inner_class_expression",
+        "load_nested",
+        "load_namespace",
+        "inner_namespace_shadow",
+    ] {
+        let edges = fx.edges(name, "main.ts");
+        assert!(
+            !edges
+                .iter()
+                .any(|e| e.contains("helper@a.ts") && e.contains("identity=proven")),
+            "{name} asserted a shadowed or unknown identity as proven: {edges:?}"
+        );
+    }
+    for name in [
+        "load_valid",
+        "run_namespace",
+        "inner_array_default_param",
+        "inner_array_default_var",
+        "inner_computed_var",
+        "inner_await_import",
+    ] {
+        let edges = fx.edges(name, "main.ts");
+        assert!(
+            edges
+                .iter()
+                .any(|e| e == "references helper@a.ts fnRef=true synthesizedBy= identity=proven"),
+            "{name} lost a valid imported identity: {edges:?}"
+        );
+    }
+    let box = fx.edges("run_box", "main.ts");
+    assert!(
+        !box.iter().any(|e| e.contains("identity=proven")),
+        "object-literal member identity was proven without property proof: {box:?}"
+    );
+    let this_valid = fx.edges("run_this", "main.ts");
+    assert!(
+        this_valid
+            .iter()
+            .any(|e| e == "references helper@main.ts fnRef=true synthesizedBy= identity=proven"),
+        "this.member identity missing: {this_valid:?}"
+    );
+    let decorated = fx.edges("run_decorated", "main.ts");
+    assert!(
+        !decorated.iter().any(|e| e.contains("identity=proven")),
+        "decorated this.member identity was proven: {decorated:?}"
+    );
+}
+
+#[test]
+fn ts_replacement_matrix_defeats_nested_identity_proof() {
+    let fx = index(&[(
+        "main.ts",
+        "export function helper() { return 1; }\n\
+         export function other() { return 2; }\n\
+         export function apply_fn(cb: () => number) { return cb(); }\n\
+         export function outer_second_generator() {\n\
+           function helper() { return 3; }\n\
+           function* helper() { yield 4; }\n\
+           function inner_second_generator() { return apply_fn(helper); }\n\
+           return inner_second_generator();\n\
+         }\n\
+         export function outer_nested_mutator() {\n\
+           function helper() { return 3; }\n\
+           function mutator() { helper = other; }\n\
+           function inner_nested_mutator() { return apply_fn(helper); }\n\
+           mutator();\n\
+           return inner_nested_mutator();\n\
+         }\n\
+         export function outer_for_of(items: any[]) {\n\
+           function helper() { return 3; }\n\
+           for ({ helper } of items) { void helper; }\n\
+           function inner_for_of() { return apply_fn(helper); }\n\
+           return inner_for_of();\n\
+         }\n\
+         export function outer_destructuring_assignment(source: any) {\n\
+           function helper() { return 3; }\n\
+           ({ helper } = source);\n\
+           function inner_destructuring_assignment() { return apply_fn(helper); }\n\
+           return inner_destructuring_assignment();\n\
+         }\n",
+    )]);
+    for name in [
+        "inner_second_generator",
+        "inner_nested_mutator",
+        "inner_for_of",
+        "inner_destructuring_assignment",
+    ] {
+        let edges = fx.edges(name, "main.ts");
+        assert!(
+            !edges
+                .iter()
+                .any(|e| e.contains("helper@main.ts") && e.contains("identity=proven")),
+            "{name} asserted a replaced nested declaration as proven: {edges:?}"
+        );
+    }
+}
+
+#[test]
+fn python_binding_shape_matrix_fails_closed_and_demotes_decorated() {
+    let fx = index(&[
+        (
+            "a.py",
+            "def helper():\n    return 1\n\nclass Helper:\n    pass\n",
+        ),
+        (
+            "conftest.py",
+            "import pytest\n\n@pytest.fixture\ndef helper():\n    return lambda: 1\n",
+        ),
+        (
+            "main.py",
+            "from a import helper, Helper\nfrom conftest import helper as fixture_helper\n\n\
+             def apply_fn(cb):\n    return cb()\n\n\
+             def dec(fn):\n    return fn\n\n\
+             def outer_class():\n    def middle(Helper):\n        def inner_class():\n            return apply_fn(Helper)\n        return inner_class\n    return middle\n\n\
+             def outer_fixture(fixture_helper):\n    def inner_fixture():\n        return apply_fn(fixture_helper)\n    return inner_fixture\n\n\
+             def outer_global():\n    def helper():\n        return 3\n    def middle():\n        global helper\n        def inner_global():\n            return apply_fn(helper)\n        return inner_global\n    return middle\n\n\
+             def outer_import_only():\n    def helper():\n        return 3\n    def middle():\n        from a import helper\n        def inner_import_only():\n            return apply_fn(helper)\n        return inner_import_only\n    return middle\n\n\
+             def outer_decorated():\n    @dec\n    def helper():\n        return 3\n    def inner_decorated():\n        return apply_fn(helper)\n    return inner_decorated\n\n\
+             def outer_lambda():\n    return (lambda helper: apply_fn(helper))(lambda: 3)\n\n\
+             def outer_comprehension(items):\n    return [apply_fn(helper) for helper in items]\n\n\
+             def outer_walrus():\n    if (helper := lambda: 3):\n        def inner_walrus():\n            return apply_fn(helper)\n        return inner_walrus\n\n\
+             def outer_except():\n    try:\n        raise ValueError()\n    except ValueError as helper:\n        def inner_except():\n            return apply_fn(helper)\n        return inner_except\n\n\
+             def outer_case(value):\n    match value:\n        case helper:\n            def inner_case():\n                return apply_fn(helper)\n            return inner_case\n\n\
+             def outer_annotated():\n    helper: object = lambda: 3\n    def inner_annotated():\n        return apply_fn(helper)\n    return inner_annotated\n",
+        ),
+    ]);
+    for name in [
+        "inner_class",
+        "inner_fixture",
+        "inner_global",
+        "inner_import_only",
+        "inner_decorated",
+        "outer_lambda",
+        "outer_comprehension",
+        "inner_walrus",
+        "inner_except",
+        "inner_case",
+        "inner_annotated",
+    ] {
+        let edges = fx.edges(name, "main.py");
+        assert!(
+            !edges.iter().any(|e| e.contains("identity=proven")),
+            "{name} asserted a shadowed, replaced or decorated identity as proven: {edges:?}"
         );
     }
 }

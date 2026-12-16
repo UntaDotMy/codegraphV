@@ -1,36 +1,5 @@
 //! P2 exact surface (0.0.17): candidate-filtered, labelled facts for agents
 //! and exact-fact evaluation. Only facts the graph already holds are printed;
-//! nothing is inferred here. Grammar v3 (compact: the queried symbol is
-//! never repeated back, it is in the command the agent just ran):
-//!
-//! ```text
-//! query --exact:  n=0                          absent (status minimum)
-//!                 <kind> <path>:<line>         one exact-name definition
-//! !exact <class> n=<assertion facts> [truncated=<k>]
-//! S <name> <kind> <path>:<line>     SymbolFact (assertion)
-//! E <from> -<kind>-> <to>           EdgeFact (assertion)
-//! P[<kind>] <a> -> <b> -> <c>       PathFact (assertion)
-//! ~<label> ...                      context, NOT an assertion
-//! ```
-//!
-//! Kinds are canonical: class/struct/interface/trait/protocol/enum/
-//! type_alias/union assert as `type`, component/route as `function`;
-//! non-definition kinds (variable/constant/property/field/...) are
-//! `~context`, never assertions. Relations/impact assert one
-//! representative `S` per name (non-test definition first, then
-//! path/line); other same-name definitions are counted in `~also n=<k>`
-//! and remain listable via `query --exact`. `instantiates` asserts as
-//! `calls` (a constructor invocation is a call). `~at` lists call-site
-//! lines only, never import/reference lines.
-//!
-//! Non-call relationships, targets and call sites are `~` context so an
-//! evaluator never counts them as facts, while the agent still sees them.
-//! The default surfaces are unchanged. One exception: a `references`
-//! edge the resolver marked `fnRef` with `fnRefIdentity: "proven"` (a
-//! function handed on as a value, identity pinned there) is dispatch
-//! for this surface only — exact callers/callees/impact/explore follow
-//! it and assert it as `calls`. The graph itself is not changed and no
-//! `calls` edge is synthesized; an unproven reference stays context.
 use crate::render::{impact_data, lookup, relation_data};
 use crate::tools::ToolResult;
 use codegraph_core::CodeGraph;
@@ -83,21 +52,27 @@ fn value_context(v: &Value) -> String {
 fn is_call_kind(kind: &str) -> bool {
     matches!(kind, "calls" | "instantiates")
 }
-/// A function handed on as a value with a proven identity: the resolver
-/// recorded a `references` edge and marked it `fnRef` plus
-/// `fnRefIdentity: "proven"`. Exact traversal follows that existing
-/// edge as dispatch; nothing is synthesized.
+/// @param e: input.
 fn is_fnref_edge(e: &Value) -> bool {
     e["kind"].as_str() == Some("references")
         && e["metadata"]["fnRef"].as_bool() == Some(true)
         && e["metadata"]["fnRefIdentity"].as_str() == Some("proven")
 }
+/// @param metadata: input.
 fn is_proven_fnref_metadata(metadata: Option<&Metadata>) -> bool {
     metadata.is_some_and(|m| {
         m.get("fnRef").and_then(Value::as_bool) == Some(true)
             && m.get("fnRefIdentity").and_then(Value::as_str) == Some("proven")
     })
 }
+/// @param metadata: input.
+fn is_unproven_fnref_metadata(metadata: Option<&Metadata>) -> bool {
+    metadata.is_some_and(|m| {
+        m.get("fnRef").and_then(Value::as_bool) == Some(true)
+            && m.get("fnRefIdentity").and_then(Value::as_str) != Some("proven")
+    })
+}
+/// @param e: input.
 fn is_dispatch_edge(e: &Value) -> bool {
     is_call_kind(e["kind"].as_str().unwrap_or_default()) || is_fnref_edge(e)
 }
@@ -177,8 +152,7 @@ pub fn query(cg: &CodeGraph, search: &str, _limit: usize, kind: Option<NodeKind>
     Ok(out)
 }
 
-/// `callers|callees --exact`: caller/callee definition `S` (real definition
-/// line, not the call site) plus labelled `E`; call sites are `~at`.
+/// @param cg: input; @param args: input; @param callers: input.
 pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResult> {
     let class = if callers { "callers" } else { "callees" };
     let data = relation_data(cg, args, callers)?;
@@ -197,9 +171,13 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
         }
     }
     let edges: Vec<&Value> = data["edges"].as_array().into_iter().flatten().collect();
+    let dispatch_pairs: HashSet<(&str, &str)> = edges
+        .iter()
+        .filter(|e| is_dispatch_edge(e))
+        .filter_map(|e| Some((e["source"].as_str()?, e["target"].as_str()?)))
+        .collect();
     // Representative definition per asserted name: non-test first, then
     // path/line. Other same-name call-linked definitions are counted in
-    // ~also, not asserted as extra S facts.
     let rows_key0 = if callers { "callers" } else { "callees" };
     let mut rep_id: HashMap<String, String> = HashMap::new();
     let mut rep_best: HashMap<String, (bool, String, u64)> = HashMap::new();
@@ -307,7 +285,9 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
                         body.push('\n');
                         n_facts += 1;
                     }
-                } else if seen_e.insert(format!("~{line}")) {
+                } else if !dispatch_pairs.contains(&(src, dst))
+                    && seen_e.insert(format!("~{line}"))
+                {
                     body.push_str(&format!("~other {}", line.trim_start_matches("E ")));
                     body.push('\n');
                 }
@@ -328,12 +308,7 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
     ))
 }
 
-/// `impact --exact`: affected symbols grouped by call-graph depth from the
-/// target, each with its labelled edge; target, file nodes and non-call
-/// relationships are `~` context, never assertions. A container target
-/// (class/interface/...) seeds its contained children transitively at
-/// depth 0, matching the traversal, so a contained method's caller is
-/// depth 1; the contained children themselves stay unasserted.
+/// @param cg: input; @param args: input.
 pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     let data = impact_data(cg, args)?;
     let targets: Vec<&Value> = data["targets"].as_array().into_iter().flatten().collect();
@@ -669,14 +644,8 @@ fn named_symbols(cg: &CodeGraph, query: &str) -> Result<Vec<NamedSymbol>> {
     Ok(named)
 }
 
-/// Shortest recorded path from any source definition to any target
-/// definition. Returns (node, edge kind into it) steps, source first.
-/// Narrow mode follows calls/instantiates only; wide mode is the fallback
-/// when no call path exists and also follows reference/type/inheritance
-/// edges (a callback or value reference is still how the code reaches the
-/// named symbol), never contains/imports/exports hubs. Depth and visit
-/// caps keep a dense graph bounded; ties break by definition location so
-/// the answer is deterministic.
+/// @param cg: input; @param sources: input; @param targets: input; @param wide: input.
+/// @param String: input.
 fn shortest_call_path(
     cg: &CodeGraph,
     sources: &[Node],
@@ -713,12 +682,12 @@ fn shortest_call_path(
         let mut next: Vec<(Node, String)> = Vec::new();
         for edge in cg.get_outgoing_edges(&id)? {
             let kind = edge.kind.as_str();
-            // A proven fnRef references edge is dispatch in both modes: the
-            // function was handed on as a value at that site.
             let fnref = kind == "references" && is_proven_fnref_metadata(edge.metadata.as_ref());
             let follow = is_call_kind(kind)
                 || fnref
                 || (wide
+                    && !(kind == "references"
+                        && is_unproven_fnref_metadata(edge.metadata.as_ref()))
                     && matches!(
                         kind,
                         "references"
@@ -745,8 +714,8 @@ fn shortest_call_path(
             }
         }
         next.sort_by(|a, b| {
-            (&a.0.name, &a.0.file_path, a.0.start_line, &a.0.id)
-                .cmp(&(&b.0.name, &b.0.file_path, b.0.start_line, &b.0.id))
+            (a.1 != "calls", &a.0.name, &a.0.file_path, a.0.start_line, &a.0.id)
+                .cmp(&(b.1 != "calls", &b.0.name, &b.0.file_path, b.0.start_line, &b.0.id))
         });
         next.dedup_by(|a, b| a.0.id == b.0.id);
         for (node, kind) in next {
@@ -761,17 +730,7 @@ fn shortest_call_path(
     Ok(None)
 }
 
-/// `explore --exact`: the shortest path between the two symbols the
-/// question names, as `P` (only when it has an intermediate; a direct edge
-/// is `S`+`E` alone) + node `S` + explicit `E`. Call paths win first; only
-/// when no call path connects the pair does the wide reference/type/
-/// inheritance fallback run. Unlike default explore's named flow there is
-/// no unnamed-bridge limit and no small token cap, because an exact answer
-/// must not silently drop intermediates or the second named symbol. No
-/// path: one proximate definition per named symbol (the same-file /
-/// same-directory definition is the one the question means), any direct
-/// edges among them, plus `~no-path`; omitted overloads count as
-/// truncated, and query --exact still lists every definition.
+/// @param cg: input; @param query: input.
 pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
     let named = named_symbols(cg, query)?;
     // Candidate pairs in written direction, best tier first: both symbols
@@ -947,6 +906,18 @@ pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
         let shown_ids: HashSet<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
         let name_of: HashMap<&str, &str> =
             nodes.iter().map(|n| (n.id.as_str(), n.name.as_str())).collect();
+        let mut dispatch_pairs: HashSet<(String, String)> = HashSet::new();
+        for node in &nodes {
+            for edge in cg.get_outgoing_edges(&node.id)? {
+                if shown_ids.contains(edge.target.as_str())
+                    && (is_call_kind(edge.kind.as_str())
+                        || (edge.kind.as_str() == "references"
+                            && is_proven_fnref_metadata(edge.metadata.as_ref())))
+                {
+                    dispatch_pairs.insert((node.id.clone(), edge.target.clone()));
+                }
+            }
+        }
         let mut seen_e: HashSet<String> = HashSet::new();
         for node in &nodes {
             for edge in cg.get_outgoing_edges(&node.id)? {
@@ -966,7 +937,10 @@ pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
                             body.push('\n');
                             n_facts += 1;
                         }
-                    } else if seen_e.insert(format!("~{line}")) {
+                    } else if !dispatch_pairs
+                        .contains(&(node.id.clone(), edge.target.clone()))
+                        && seen_e.insert(format!("~{line}"))
+                    {
                         body.push_str(&format!("~other {}\n", line.trim_start_matches("E ")));
                     }
                 }

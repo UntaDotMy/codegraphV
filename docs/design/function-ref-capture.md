@@ -24,7 +24,7 @@ capture (tree-sitter.ts walkers, table-driven per language: src/extraction/funct
    → resolution (resolveOne branch: resolveViaImport first, then matchFunctionRef —
                  exact name, function/method kinds only, same-family, same-file first,
                  cross-file only when UNIQUE, never fuzzy)
-   → edge kind 'references', metadata { fnRef: true, resolvedBy, confidence }
+   → edge kind 'references', metadata { fnRef: true, fnRefIdentity?: "proven", resolvedBy, confidence }
 ```
 
 `getCallers`/`getCallees`/`getImpactRadius` already traverse `references`, so
@@ -33,24 +33,49 @@ lists label them "via callback registration".
 
 **Exact surface.** Exact callers, callees, impact and explore assert a
 function-as-value edge as `calls` only when the resolver also recorded
-`fnRefIdentity: "proven"`: a non-guessed import-resolved target, or a unique
-same-scope function reference. A parameter, local or destructured binding in
-an enclosing JavaScript, TypeScript or Python scope shadows an imported or
-top-level namesake and abstains, including an import alias forwarded through
-a re-export. Destructuring is read by the names the pattern introduces:
-rename sources, default references, computed keys and type-only names do not
-bind, while nested shorthand, rename targets, rest elements and array
-elements do. A late lexical declaration binds its whole block, and a
-replacing assignment defeats proof for a nested declaration. In Python, a
-binding anywhere in a middle scope owns the name for closures inside it;
-`nonlocal` follows the enclosing binding. A nested declaration keeps its
-identity only when it is the nearest binding. Unproven `fnRef` edges remain registration
-context: they never extend exact impact depth and are never asserted as
-`calls`, although wide explore may still show them labelled `references`.
-The default callers/callees lists label only proven edges "via callback
-registration"; an unproven edge reads "via references". No `calls` edge is
-synthesized for a function value. Existing indexes need a rebuild to carry
-the proven-identity marker.
+`fnRefIdentity: "proven"`. The marker is an allowlist, not a confidence
+threshold: a non-guessed bare JavaScript/TypeScript or Python import, a
+JavaScript namespace member whose root import mapping is a namespace, a
+unique same-file JavaScript/TypeScript or Python bare reference, a unique
+same-file `this.member`, or a Rust `::` path. Decorated targets, guessed or
+name-only matches, object-literal/static/instance members and other
+languages or shapes remain unproven until each path has its own proof and
+shadow test.
+
+A parameter, local or destructured binding in an enclosing JavaScript,
+TypeScript or Python scope shadows an imported or top-level namesake and
+abstains, including an import alias forwarded through a re-export.
+Destructuring is read by the names the pattern introduces: rename sources,
+default references, computed keys and type-only names do not bind, while
+nested shorthand, rename targets, rest elements, numeric-key targets and
+array elements do. Decorated parameters, generator declarations and
+class-expression names bind. A pattern beyond the parser depth limit, or a
+shape the parser cannot read, is unknown and fails closed instead of proving
+identity. A late lexical declaration binds its whole block, a sibling block
+does not, and a replacing assignment, destructuring assignment, `for...of`
+assignment or nested mutator defeats proof for a nested declaration. A
+top-level dynamic-import destructuring shorthand or rename keeps the imported
+identity; a nested pattern or bare namespace parameter does not.
+
+In Python, a binding anywhere in a middle scope owns the name for closures
+inside it, including `global`, an import-only binding, lambda and
+comprehension variables, walrus, `except ... as`, case capture and annotated
+assignment; `nonlocal` follows the enclosing binding. Imported classes and
+fixtures receive the same shadow treatment, apart from a fixture received as
+a test parameter. A nested declaration keeps its identity only when it is
+the nearest binding and has not been replaced.
+
+Recognised shadowed or replaced identities abstain and may leave no edge. An
+existing unproven `fnRef` edge remains registration context: exact relations
+label it `~other`, it never extends exact impact depth, and neither narrow
+nor wide exact explore follows it as an asserted path. When proven and
+unproven edges connect the same pair, the proven edge wins. Default explore
+labels a proven hop "via callback registration"; default callees list a
+proven function value with dispatch rather than under "References (not
+calls)", while the default callers list remains a relationship list. No
+`calls` edge is synthesized for a function value. Existing indexes need
+`codegraphV index` to carry the proven-identity marker; `codegraphV sync`
+does not rebuild old edges.
 
 Capture fires from three walkers (a node is only ever visited by one):
 `visitNode` (file/class scope), `visitForCallsAndStructure` (function bodies),

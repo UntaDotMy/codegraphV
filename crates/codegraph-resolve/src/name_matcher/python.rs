@@ -1295,20 +1295,7 @@ pub fn is_python_bound_around_call(r: &UnresolvedRef, ctx: &Ctx) -> bool {
     bound
 }
 
-/// Whether the nearest Python binding of the reference's name is a nested `def`/`class`
-/// declaration itself, rather than a nearer parameter, assignment or import that shadows a
-/// declaration in an outer scope. Function-reference resolution may retain a nested declaration
-/// only in this case: `outer` defining `helper` does not make `helper` that declaration inside
-/// `middle(helper)`.
-///
-/// Python decides locality for a whole function: a binding anywhere in a
-/// middle scope makes the name that scope's cell for a closure inside it,
-/// even when the binding is written after the closure. In the declaring
-/// scope itself, a direct reference reads the value at its own position, so
-/// `view = wrap(view)` still reads the def and a later assignment does not
-/// change an earlier direct reference. A closure reference reads the cell
-/// when called, so a replacing binding after the declaration anywhere in
-/// the declaring scope defeats proof.
+/// @param r: input; @param ctx: input.
 pub fn python_nested_def_is_nearest_binding(r: &UnresolvedRef, ctx: &Ctx) -> bool {
     let name = &r.reference_name;
     if r.language != Language::Python || !re!(r"^[A-Za-z_]\w*$").is_match(name) {
@@ -1346,8 +1333,6 @@ pub fn python_nested_def_is_nearest_binding(r: &UnresolvedRef, ctx: &Ctx) -> boo
         })
         .collect();
     scopes.sort_by(|a, b| b.start_line.cmp(&a.start_line));
-    // A lambda or comprehension body in the declaring scope is a closure
-    // reference, not a direct one, even though it has no function node.
     let closure_reference = r.line > 0
         && lines.get(r.line as usize - 1).is_some_and(|line| {
             let before = &line[..(r.column as usize).min(line.len())];
@@ -1380,8 +1365,6 @@ pub fn python_nested_def_is_nearest_binding(r: &UnresolvedRef, ctx: &Ctx) -> boo
                     && matches!(n.kind, NodeKind::Function | NodeKind::Method | NodeKind::Class)
                     && n.start_line > scope.start_line
                     && n.end_line <= scope.end_line
-                    // The declaration must be a direct child of this scope, not
-                    // inside a deeper function that the reference is not part of.
                     && !nodes.iter().any(|other| {
                         other.id != scope.id
                             && other.id != n.id
@@ -1398,8 +1381,6 @@ pub fn python_nested_def_is_nearest_binding(r: &UnresolvedRef, ctx: &Ctx) -> boo
         }
         let nested = nested.first().copied();
         if has_nonlocal && nested.is_none() {
-            // `nonlocal` sends the name to the enclosing scope; an assignment
-            // beside it replaces that scope's value before a closure call.
             if !bindings.is_empty() {
                 return false;
             }
@@ -1422,9 +1403,6 @@ pub fn python_nested_def_is_nearest_binding(r: &UnresolvedRef, ctx: &Ctx) -> boo
             return false;
         }
         let Some(nested) = nested else {
-            // Any binding in a scope between the reference and an outer
-            // declaration makes the name local to that scope for the whole
-            // function, wherever the binding is written.
             if !bindings.is_empty() {
                 return false;
             }
@@ -1442,9 +1420,6 @@ pub fn python_nested_def_is_nearest_binding(r: &UnresolvedRef, ctx: &Ctx) -> boo
                 if line != r.line {
                     return false;
                 }
-                // Same-line assignment: the right-hand side still reads the
-                // declaration (`view = wrap(view)`); a reference after the
-                // assignment statement reads the replacement.
                 let text = lines.get(*i).map_or("", |line| line.as_str());
                 let before = &text[..(r.column as usize).min(text.len())];
                 match binding {
@@ -1454,8 +1429,6 @@ pub fn python_nested_def_is_nearest_binding(r: &UnresolvedRef, ctx: &Ctx) -> boo
             });
             return !replaced;
         }
-        // Closure reference: a binding written before the declaration is
-        // overwritten by it; one written after it may run before the call.
         return !bindings
             .iter()
             .any(|(i, _)| *i as u32 + 1 > nested.start_line);
@@ -1463,8 +1436,7 @@ pub fn python_nested_def_is_nearest_binding(r: &UnresolvedRef, ctx: &Ctx) -> boo
     false
 }
 
-/// Walks the functions around `r`, innermost first, as `python_binds_locally` does; the first
-/// one that binds `name` decides (upstream's pythonReceiverBinding, read for a bare name).
+/// @param name: input; @param r: input; @param ctx: input.
 fn python_scope_import(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> PythonScopeImport {
     let lines = python_member_lines(&r.file_path, ctx);
     let statements = python_statement_starts(&r.file_path, ctx);

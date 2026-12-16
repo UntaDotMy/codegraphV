@@ -407,8 +407,9 @@ codegraphV migrate              move over from the original codegraph
 `query`, `callers`, `callees`, `impact` and `explore` also accept `--exact`, which prints
 compact labelled facts (`!exact` header, `S`/`E` lines, `~` context) instead of prose. In
 exact mode a function handed on as a value counts as dispatch only when its identity is
-proven; a shadowed or uncertain identity abstains rather than asserting a call. Re-index
-after upgrading so existing projects carry the proven-identity marker.
+proven; a shadowed, replaced, decorated or otherwise uncertain identity stays context or
+abstains rather than asserting a call. Run `codegraphV index` after upgrading so existing
+projects carry the proven-identity marker; `codegraphV sync` does not rebuild old edges.
 
 ## Getting useful answers from your agent
 
