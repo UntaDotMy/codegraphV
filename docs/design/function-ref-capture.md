@@ -36,8 +36,15 @@ function-as-value edge as `calls` only when the resolver also recorded
 `fnRefIdentity: "proven"`: a non-guessed import-resolved target, or a unique
 same-scope function reference. A parameter, local or destructured binding in
 an enclosing JavaScript, TypeScript or Python scope shadows an imported or
-top-level namesake and abstains; a nested declaration keeps its identity only
-when it is the nearest binding. Unproven `fnRef` edges remain registration
+top-level namesake and abstains, including an import alias forwarded through
+a re-export. Destructuring is read by the names the pattern introduces:
+rename sources, default references, computed keys and type-only names do not
+bind, while nested shorthand, rename targets, rest elements and array
+elements do. A late lexical declaration binds its whole block, and a
+replacing assignment defeats proof for a nested declaration. In Python, a
+binding anywhere in a middle scope owns the name for closures inside it;
+`nonlocal` follows the enclosing binding. A nested declaration keeps its
+identity only when it is the nearest binding. Unproven `fnRef` edges remain registration
 context: they never extend exact impact depth and are never asserted as
 `calls`, although wide explore may still show them labelled `references`.
 The default callers/callees lists label only proven edges "via callback

@@ -1300,6 +1300,15 @@ pub fn is_python_bound_around_call(r: &UnresolvedRef, ctx: &Ctx) -> bool {
 /// declaration in an outer scope. Function-reference resolution may retain a nested declaration
 /// only in this case: `outer` defining `helper` does not make `helper` that declaration inside
 /// `middle(helper)`.
+///
+/// Python decides locality for a whole function: a binding anywhere in a
+/// middle scope makes the name that scope's cell for a closure inside it,
+/// even when the binding is written after the closure. In the declaring
+/// scope itself, a direct reference reads the value at its own position, so
+/// `view = wrap(view)` still reads the def and a later assignment does not
+/// change an earlier direct reference. A closure reference reads the cell
+/// when called, so a replacing binding after the declaration anywhere in
+/// the declaring scope defeats proof.
 pub fn python_nested_def_is_nearest_binding(r: &UnresolvedRef, ctx: &Ctx) -> bool {
     let name = &r.reference_name;
     if r.language != Language::Python || !re!(r"^[A-Za-z_]\w*$").is_match(name) {
@@ -1312,62 +1321,144 @@ pub fn python_nested_def_is_nearest_binding(r: &UnresolvedRef, ctx: &Ctx) -> boo
         while i > 0 && !statements[i] {
             i -= 1;
         }
-        if python_line_bindings(&lines, i, &statements, name).iter().any(|b| matches!(b, PythonBinding::Other { .. })) {
+        if python_line_bindings(&lines, i, &statements, name)
+            .iter()
+            .any(|b| matches!(b, PythonBinding::Other { .. }))
+        {
             return false;
         }
     }
-    let param = Re::cached(&format!(r"[(,]\s*\*{{0,2}}{}\s*[:=,)]", escape_regex(name)), "");
+    let nonlocal = Re::cached(
+        &format!(r"^\s*nonlocal\s+(?:[\w\s,]*,\s*)?{}\b", escape_regex(name)),
+        "",
+    );
+    let param = Re::cached(
+        &format!(r"[(,]\s*\*{{0,2}}{}\s*[:=,)]", escape_regex(name)),
+        "",
+    );
     let nodes = ctx.get_nodes_in_file(&r.file_path);
-    let mut scopes: Vec<&NodeRef> =
-        nodes.iter().filter(|n| matches!(n.kind, NodeKind::Function | NodeKind::Method) && n.start_line <= r.line && n.end_line >= r.line).collect();
+    let mut scopes: Vec<&NodeRef> = nodes
+        .iter()
+        .filter(|n| {
+            matches!(n.kind, NodeKind::Function | NodeKind::Method)
+                && n.start_line <= r.line
+                && n.end_line >= r.line
+        })
+        .collect();
     scopes.sort_by(|a, b| b.start_line.cmp(&a.start_line));
-    for scope in scopes {
+    // A lambda or comprehension body in the declaring scope is a closure
+    // reference, not a direct one, even though it has no function node.
+    let closure_reference = r.line > 0
+        && lines.get(r.line as usize - 1).is_some_and(|line| {
+            let before = &line[..(r.column as usize).min(line.len())];
+            re!(r"\blambda\b").is_match(before) || re!(r"[\[({][^\])}]*\bfor\b").is_match(before)
+        });
+    for (scope_index, scope) in scopes.iter().enumerate() {
         let own = python_own_lines(Some(scope), &r.file_path, ctx);
+        let has_nonlocal = own.iter().any(|&i| nonlocal.is_match(&lines[i]));
         let bindings: Vec<(usize, PythonBinding)> = own
             .iter()
-            .flat_map(|&i| python_line_bindings(&lines, i, &statements, name).into_iter().map(move |b| (i, b)))
+            .filter(|&&i| !nonlocal.is_match(&lines[i]))
+            .flat_map(|&i| {
+                python_line_bindings(&lines, i, &statements, name)
+                    .into_iter()
+                    .map(move |b| (i, b))
+            })
             .collect();
-        if bindings.iter().any(|(_, b)| matches!(b, PythonBinding::Global)) {
+        let has_global = bindings
+            .iter()
+            .any(|(_, b)| matches!(b, PythonBinding::Global));
+        let bindings: Vec<(usize, PythonBinding)> = bindings
+            .into_iter()
+            .filter(|(_, b)| !matches!(b, PythonBinding::Global))
+            .collect();
+        let nested: Vec<&NodeRef> = nodes
+            .iter()
+            .filter(|n| {
+                n.name == *name
+                    && n.id != scope.id
+                    && matches!(n.kind, NodeKind::Function | NodeKind::Method | NodeKind::Class)
+                    && n.start_line > scope.start_line
+                    && n.end_line <= scope.end_line
+                    // The declaration must be a direct child of this scope, not
+                    // inside a deeper function that the reference is not part of.
+                    && !nodes.iter().any(|other| {
+                        other.id != scope.id
+                            && other.id != n.id
+                            && matches!(other.kind, NodeKind::Function | NodeKind::Method | NodeKind::Class)
+                            && other.start_line > scope.start_line
+                            && other.end_line <= scope.end_line
+                            && other.start_line <= n.start_line
+                            && other.end_line >= n.end_line
+                    })
+            })
+            .collect();
+        if nested.len() > 1 {
             return false;
         }
-        let def = own.iter().copied().find(|&i| re!(r"^\s*(?:async\s+)?def\b").is_match(&lines[i]));
+        let nested = nested.first().copied();
+        if has_nonlocal && nested.is_none() {
+            // `nonlocal` sends the name to the enclosing scope; an assignment
+            // beside it replaces that scope's value before a closure call.
+            if !bindings.is_empty() {
+                return false;
+            }
+            continue;
+        }
+        if has_global && nested.is_none() {
+            return false;
+        }
+        let def = own
+            .iter()
+            .copied()
+            .find(|&i| re!(r"^\s*(?:async\s+)?def\b").is_match(&lines[i]));
         let mut header = scope.signature.clone().unwrap_or_default();
         let mut j = def.unwrap_or(lines.len());
         while j < lines.len() && (Some(j) == def || !statements[j]) {
             header.push_str(&lines[j]);
             j += 1;
         }
-        if param.is_match(&header) {
+        if param.is_match(&header) && nested.is_none() {
             return false;
         }
-        // Only a binding written before the reference replaces the nested
-        // declaration for it; `view = wrap(view)` still reads the def, and
-        // a later assignment does not change an earlier reference.
-        let bound_before = bindings.iter().any(|(i, _)| (*i as u32) + 1 < r.line);
-        let nested = nodes.iter().any(|n| {
-            n.name == *name
-                && n.id != scope.id
-                && matches!(n.kind, NodeKind::Function | NodeKind::Method | NodeKind::Class)
-                && n.start_line > scope.start_line
-                && n.end_line <= scope.end_line
-                // The declaration must be a direct child of this scope, not
-                // inside a deeper function that the reference is not part of.
-                && !nodes.iter().any(|other| {
-                    other.id != scope.id
-                        && other.id != n.id
-                        && matches!(other.kind, NodeKind::Function | NodeKind::Method | NodeKind::Class)
-                        && other.start_line > scope.start_line
-                        && other.end_line <= scope.end_line
-                        && other.start_line <= n.start_line
-                        && other.end_line >= n.end_line
-                })
-        });
-        if nested {
-            return !bound_before;
+        let Some(nested) = nested else {
+            // Any binding in a scope between the reference and an outer
+            // declaration makes the name local to that scope for the whole
+            // function, wherever the binding is written.
+            if !bindings.is_empty() {
+                return false;
+            }
+            continue;
+        };
+        if scope_index == 0 && !closure_reference {
+            if r.line <= nested.start_line {
+                return false;
+            }
+            let replaced = bindings.iter().any(|(i, binding)| {
+                let line = *i as u32 + 1;
+                if line > nested.start_line && line < r.line {
+                    return true;
+                }
+                if line != r.line {
+                    return false;
+                }
+                // Same-line assignment: the right-hand side still reads the
+                // declaration (`view = wrap(view)`); a reference after the
+                // assignment statement reads the replacement.
+                let text = lines.get(*i).map_or("", |line| line.as_str());
+                let before = &text[..(r.column as usize).min(text.len())];
+                match binding {
+                    PythonBinding::Assign { .. } => before.contains(';'),
+                    _ => before.contains(';') || before.contains(':'),
+                }
+            });
+            return !replaced;
         }
-        if bound_before {
-            return false;
-        }
+        // Closure reference: a binding written before the declaration is
+        // overwritten by it; one written after it may run before the call.
+        return !bindings
+            .iter()
+            .any(|(i, _)| *i as u32 + 1 > nested.start_line);
     }
     false
 }
