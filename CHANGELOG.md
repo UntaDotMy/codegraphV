@@ -22,6 +22,26 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- The code comment checker now fails closed on unknown, double, trailing
+  and Unicode suffixes, with the trailing suffix deciding the language so a
+  stem cannot spoof another language. It full-scans rename, copy and mode
+  changes, including a source file renamed into an excluded root, parses
+  diffs statefully so embedded headers cannot spoof files or documentation
+  credit, requires substantive qualified documentation, and recursively
+  scans include, path, module and symlink targets.
+
+### Added
+
+- Code comment gate: new or changed comment blocks are limited to two
+  lines, summary `//` comments are prohibited, every named parameter
+  requires `@param`, and documentation is mandatory in the same change.
+  Checked on pull-request diffs by the `Code comment gate` workflow, which
+  is advisory at server level until a repository ruleset requires the
+  `code-comments` check; see `docs/code-comment-standard.md` and
+  `CONTRIBUTING.md`.
+
 ### Fixes
 
 - Exact `callers`, `callees`, `impact` and `explore` now follow a function handed on as a value only when its identity is proven. A parameter, local or destructured binding in an enclosing JavaScript, TypeScript or Python scope shadows an imported or top-level namesake and abstains instead of asserting a call to it, including import aliases forwarded through re-exports, numeric-key and deeply nested destructuring, decorated parameters, generator declarations and class-expression names; rename sources, default references, computed keys and type-only names do not shadow. A nested declaration keeps its identity only while it remains the nearest, unreplaced binding, and decorated or otherwise uncertain targets stay context. A binding derived from a dynamic `import()` or `require()` abstains, because the module specifier is not resolved during the scope scan and another module may export the same name; in Python, class-body bindings shadow class-body references, including same-line bindings, nested class bases and method defaults, and `global`/`nonlocal` in semicolon suites are recognised. Callback-channel, event-emitter and Go function-field synthesis propagate the identity marker, so an unproven handler stays exact-mode context rather than becoming an asserted call. Run `codegraphV index` after upgrading so existing projects carry the proven-identity marker; `codegraphV sync` does not rebuild old edges.

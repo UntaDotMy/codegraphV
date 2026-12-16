@@ -1373,7 +1373,7 @@ pub fn python_class_body_binds(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool
             return true;
         }
         if index as u32 + 1 == r.line {
-            let mut prefix_lines = lines.clone();
+            let mut prefix_lines = (*lines).clone();
             if let Some(line) = prefix_lines.get_mut(index) {
                 let cut = (r.column as usize).min(line.len());
                 line.truncate(cut);

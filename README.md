@@ -481,6 +481,10 @@ Release history lives in three places, all in this repository:
 - [GitHub Releases](https://github.com/UntaDotMy/codegraphV/releases) — the published
   release for each version, with its downloadable archives.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Code comments follow the [code comment, `@param` and documentation standard](docs/code-comment-standard.md): comment blocks of at most two lines, no summary `//` comments, `@param` for every named parameter, independent review, and documentation in the same change.
+
 ## License
 
 MIT, the same as the original. See [LICENSE](LICENSE): Copyright (c) 2026 Colby McHenry. The
