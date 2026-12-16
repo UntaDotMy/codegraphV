@@ -659,8 +659,8 @@ fn skip_js_return_type(code: &str, pos: usize) -> usize {
                     Some(
                         ":" | "|" | "&" | "<" | "(" | "[" | "," | "?" | "extends" | "readonly"
                             | "keyof" | "typeof" | "infer" | "is" | "asserts"
-                    ) || code[..at].trim_end().ends_with("=>")
-                ) {
+                    )
+                ) || code[..at].trim_end().ends_with("=>") {
                     brace += 1;
                     at += 1;
                     continue;
