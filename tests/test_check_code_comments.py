@@ -893,6 +893,14 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_rust_doc_ref_self_and_nested_assoc_binding_regressions(self):
+        for text in (
+            "/// @param value: v.\ntype F = Pair<[u8; 1], &<T as Trait<Assoc = fn(value: u8)>>::Out>;\n",
+            "/// @param value: v.\ntype F = <Vec<[u8; 1]> as Trait<Assoc = fn(value: u8)>>::Out;\n",
+            "/// @param value: v.\ntype F = Pair<[u8; 1], <T as Trait<Assoc = Option<fn(value: u8)>>>::Out>;\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
 
 if __name__ == "__main__":
     unittest.main()
