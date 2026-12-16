@@ -909,6 +909,10 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_rust_doc_array_generic_assoc_and_mod_extern_leak_regressions(self):
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: v.\nmod m { type F = <T as Trait<Assoc<U = move |value: u8| value>>>::Out; }\n")))
+        self.assertEqual([], self.scan("lib.rs", "/// @param value: v.\ntype F<'a> = Pair<[u8; 1], &<T as Trait<Assoc<'a> = fn(value: u8)>>::Out>;\n"))
+
 
 if __name__ == "__main__":
     unittest.main()
