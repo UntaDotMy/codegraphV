@@ -907,7 +907,7 @@ fn js_binding_encloses_reference_excluding(
     let full_key = format!("{}\0{}\0{}", r.file_path, func.start_line, func.end_line);
     let cached = js_pattern_bindings_memo(ctx, full_key, || {
         let full = js_function_code_through(func, &r.file_path, func.end_line, ctx);
-        String::from_utf16_lossy(&blanked_code_units(&full, None)).into_owned()
+        String::from_utf16_lossy(&blanked_code_units(&full, None)).to_string()
     });
     let full_code = &cached.0;
     let pattern_bindings = &cached.1;
