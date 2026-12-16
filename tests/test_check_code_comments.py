@@ -863,6 +863,11 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: v.\ntype F<U = Some(|value: u8| value)> = u8;\n")))
         self.assertEqual([], self.scan("lib.rs", "/// @param value: v.\ntype F<T> = Triple<Vec<[u8; 1]>, [u8; 2], &mut [fn(value: u8)]>;\n"))
 
+    def test_rust_doc_ref_generic_after_array_and_move_closure_escape_regressions(self):
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: v.\ntype F<U = move |value: u8| value> = u8;\n")))
+        self.assertEqual([], self.scan("lib.rs", "/// @param value: v.\ntype F = Pair<[u8; 1], &Option<fn(value: u8)>>;\n"))
+        self.assertEqual([], self.scan("lib.rs", "/// @param value: v.\ntype F = Pair<[u8; 1], &mut (u8, fn(value: u8))>;\n"))
+
 
 if __name__ == "__main__":
     unittest.main()
