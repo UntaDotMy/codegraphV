@@ -1515,7 +1515,7 @@ fn js_target_replaced_by_binding(
             if !(nested_start <= start
                 && start <= nested_end
                 && binding.start < at
-                && binding_shadows_name(binding, name, full_code, include_import_derived)
+                && binding_shadows_name(binding, name, code, true)
                 && !binding_is_target(binding))
             {
                 return false;
