@@ -59,8 +59,15 @@ pub struct LocalBindingPatterns {
 
 fn param_source(n: &str) -> String {
     let part = param_part();
+    // A destructured parameter binds the name it introduces: shorthand
+    // (`{ helper }`), a rename target (`{ other: helper }`), a rest
+    // (`...helper`) or an array element (`[helper]`). A rename source
+    // (`{ helper: other }`) binds the other name, not this one.
+    let destructured = format!(
+        r"(?:\{{\s*(?:[^{{}}]*?,\s*)?(?:[\w$]+\s*:\s*|\.\.\.\s*)?{n}(?![\w$])\s*(?=[,}}=])[^{{}}]*\}}|\[\s*(?:[^\]]*?,\s*)?(?:\.\.\.\s*)?{n}(?![\w$])\s*(?=[,\]}}])[^\]]*\])"
+    );
     format!(
-        r"\(\s*(?:(?:{PARAM_MODIFIERS}(?:\.\.\.)?[\w$]+|{PARAM_BRACE}|{PARAM_BRACKET})(?:\s*(?:\?\s*)?:{part}+|\s*={part}+|\s*),\s*)*{PARAM_MODIFIERS}{n}(?![\w$])(?:\s*\??\s*:{part}*)?(?:\s*={part}*)?(?:\s*,(?:[^()]|{PARAM_PAREN})*)?\)\s*(?::[^=;{{]*)?(?:=>|\{{)"
+        r"\(\s*(?:(?:{PARAM_MODIFIERS}(?:\.\.\.)?[\w$]+|{PARAM_BRACE}|{PARAM_BRACKET})(?:\s*(?:\?\s*)?:{part}+|\s*={part}+|\s*),\s*)*(?:{PARAM_MODIFIERS}{n}(?![\w$])|{destructured})(?:\s*\??\s*:{part}*)?(?:\s*={part}*)?(?:\s*,(?:[^()]|{PARAM_PAREN})*)?\)\s*(?::[^=;{{]*)?(?:=>|\{{)"
     )
 }
 
@@ -341,7 +348,9 @@ fn js_binding_encloses_reference(name: &str, func: &Node, r: &UnresolvedRef, ctx
     let unit_at = |byte: usize| utf16_len(&code[..byte]);
     let n = escape_regex(name);
     let declaration = Re::cached(
-        &format!(r"\b(?:(?:const|let|var)\s+{n}(?![\w$])(?!\s*[,\]}}])(\s*=\s*(?:await\s+)?(?:require|import)\s*\()?|(?:function|class)\s+{n}(?![\w$]))"),
+        &format!(
+            r"\b(?:(?:const|let|var)\s+(?:{n}(?![\w$])(?!\s*[,\]}}])|\{{[^{{}}]*\b{n}\b[^{{}}]*\}}|\[[^\[\]]*\b{n}\b[^\[\]]*\])(\s*=\s*(?:await\s+)?(?:require|import)\s*\()?|(?:function|class)\s+{n}(?![\w$]))"
+        ),
         "g",
     );
     for m in declaration.captures_iter(&code) {
@@ -359,6 +368,26 @@ fn js_binding_encloses_reference(name: &str, func: &Node, r: &UnresolvedRef, ctx
         let end_unit = unit_at(end);
         let opens_block = end_unit > 0 && units.get(end_unit - 1) == Some(&u('{'));
         let open = if opens_block { js_block_open_at_end(&units, end_unit) } else { js_body_open_at_end(&units, end_unit) };
+        if open {
+            return true;
+        }
+    }
+    // A destructured parameter binds its members for the whole body. The bare-name parameter
+    // pattern above cannot see `({ helper }: Props)` or `([helper])`.
+    let destructured_param = Re::cached(
+        &format!(
+            r"\(\s*(?:(?:[^()]|{PARAM_PAREN})*,\s*)?(?:\{{[^{{}}]*\b{n}\b[^{{}}]*\}}|\[[^\[\]]*\b{n}\b[^\[\]]*\])\s*(?:\?\s*)?(?::(?:[^=;{{}}()]|{PARAM_BRACE}|{PARAM_PAREN})*)?(?:\s*=(?:[^,()]|{PARAM_PAREN})*)?(?:\s*,(?:[^()]|{PARAM_PAREN})*)?\)\s*(?::(?:[^=;{{}}()]|{PARAM_BRACE})*)?(=>|\{{)"
+        ),
+        "g",
+    );
+    for m in destructured_param.captures_iter(&code) {
+        let whole = m.get(0).unwrap();
+        let end_unit = unit_at(whole.end());
+        let open = if m.text(1) == Some("{") {
+            js_block_open_at_end(&units, end_unit)
+        } else {
+            js_body_open_at_end(&units, end_unit)
+        };
         if open {
             return true;
         }
@@ -612,6 +641,20 @@ mod tests {
         assert!(has_param_list("x", "const f = (x) => x + 1;"));
         assert!(has_param_list("x", "function f(a, x: number = 3): void {"));
         assert!(!has_param_list("x", "call(x)"));
+    }
+
+    #[test]
+    fn a_destructured_parameter_binds_the_name_it_introduces() {
+        assert!(has_param_list("helper", "function f({ helper }: { helper: () => number }) {"));
+        assert!(has_param_list("helper", "function f(a, { helper }: T) {"));
+        assert!(has_param_list("helper", "function f({ helper }, x) {"));
+        assert!(has_param_list("helper", "function f({ other: helper }: T) {"));
+        assert!(has_param_list("helper", "function f([helper, x]: T) {"));
+        assert!(has_param_list("helper", "const g = ({ helper }: T) => helper;"));
+        // A rename source binds the other name; a call argument binds nothing.
+        assert!(!has_param_list("helper", "function f({ helper: other }: T) {"));
+        assert!(!has_param_list("helper", "call({ helper })"));
+        assert!(!has_param_list("helper", "function f(x: { helper: () => number }) {"));
     }
 
     #[test]

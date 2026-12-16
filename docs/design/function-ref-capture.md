@@ -31,6 +31,16 @@ capture (tree-sitter.ts walkers, table-driven per language: src/extraction/funct
 registration sites surface with no graph-layer changes. The MCP callers/callees
 lists label them "via callback registration".
 
+**Exact surface.** Exact callers, callees, impact and explore assert a
+function-as-value edge as `calls` only when the resolver also recorded
+`fnRefIdentity: "proven"`: an import-resolved target, or a unique same-scope
+function reference. A parameter, local or destructured binding in an enclosing
+JavaScript, TypeScript or Python scope shadows an imported or top-level
+namesake and abstains; a nested declaration keeps its identity. Unproven
+`fnRef` edges remain registration context and never extend exact impact depth
+or form an exact explore path. No `calls` edge is synthesized. Existing
+indexes need a rebuild to carry the proven-identity marker.
+
 Capture fires from three walkers (a node is only ever visited by one):
 `visitNode` (file/class scope), `visitForCallsAndStructure` (function bodies),
 `visitPascalBlock` (Pascal bodies). Subtrees the walkers consume without

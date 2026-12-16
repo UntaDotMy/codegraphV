@@ -404,6 +404,12 @@ codegraphV migrate              move over from the original codegraph
 
 `codegraphV <command> --help` lists each command's options.
 
+`query`, `callers`, `callees`, `impact` and `explore` also accept `--exact`, which prints
+compact labelled facts (`!exact` header, `S`/`E` lines, `~` context) instead of prose. In
+exact mode a function handed on as a value counts as dispatch only when its identity is
+proven; a shadowed or uncertain identity abstains rather than asserting a call. Re-index
+after upgrading so existing projects carry the proven-identity marker.
+
 ## Getting useful answers from your agent
 
 Start with `codegraphV_explore` and name the symbols or files you need. For a call path,

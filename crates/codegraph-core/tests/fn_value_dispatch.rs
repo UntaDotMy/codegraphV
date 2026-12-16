@@ -159,6 +159,22 @@ fn ts_outer_shadow_abstains_and_nested_declaration_keeps_identity() {
                function inner_destructured() { return apply_fn(helper); }\n\
                return inner_destructured();\n\
              }\n\
+             export function outer_catch() {\n\
+               try { throw 1; } catch (helper) {\n\
+                 function inner_catch() { return apply_fn(helper); }\n\
+                 return inner_catch();\n\
+               }\n\
+             }\n\
+             export function outer_block() {\n\
+               { const helper = () => 3;\n\
+                 function inner_block() { return apply_fn(helper); }\n\
+                 return inner_block(); }\n\
+             }\n\
+             export function outer_destructured_var(source: { helper: () => number }) {\n\
+               const { helper } = source;\n\
+               function inner_destructured_var() { return apply_fn(helper); }\n\
+               return inner_destructured_var();\n\
+             }\n\
              export function outer_valid() {\n\
                function helper() { return 3; }\n\
                function inner_valid() { return apply_fn(helper); }\n\
@@ -166,7 +182,14 @@ fn ts_outer_shadow_abstains_and_nested_declaration_keeps_identity() {
              }\n",
         ),
     ]);
-    for name in ["inner_param", "inner_var", "inner_destructured"] {
+    for name in [
+        "inner_param",
+        "inner_var",
+        "inner_destructured",
+        "inner_catch",
+        "inner_block",
+        "inner_destructured_var",
+    ] {
         let edges = fx.edges(name, "main.ts");
         assert!(
             !edges.iter().any(|e| e.contains("helper@a.ts") && e.contains("fnRef=true")),
@@ -212,5 +235,20 @@ fn python_outer_shadow_abstains_and_nested_declaration_keeps_identity() {
     assert!(
         !valid.iter().any(|e| e.contains("helper@a.py")),
         "nested declaration leaked to the import identity: {valid:?}"
+    );
+}
+
+#[test]
+fn python_module_level_shadow_abstains_without_import() {
+    let fx = index(&[(
+        "main.py",
+        "def helper():\n    return 1\n\n\
+         def apply_fn(cb):\n    return cb()\n\n\
+         def outer_param(helper):\n    def inner_param():\n        return apply_fn(helper)\n    return inner_param\n",
+    )]);
+    let edges = fx.edges("inner_param", "main.py");
+    assert!(
+        !edges.iter().any(|e| e.contains("helper@main.py") && e.contains("fnRef=true")),
+        "inner_param asserted the shadowed module-level identity: {edges:?}"
     );
 }

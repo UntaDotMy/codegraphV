@@ -1395,6 +1395,16 @@ impl ReferenceResolver {
                 }
                 if r.original.reference_kind == ReferenceKind::FunctionRef {
                     meta.insert("fnRef".to_string(), Value::Bool(true));
+                    // Exact traversal may assert dispatch only for a proven identity: an
+                    // import-resolved target, or a unique same-scope function reference.
+                    // Name-only and lower-confidence matches stay plain references there.
+                    let proven_identity = !r.by_name
+                        && r.also_targets.as_ref().is_none_or(|also| also.is_empty())
+                        && (r.resolved_by == ResolvedBy::Import
+                            || (r.resolved_by == ResolvedBy::FunctionRef && r.confidence >= 0.95));
+                    if proven_identity {
+                        meta.insert("fnRefIdentity".to_string(), Value::String("proven".to_string()));
+                    }
                 }
                 let mut edge = Edge::new(r.original.from_node_id.clone(), target.to_string(), kind);
                 edge.line = Some(r.original.line);

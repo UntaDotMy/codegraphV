@@ -4,7 +4,7 @@ use super::csharp::is_csharp_type_kind;
 use super::infer::{infer_local_receiver_type, GoReceiverDecl};
 use super::members::infer_member_receiver_type;
 use super::js_imports::{import_binds_other, is_out_of_repo_binding};
-use super::js_scope::js_function_local_scope;
+use super::js_scope::{is_locally_bound_js_name, js_binding_around_reference, js_function_local_scope};
 use super::method::{receiver_link, resolve_method_on_type, shares_receiver_word};
 use super::go::*;
 use super::pending::*;
@@ -281,17 +281,29 @@ pub fn match_function_ref(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     {
         return None;
     }
-    // That scan leaves a name the file imports to the import. Where the code around the reference
-    // binds such a name itself, the import was refused (is_import_shadowed_by_python_binding), and
-    // no module-level namesake is meant either. A def nested where the reference can see it is
-    // that binding (upstream #3430). A class keeps its link: a local named like a class the file
-    // imports is that class as a rule (`BaseModel = import_cached_base_model()`).
+    // Where the code around the reference binds the name itself, no imported or module-level
+    // namesake is meant either. A def nested where the reference can see it is that binding
+    // (upstream #3430). A class keeps its link: a local named like a class the file imports is
+    // that class as a rule (`BaseModel = import_cached_base_model()`).
     if r.language == Language::Python
-        && python_from_imports(&r.file_path, ctx).contains_key(&r.reference_name)
         && !candidates.iter().any(|n| is_fixture_in_reach(n, &r.file_path, ctx))
         && super::python::is_python_bound_around_call(r, ctx)
     {
         candidates.retain(|n| n.kind != NodeKind::Function || n.qualified_name.contains("::"));
+        if candidates.is_empty() {
+            return None;
+        }
+    }
+    // A binding in any enclosing JS/TS scope shadows an imported or top-level namesake, even
+    // when the reference sits in a nested function. Keep only a same-file declaration that is
+    // itself that binding and is not shadowed by a nearer one; otherwise abstain.
+    if is_js_family(r.language)
+        && is_locally_bound_js_name(&r.reference_name, &r.file_path, ctx)
+        && js_binding_around_reference(&r.reference_name, r, ctx, None)
+    {
+        candidates.retain(|n| {
+            n.file_path == r.file_path && !js_binding_around_reference(&r.reference_name, r, ctx, Some(&**n))
+        });
         if candidates.is_empty() {
             return None;
         }

@@ -24,6 +24,8 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixes
 
+- Exact `callers`, `callees`, `impact` and `explore` now follow a function handed on as a value only when its identity is proven. A parameter, local or destructured binding in an enclosing JavaScript, TypeScript or Python scope shadows an imported or top-level namesake and abstains instead of asserting a call to it, while a nested declaration keeps its identity. Re-index after upgrading so existing projects carry the proven-identity marker.
+
 - In C and C++, a type name that an object-like macro renames, like hiredis's `#define sds hisds`, now links the type the macro names in the files that include the header and only where the macro is certainly defined, so a member's type reaches `hisds` rather than a namesake typedef. Re-index C and C++ projects after upgrading.
 - In Objective-C, a struct now links the types its members are declared with, and a `typedef` links what it names, so impact on a class reaches the structs that hold one. A type an `.m` file defines stays with that file, and a class's category or implementation yields to its own header. Re-index Objective-C projects after upgrading.
 - In Python, a call on an element of a collection, like `stats[i].write()`, now links the project's one method of that name when the file has that method's module, and still links nothing when a list or a dict has the name, the call leaves the element, or several project methods share it.

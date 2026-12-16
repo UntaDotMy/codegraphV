@@ -26,11 +26,11 @@
 //! Non-call relationships, targets and call sites are `~` context so an
 //! evaluator never counts them as facts, while the agent still sees them.
 //! The default surfaces are unchanged. One exception: a `references`
-//! edge the resolver marked `fnRef` (a function handed on as a value,
-//! identity already pinned there) is dispatch for this surface only —
-//! exact callers/callees/impact/explore follow it and assert it as
-//! `calls`. The graph itself is not changed and no `calls` edge is
-//! synthesized; a plain reference without `fnRef` stays context.
+//! edge the resolver marked `fnRef` with `fnRefIdentity: "proven"` (a
+//! function handed on as a value, identity pinned there) is dispatch
+//! for this surface only — exact callers/callees/impact/explore follow
+//! it and assert it as `calls`. The graph itself is not changed and no
+//! `calls` edge is synthesized; an unproven reference stays context.
 use crate::render::{impact_data, lookup, relation_data};
 use crate::tools::ToolResult;
 use codegraph_core::CodeGraph;
@@ -83,12 +83,20 @@ fn value_context(v: &Value) -> String {
 fn is_call_kind(kind: &str) -> bool {
     matches!(kind, "calls" | "instantiates")
 }
-/// A function handed on as a value: the resolver recorded a
-/// `references` edge and marked it `fnRef`. Exact traversal follows
-/// that existing edge as dispatch; nothing is synthesized.
+/// A function handed on as a value with a proven identity: the resolver
+/// recorded a `references` edge and marked it `fnRef` plus
+/// `fnRefIdentity: "proven"`. Exact traversal follows that existing
+/// edge as dispatch; nothing is synthesized.
 fn is_fnref_edge(e: &Value) -> bool {
     e["kind"].as_str() == Some("references")
         && e["metadata"]["fnRef"].as_bool() == Some(true)
+        && e["metadata"]["fnRefIdentity"].as_str() == Some("proven")
+}
+fn is_proven_fnref_metadata(metadata: Option<&Metadata>) -> bool {
+    metadata.is_some_and(|m| {
+        m.get("fnRef").and_then(Value::as_bool) == Some(true)
+            && m.get("fnRefIdentity").and_then(Value::as_str) == Some("proven")
+    })
 }
 fn is_dispatch_edge(e: &Value) -> bool {
     is_call_kind(e["kind"].as_str().unwrap_or_default()) || is_fnref_edge(e)
@@ -705,15 +713,9 @@ fn shortest_call_path(
         let mut next: Vec<(Node, String)> = Vec::new();
         for edge in cg.get_outgoing_edges(&id)? {
             let kind = edge.kind.as_str();
-            // An fnRef references edge is dispatch in both modes: the
+            // A proven fnRef references edge is dispatch in both modes: the
             // function was handed on as a value at that site.
-            let fnref = kind == "references"
-                && edge
-                    .metadata
-                    .as_ref()
-                    .and_then(|m| m.get("fnRef"))
-                    .and_then(Value::as_bool)
-                    == Some(true);
+            let fnref = kind == "references" && is_proven_fnref_metadata(edge.metadata.as_ref());
             let follow = is_call_kind(kind)
                 || fnref
                 || (wide
@@ -950,12 +952,7 @@ pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
             for edge in cg.get_outgoing_edges(&node.id)? {
                 if shown_ids.contains(edge.target.as_str()) && edge.target != node.id {
                     let fnref = edge.kind.as_str() == "references"
-                        && edge
-                            .metadata
-                            .as_ref()
-                            .and_then(|m| m.get("fnRef"))
-                            .and_then(Value::as_bool)
-                            == Some(true);
+                        && is_proven_fnref_metadata(edge.metadata.as_ref());
                     let dispatch = is_call_kind(edge.kind.as_str()) || fnref;
                     let line = format!(
                         "E {} -{}-> {}",

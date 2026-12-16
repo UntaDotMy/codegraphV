@@ -57,19 +57,20 @@ pub fn search(cg: &CodeGraph, args: &Value) -> Result<String> {
 fn location(n: &Node) -> String {
     format!("{} ({}) — {}:{}", n.name, n.kind, n.file_path, n.start_line)
 }
+fn is_proven_fnref(edge: &Edge) -> bool {
+    edge.kind == EdgeKind::References
+        && edge.metadata.as_ref().is_some_and(|m| {
+            m.get("fnRef").and_then(Value::as_bool) == Some(true)
+                && m.get("fnRefIdentity").and_then(Value::as_str) == Some("proven")
+        })
+}
 fn hop(edge: &Edge) -> String {
     describe_synthesized_hop(Some(edge))
         .map(|h| format!(" — {}", h.summary))
         .unwrap_or_else(|| {
             if edge.kind == EdgeKind::Calls {
                 String::new()
-            } else if edge
-                .metadata
-                .as_ref()
-                .and_then(|m| m.get("fnRef"))
-                .and_then(Value::as_bool)
-                == Some(true)
-            {
+            } else if is_proven_fnref(edge) {
                 " — via callback registration".into()
             } else {
                 format!(" — via {}", edge.kind)
@@ -103,19 +104,12 @@ pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Valu
                 }
                 union.entry(id.clone()).or_insert_with(|| row.node.clone());
                 for edge in &row.edges {
-                    // One edge per (source, target, kind); an fnRef
-                    // references edge wins over a plain one so exact
-                    // traversal does not lose the dispatch marker.
+                    // One edge per (source, target, kind); a proven fnRef
+                    // references edge wins over a plain or unproven one so
+                    // exact traversal does not lose the dispatch marker.
                     let key = format!("{}|{}|{}", edge.source, edge.target, edge.kind);
-                    let fnref = |e: &Edge| {
-                        e.metadata
-                            .as_ref()
-                            .and_then(|m| m.get("fnRef"))
-                            .and_then(Value::as_bool)
-                            == Some(true)
-                    };
                     match edges.get(&key) {
-                        Some(existing) if fnref(existing) || !fnref(edge) => {}
+                        Some(existing) if is_proven_fnref(existing) || !is_proven_fnref(edge) => {}
                         _ => {
                             edges.insert(key, edge.clone());
                         }
@@ -137,19 +131,11 @@ pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Valu
             lines.dedup();
             // Call-site lines only: import/reference edges to the same
             // target are not call sites, and exact ~at must never assert
-            // an import line as one. An fnRef references edge is the
-            // exception: its line is where the function was handed on.
+            // an import line as one. A proven fnRef references edge is
+            // the exception: its line is where the function was handed on.
             let mut call_lines: Vec<u32> = row_edges
                 .iter()
-                .filter(|e| {
-                    matches!(e.kind, EdgeKind::Calls | EdgeKind::Instantiates)
-                        || (e.kind == EdgeKind::References
-                            && e.metadata
-                                .as_ref()
-                                .and_then(|m| m.get("fnRef"))
-                                .and_then(Value::as_bool)
-                                == Some(true))
-                })
+                .filter(|e| matches!(e.kind, EdgeKind::Calls | EdgeKind::Instantiates) || is_proven_fnref(e))
                 .filter_map(|e| e.line)
                 .collect();
             call_lines.sort_unstable();
@@ -328,20 +314,13 @@ pub fn impact_data(cg: &CodeGraph, args: &Value) -> Result<Value> {
                 affected.insert(id, n);
             }
             for e in graph.edges {
-                // As in relation_data: keep the fnRef marker when a
-                // pair has both plain and fnRef references edges.
+                // As in relation_data: keep the proven fnRef marker when a
+                // pair has plain, unproven and proven references edges.
                 let key = format!("{}|{}|{}", e.source, e.target, e.kind);
-                let fnref = |x: &Edge| {
-                    x.metadata
-                        .as_ref()
-                        .and_then(|m| m.get("fnRef"))
-                        .and_then(Value::as_bool)
-                        == Some(true)
-                };
-                if edges.get(&key).is_none_or(|existing| !fnref(existing) && fnref(&e)) {
+                if edges.get(&key).is_none_or(|existing| !is_proven_fnref(existing) && is_proven_fnref(&e)) {
                     edges.insert(key.clone(), e.clone());
                 }
-                if es.get(&key).is_none_or(|existing| !fnref(existing) && fnref(&e)) {
+                if es.get(&key).is_none_or(|existing| !is_proven_fnref(existing) && is_proven_fnref(&e)) {
                     es.insert(key, e);
                 }
             }
