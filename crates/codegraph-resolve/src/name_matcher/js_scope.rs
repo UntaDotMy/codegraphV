@@ -155,12 +155,10 @@ pub struct JsPatternBinding {
     end: usize,
     var: bool,
     initializer: bool,
-    #[allow(dead_code)]
     import_initializer: bool,
     arrow: bool,
     unknown: bool,
     names: Vec<String>,
-    #[allow(dead_code)]
     namespace_names: Vec<(String, String)>,
 }
 
@@ -1829,6 +1827,22 @@ pub(crate) fn js_binding_around_reference(
 
 // -- File-wide binding scan -------------------------------------------------------------------
 
+/// @param code: blanked source; @param at: parameter-list start.
+fn is_dynamic_import_callback(code: &str, at: usize) -> bool {
+    let prefix = safe_slice(code, at.saturating_sub(300), at);
+    re!(r"\bimport\s*\([\s\S]*\)\s*\.\s*then\s*\(\s*(?:async\s*)?$").is_match(prefix)
+}
+
+/// @param binding: pattern binding; @param name: local name; @param code: blanked source.
+fn binding_is_import_derived(binding: &JsPatternBinding, name: &str, code: &str) -> bool {
+    let namespace = binding
+        .namespace_names
+        .iter()
+        .any(|(source, target)| target == name && (source.is_empty() || source == name));
+    (binding.import_initializer && namespace)
+        || (is_dynamic_import_callback(code, binding.start) && namespace)
+}
+
 /// @param file_path: input; @param source: input; @param ctx: input.
 fn local_binding_sites(file_path: &str, source: &str, ctx: &Ctx) -> Rc<LocalBindingSites> {
     memoized::<SitesMemo>(ctx, file_path.to_string(), || {
@@ -1848,7 +1862,9 @@ fn local_binding_sites(file_path: &str, source: &str, ctx: &Ctx) -> Rc<LocalBind
         for binding in js_pattern_bindings(&blanked) {
             pattern_unknown |= binding.unknown;
             for name in &binding.names {
-                pattern_names.insert(name.clone());
+                if !binding_is_import_derived(&binding, name, &blanked) {
+                    pattern_names.insert(name.clone());
+                }
             }
         }
         Rc::new(LocalBindingSites {

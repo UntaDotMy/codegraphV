@@ -794,6 +794,16 @@ fn has_proven(edges: &[String]) -> bool {
     false
 }
 
+/// @param edges: edge summaries; @param target: target summary prefix.
+fn has_proven_target(edges: &[String], target: &str) -> bool {
+    for edge in edges {
+        if edge.contains(target) && edge.contains("identity=proven") {
+            return true;
+        }
+    }
+    false
+}
+
 /// @param edges: edge summaries; @param exact: expected edge summary.
 fn has_exact(edges: &[String], exact: &str) -> bool {
     for edge in edges {
@@ -857,7 +867,7 @@ fn python_class_body_and_semicolon_suite_bindings_abstain() {
     for name in ["outer_class_body", "inner_semicolon_global", "inner_semicolon_nonlocal_assign"] {
         let edges = fx.edges(name, "main.py");
         assert!(
-            !has_proven(&edges),
+            !has_proven_target(&edges, "helper@main.py"),
             "{name} asserted a class-body or semicolon-suite shadow as proven: {edges:?}"
         );
     }

@@ -1441,14 +1441,40 @@ impl ReferenceResolver {
             &format!(r"(?:^|[;{{}}])\s*(?:\+\+|--)\s*{name}\b|(?:^|[;{{}}])\s*{name}\s*(?:\+\+|--)"),
             "",
         );
+        let mut depth = 0i64;
         for (index, line) in lines.iter().enumerate() {
             let line_number = index as u32 + 1;
-            if line_number >= target.start_line && line_number <= target.end_line {
-                continue;
+            let blanked = String::from_utf16_lossy(
+                &crate::name_matcher::js_scope::blanked_code_units(line, None),
+            );
+            let mut net = 0i64;
+            for ch in blanked.chars() {
+                if ch == '{' {
+                    net += 1;
+                } else if ch == '}' {
+                    net -= 1;
+                }
             }
-            if assign.is_match(line) || destructure.is_match(line) || increment.is_match(line) {
-                return true;
+            let skip = (line_number >= target.start_line && line_number <= target.end_line)
+                || line.starts_with(char::is_whitespace);
+            if !skip {
+                for pattern in [&assign, &destructure, &increment] {
+                    if let Some(found) = pattern.find(&blanked) {
+                        let mut at_depth = depth;
+                        for ch in blanked[..found.start()].chars() {
+                            if ch == '{' {
+                                at_depth += 1;
+                            } else if ch == '}' {
+                                at_depth -= 1;
+                            }
+                        }
+                        if target.language == Language::Python || at_depth <= 0 {
+                            return true;
+                        }
+                    }
+                }
             }
+            depth += net;
         }
         false
     }
