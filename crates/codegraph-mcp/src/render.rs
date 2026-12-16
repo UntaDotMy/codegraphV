@@ -65,6 +65,14 @@ fn is_proven_fnref(edge: &Edge) -> bool {
                 && m.get("fnRefIdentity").and_then(Value::as_str) == Some("proven")
         })
 }
+/// @param edge: candidate graph edge.
+fn is_direct_call_edge(edge: &Edge) -> bool {
+    matches!(edge.kind, EdgeKind::Calls | EdgeKind::Instantiates)
+        && !edge.metadata.as_ref().is_some_and(|m| {
+            m.get("fnRef").and_then(Value::as_bool) == Some(true)
+                && m.get("fnRefIdentity").and_then(Value::as_str) != Some("proven")
+        })
+}
 /// @param edge: traversal edge being labelled.
 fn hop(edge: &Edge) -> String {
     describe_synthesized_hop(Some(edge))
@@ -124,7 +132,7 @@ pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Valu
         ordered.sort_by(|a, b| {
             /// @param edges: relation edges for one row.
             let rank = |edges: &[Edge]| {
-                if edges.iter().any(|e| matches!(e.kind, EdgeKind::Calls | EdgeKind::Instantiates)) {
+                if edges.iter().any(is_direct_call_edge) {
                     0
                 } else if edges.iter().any(is_proven_fnref) {
                     1
@@ -146,7 +154,7 @@ pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Valu
             lines.dedup();
             let mut call_lines: Vec<u32> = row_edges
                 .iter()
-                .filter(|e| matches!(e.kind, EdgeKind::Calls | EdgeKind::Instantiates))
+                .filter(|e| is_direct_call_edge(e))
                 .filter_map(|e| e.line)
                 .collect();
             call_lines.sort_unstable();
@@ -257,7 +265,9 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
             callers
                 || data["edges"].as_array().into_iter().flatten().any(|e| {
                     e["target"] == row["id"]
-                        && (matches!(e["kind"].as_str(), Some("calls" | "instantiates"))
+                        && ((matches!(e["kind"].as_str(), Some("calls" | "instantiates"))
+                                && !(e["metadata"]["fnRef"].as_bool() == Some(true)
+                                    && e["metadata"]["fnRefIdentity"].as_str() != Some("proven")))
                             || (e["kind"].as_str() == Some("references")
                                 && e["metadata"]["fnRef"].as_bool() == Some(true)
                                 && e["metadata"]["fnRefIdentity"].as_str() == Some("proven")))

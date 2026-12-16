@@ -21,7 +21,7 @@ fn index(files: &[(&str, &str)]) -> Fixture {
 }
 
 impl Fixture {
-    /// @param name: local name; @param file: file.
+    /// @param name: local name; @param file: source file path.
     fn edges(&self, name: &str, file: &str) -> Vec<String> {
         let nodes = self.cg.store().get_all_nodes().unwrap();
         let node = nodes
@@ -1152,5 +1152,72 @@ fn undecorated_conftest_function_is_not_a_fixture() {
     assert!(
         !edges.iter().any(|e| e.contains("helper@conftest.py") && e.contains("identity=proven")),
         "undecorated conftest helper asserted as fixture identity: {edges:?}"
+    );
+}
+
+#[test]
+fn synthesis_fallback_and_mutator_do_not_launder_identity() {
+    let fx = index(&[
+        (
+            "decorated.ts",
+            "function dec(fn: any) { return fn; }\n@dec\nexport function helper() { return 2; }\n",
+        ),
+        (
+            "event.ts",
+            "import { helper } from './decorated';\nexport function apply_fn(cb: () => number) { return cb(); }\n\
+             export class Bus {\n register() { apply_fn(helper); (this as any).on('ready', helper); }\n fire() { (this as any).emit('ready'); }\n}\n",
+        ),
+        (
+            "a.ts",
+            "export function helper() { return 1; }\nexport function other() { return 2; }\nexport function swap() { helper = other; }\n",
+        ),
+        (
+            "main.ts",
+            "import { helper } from './a';\nexport function apply_fn(cb: () => number) { return cb(); }\nexport function run_it() { return apply_fn(helper); }\n",
+        ),
+        (
+            "a.py",
+            "def helper():\n    return 1\n",
+        ),
+        (
+            "main.py",
+            "from a import helper\n\ndef apply_fn(cb):\n    return cb()\n\nclass C:\n    helper = lambda: 4\n    f = lambda: apply_fn(helper)\n",
+        ),
+    ]);
+    let fire = fx.edges("fire", "event.ts");
+    assert!(
+        fire.iter().any(|e| e.contains("synthesizedBy=event-emitter identity=unproven")),
+        "event fallback laundered decorated identity: {fire:?}"
+    );
+    let run_it = fx.edges("run_it", "main.ts");
+    assert!(
+        !run_it.iter().any(|e| e.contains("helper@a.ts") && e.contains("identity=proven")),
+        "mutator rebound kept proven identity: {run_it:?}"
+    );
+    let class_lambda = fx.edges("f", "main.py");
+    assert!(
+        class_lambda.iter().any(|e| e.contains("helper@a.py") && e.contains("identity=proven")),
+        "class-body binding shadowed lambda body: {class_lambda:?}"
+    );
+}
+
+#[test]
+fn oversized_js_ordinary_call_survives_without_proven_identity() {
+    let padding = "x".repeat(300_000);
+    let main = format!(
+        "import {{ helper }} from './a';\nexport function apply_fn(cb) {{ return cb(); }}\nexport function run_it() {{ const pad = '{padding}'; helper(); return apply_fn(helper); }}\n"
+    );
+    let fx = index(&[
+        ("a.ts", "export function helper() { return 1; }\n"),
+        ("main.ts", &main),
+    ]);
+    let edges = fx.edges("run_it", "main.ts");
+    assert!(
+        edges.iter().any(|e| e.starts_with("calls helper@a.ts")),
+        "oversized scope deleted ordinary call: {edges:?}"
+    );
+    assert!(
+        !edges.iter().any(|e| e.contains("identity=proven")),
+        "oversized scope kept proven identity: {edges:?}"
     );
 }

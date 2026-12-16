@@ -391,6 +391,23 @@ class CodeCommentGateTests(unittest.TestCase):
             self.assertEqual([], CHECKER.scan_included(root / "resolver.rs", {(root / "resolver.rs").resolve()}, {2, 3}))
             self.assertTrue(CHECKER.scan_included(root / "resolver.rs", {(root / "resolver.rs").resolve()}, {1}))
 
+    def test_stored_closure_contexts_and_split_mod_declaration(self):
+        for text in (
+            "let pair = (|value: u8| value, 1);\n",
+            "let xs = vec![|value: u8| value];\n",
+            "let xs = Some(|value: u8| value);\n",
+            "fn run() { handlers.insert(1, |value: u8| value); }\n",
+            "fn run() { match x { _ => |value: u8| value } }\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        self.assertEqual([], self.scan("lib.rs", "type F = fn(u8) -> u8;\n"))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "resolver").mkdir()
+            (root / "resolver.rs").write_text("mod\n    sync;\n")
+            (root / "resolver" / "sync.rs").write_text("// Summary explains logic.\nfn legacy(value: u8) {}\n")
+            self.assertTrue(CHECKER.scan_included(root / "resolver.rs", {(root / "resolver.rs").resolve()}, {1}))
+
 
 if __name__ == "__main__":
     unittest.main()

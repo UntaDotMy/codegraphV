@@ -978,7 +978,7 @@ fn resolve_lua_require(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
 
 // -- Object literals -----------------------------------------------------------------------------
 
-/// @param container: container; @param member: member; @param r: reference; @param ctx: resolution context.
+/// @param container: owning container node; @param member: member name; @param r: reference; @param ctx: resolution context.
 fn resolve_object_literal_alias(container: &Node, member: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     if !matches!(container.kind, NodeKind::Constant | NodeKind::Variable) || !super::exports::is_js_family_path(&container.file_path) {
         return None;

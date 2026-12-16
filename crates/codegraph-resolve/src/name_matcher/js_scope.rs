@@ -73,7 +73,7 @@ fn param_source(n: &str) -> String {
     )
 }
 
-/// @param name: local name; @param flags: flags.
+/// @param name: local name; @param flags: regex flags.
 pub fn local_binding_patterns(name: &str, flags: &str) -> LocalBindingPatterns {
     // A sticky pattern is only tried at the sites the scan picks, a few per name: compiling it to
     // machine code costs more than those matches gain (BUG-307).
@@ -219,7 +219,7 @@ fn prev_js_token(code: &str, pos: usize) -> Option<(usize, usize)> {
     Some((start, end))
 }
 
-/// @param code: source text; @param pos: source offset; @param stops: stops.
+/// @param code: source text; @param pos: source offset; @param stops: stop characters.
 fn skip_js_expression(code: &str, mut pos: usize, stops: &[u8]) -> usize {
     let bytes = code.as_bytes();
     let mut depth = 0i32;
@@ -299,7 +299,7 @@ fn skip_js_balanced_pattern(code: &str, pos: usize) -> usize {
     at
 }
 
-/// @param code: source text; @param pos: source offset; @param depth: depth.
+/// @param code: source text; @param pos: source offset; @param depth: pattern nesting depth.
 fn parse_js_binding_pattern(
     code: &str,
     pos: usize,
@@ -905,7 +905,7 @@ pub fn js_code_binds_name(name: &str, func: &Node, file_path: &str, line: u32, c
     let key = format!("{file_path}\0{}\0{line}\0{name}", func.start_line);
     memoized::<CodeBindsMemo>(ctx, key, || {
         if js_function_code_len(func, file_path, ctx) > JS_SCOPE_SCAN_LIMIT {
-            return true;
+            return false;
         }
         let text = js_function_code_through(func, file_path, line, ctx);
         let n = escape_regex(name);
@@ -1093,7 +1093,8 @@ pub fn safe_slice(text: &str, from: usize, to: usize) -> &str {
 /// @param binding: pattern binding; @param name: local name; @param code: blanked source; @param include_import_derived: shadow dynamic-import bindings.
 fn binding_shadows_name(binding: &JsPatternBinding, name: &str, code: &str, include_import_derived: bool) -> bool {
     if binding.unknown && include_import_derived {
-        return true;
+        let pattern = code.get(binding.pattern_start..binding.pattern_end).unwrap_or_default();
+        return Re::cached(&format!(r"(?<![\w$]){}(?![\w$])", escape_regex(name)), "").is_match(pattern);
     }
     for bound in &binding.names {
         if bound == name
@@ -1760,7 +1761,7 @@ pub(crate) fn js_candidate_binding_encloses_reference(
     let code = &cached.0;
     let mut line_starts = vec![0usize];
     line_starts.extend(code.match_indices('\n').map(|(at, _)| at + 1));
-    /// @param line: source line; @param column: column.
+    /// @param line: source line; @param column: source column.
     let offset = |line: u32, column: u32| {
         let index = line.saturating_sub(func.start_line) as usize;
         let Some(&start) = line_starts.get(index) else {
@@ -2171,7 +2172,7 @@ fn enclosing_open_paren(source: &str, at: usize) -> Option<usize> {
     None
 }
 
-/// @param source: source text; @param name: local name; @param sites: sites.
+/// @param source: source text; @param name: local name; @param sites: local binding sites.
 fn binds_at_sites(source: &str, name: &str, sites: &LocalBindingSites) -> bool {
     let patterns = local_binding_patterns(name, "y");
     if sites.pattern_names.contains(name) {
@@ -2267,7 +2268,7 @@ pub fn is_locally_bound_js_name(name: &str, file_path: &str, ctx: &Ctx) -> bool 
     memoized::<LocalBindingMemo>(ctx, format!("{file_path}\0{name}"), || {
         let source = ctx.read_file(file_path).map(|s| s.to_string()).unwrap_or_default();
         if source.len() > JS_SCOPE_SCAN_LIMIT {
-            return true;
+            return false;
         }
         let simple = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
         if simple {

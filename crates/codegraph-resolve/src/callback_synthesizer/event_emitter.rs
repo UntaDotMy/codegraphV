@@ -305,7 +305,7 @@ fn handler_at(ctx: &Ctx, env: &mut Env, facts: &FileFacts, m: &Caps, line: u32, 
                     .iter()
                     .find(|x| x.kind == NodeKind::Function && x.name == name && x.start_line >= func.start_line && end_of(x) <= end)
                     .cloned()
-                    .map(|n| (n, "proven"));
+                    .map(|n| (n, "unproven"));
             }
             match local_binding(text, name, "") {
                 Some(LocalBinding::Import) => break,
@@ -324,17 +324,17 @@ fn handler_at(ctx: &Ctx, env: &mut Env, facts: &FileFacts, m: &Caps, line: u32, 
     // say — so the file's own definitions are read first.
     let own = if via_this { own_method(ctx, env, facts, name, chain) } else { own_function(facts, name, line, chain) };
     match own {
-        Tri::Value(n) => return Some((n, "proven")),
+        Tri::Value(n) => return Some((n, "unproven")),
         Tri::Null => return None,
         Tri::Undefined => {}
     }
-    resolved_reference(ctx, env, &sources, &ref_name, |_| true).or_else(|| if via_this { None } else { imported_function(ctx, facts, name).map(|n| (n, "proven")) })
+    resolved_reference(ctx, env, &sources, &ref_name, |_| true).or_else(|| if via_this { None } else { imported_function(ctx, facts, name).map(|n| (n, "unproven")) })
 }
 
 /// @param ctx: resolution context; @param env: synthesis cache; @param facts: file facts; @param method: method name; @param chain: enclosing functions; @param sources: reference source ids.
 fn method_or_reference(ctx: &Ctx, env: &mut Env, facts: &FileFacts, method: &str, chain: &[NodeRef], sources: &[String]) -> Option<(NodeRef, &'static str)> {
     match own_method(ctx, env, facts, method, chain) {
-        Tri::Value(n) => Some((n, "proven")),
+        Tri::Value(n) => Some((n, "unproven")),
         _ => resolved_reference(ctx, env, sources, &format!("this.{method}"), |_| true),
     }
 }

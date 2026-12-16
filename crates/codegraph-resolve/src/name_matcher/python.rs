@@ -1366,6 +1366,21 @@ pub fn python_class_body_binds(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool
         }
     }
     let own = python_own_lines(Some(class), &r.file_path, ctx);
+    let global_decl = Re::cached(
+        &format!(r"(?:^|[;:])\s*global\s+(?:[A-Za-z_]\w*\s*,\s*)*{}(?![\w$])", escape_regex(name)),
+        "",
+    );
+    if own.iter().any(|&index| (index as u32 + 1) <= r.line && global_decl.is_match(&lines[index])) {
+        return false;
+    }
+    if let Some(line) = lines.get(r.line.saturating_sub(1) as usize) {
+        let prefix: String = line.chars().take(r.column as usize).collect();
+        let in_lambda_body = re!(r"\blambda\b[^:]*:[^;]*$").is_match(&prefix);
+        let in_comprehension = re!(r"[\[({][^;]*\bfor\b[^;]*\bin\b[^;]*$").is_match(&prefix);
+        if in_lambda_body || in_comprehension {
+            return false;
+        }
+    }
     for &index in own.iter() {
         if (index as u32 + 1) < r.line
             && !python_line_bindings(&lines, index, &statements, name).is_empty()

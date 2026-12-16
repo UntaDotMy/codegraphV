@@ -713,7 +713,7 @@ impl<'a> Synth<'a> {
             }
         }
         let reference = if refs.len() == 1 { self.ctx.node_by_id(&refs[0]) } else { None };
-        let ref_identity = if self.fn_refs(owner).iter().any(|e| e.line == Some(line) && e.metadata.as_ref().and_then(|m| m.get("refName")).and_then(|v| v.as_str()) == Some(name.as_str()) && e.metadata.as_ref().and_then(|m| m.get("fnRefIdentity")).and_then(|v| v.as_str()) == Some("proven")) { "proven" } else { "unproven" };
+        let ref_identity = if refs.len() == 1 && self.fn_refs(owner).iter().any(|e| e.target == refs[0] && e.line == Some(line) && e.metadata.as_ref().and_then(|m| m.get("refName")).and_then(|v| v.as_str()) == Some(name.as_str()) && e.metadata.as_ref().and_then(|m| m.get("fnRefIdentity")).and_then(|v| v.as_str()) == Some("proven")) { "proven" } else { "unproven" };
         let ref_fn = reference.filter(|r| r.kind == NodeKind::Function || r.kind == NodeKind::Method);
         let is_undefined = matches!(local, Lookup::Undefined);
         let Some(dot) = dot else {
@@ -731,7 +731,7 @@ impl<'a> Synth<'a> {
             // Extraction keeps a bare function value only when its file declares or imports it.
             let owner_dir = pkg_dir(&owner.file_path);
             let fns: Vec<NodeRef> = self.nodes_named(&name).iter().filter(|n| n.kind == NodeKind::Function && pkg_dir(&n.file_path) == owner_dir).cloned().collect();
-            return if fns.len() == 1 { Some(ValueOutcome::Fn(fns[0].clone(), "proven")) } else { None };
+            return if fns.len() == 1 { Some(ValueOutcome::Fn(fns[0].clone(), "unproven")) } else { None };
         };
         let _ = dot;
         let t = match &local {
@@ -741,7 +741,7 @@ impl<'a> Synth<'a> {
         match &t {
             Some(Resolved::Interface(node)) => {
                 if let Some(m) = self.method_of(node, member) {
-                    return Some(ValueOutcome::Fn(m, "proven"));
+                    return Some(ValueOutcome::Fn(m, "unproven"));
                 }
             }
             Some(Resolved::Struct(s)) => {
@@ -751,7 +751,7 @@ impl<'a> Synth<'a> {
                 }
                 let m = if ref_fn.is_some() { None } else { self.method_of(&s.node, member) };
                 if let Some(m) = m {
-                    return Some(ValueOutcome::Fn(m, "proven"));
+                    return Some(ValueOutcome::Fn(m, "unproven"));
                 }
             }
             None => {}
@@ -766,7 +766,7 @@ impl<'a> Synth<'a> {
         let dir = self.import_dir(base, &owner.file_path)?;
         let fns: Vec<NodeRef> = self.nodes_named(member).iter().filter(|n| n.kind == NodeKind::Function && pkg_dir(&n.file_path) == dir).cloned().collect();
         if fns.len() == 1 {
-            Some(ValueOutcome::Fn(fns[0].clone(), "proven"))
+            Some(ValueOutcome::Fn(fns[0].clone(), "unproven"))
         } else {
             None
         }

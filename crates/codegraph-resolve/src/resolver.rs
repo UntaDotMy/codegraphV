@@ -1607,7 +1607,10 @@ impl ReferenceResolver {
             &format!(r"(?:^|[;{{}}])\s*{name}\s*(?:\*\*|>>>?|<<|&&|\|\||\?\?|[+\-*/%&|^])?=(?![=>])"),
             "",
         );
-        let destructure = Re::cached(&format!(r"\{{\s*{name}\s*\}}\s*=(?![=>])"), "");
+        let destructure = Re::cached(
+            &format!(r"(?:\{{[^}}]*\b{name}\b[^}}]*\}}|\[[^\]]*\b{name}\b[^\]]*\])\s*=(?![=>])|\bfor\s*\(\s*{name}\s+(?:of|in)\b"),
+            "",
+        );
         let increment = Re::cached(
             &format!(r"(?:^|[;{{}}])\s*(?:\+\+|--)\s*{name}\b|(?:^|[;{{}}])\s*{name}\s*(?:\+\+|--)"),
             "",
@@ -1648,8 +1651,7 @@ impl ReferenceResolver {
                     && line_number <= node.end_line
             });
             let skip = (line_number >= target.start_line && line_number <= target.end_line)
-                || in_function
-                || (target.language == Language::Python && (in_any_function || in_class_or_enum))
+                || (target.language == Language::Python && (in_function || in_any_function || in_class_or_enum))
                 || (is_js_family(target.language) && in_class_or_enum);
             if !skip {
                 for pattern in [&assign, &destructure, &increment] {
@@ -2848,7 +2850,7 @@ impl ReferenceResolver {
         Some(ResolvedRef::new(r, target.id.clone(), confidence, ResolvedBy::FunctionRef))
     }
 
-    /// @param ty: ty.
+    /// @param ty: type name text.
     fn same_named_value_of_type(&self, ty: &Node) -> Option<NodeRef> {
         const TYPE_COMPANION_VALUE_KINDS: [NodeKind; 5] = [NodeKind::Function, NodeKind::Class, NodeKind::Component, NodeKind::Constant, NodeKind::Variable];
         self.ctx

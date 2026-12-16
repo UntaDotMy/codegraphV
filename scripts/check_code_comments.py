@@ -1362,11 +1362,14 @@ def find_functions(path, lines, code_lines=None):
                 if py_doc:
                     doc = "\n".join(part for part in (doc, py_doc) if part)
                     doc_range = (min(doc_range[0], py_range[0]), max(doc_range[1], py_range[1])) if doc_range else py_range
-            functions.append((match.group(1), index + 1, body_end, parameter_names(params_text, suffix), doc, doc_range))
+            named_params = params_text
+            if suffix == ".rs" and re.match(r"\s*(?:pub\s+)?type\s+", code):
+                named_params = ", ".join(part for part in split_top_level(params_text) if ":" in part)
+            functions.append((match.group(1), index + 1, body_end, parameter_names(named_params, suffix), doc, doc_range))
         if suffix == ".rs":
             for closure in re.finditer(r"(?:async\s+)?(?:move\s+)?\|([^|]{1,160})\|", code):
                 prefix = code[:closure.start()].rstrip()
-                stored = re.search(r"(?:\b(?:let|static|const)\s+(?:mut\s+)?[A-Za-z_]\w*\s*(?::[^=;]+)?=|[\w.\]]+\s*(?::|=)|\breturn|\bBox::new\s*\()\s*(?:move\s*)?$", prefix)
+                stored = re.search(r"(?:\b(?:let|static|const)\s+(?:mut\s+)?[A-Za-z_]\w*\s*(?::[^=;]+)?=\s*[\(\[]?|[\w.\]]+\s*(?::|=)|\breturn|=>|\b(?:Box|Rc|Arc)::new\s*\(|\bSome\s*\(|\bvec!\s*\[|\.insert\s*\([^;]*,)\s*(?:move\s*)?$", prefix) or prefix in {"", "{"}
                 params_text = closure.group(1).strip()
                 if not stored or not params_text or any(token in params_text for token in ("==", "&&", "=>", ";")):
                     continue
@@ -1662,8 +1665,10 @@ def scan_included(path, seen, changed=None):
     """@param path: source path. @param seen: visited real paths. @param changed: changed lines."""
     if changed is not None:
         lines = path.read_text(errors="ignore").splitlines()
-        declaration = re.compile(r"\b(?:include\s*!|mod\s+(?:r#)?\w+\s*;|#\s*\[\s*(?:cfg_attr\(.*?,\s*)?path\s*=)")
-        if not any(1 <= line <= len(lines) and declaration.search(lines[line - 1]) for line in changed):
+        declaration = re.compile(r"\b(?:include\s*!|mod\s+(?:r#)?\w+\s*;|#\s*\[\s*(?:cfg_attr\(.*?,\s*)?path\s*=)", re.S)
+        joined = "\n".join(lines)
+        spans = [(joined.count("\n", 0, m.start()) + 1, joined.count("\n", 0, m.end()) + 1) for m in declaration.finditer(joined)]
+        if not any(start <= line <= end for start, end in spans for line in changed):
             return []
     findings = []
     for include in include_targets(path):

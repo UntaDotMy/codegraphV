@@ -41,8 +41,9 @@ name-only matches, object-literal/static/instance members and other
 languages or shapes remain unproven until each path has its own proof and
 shadow test. A JavaScript namespace member such as `ns.helper` is not
 currently captured as a function-value reference, so it carries no proven
-identity. A target rebound by assignment, or a `this.member` replaced by a
-field or constructor assignment, likewise stays unproven. The exact grammar
+identity. A target rebound by assignment, including assignment inside a mutator
+function in the target module, or a `this.member` replaced by a field or
+constructor assignment, likewise stays unproven. The exact grammar
 is `S <name> <kind> <path>:<line>` for the representative definition,
 `E <source> -calls-> <target>` for an asserted call or proven dispatch,
 `~at <path>:<line>` only for a direct call or instantiation site, and
@@ -69,7 +70,7 @@ identity; uncertainty withholds the proven marker without deleting an
 ordinary call or reference edge. A JavaScript/TypeScript file or enclosing
 function larger than the 262,144-byte scope-scan limit likewise abstains
 from identity proof, so bundled or minified code cannot make proof quadratic
-in file size. A late lexical declaration binds its whole block, a sibling
+in file size; ordinary call and reference resolution still proceeds. A late lexical declaration binds its whole block, a sibling
 block does not, and a replacing assignment, destructuring assignment,
 `for...of` assignment or nested mutator defeats proof for a nested
 declaration. A binding derived from a dynamic `import()` or `require()` call
@@ -85,8 +86,8 @@ assignment; `nonlocal` follows the enclosing binding. `global` and `nonlocal`
 are recognised in semicolon and colon suites as well as on their own line. A
 binding in a class body shadows references in that class body, including a
 same-line binding, a nested class base and a method decorator, default or
-annotation evaluated in class scope, while a method body still reads the
-enclosing function scope. A target rebound in its own module by assignment,
+annotation evaluated in class scope, while a method, lambda or comprehension body still reads the enclosing
+function scope rather than class scope. A target rebound in its own module by assignment,
 augmented or tuple assignment, a `for` or `with` target, a second import,
 `del`, a conditional module binding or a `global` assignment, or decorated
 however long the decorator runs, stays unproven. A Python class handed on as
@@ -102,9 +103,10 @@ existing unproven `fnRef` edge remains registration context: exact relations
 label it `~other`, it never extends exact impact depth, and neither narrow
 nor wide exact explore follows it as an asserted path. When proven and
 unproven edges connect the same pair, the proven edge wins. Default explore
-labels a proven hop "via callback registration". Callback-channel,
-event-emitter and Go function-field synthesis propagate the source
-function-value identity onto the synthesized edge; an unproven synthesized
+labels a proven hop "via callback registration". Callback-channel synthesis propagates the source function-value identity onto
+the synthesized edge. Event-emitter and Go function-field synthesis carry
+proven identity only from a matching proven function-value reference;
+fallback handler or field resolution is unproven. An unproven synthesized
 edge remains context in exact mode instead of becoming an asserted call.
 Default callees list a
 proven function value with dispatch rather than under "References (not

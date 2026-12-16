@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
-/// @param root: root; @param home: home.
+/// @param root: project root; @param home: isolated home directory.
 fn binary(root: &Path, home: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_codegraphV"));
     command
@@ -17,11 +17,11 @@ fn binary(root: &Path, home: &Path) -> Command {
     }
     command
 }
-/// @param output: output.
+/// @param output: command output.
 fn out(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
-/// @param output: output.
+/// @param output: command output.
 fn err(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
@@ -38,7 +38,7 @@ fn project(files: &[(&str, &str)]) -> (tempfile::TempDir, tempfile::TempDir) {
     assert!(init.status.success(), "{} {}", out(&init), err(&init));
     (dir, home)
 }
-/// @param dir: dir; @param home: home; @param args: args.
+/// @param dir: project directory; @param home: isolated home directory; @param args: CLI arguments.
 fn run(dir: &Path, home: &Path, args: &[&str]) -> String {
     let result = binary(dir, home).args(args).output().unwrap();
     assert!(result.status.success(), "{} {}", out(&result), err(&result));
@@ -215,7 +215,7 @@ fn exact_callers_limit_keeps_direct_callers_over_fnref_rows() {
     let mut registrants = String::from(
         "import { helper } from './target';\nexport function apply_fn(cb: () => number) { return cb(); }\n",
     );
-    for i in 0..25 {
+    for i in 0..105 {
         registrants.push_str(&format!(
             "export function register_{i}() {{ return apply_fn(helper); }}\n"
         ));
