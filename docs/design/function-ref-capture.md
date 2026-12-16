@@ -51,7 +51,9 @@ nested shorthand, rename targets, rest elements, numeric-key targets and
 array elements do. Decorated parameters, generator declarations and
 class-expression names bind. A pattern beyond the parser depth limit, or a
 shape the parser cannot read, is unknown and fails closed instead of proving
-identity. A late lexical declaration binds its whole block, a sibling block
+identity. A JavaScript/TypeScript file or enclosing function larger than the
+262,144-byte scope-scan limit likewise abstains, so bundled or minified code
+cannot make identity proof quadratic in file size. A late lexical declaration binds its whole block, a sibling block
 does not, and a replacing assignment, destructuring assignment, `for...of`
 assignment or nested mutator defeats proof for a nested declaration. A
 top-level dynamic-import destructuring shorthand or rename keeps the imported

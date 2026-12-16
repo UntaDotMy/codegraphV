@@ -50,6 +50,7 @@ const PARAM_BRACE: &str = r"\{(?:[^{}]|\{[^{}]*\})*\}";
 const PARAM_BRACKET: &str = r"\[(?:[^\[\]]|\[[^\[\]]*\])*\]";
 const PARAM_ANGLE: &str = r"<(?!\s)(?:=>|=(?!>)|[^<>=]|<(?:=>|=(?!>)|[^<>=])*>)*>";
 const PARAM_MODIFIERS: &str = r"(?:(?:public|private|protected|readonly|override)\s+)*";
+const JS_SCOPE_SCAN_LIMIT: usize = 262_144;
 
 fn param_part() -> String {
     format!(r"(?:=>|=(?!>)|[^,(){{}}\[\]<>=]|<(?=\s)|>(?=[\s=])|{PARAM_PAREN}|{PARAM_BRACE}|{PARAM_BRACKET}|{PARAM_ANGLE})")
@@ -869,10 +870,10 @@ fn js_pattern_bindings_memo(
     })
 }
 
-/// @param func: input; @param file_path: input; @param line: input; @param ctx: input.
-pub fn js_function_code_through(func: &Node, file_path: &str, line: u32, ctx: &Ctx) -> String {
+/// @param func: function node; @param file_path: source file; @param ctx: resolution context.
+fn js_function_code(func: &Node, file_path: &str, ctx: &Ctx) -> Rc<FnCode> {
     let key = format!("{file_path}\0{}\0{}", func.start_line, func.end_line);
-    let own = memoized::<FnCodeMemo>(ctx, key, || {
+    memoized::<FnCodeMemo>(ctx, key, || {
         let lines = lines_of(ctx, file_path);
         let slice: Vec<&str> = lines.iter().skip(func.start_line as usize - 1).take((func.end_line - func.start_line + 1) as usize).map(|s| s.as_str()).collect();
         let code = strip_comments_for_regex(&slice.join("\n"), "javascript");
@@ -880,7 +881,12 @@ pub fn js_function_code_through(func: &Node, file_path: &str, line: u32, ctx: &C
         line_ends.truncate(slice.len().saturating_sub(1));
         line_ends.push(code.len());
         Rc::new(FnCode { code, line_ends })
-    });
+    })
+}
+
+/// @param func: function node; @param file_path: source file; @param line: last line; @param ctx: resolution context.
+pub fn js_function_code_through(func: &Node, file_path: &str, line: u32, ctx: &Ctx) -> String {
+    let own = js_function_code(func, file_path, ctx);
     let last = (line as i64).min(func.start_line as i64 - 1 + own.line_ends.len() as i64) - func.start_line as i64;
     if last < 0 {
         return String::new();
@@ -888,11 +894,19 @@ pub fn js_function_code_through(func: &Node, file_path: &str, line: u32, ctx: &C
     own.code[..own.line_ends[last as usize]].to_string()
 }
 
+/// @param func: function node; @param file_path: source file; @param ctx: resolution context.
+fn js_function_code_len(func: &Node, file_path: &str, ctx: &Ctx) -> usize {
+    js_function_code(func, file_path, ctx).code.len()
+}
+
 /// @param name: input; @param func: input; @param file_path: input; @param line: input.
 /// @param ctx: input.
 pub fn js_code_binds_name(name: &str, func: &Node, file_path: &str, line: u32, ctx: &Ctx) -> bool {
     let key = format!("{file_path}\0{}\0{line}\0{name}", func.start_line);
     memoized::<CodeBindsMemo>(ctx, key, || {
+        if js_function_code_len(func, file_path, ctx) > JS_SCOPE_SCAN_LIMIT {
+            return true;
+        }
         let text = js_function_code_through(func, file_path, line, ctx);
         let n = escape_regex(name);
         let declared = Re::cached(
@@ -1150,6 +1164,9 @@ fn js_binding_encloses_reference_excluding(
     ctx: &Ctx,
     exclude_target: Option<&Node>,
 ) -> bool {
+    if js_function_code_len(func, &r.file_path, ctx) > JS_SCOPE_SCAN_LIMIT {
+        return true;
+    }
     let through = js_function_code_through(func, &r.file_path, r.line, ctx);
     let line_start = through.rfind('\n').map_or(0, |p| p + 1);
     let tail = utf16_prefix(&through[line_start..], r.column as usize);
@@ -1372,6 +1389,9 @@ fn js_target_replaced_by_binding(
     ctx: &Ctx,
     target: &Node,
 ) -> bool {
+    if js_function_code_len(func, &r.file_path, ctx) > JS_SCOPE_SCAN_LIMIT {
+        return true;
+    }
     let full_key = format!("{}\0{}\0{}", r.file_path, func.start_line, func.end_line);
     let cached = js_pattern_bindings_memo(ctx, full_key, || {
         let full = js_function_code_through(func, &r.file_path, func.end_line, ctx);
@@ -1706,6 +1726,9 @@ pub(crate) fn js_candidate_binding_encloses_reference(
     {
         return false;
     }
+    if js_function_code_len(func, &r.file_path, ctx) > JS_SCOPE_SCAN_LIMIT {
+        return false;
+    }
     let full_key = format!("{}\0{}\0{}", r.file_path, func.start_line, func.end_line);
     let cached = js_pattern_bindings_memo(ctx, full_key, || {
         let full = js_function_code_through(func, &r.file_path, func.end_line, ctx);
@@ -1991,6 +2014,9 @@ fn binds_anywhere(source: &str, name: &str) -> bool {
 pub fn is_locally_bound_js_name(name: &str, file_path: &str, ctx: &Ctx) -> bool {
     memoized::<LocalBindingMemo>(ctx, format!("{file_path}\0{name}"), || {
         let source = ctx.read_file(file_path).map(|s| s.to_string()).unwrap_or_default();
+        if source.len() > JS_SCOPE_SCAN_LIMIT {
+            return true;
+        }
         let simple = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
         if simple {
             binds_at_sites(&source, name, &local_binding_sites(file_path, &source, ctx))

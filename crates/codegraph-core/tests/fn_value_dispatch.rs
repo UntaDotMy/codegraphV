@@ -766,3 +766,20 @@ fn python_binding_shape_matrix_fails_closed_and_demotes_decorated() {
         );
     }
 }
+
+#[test]
+fn oversized_js_scope_abstains_from_proven_identity() {
+    let padding = "x".repeat(300_000);
+    let main = format!(
+        "import {{ helper }} from './a';\nexport function apply_fn(cb) {{ return cb(); }}\nexport function run_it() {{ const pad = '{padding}'; return apply_fn(helper); }}\n"
+    );
+    let fx = index(&[
+        ("a.ts", "export function helper() { return 1; }\n"),
+        ("main.ts", &main),
+    ]);
+    let edges = fx.edges("run_it", "main.ts");
+    assert!(
+        !edges.iter().any(|e| e.contains("identity=proven")),
+        "oversized scope asserted proven identity: {edges:?}"
+    );
+}
