@@ -25,6 +25,7 @@ memo_map!(CodeBindsMemo, String, bool);
 memo_map!(FnCodeMemo, String, Rc<FnCode>);
 memo_map!(LocalBindingMemo, String, bool);
 memo_map!(SitesMemo, String, Rc<LocalBindingSites>);
+memo_map!(PatternBindingsMemo, String, Rc<(String, Vec<JsPatternBinding>)>);
 
 pub struct FnCode {
     code: String,
@@ -455,10 +456,72 @@ fn js_parameter_pattern_bindings(code: &str) -> Vec<JsPatternBinding> {
     let bytes = code.as_bytes();
     let mut out = Vec::new();
     for (open, _) in code.match_indices('(') {
+        // Most parentheses are calls. Find the matching close and require a
+        // function body after it before parsing or allocating any names.
+        let mut depth = 0i32;
+        let mut close = None;
+        for (offset, &b) in bytes[open..].iter().enumerate() {
+            match b {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        if b == b')' {
+                            close = Some(open + offset);
+                        }
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(close) = close else { continue };
+        let mut end = skip_js_ws(code, close + 1);
+        if bytes.get(end) == Some(&b':') {
+            let mut type_depth = 0i32;
+            end += 1;
+            while end < bytes.len() {
+                match bytes[end] {
+                    b'(' | b'[' => type_depth += 1,
+                    b')' | b']' => type_depth -= 1,
+                    b'{' if type_depth == 0 => break,
+                    b'=' if type_depth == 0 && bytes.get(end + 1) == Some(&b'>') => break,
+                    b';' if type_depth == 0 => break,
+                    _ => {}
+                }
+                end += 1;
+            }
+            end = skip_js_ws(code, end);
+        }
+        let arrow = code[end..].starts_with("=>");
+        if !arrow && bytes.get(end) != Some(&b'{') {
+            continue;
+        }
+        let prev_range = prev_js_token(code, open);
+        let prev = prev_range.map(|(start, finish)| &code[start..finish]);
+        if matches!(prev, Some("if" | "while" | "for" | "switch" | "with")) {
+            continue;
+        }
+        if arrow {
+            if prev.is_some_and(|token| {
+                token.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+                    && !matches!(token, "async" | "return" | "typeof" | "await" | "yield" | "case" | "default")
+            }) {
+                continue;
+            }
+        } else if prev.is_some() {
+            let before = prev_range
+                .and_then(|(start, _)| prev_js_token(code, start))
+                .map(|(start, finish)| &code[start..finish]);
+            if before == Some(".") || before == Some("new") {
+                continue;
+            }
+        }
         let mut pos = open + 1;
         let mut names = Vec::new();
         let mut parsed = true;
         loop {
+            let iteration_start = pos;
             pos = skip_js_ws(code, pos);
             match bytes.get(pos).copied() {
                 Some(b')') => {
@@ -540,61 +603,13 @@ fn js_parameter_pattern_bindings(code: &str) -> Vec<JsPatternBinding> {
             if bytes.get(pos) == Some(&b'=') && bytes.get(pos + 1) != Some(&b'>') {
                 pos = skip_js_expression(code, pos + 1, &[b',', b')']);
             }
+            if pos <= iteration_start {
+                parsed = false;
+                break;
+            }
         }
         if !parsed || names.is_empty() {
             continue;
-        }
-        let mut end = skip_js_ws(code, pos);
-        if bytes.get(end) == Some(&b':') {
-            // Return-type annotation: skip to the body opener at depth zero.
-            let mut depth = 0i32;
-            end += 1;
-            while end < bytes.len() {
-                match bytes[end] {
-                    b'(' | b'[' => depth += 1,
-                    b')' | b']' => depth -= 1,
-                    b'{' if depth == 0 => break,
-                    b'=' if depth == 0 && bytes.get(end + 1) == Some(&b'>') => break,
-                    b';' if depth == 0 => break,
-                    _ => {}
-                }
-                end += 1;
-            }
-            end = skip_js_ws(code, end);
-        }
-        let arrow = code[end..].starts_with("=>");
-        let body = arrow || bytes.get(end) == Some(&b'{');
-        if !body {
-            continue;
-        }
-        let prev_range = prev_js_token(code, open);
-        let prev = prev_range.map(|(s, e)| &code[s..e]);
-        if matches!(prev, Some("if" | "while" | "for" | "switch" | "with")) {
-            continue;
-        }
-        if arrow {
-            // An arrow parameter list follows an operator, a separator,
-            // `async`, or the start of the slice; `name(...) =>` is not one.
-            if prev.is_some_and(|token| {
-                token
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
-                    && !matches!(
-                        token,
-                        "async" | "return" | "typeof" | "await" | "yield" | "case" | "default"
-                    )
-            }) {
-                continue;
-            }
-        } else if prev.is_some() {
-            // `receiver.method({ helper }) { … }` and `new Foo({ helper }) { … }`
-            // are a call followed by a block, not a method definition.
-            let before = prev_range
-                .and_then(|(start, _)| prev_js_token(code, start))
-                .map(|(s, e)| &code[s..e]);
-            if before == Some(".") || before == Some("new") {
-                continue;
-            }
         }
         out.push(JsPatternBinding {
             start: open,
@@ -615,6 +630,18 @@ fn js_pattern_bindings(code: &str) -> Vec<JsPatternBinding> {
     let mut out = js_declaration_pattern_bindings(code);
     out.extend(js_parameter_pattern_bindings(code));
     out
+}
+
+fn js_pattern_bindings_memo(
+    ctx: &Ctx,
+    key: String,
+    make_code: impl FnOnce() -> String,
+) -> Rc<(String, Vec<JsPatternBinding>)> {
+    memoized::<PatternBindingsMemo>(ctx, key, || {
+        let code = make_code();
+        let bindings = js_pattern_bindings(&code);
+        Rc::new((code, bindings))
+    })
 }
 
 // -- Function-local scope ---------------------------------------------------------------------
@@ -877,10 +904,20 @@ fn js_binding_encloses_reference_excluding(
     let unit_at = |byte: usize| utf16_len(&code[..byte]);
     let n = escape_regex(name);
     let declaration = Re::cached(&format!(r"\b(?:function|class)\s+{n}(?![\w$])"), "g");
-    let mut declaration_starts: Vec<usize> = js_declaration_pattern_bindings(&code)
+    let full_key = format!("{}\0{}\0{}", r.file_path, func.start_line, func.end_line);
+    let cached = js_pattern_bindings_memo(ctx, full_key, || {
+        let full = js_function_code_through(func, &r.file_path, func.end_line, ctx);
+        String::from_utf16_lossy(&blanked_code_units(&full, None)).into_owned()
+    });
+    let full_code = &cached.0;
+    let pattern_bindings = &cached.1;
+    let is_declaration = |binding: &JsPatternBinding| binding.pattern_start != binding.start;
+    let mut declaration_starts: Vec<usize> = pattern_bindings
         .iter()
         .filter(|binding| {
-            binding.names.iter().any(|bound| bound == name)
+            is_declaration(binding)
+                && binding.start < cut.len()
+                && binding.names.iter().any(|bound| bound == name)
                 && !binding.import_initializer
                 && !js_declaration_is_target(&code, func, binding.start, exclude_target)
         })
@@ -911,25 +948,24 @@ fn js_binding_encloses_reference_excluding(
     // written before the declaration. Scan the rest of this function for a
     // declaration whose enclosing block also contains the reference; a `var`
     // hoists to the function unless it sits in another nested function.
-    let full_through = js_function_code_through(func, &r.file_path, func.end_line, ctx);
-    if utf16_len(&full_through) <= 100_000 {
-        let full_units = blanked_code_units(&full_through, None);
-        let full_code = String::from_utf16_lossy(&full_units);
+    if utf16_len(full_code) <= 100_000 {
+        let full_units = blanked_code_units(full_code, None);
         let ref_unit = units.len();
-        let mut late_declarations: Vec<(usize, bool)> = js_declaration_pattern_bindings(&full_code)
+        let mut late_declarations: Vec<(usize, bool)> = pattern_bindings
             .iter()
             .filter(|binding| {
-                binding.names.iter().any(|bound| bound == name)
+                is_declaration(binding)
+                    && binding.names.iter().any(|bound| bound == name)
                     && !binding.import_initializer
-                    && !js_declaration_is_target(&full_code, func, binding.start, exclude_target)
+                    && !js_declaration_is_target(full_code, func, binding.start, exclude_target)
             })
             .map(|binding| (binding.start, binding.var))
             .collect();
         late_declarations.extend(
             declaration
-                .captures_iter(&full_code)
+                .captures_iter(full_code)
                 .filter_map(|m| m.get(0).map(|g| g.start()))
-                .filter(|&at| !js_declaration_is_target(&full_code, func, at, exclude_target))
+                .filter(|&at| !js_declaration_is_target(full_code, func, at, exclude_target))
                 .map(|at| (at, false)),
         );
         for (decl_start, is_var) in late_declarations {
@@ -938,7 +974,7 @@ fn js_binding_encloses_reference_excluding(
             }
             let decl_unit = utf16_len(&full_code[..decl_start]);
             let (decl_line, decl_column) =
-                js_code_position(&full_code, func.start_line, decl_start);
+                js_code_position(full_code, func.start_line, decl_start);
             let in_other_function = ctx.get_nodes_in_file(&r.file_path).iter().any(|node| {
                 node.id != func.id
                     && matches!(node.kind, NodeKind::Function | NodeKind::Method)
@@ -976,7 +1012,10 @@ fn js_binding_encloses_reference_excluding(
     // function's own parameter list does not shadow that declaration: a
     // nested function declaration is instantiated over a same-named
     // parameter. Parameter lists of functions inside it still shadow.
-    let parameter_bindings = js_parameter_pattern_bindings(&code);
+    let parameter_bindings: Vec<&JsPatternBinding> = pattern_bindings
+        .iter()
+        .filter(|binding| !is_declaration(binding) && binding.end <= cut.len())
+        .collect();
     let own_parameter_start = parameter_bindings.iter().map(|binding| binding.start).min();
     let is_own_parameter = |start: usize| {
         exclude_target.is_some()
@@ -1001,7 +1040,7 @@ fn js_binding_encloses_reference_excluding(
     // A destructured parameter binds only the names its pattern introduces,
     // at any nesting depth; rename sources, defaults and type-only names do
     // not bind.
-    for binding in &parameter_bindings {
+    for binding in parameter_bindings {
         if !binding.names.iter().any(|bound| bound == name)
             || is_dynamic_import_callback(&code, binding.start)
             || is_own_parameter(binding.start)
