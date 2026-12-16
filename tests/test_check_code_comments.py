@@ -752,6 +752,11 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
 
+    def test_rust_doc_completed_container_and_nested_match_regressions(self):
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "fn run() {\n/// @param value: input value. @param other: other value.\nlet f = [|other: u8| { other }], [|value: u8| value];\n}\n")))
+        self.assertEqual([], self.scan("lib.rs", "fn run() {\n/// @param value: input value.\nif match match 1 { _ => true } { _ => true } { let fs = [|value: u8| value]; }\n}\n"))
+        self.assertEqual([], self.scan("lib.rs", "/// @param value: input value.\ntype F<const N: usize = { 2 }> = fn(value: u8);\n"))
+
 
 if __name__ == "__main__":
     unittest.main()
