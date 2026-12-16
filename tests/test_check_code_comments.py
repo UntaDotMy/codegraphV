@@ -544,6 +544,66 @@ class CodeCommentGateTests(unittest.TestCase):
             self.assertEqual([], CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}))
 
 
+    def test_rust_closure_doc_and_context_sibling_regressions(self):
+        for text in (
+            "/// @param value: input value.\ntype F = fn(value: u8); struct S { f: fn(value: u8) }\n",
+            "/// @param value: input value.\ntype F = fn(value: u8); enum E { G(fn(value: u8)) }\n",
+            "fn run() { let a = /* @param value: input value. */ |value: u8| value; let b = |value: u8| value; }\n",
+            "struct S { f: /* @param value: input value. */ fn(value: u8) } struct T { g: fn(value: u8) }\n",
+            "fn run() { let h = [/* @param value: input value. @param bogus: wrong value. */ |value: u8| value]; let g = |bogus: u8| bogus; }\n",
+            "let f = |value: [u8; 3]| value;\n",
+            "let f = |value: &'static str| value;\n",
+            "let f = |value: Box<dyn Fn(u8) + Send>| value;\n",
+            "let f = |value @ Some(inner): Option<u8>| value;\n",
+            "let f = |value: fn(u8) -> u8| value;\n",
+            "let f = |value: !| value;\n",
+            "/// @param bogus: wrong value.\nlet f = |value: [u8; 3]| value;\n",
+            "fn run() { let f = 'outer: loop { break 'outer (|value: u8| value); }; }\n",
+            "fn run() { tx.try_send(|value: u8| value); }\n",
+            "fn run() { let f = match x { _ => { |value: u8| value } }; }\n",
+            "fn run() { let f = if let Some(_) = x { |value: u8| value } else { |other: u8| other }; }\n",
+            "fn run() { let f = unsafe { |value: u8| value }; }\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        long_params = "let f = |" + ", ".join(f"p{i}: [u8; 3]" for i in range(900)) + "| p0;\n"
+        self.assertGreater(len(long_params), 10000)
+        self.assertIn("C003", self.codes(self.scan("lib.rs", long_params)))
+        inline = (
+            "fn run() { register(match x { _ => { |value: u8| value } }); }\n",
+            "fn run() { register(if let Some(_) = x { |value: u8| value } else { |other: u8| other }); }\n",
+            "fn run() { register(unsafe { |value: u8| value }); }\n",
+            "fn run() { register({ |value: u8| value }); }\n",
+        )
+        for text in inline:
+            self.assertNotIn("closure missing", " ".join(item.message for item in self.scan("lib.rs", text)), text)
+        documented = (
+            "fn run() {\n /// @param value: input value. @param other: other value.\n let handlers = [\n  |value: u8| {\n   let x = value;\n   x\n  },\n  |other: u8| other,\n ];\n}\n",
+            "fn run() { let handlers = [/* @param value: input value. @param other: other value. */ |value: u8| { let x = value; x }, |other: u8| other]; }\n",
+            "/// @param callback: callback value. @param value: input value.\nfn run(callback: fn(value: u8)) {}\n",
+        )
+        for text in documented:
+            self.assertEqual([], self.scan("lib.rs", text), text)
+        long_function = "fn run(value: u8) {\n" + " let x = value;\n" * 600 + "}\n"
+        self.assertIn("C003", self.codes(self.scan("lib.rs", long_function, {602})))
+        escaped = 'fn run() { let s = "first\nstill \\" string // Summary\nfn fake(x: u8) {}\n"; }\n'
+        self.assertEqual([], self.scan("lib.rs", escaped))
+        escaped_end = 'fn run() { let s = "first \\"\nstill // Summary\n"; }\n'
+        self.assertEqual([], self.scan("lib.rs", escaped_end))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            legacy = "// Summary explains logic.\nfn legacy(value: u8) {}\n"
+            clean = "/// @param value: input value.\nfn clean(value: u8) {}\n"
+            (root / "legacy.rs").write_text(legacy)
+            (root / "lib.rs").write_text('#[cfg(feature = "x")]\nmod outer { include!("legacy.rs"); }\n')
+            self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}))
+            (root / "dir").mkdir()
+            (root / "foo").mkdir()
+            (root / "foo" / "dir").mkdir()
+            (root / "dir" / "inner.rs").write_text(legacy)
+            (root / "foo" / "dir" / "inner.rs").write_text(clean)
+            (root / "foo.rs").write_text('#[path = "dir"]\nmod outer { mod inner; }\n')
+            self.assertTrue(CHECKER.scan_included(root / "foo.rs", {(root / "foo.rs").resolve()}, {1}))
+
 
 if __name__ == "__main__":
     unittest.main()
