@@ -42,7 +42,8 @@ languages or shapes remain unproven until each path has its own proof and
 shadow test. A JavaScript namespace member such as `ns.helper` is not
 currently captured as a function-value reference, so it carries no proven
 identity. A target rebound by assignment, including assignment inside a mutator
-function for a top-level target in its module, or a `this.member` replaced by a field or
+function for a top-level target in its module, unless that function
+declares a local namesake, or a `this.member` replaced by a field or
 constructor assignment, likewise stays unproven. The exact grammar
 is `S <name> <kind> <path>:<line>` for the representative definition,
 `E <source> -calls-> <target>` for an asserted call or proven dispatch,

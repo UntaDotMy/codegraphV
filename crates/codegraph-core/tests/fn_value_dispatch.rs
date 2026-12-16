@@ -1194,7 +1194,7 @@ fn synthesis_fallback_and_mutator_do_not_launder_identity() {
         !run_it.iter().any(|e| e.contains("helper@a.ts") && e.contains("identity=proven")),
         "mutator rebound kept proven identity: {run_it:?}"
     );
-    let class_lambda = fx.edges("outer", "main.py");
+    let class_lambda = fx.edges("C", "main.py");
     assert!(
         class_lambda.iter().any(|e| e.contains("helper@a.py") && e.contains("identity=proven")),
         "class-body binding shadowed lambda body: {class_lambda:?}"

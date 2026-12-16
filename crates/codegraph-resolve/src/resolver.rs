@@ -1666,7 +1666,13 @@ impl ReferenceResolver {
                     })
                     .min_by_key(|node| node.end_line.saturating_sub(node.start_line))
                     .is_some_and(|func| {
-                        crate::name_matcher::js_scope::js_code_binds_name(
+                        file_nodes.iter().any(|node| {
+                            node.id != target.id
+                                && node.name == target.name
+                                && matches!(node.kind, NodeKind::Function | NodeKind::Class)
+                                && func.start_line <= node.start_line
+                                && node.end_line <= func.end_line
+                        }) || crate::name_matcher::js_scope::js_code_binds_name(
                             &target.name,
                             func,
                             &target.file_path,
