@@ -175,6 +175,20 @@ fn ts_outer_shadow_abstains_and_nested_declaration_keeps_identity() {
                function inner_destructured_var() { return apply_fn(helper); }\n\
                return inner_destructured_var();\n\
              }\n\
+             export function outer_nested_destructured({ a: { helper } }: { a: { helper: () => number } }) {\n\
+               function inner_nested_destructured() { return apply_fn(helper); }\n\
+               return inner_nested_destructured();\n\
+             }\n\
+             export function outer_nested_destructured_var(source: { a: { helper: () => number } }) {\n\
+               const { a: { helper } } = source;\n\
+               function inner_nested_destructured_var() { return apply_fn(helper); }\n\
+               return inner_nested_destructured_var();\n\
+             }\n\
+             export function outer_default_destructured_var(source: { helper?: () => number }) {\n\
+               const { helper = () => 3 } = source;\n\
+               function inner_default_destructured_var() { return apply_fn(helper); }\n\
+               return inner_default_destructured_var();\n\
+             }\n\
              export function outer_valid() {\n\
                function helper() { return 3; }\n\
                function inner_valid() { return apply_fn(helper); }\n\
@@ -189,6 +203,9 @@ fn ts_outer_shadow_abstains_and_nested_declaration_keeps_identity() {
         "inner_catch",
         "inner_block",
         "inner_destructured_var",
+        "inner_nested_destructured",
+        "inner_nested_destructured_var",
+        "inner_default_destructured_var",
     ] {
         let edges = fx.edges(name, "main.ts");
         assert!(
@@ -250,5 +267,55 @@ fn python_module_level_shadow_abstains_without_import() {
     assert!(
         !edges.iter().any(|e| e.contains("helper@main.py") && e.contains("fnRef=true")),
         "inner_param asserted the shadowed module-level identity: {edges:?}"
+    );
+}
+
+#[test]
+fn ts_alias_and_late_declaration_shadow_abstain() {
+    let fx = index(&[
+        ("a.ts", "export function helper() { return 1; }\n"),
+        (
+            "main.ts",
+            "import { helper as util } from './a';\n\
+             export function apply_fn(cb: () => number) { return cb(); }\n\
+             export function outer_alias(util: () => number) {\n\
+               function inner_alias() { return apply_fn(util); }\n\
+               return inner_alias();\n\
+             }\n",
+        ),
+        (
+            "late.ts",
+            "export function helper() { return 1; }\n\
+             export function apply_fn(cb: () => number) { return cb(); }\n\
+             export function outer_late() {\n\
+               function inner_late() { return apply_fn(helper); }\n\
+               const helper = () => 3;\n\
+               return inner_late();\n\
+             }\n",
+        ),
+    ]);
+    let alias = fx.edges("inner_alias", "main.ts");
+    assert!(
+        !alias.iter().any(|e| e.contains("helper@a.ts") && e.contains("fnRef=true")),
+        "inner_alias asserted the shadowed import alias identity: {alias:?}"
+    );
+    let late = fx.edges("inner_late", "late.ts");
+    assert!(
+        !late.iter().any(|e| e.contains("helper@late.ts") && e.contains("fnRef=true")),
+        "inner_late asserted the late-declared shadow identity: {late:?}"
+    );
+}
+
+#[test]
+fn python_middle_shadow_over_nested_declaration_abstains() {
+    let fx = index(&[(
+        "main.py",
+        "def apply_fn(cb):\n    return cb()\n\n\
+         def outer():\n    def helper():\n        return 3\n    def middle(helper):\n        def inner():\n            return apply_fn(helper)\n        return inner\n    return middle\n",
+    )]);
+    let edges = fx.edges("inner", "main.py");
+    assert!(
+        !edges.iter().any(|e| e.contains("helper@main.py") && e.contains("fnRef=true")),
+        "inner asserted the nested declaration shadowed by middle parameter: {edges:?}"
     );
 }
