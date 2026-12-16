@@ -52,29 +52,40 @@ fn value_context(v: &Value) -> String {
 fn is_call_kind(kind: &str) -> bool {
     matches!(kind, "calls" | "instantiates")
 }
-/// @param e: edge.
+/// @param e: serialized graph edge.
 fn is_fnref_edge(e: &Value) -> bool {
     e["kind"].as_str() == Some("references")
         && e["metadata"]["fnRef"].as_bool() == Some(true)
         && e["metadata"]["fnRefIdentity"].as_str() == Some("proven")
 }
-/// @param metadata: metadata.
+/// @param metadata: edge metadata, when present.
 fn is_proven_fnref_metadata(metadata: Option<&Metadata>) -> bool {
     metadata.is_some_and(|m| {
         m.get("fnRef").and_then(Value::as_bool) == Some(true)
             && m.get("fnRefIdentity").and_then(Value::as_str) == Some("proven")
     })
 }
-/// @param metadata: metadata.
+/// @param metadata: edge metadata, when present.
 fn is_unproven_fnref_metadata(metadata: Option<&Metadata>) -> bool {
     metadata.is_some_and(|m| {
         m.get("fnRef").and_then(Value::as_bool) == Some(true)
             && m.get("fnRefIdentity").and_then(Value::as_str) != Some("proven")
     })
 }
-/// @param e: edge.
+/// @param e: serialized graph edge.
+fn is_unproven_fnref_call(e: &Value) -> bool {
+    is_call_kind(e["kind"].as_str().unwrap_or_default())
+        && e["metadata"]["fnRef"].as_bool() == Some(true)
+        && e["metadata"]["fnRefIdentity"].as_str() != Some("proven")
+}
+/// @param e: serialized graph edge.
 fn is_dispatch_edge(e: &Value) -> bool {
-    is_call_kind(e["kind"].as_str().unwrap_or_default()) || is_fnref_edge(e)
+    (is_call_kind(e["kind"].as_str().unwrap_or_default()) && !is_unproven_fnref_call(e))
+        || is_fnref_edge(e)
+}
+/// @param kind: edge kind; @param metadata: edge metadata, when present.
+fn is_asserted_call(kind: &str, metadata: Option<&Metadata>) -> bool {
+    is_call_kind(kind) && !is_unproven_fnref_metadata(metadata)
 }
 /// Container kinds whose contained children share the container's
 /// impact depth. Mirrors `is_impact_container` in the graph traversal
@@ -152,7 +163,7 @@ pub fn query(cg: &CodeGraph, search: &str, _limit: usize, kind: Option<NodeKind>
     Ok(out)
 }
 
-/// @param cg: cg; @param args: args; @param callers: callers.
+/// @param cg: indexed graph; @param args: symbol and limit arguments; @param callers: incoming direction when true.
 pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResult> {
     let class = if callers { "callers" } else { "callees" };
     let data = relation_data(cg, args, callers)?;
@@ -176,22 +187,30 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
         .filter(|e| is_dispatch_edge(e))
         .filter_map(|e| Some((e["source"].as_str()?, e["target"].as_str()?)))
         .collect();
-    // Representative definition per asserted name: non-test first, then
-    // path/line. Other same-name call-linked definitions are counted in
     let rows_key0 = if callers { "callers" } else { "callees" };
     let mut rep_id: HashMap<String, String> = HashMap::new();
-    let mut rep_best: HashMap<String, (bool, String, u64)> = HashMap::new();
+    let mut rep_best: HashMap<String, (bool, bool, String, u64)> = HashMap::new();
     let mut also_ids: HashSet<String> = HashSet::new();
     for def in data["definitions"].as_array().unwrap() {
         let target_ids: HashSet<&str> = def["overloads"].as_array().into_iter().flatten().filter_map(|n| n["id"].as_str()).collect();
         for row in def[rows_key0].as_array().into_iter().flatten() {
             let row_id = row["id"].as_str().unwrap_or_default();
-            let call_linked = edges.iter().any(|e| {
-                let (src, dst) = (e["source"].as_str().unwrap_or_default(), e["target"].as_str().unwrap_or_default());
-                is_dispatch_edge(e)
-                    && if callers { src == row_id && target_ids.contains(dst) } else { dst == row_id && target_ids.contains(src) }
-            });
-            if !call_linked || !is_assertion_kind(row["kind"].as_str().unwrap_or_default()) {
+            /// @param direct: require a direct asserted call link.
+            let linked = |direct: bool| {
+                edges.iter().any(|e| {
+                    let (src, dst) = (e["source"].as_str().unwrap_or_default(), e["target"].as_str().unwrap_or_default());
+                    (if direct {
+                        is_dispatch_edge(e) && !is_fnref_edge(e)
+                    } else {
+                        is_dispatch_edge(e)
+                    }) && if callers {
+                        src == row_id && target_ids.contains(dst)
+                    } else {
+                        dst == row_id && target_ids.contains(src)
+                    }
+                })
+            };
+            if !linked(false) || !is_assertion_kind(row["kind"].as_str().unwrap_or_default()) {
                 continue;
             }
             let name = row["name"].as_str().unwrap_or_default().to_string();
@@ -199,7 +218,7 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
                 row["filePath"].as_str().unwrap_or_default(),
                 row["startLine"].as_u64().unwrap_or_default(),
             );
-            let rank = (rank.0, rank.1.to_string(), rank.2);
+            let rank = (!linked(true), rank.0, rank.1.to_string(), rank.2);
             match rep_best.get(&name) {
                 Some(best) if *best <= rank => {
                     also_ids.insert(row_id.to_string());
@@ -308,7 +327,7 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
     ))
 }
 
-/// @param cg: cg; @param args: args.
+/// @param cg: indexed graph; @param args: symbol and depth arguments.
 pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     let data = impact_data(cg, args)?;
     let targets: Vec<&Value> = data["targets"].as_array().into_iter().flatten().collect();
@@ -383,9 +402,8 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
         .max()
         .unwrap_or(0)
         .min(requested_depth);
-    // Representative definition per asserted name (non-test, path/line).
     let mut rep_id: HashMap<String, String> = HashMap::new();
-    let mut rep_best: HashMap<String, (bool, String, u64)> = HashMap::new();
+    let mut rep_best: HashMap<String, (bool, bool, String, u64)> = HashMap::new();
     let mut also_ids: HashSet<String> = HashSet::new();
     for n in &affected {
         let id = n["id"].as_str().unwrap_or_default();
@@ -397,11 +415,18 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
             continue;
         }
         let name = n["name"].as_str().unwrap_or_default().to_string();
+        let direct = edges.iter().any(|e| {
+            e["source"].as_str() == Some(id)
+                && is_dispatch_edge(e) && !is_fnref_edge(e)
+                && e["target"].as_str().is_some_and(|dst| {
+                    depth.get(dst).is_some_and(|&dd| dd < d)
+                })
+        });
         let rank = rep_rank(
             n["filePath"].as_str().unwrap_or_default(),
             n["startLine"].as_u64().unwrap_or_default(),
         );
-        let rank = (rank.0, rank.1.to_string(), rank.2);
+        let rank = (!direct, rank.0, rank.1.to_string(), rank.2);
         match rep_best.get(&name) {
             Some(best) if *best <= rank => {
                 also_ids.insert(id.to_string());
@@ -682,7 +707,7 @@ fn shortest_call_path(
         for edge in cg.get_outgoing_edges(&id)? {
             let kind = edge.kind.as_str();
             let fnref = kind == "references" && is_proven_fnref_metadata(edge.metadata.as_ref());
-            let follow = is_call_kind(kind)
+            let follow = is_asserted_call(kind, edge.metadata.as_ref())
                 || fnref
                 || (wide
                     && !(kind == "references"
@@ -909,7 +934,7 @@ pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
         for node in &nodes {
             for edge in cg.get_outgoing_edges(&node.id)? {
                 if shown_ids.contains(edge.target.as_str())
-                    && (is_call_kind(edge.kind.as_str())
+                    && (is_asserted_call(edge.kind.as_str(), edge.metadata.as_ref())
                         || (edge.kind.as_str() == "references"
                             && is_proven_fnref_metadata(edge.metadata.as_ref())))
                 {
@@ -923,7 +948,7 @@ pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
                 if shown_ids.contains(edge.target.as_str()) && edge.target != node.id {
                     let fnref = edge.kind.as_str() == "references"
                         && is_proven_fnref_metadata(edge.metadata.as_ref());
-                    let dispatch = is_call_kind(edge.kind.as_str()) || fnref;
+                    let dispatch = is_asserted_call(edge.kind.as_str(), edge.metadata.as_ref()) || fnref;
                     let line = format!(
                         "E {} -{}-> {}",
                         node.name,

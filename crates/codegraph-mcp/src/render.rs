@@ -57,7 +57,7 @@ pub fn search(cg: &CodeGraph, args: &Value) -> Result<String> {
 fn location(n: &Node) -> String {
     format!("{} ({}) — {}:{}", n.name, n.kind, n.file_path, n.start_line)
 }
-/// @param edge: edge.
+/// @param edge: candidate graph edge.
 fn is_proven_fnref(edge: &Edge) -> bool {
     edge.kind == EdgeKind::References
         && edge.metadata.as_ref().is_some_and(|m| {
@@ -65,7 +65,7 @@ fn is_proven_fnref(edge: &Edge) -> bool {
                 && m.get("fnRefIdentity").and_then(Value::as_str) == Some("proven")
         })
 }
-/// @param edge: edge.
+/// @param edge: traversal edge being labelled.
 fn hop(edge: &Edge) -> String {
     describe_synthesized_hop(Some(edge))
         .map(|h| format!(" — {}", h.summary))
@@ -79,7 +79,7 @@ fn hop(edge: &Edge) -> String {
             }
         })
 }
-/// @param cg: cg; @param args: args; @param callers: callers.
+/// @param cg: indexed graph; @param args: symbol and limit arguments; @param callers: incoming direction when true.
 pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Value> {
     let symbol = args["symbol"].as_str().unwrap_or("");
     let matches = lookup(cg, symbol)?;
@@ -129,11 +129,9 @@ pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Valu
             let mut lines: Vec<u32> = row_edges.iter().filter_map(|e| e.line).collect();
             lines.sort_unstable();
             lines.dedup();
-            // Call-site lines only: import/reference edges to the same
-            // target are not call sites, and exact ~at must never assert
             let mut call_lines: Vec<u32> = row_edges
                 .iter()
-                .filter(|e| matches!(e.kind, EdgeKind::Calls | EdgeKind::Instantiates) || is_proven_fnref(e))
+                .filter(|e| matches!(e.kind, EdgeKind::Calls | EdgeKind::Instantiates))
                 .filter_map(|e| e.line)
                 .collect();
             call_lines.sort_unstable();

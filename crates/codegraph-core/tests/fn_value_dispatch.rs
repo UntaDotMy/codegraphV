@@ -969,3 +969,168 @@ fn python_same_file_class_and_module_replacement_demote_proven_identity() {
     let replaced = fx.edges("run_replaced", "replaced.py");
     assert!(!has_proven(&replaced), "module replacement kept imported identity: {replaced:?}");
 }
+
+#[test]
+fn ts_module_and_block_dynamic_bindings_abstain_from_proven_identity() {
+    let fx = index(&[
+        ("a.ts", "export function helper() { return 1; }\n"),
+        ("other.ts", "export function helper() { return 2; }\n"),
+        (
+            "module.ts",
+            "import { helper } from './a';\n\
+             export function apply_fn(cb: () => number) { return cb(); }\n\
+             const { helper: module_helper } = await import('./other');\n\
+             export function run_module() { return apply_fn(module_helper); }\n\
+             const loaded = await import('./other');\n\
+             export function run_namespace() { return apply_fn(loaded.helper); }\n",
+        ),
+        (
+            "block.ts",
+            "import { helper } from './a';\n\
+             export function apply_fn(cb: () => number) { return cb(); }\n\
+             export async function run_block() { { const { helper } = await import('./other'); return apply_fn(helper); } }\n\
+             export async function run_for(items: any[]) { for (const { helper } of items) { return apply_fn(helper); } return 0; }\n\
+             export class Box { static { const { helper } = require('./other'); apply_fn(helper); } }\n\
+             export function run_plain() { return apply_fn(helper); }\n",
+        ),
+    ]);
+    for (name, file) in [
+        ("run_module", "module.ts"),
+        ("run_block", "block.ts"),
+        ("run_for", "block.ts"),
+    ] {
+        let edges = fx.edges(name, file);
+        assert!(
+            !has_proven(&edges),
+            "{name} asserted a module or block dynamic binding as proven: {edges:?}"
+        );
+    }
+    let plain = fx.edges("run_plain", "block.ts");
+    assert!(has_proven(&plain), "unshadowed static import lost identity: {plain:?}");
+}
+
+#[test]
+fn ts_sibling_var_and_named_expression_do_not_shadow_import() {
+    let fx = index(&[
+        ("a.ts", "export function helper() { return 1; }\n"),
+        (
+            "main.ts",
+            "import { helper } from './a';\n\
+             export function apply_fn(cb: () => number) { return cb(); }\n\
+             export function outer() { function sibling() { var helper = () => 2; return helper(); } const named = function helper() { return 3; }; const klass = class helper {}; return apply_fn(helper) + sibling() + named(); }\n",
+        ),
+    ]);
+    let edges = fx.edges("outer", "main.ts");
+    assert!(
+        has_exact(&edges, "references helper@a.ts fnRef=true synthesizedBy= identity=proven"),
+        "sibling var or named expression shadowed the import: {edges:?}"
+    );
+}
+
+#[test]
+fn python_class_header_and_module_rebound_forms_abstain() {
+    let fx = index(&[
+        ("a.py", "def helper():\n    return 1\n"),
+        (
+            "main.py",
+            "from a import helper\n\n\
+             def apply_fn(cb):\n    return cb()\n\n\
+             def outer_same_line():\n    def helper():\n        return 3\n    class C:\n        helper = lambda: 4; value = apply_fn(helper)\n    return C\n\n\
+             def outer_method_default():\n    def helper():\n        return 3\n    class C:\n        helper = lambda: 4\n        def method(self, cb=helper):\n            return apply_fn(cb)\n    return C\n\n\
+             def outer_nested_base():\n    def helper():\n        return 3\n    class C:\n        helper = lambda: 4\n        class Inner(helper):\n            pass\n    return C\n",
+        ),
+        (
+            "tuple_rebound.py",
+            "from a import helper\n\n\
+             helper, other = (lambda: 2, lambda: 3)\n\n\
+             def apply_fn(cb):\n    return cb()\n\n\
+             def run_tuple():\n    return apply_fn(helper)\n",
+        ),
+        (
+            "conditional_rebound.py",
+            "from a import helper\n\n\
+             if True:\n    helper = lambda: 2\n\n\
+             def apply_fn(cb):\n    return cb()\n\n\
+             def run_conditional():\n    return apply_fn(helper)\n",
+        ),
+        (
+            "global_rebound.py",
+            "from a import helper\n\n\
+             def replace():\n    global helper\n    helper = lambda: 2\n\n\
+             def apply_fn(cb):\n    return cb()\n\n\
+             def run_global():\n    return apply_fn(helper)\n",
+        ),
+    ]);
+    for (name, file) in [
+        ("outer_same_line", "main.py"),
+        ("method", "main.py"),
+        ("run_tuple", "tuple_rebound.py"),
+        ("run_conditional", "conditional_rebound.py"),
+        ("run_global", "global_rebound.py"),
+    ] {
+        let edges = fx.edges(name, file);
+        assert!(
+            !has_proven_target(&edges, "helper@a.py"),
+            "{name} asserted a rebound or class-shadowed identity as proven: {edges:?}"
+        );
+    }
+}
+
+#[test]
+fn python_decorator_beyond_sixty_four_lines_demotes_proven_identity() {
+    let mut decorator_args = String::new();
+    for i in 0..80 {
+        decorator_args.push_str(&format!("        option_{i}=True,\n"));
+    }
+    let a = format!(
+        "def dec(fn):\n    return fn\n\n@dec(\n{decorator_args}    )\ndef helper():\n    return 1\n"
+    );
+    let fx = index(&[
+        ("a.py", &a),
+        (
+            "main.py",
+            "from a import helper\n\n\
+             def apply_fn(cb):\n    return cb()\n\n\
+             def run_decorated():\n    return apply_fn(helper)\n",
+        ),
+    ]);
+    let edges = fx.edges("run_decorated", "main.py");
+    assert!(
+        !has_proven(&edges),
+        "long decorator kept proven identity: {edges:?}"
+    );
+}
+
+#[test]
+fn event_emitter_synthesis_propagates_fnref_identity() {
+    let fx = index(&[
+        ("a.ts", "export function helper() { return 1; }\n"),
+        ("other.ts", "export function helper() { return 2; }\n"),
+        (
+            "proven.ts",
+            "import { helper } from './a';\n\
+             export class Bus {\n\
+               register() { (this as any).on('ready', helper); }\n\
+               fire() { (this as any).emit('ready'); }\n\
+             }\n",
+        ),
+        (
+            "unproven.ts",
+            "const { helper } = await import('./other');\n\
+             export class Bus {\n\
+               register() { (this as any).on('ready', helper); }\n\
+               fire() { (this as any).emit('ready'); }\n\
+             }\n",
+        ),
+    ]);
+    let proven = fx.edges("fire", "proven.ts");
+    assert!(
+        proven.iter().any(|e| e.contains("synthesizedBy=event-emitter identity=proven")),
+        "proven handler lost identity through event synthesis: {proven:?}"
+    );
+    let unproven = fx.edges("fire", "unproven.ts");
+    assert!(
+        unproven.iter().any(|e| e.contains("synthesizedBy=event-emitter identity=unproven")),
+        "unproven handler was laundered by event synthesis: {unproven:?}"
+    );
+}

@@ -42,7 +42,14 @@ languages or shapes remain unproven until each path has its own proof and
 shadow test. A JavaScript namespace member such as `ns.helper` is not
 currently captured as a function-value reference, so it carries no proven
 identity. A target rebound by assignment, or a `this.member` replaced by a
-field or constructor assignment, likewise stays unproven.
+field or constructor assignment, likewise stays unproven. The exact grammar
+is `S <name> <kind> <path>:<line>` for the representative definition,
+`E <source> -calls-> <target>` for an asserted call or proven dispatch,
+`~at <path>:<line>` only for a direct call or instantiation site, and
+`~other <source> -<kind>-> <target>` for context that is not asserted as a
+call. A registration site is never emitted as `~at`. When several same-name
+definitions compete for the representative slot, a definition with a direct
+call link wins over one reached only through a proven function value.
 
 A parameter, local or destructured binding in an enclosing JavaScript,
 TypeScript or Python scope shadows an imported or top-level namesake and
@@ -53,12 +60,15 @@ nested shorthand, rename targets, rest elements, numeric-key targets and
 array elements do. Decorated parameters, generator declarations and
 class-expression names bind. A pattern beyond the parser depth limit, or a
 shape the parser cannot read, is unknown and fails closed instead of proving
-identity. A JavaScript/TypeScript file or enclosing function larger than the
-262,144-byte scope-scan limit likewise abstains, so bundled or minified code
-cannot make identity proof quadratic in file size. A late lexical declaration binds its whole block, a sibling block
-does not, and a replacing assignment, destructuring assignment, `for...of`
-assignment or nested mutator defeats proof for a nested declaration. A
-binding derived from a dynamic `import()` or `require()` call abstains: the
+identity; uncertainty withholds the proven marker without deleting an
+ordinary call or reference edge. A JavaScript/TypeScript file or enclosing
+function larger than the 262,144-byte scope-scan limit likewise abstains
+from identity proof, so bundled or minified code cannot make proof quadratic
+in file size. A late lexical declaration binds its whole block, a sibling
+block does not, and a replacing assignment, destructuring assignment,
+`for...of` assignment or nested mutator defeats proof for a nested
+declaration. A binding derived from a dynamic `import()` or `require()` call
+abstains at module, block, loop, class-static-block and function scope: the
 scope scan does not resolve the module specifier, so it cannot prove the
 binding is the statically imported namesake rather than another module's
 export of the same name. Static imports keep their identity proof.
@@ -68,10 +78,13 @@ inside it, including `global`, an import-only binding, lambda and
 comprehension variables, walrus, `except ... as`, case capture and annotated
 assignment; `nonlocal` follows the enclosing binding. `global` and `nonlocal`
 are recognised in semicolon and colon suites as well as on their own line. A
-binding in a class body shadows references in that class body, while a method
-of the class still reads the enclosing function scope. A target rebound by
-assignment in its own module, or decorated however long the decorator runs,
-stays unproven. Imported classes and
+binding in a class body shadows references in that class body, including a
+same-line binding, a nested class base and a method decorator, default or
+annotation evaluated in class scope, while a method body still reads the
+enclosing function scope. A target rebound in its own module by assignment,
+augmented or tuple assignment, a `for` or `with` target, a second import,
+`del`, a conditional module binding or a `global` assignment, or decorated
+however long the decorator runs, stays unproven. Imported classes and
 fixtures receive the same shadow treatment, apart from a fixture received as
 a test parameter. A nested declaration keeps its identity only when it is
 the nearest binding and has not been replaced.
@@ -81,7 +94,11 @@ existing unproven `fnRef` edge remains registration context: exact relations
 label it `~other`, it never extends exact impact depth, and neither narrow
 nor wide exact explore follows it as an asserted path. When proven and
 unproven edges connect the same pair, the proven edge wins. Default explore
-labels a proven hop "via callback registration"; default callees list a
+labels a proven hop "via callback registration". Callback-channel,
+event-emitter and Go function-field synthesis propagate the source
+function-value identity onto the synthesized edge; an unproven synthesized
+edge remains context in exact mode instead of becoming an asserted call.
+Default callees list a
 proven function value with dispatch rather than under "References (not
 calls)", while the default callers list remains a relationship list. No
 `calls` edge is synthesized for a function value. Existing indexes need

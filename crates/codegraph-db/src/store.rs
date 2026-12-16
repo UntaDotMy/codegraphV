@@ -1531,7 +1531,7 @@ impl Store {
         )
     }
 
-    /// @param id: id; @param incoming: incoming; @param limit: limit.
+    /// @param id: node identifier; @param incoming: read incoming edges when true; @param limit: maximum edges returned.
     pub fn impact_edges(&self, id: &str, incoming: bool, limit: usize) -> Result<Vec<Edge>> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let (column, filter, peer) = if incoming {
@@ -1539,7 +1539,7 @@ impl Store {
         } else {
             ("source", "kind = 'contains'", "target")
         };
-        self.query_edges(&format!("SELECT {EDGE_COLS} FROM edges WHERE {column} = ? AND {filter} ORDER BY kind, CASE WHEN kind = 'references' AND metadata LIKE '%\"fnRefIdentity\":\"proven\"%' THEN 0 ELSE 1 END, {peer}, line, col LIMIT {limit}"), &[&id])
+        self.query_edges(&format!("SELECT {EDGE_COLS} FROM edges WHERE {column} = ? AND {filter} ORDER BY kind, {peer}, line, col LIMIT {limit}"), &[&id])
     }
 
     /// Outgoing edges from a node. Preserves the source/kind index order (calls

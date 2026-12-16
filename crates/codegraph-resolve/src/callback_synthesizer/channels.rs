@@ -47,7 +47,7 @@ fn dispatcher_field(src: &str) -> Option<String> {
     re!(r"this\.(\w+)\.forEach\(").captures(src).and_then(|m| m.text(1).map(String::from))
 }
 
-/// Phase 1: field-backed observer channels (registrar/dispatcher share a store).
+/// @param ctx: resolution context.
 pub fn field_channel_edges(ctx: &Ctx) -> Vec<Edge> {
     struct Site {
         node: NodeRef,
@@ -126,13 +126,24 @@ pub fn field_channel_edges(ctx: &Ctx) -> Vec<Edge> {
                 if !seen.insert(key) {
                     continue;
                 }
+                let identity = if refs[0]
+                    .metadata
+                    .as_ref()
+                    .and_then(|m| m.get("fnRefIdentity"))
+                    .and_then(Value::as_str)
+                    == Some("proven")
+                {
+                    "proven"
+                } else {
+                    "unproven"
+                };
                 edges.push(calls_edge(
                     &disp.node.id,
                     &f.id,
                     Some(disp.node.start_line),
                     meta! {
                         "synthesizedBy" => "callback", "via" => reg.node.name.as_str(), "field" => reg.field.as_str(),
-                        // Where the callback was wired up (`scene.onUpdate(this.triggerRender)`).
+                        "fnRef" => true, "fnRefIdentity" => identity,
                         "registeredAt" => format!("{}:{}", caller.file_path, e_line),
                     },
                 ));

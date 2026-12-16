@@ -1092,7 +1092,7 @@ pub fn safe_slice(text: &str, from: usize, to: usize) -> &str {
 
 /// @param binding: pattern binding; @param name: local name; @param code: blanked source; @param include_import_derived: shadow dynamic-import bindings.
 fn binding_shadows_name(binding: &JsPatternBinding, name: &str, code: &str, include_import_derived: bool) -> bool {
-    if binding.unknown {
+    if binding.unknown && include_import_derived {
         return true;
     }
     for bound in &binding.names {
@@ -1140,7 +1140,7 @@ fn js_binding_encloses_reference_excluding(
     include_import_derived: bool,
 ) -> bool {
     if js_function_code_len(func, &r.file_path, ctx) > JS_SCOPE_SCAN_LIMIT {
-        return true;
+        return include_import_derived;
     }
     let through = js_function_code_through(func, &r.file_path, r.line, ctx);
     let line_start = through.rfind('\n').map_or(0, |p| p + 1);
@@ -1184,6 +1184,40 @@ fn js_binding_encloses_reference_excluding(
     });
     let full_code = &cached.0;
     let pattern_bindings = &cached.1;
+    let nodes = ctx.get_nodes_in_file(&r.file_path);
+    /// @param at: declaration offset in the enclosing function text.
+    let in_sibling_function = |at: usize| {
+        let (line, column) = js_code_position(full_code, func.start_line, at);
+        nodes.iter().any(|node| {
+            node.id != func.id
+                && matches!(node.kind, NodeKind::Function | NodeKind::Method)
+                && (node.start_line, node.start_column) <= (line, column)
+                && (line, column) <= (node.end_line, node.end_column)
+                && (node.start_line, node.start_column) != (line, column)
+                && !((node.start_line, node.start_column) <= (r.line, r.column)
+                    && (r.line, r.column) <= (node.end_line, node.end_column))
+        })
+    };
+    /// @param text: blanked source; @param at: declaration offset.
+    let declaration_binds_outside = |text: &str, at: usize| {
+        let Some((start, end)) = prev_js_token(text, at) else {
+            return true;
+        };
+        let prev = &text[start..end];
+        if matches!(prev, ";" | "{" | "}" | ")" | "export" | "default" | "else" | "do") {
+            return true;
+        }
+        if prev != "async" {
+            return prev.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+                && !matches!(prev, "return" | "typeof" | "await" | "yield" | "case" | "delete" | "void" | "in" | "of" | "instanceof");
+        }
+        match prev_js_token(text, start) {
+            None => true,
+            Some((before_start, before_end)) => {
+                matches!(&text[before_start..before_end], ";" | "{" | "}" | "export" | "default" | "else" | "do")
+            }
+        }
+    };
     /// @param binding: pattern binding.
     let is_declaration = |binding: &JsPatternBinding| binding.pattern_start != binding.start;
     /// @param binding: pattern binding.
@@ -1204,6 +1238,7 @@ fn js_binding_encloses_reference_excluding(
                 && binding.start < cut.len()
                 && binding_shadows_name(binding, name, full_code, include_import_derived)
                 && !binding_is_target(binding)
+                && !(binding.var && in_sibling_function(binding.start))
         })
         .map(|binding| (binding.start, binding.var))
         .collect();
@@ -1211,7 +1246,10 @@ fn js_binding_encloses_reference_excluding(
         declaration
             .captures_iter(&code)
             .filter_map(|m| m.get(0).map(|g| g.start()))
-            .filter(|&at| !js_declaration_is_target(&code, func, at, exclude_target))
+            .filter(|&at| {
+                declaration_binds_outside(&code, at)
+                    && !js_declaration_is_target(&code, func, at, exclude_target)
+            })
             .map(|at| (at, false)),
     );
     for (at, is_var) in declaration_starts {
@@ -1247,11 +1285,13 @@ fn js_binding_encloses_reference_excluding(
         declaration
             .captures_iter(full_code)
             .filter_map(|m| m.get(0).map(|g| g.start()))
-            .filter(|&at| !js_declaration_is_target(full_code, func, at, exclude_target))
+            .filter(|&at| {
+                declaration_binds_outside(full_code, at)
+                    && !js_declaration_is_target(full_code, func, at, exclude_target)
+            })
             .map(|at| (at, false)),
     );
     late_declarations.sort_unstable();
-    let nodes = ctx.get_nodes_in_file(&r.file_path);
     let mut brace_stack: Vec<usize> = Vec::new();
     let mut scanned = 0usize;
     for (decl_start, is_var) in late_declarations {
@@ -1809,6 +1849,179 @@ pub(crate) fn js_binding_around_reference_fnref(
     js_binding_around_reference_inner(name, r, ctx, target, true)
 }
 
+/// @param name: local name; @param r: reference; @param ctx: resolution context; @param target: candidate declaration.
+fn js_file_binding_shadows_reference(
+    name: &str,
+    r: &UnresolvedRef,
+    ctx: &Ctx,
+    target: Option<&Node>,
+) -> bool {
+    let Some(source) = ctx.read_file(&r.file_path) else {
+        return true;
+    };
+    if source.len() > JS_SCOPE_SCAN_LIMIT {
+        return true;
+    }
+    let cached = js_pattern_bindings_memo(ctx, format!("{}\0file", r.file_path), || {
+        String::from_utf16_lossy(&blanked_code_units(&source, None))
+    });
+    let code = &cached.0;
+    let mut line_starts = vec![0usize];
+    line_starts.extend(code.match_indices('\n').map(|(at, _)| at + 1));
+    /// @param line: one-based source line; @param column: UTF-16 column.
+    let offset = |line: u32, column: u32| {
+        let Some(&start) = line_starts.get(line.saturating_sub(1) as usize) else {
+            return code.len();
+        };
+        let end = line_starts
+            .get(line as usize)
+            .copied()
+            .unwrap_or(code.len());
+        start + utf16_prefix(&code[start..end], column as usize).len()
+    };
+    let reference = offset(r.line, r.column);
+    let target_offset = target
+        .filter(|target| target.file_path == r.file_path)
+        .map(|target| offset(target.start_line, target.start_column));
+    let closes = js_matching_closes(code);
+    /// @param at: byte offset inside the scope.
+    let enclosing_brace = |at: usize| {
+        code.match_indices('{')
+            .filter_map(|(open, _)| closes.get(open).copied().flatten().map(|close| (open, close)))
+            .filter(|&(open, close)| open < at && at < close)
+            .max_by_key(|&(open, _)| open)
+    };
+    let nodes = ctx.get_nodes_in_file(&r.file_path);
+    /// @param at: byte offset inside the function.
+    let function_at = |at: usize| {
+        let (line, column) = js_code_position(code, 1, at);
+        nodes
+            .iter()
+            .filter(|node| {
+                matches!(node.kind, NodeKind::Function | NodeKind::Method)
+                    && (node.start_line, node.start_column) <= (line, column)
+                    && (line, column) <= (node.end_line, node.end_column)
+            })
+            .min_by_key(|node| node.end_line.saturating_sub(node.start_line))
+    };
+    for binding in &cached.1 {
+        let pattern = safe_slice(code, binding.pattern_start, binding.pattern_end);
+        let unknown_named = binding.unknown
+            && Re::cached(&format!(r"(?<![\w$]){}(?![\w$])", escape_regex(name)), "").is_match(pattern);
+        if !(unknown_named || binding_shadows_name(binding, name, code, true)) {
+            continue;
+        }
+        if target_offset.is_some_and(|at| binding.pattern_start <= at && at <= binding.pattern_end) {
+            continue;
+        }
+        let declaration = binding.pattern_start != binding.start;
+        if declaration && binding.var {
+            match function_at(binding.start) {
+                None => return true,
+                Some(func) => {
+                    if (func.start_line, func.start_column) <= (r.line, r.column)
+                        && (r.line, r.column) <= (func.end_line, func.end_column)
+                    {
+                        return true;
+                    }
+                }
+            }
+            continue;
+        }
+        if declaration {
+            let for_head = prev_js_token(code, binding.start).is_some_and(|(open, close)| {
+                &code[open..close] == "("
+                    && prev_js_token(code, open).is_some_and(|(start, end)| {
+                        matches!(&code[start..end], "for" | "await")
+                    })
+            });
+            if for_head {
+                if let Some((open, _)) = prev_js_token(code, binding.start) {
+                    if let Some(close) = closes.get(open).copied().flatten() {
+                        let body = skip_js_ws(code, close + 1);
+                        if code.as_bytes().get(body) == Some(&b'{') {
+                            if let Some(end) = closes.get(body).copied().flatten() {
+                                if body < reference && reference < end {
+                                    return true;
+                                }
+                            }
+                        } else if body <= reference
+                            && reference < skip_js_expression(code, body, &[b';'])
+                        {
+                            return true;
+                        }
+                    }
+                }
+                continue;
+            }
+            match enclosing_brace(binding.start) {
+                None => return true,
+                Some((open, close)) => {
+                    if open < reference && reference < close {
+                        return true;
+                    }
+                }
+            }
+            continue;
+        }
+        let body = skip_js_ws(code, binding.end);
+        let brace = if binding.end > 0 && code.as_bytes().get(binding.end - 1) == Some(&b'{') {
+            Some(binding.end - 1)
+        } else if code.as_bytes().get(body) == Some(&b'{') {
+            Some(body)
+        } else {
+            None
+        };
+        if let Some(brace) = brace {
+            if let Some(close) = closes.get(brace).copied().flatten() {
+                if brace < reference && reference < close {
+                    return true;
+                }
+            }
+        } else if binding.arrow && binding.end <= reference {
+            let end = skip_js_expression(code, body, &[b',', b';', b')', b']', b'}']);
+            if reference < end {
+                return true;
+            }
+        }
+    }
+    let declaration = Re::cached(
+        &format!(r"\b(?:function\s*\*\s*|function\s+|class\s+){}(?![\w$])", escape_regex(name)),
+        "g",
+    );
+    for found in declaration.captures_iter(code) {
+        let at = found.get(0).unwrap().start();
+        if target_offset.is_some_and(|target| at <= target && target <= at + 32) {
+            continue;
+        }
+        let prev = prev_js_token(code, at).map(|(start, end)| &code[start..end]);
+        let binds = match prev {
+            None => true,
+            Some(";" | "{" | "}" | ")" | "export" | "default" | "else" | "do") => true,
+            Some("async") => match prev_js_token(code, prev_js_token(code, at).unwrap().0) {
+                None => true,
+                Some((start, end)) => matches!(&code[start..end], ";" | "{" | "}" | ")" | "export" | "default" | "else" | "do"),
+            },
+            Some(token) => {
+                token.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+                    && !matches!(token, "return" | "typeof" | "await" | "yield" | "case" | "delete" | "void" | "in" | "of" | "instanceof")
+            }
+        };
+        if !binds {
+            continue;
+        }
+        match enclosing_brace(at) {
+            None => return true,
+            Some((open, close)) => {
+                if open < reference && reference < close {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// @param name: local name; @param r: reference; @param ctx: resolution context; @param target: candidate declaration; @param include_import_derived: shadow dynamic-import bindings.
 fn js_binding_around_reference_inner(
     name: &str,
@@ -1825,6 +2038,9 @@ fn js_binding_around_reference_inner(
             })
         })
     }) {
+        return true;
+    }
+    if include_import_derived && js_file_binding_shadows_reference(name, r, ctx, target) {
         return true;
     }
     let nodes = ctx.get_nodes_in_file(&r.file_path);
@@ -1942,7 +2158,7 @@ fn enclosing_open_paren(source: &str, at: usize) -> Option<usize> {
 /// @param source: source text; @param name: local name; @param sites: sites.
 fn binds_at_sites(source: &str, name: &str, sites: &LocalBindingSites) -> bool {
     let patterns = local_binding_patterns(name, "y");
-    if sites.pattern_unknown || sites.pattern_names.contains(name) {
+    if sites.pattern_names.contains(name) {
         return true;
     }
     let mut from = 0usize;

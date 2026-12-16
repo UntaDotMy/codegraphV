@@ -1319,39 +1319,68 @@ pub fn is_python_bound_around_call(r: &UnresolvedRef, ctx: &Ctx) -> bool {
 /// @param name: local name; @param r: reference; @param ctx: resolution context.
 pub fn python_class_body_binds(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool {
     let nodes = ctx.get_nodes_in_file(&r.file_path);
-    let mut class: Option<&NodeRef> = None;
-    for node in nodes.iter() {
-        if node.kind == NodeKind::Class && node.start_line <= r.line && r.line <= node.end_line {
-            let replace = match class {
-                Some(current) => node.start_line > current.start_line,
-                None => true,
-            };
-            if replace {
-                class = Some(node);
+    let lines = python_member_lines(&r.file_path, ctx);
+    let statements = python_statement_starts(&r.file_path, ctx);
+    /// @param node: class or method node.
+    let header_end = |node: &NodeRef| {
+        let mut depth = 0i64;
+        for index in node.start_line.saturating_sub(1) as usize..lines.len() {
+            for (column, ch) in lines[index].char_indices() {
+                match ch {
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' => depth -= 1,
+                    ':' if depth == 0 => return (index as u32 + 1, column as u32),
+                    _ => {}
+                }
             }
         }
-    }
-    let Some(class) = class else {
+        (node.end_line, node.end_column)
+    };
+    let mut classes: Vec<&NodeRef> = nodes
+        .iter()
+        .filter(|node| {
+            node.kind == NodeKind::Class
+                && (node.start_line, node.start_column) <= (r.line, r.column)
+                && (r.line, r.column) <= (node.end_line, node.end_column)
+        })
+        .collect();
+    classes.sort_by_key(|node| node.end_line.saturating_sub(node.start_line));
+    let Some(mut class) = classes.first().copied() else {
         return false;
     };
+    if (r.line, r.column) <= header_end(class) {
+        let Some(parent) = classes.get(1).copied() else {
+            return false;
+        };
+        class = parent;
+    }
     for node in nodes.iter() {
         let in_method = (node.kind == NodeKind::Function || node.kind == NodeKind::Method)
             && node.start_line > class.start_line
-            && node.start_line <= r.line
-            && r.line <= node.end_line
-            && node.end_line <= class.end_line;
+            && (node.start_line, node.start_column) <= (r.line, r.column)
+            && (r.line, r.column) <= (node.end_line, node.end_column)
+            && node.end_line <= class.end_line
+            && (r.line, r.column) > header_end(node);
         if in_method {
             return false;
         }
     }
-    let lines = python_member_lines(&r.file_path, ctx);
-    let statements = python_statement_starts(&r.file_path, ctx);
     let own = python_own_lines(Some(class), &r.file_path, ctx);
     for &index in own.iter() {
         if (index as u32 + 1) < r.line
             && !python_line_bindings(&lines, index, &statements, name).is_empty()
         {
             return true;
+        }
+        if index as u32 + 1 == r.line {
+            let mut prefix_lines = lines.clone();
+            if let Some(line) = prefix_lines.get_mut(index) {
+                let cut = (r.column as usize).min(line.len());
+                line.truncate(cut);
+            }
+            if !python_line_bindings(&prefix_lines, index, &statements, name).is_empty() {
+                return true;
+            }
         }
     }
     for node in nodes.iter() {
@@ -1361,7 +1390,7 @@ pub fn python_class_body_binds(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool
                 || node.kind == NodeKind::Method
                 || node.kind == NodeKind::Class)
             && node.start_line > class.start_line
-            && node.start_line < r.line
+            && (node.start_line, node.start_column) < (r.line, r.column)
             && node.end_line <= class.end_line;
         if !direct {
             continue;

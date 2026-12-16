@@ -1405,9 +1405,18 @@ impl ReferenceResolver {
         }) {
             return true;
         }
+        let target_indent = lines
+            .get(start)
+            .map_or(0, |line| line.len() - line.trim_start().len());
         let mut open = 0i64;
-        for line in lines.iter().take(start).rev().take(64) {
-            let text = line.trim();
+        for line in lines.iter().take(start).rev() {
+            let blanked = String::from_utf16_lossy(
+                &crate::name_matcher::js_scope::blanked_code_units(line, None),
+            );
+            let text = blanked.trim();
+            if text.is_empty() {
+                continue;
+            }
             open += text.matches(')').count() as i64 - text.matches('(').count() as i64;
             if open > 0 {
                 continue;
@@ -1415,7 +1424,8 @@ impl ReferenceResolver {
             if text.starts_with('@') {
                 return true;
             }
-            if !text.is_empty() {
+            let indent = blanked.len() - blanked.trim_start().len();
+            if indent <= target_indent {
                 break;
             }
         }
@@ -1438,11 +1448,42 @@ impl ReferenceResolver {
         );
         let redef = Re::cached(
             &format!(
-                r"^(?:export\s+)?(?:async\s+)?(?:def|class|function\s*\*?|const|let|var)\s+{name}\b"
+                r"^\s*(?:export\s+)?(?:async\s+)?(?:def|class|function\s*\*?|const|let|var)\s+{name}\b"
             ),
             "",
         );
+        let python_rebind = Re::cached(
+            &format!(
+                r"(?:^|[;:])\s*(?:{name}\s*(?:\*\*|//|<<|>>|[+\-*/%&|^])?=(?!=)|(?:\([^)]*\b{name}\b[^)]*\)|\[[^\]]*\b{name}\b[^\]]*]|[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*\s*,\s*{name}\b|{name}\s*(?:,\s*[A-Za-z_]\w*)+)\s*=(?!=)|for\s+(?:\([^)]*\b{name}\b[^)]*\)|\[[^\]]*\b{name}\b[^\]]*]|{name})\s+in\b|with\b[^:]*\bas\s+{name}\b|except\b[^:]*\bas\s+{name}\b|del\s+(?:[A-Za-z_]\w*\s*,\s*)*{name}\b|\(\s*{name}\s*:=)"
+            ),
+            "",
+        );
+        let python_import = Re::cached(
+            &format!(r"^\s*(?:from\s+\S+\s+import\b[^#]*\bas\s+{name}\b|from\s+\S+\s+import\s+(?:\([^)]*\b{name}\b|[^#]*\b{name}\b)|import\s+(?:[A-Za-z_][\w.]*\s+as\s+{name}\b|{name}\b))"),
+            "",
+        );
         let python = reference.language == Language::Python;
+        let file_nodes = self.ctx.get_nodes_in_file(&reference.file_path);
+        if python {
+            let global_decl = Re::cached(&format!(r"(?:^|[;:])\s*global\s+(?:[A-Za-z_]\w*\s*,\s*)*{name}\b"), "");
+            for node in file_nodes.iter().filter(|node| {
+                matches!(node.kind, NodeKind::Function | NodeKind::Method)
+            }) {
+                let body: Vec<&String> = lines
+                    .iter()
+                    .skip(node.start_line.saturating_sub(1) as usize)
+                    .take((node.end_line + 1).saturating_sub(node.start_line) as usize)
+                    .collect();
+                if body.iter().any(|line| global_decl.is_match(line))
+                    && body.iter().any(|line| python_rebind.is_match(line))
+                {
+                    return true;
+                }
+            }
+            if lines.iter().filter(|line| python_import.is_match(line)).count() > 1 {
+                return true;
+            }
+        }
         if target.file_path == reference.file_path {
             let nested = if python {
                 lines
@@ -1473,16 +1514,23 @@ impl ReferenceResolver {
             let blanked = String::from_utf16_lossy(
                 &crate::name_matcher::js_scope::blanked_code_units(line, None),
             );
+            let line_number = index as u32 + 1;
             let module_level = if python {
-                !line.starts_with(char::is_whitespace)
+                !file_nodes.iter().any(|node| {
+                    matches!(node.kind, NodeKind::Function | NodeKind::Method | NodeKind::Class)
+                        && node.start_line < line_number
+                        && line_number <= node.end_line
+                })
             } else {
                 depth == 0
             };
             let own_declaration = target.file_path == reference.file_path
-                && index as u32 + 1 == target.start_line;
+                && line_number == target.start_line;
             if module_level
                 && !own_declaration
-                && (assign.is_match(line) || redef.is_match(line))
+                && (assign.is_match(&blanked)
+                    || redef.is_match(&blanked)
+                    || (python && python_rebind.is_match(&blanked)))
             {
                 return true;
             }
@@ -1511,7 +1559,32 @@ impl ReferenceResolver {
             &format!(r"^\s*(?:public\s+|private\s+|protected\s+|readonly\s+|static\s+)*{name}\s*(?::[^=;]+)?=(?![=>])"),
             "",
         );
-        lines.iter().any(|line| assign.is_match(line) || field.is_match(line))
+        let nodes = self.ctx.get_nodes_in_file(&target.file_path);
+        let owner = nodes
+            .iter()
+            .filter(|node| {
+                node.kind == NodeKind::Class
+                    && node.start_line <= target.start_line
+                    && target.end_line <= node.end_line
+            })
+            .min_by_key(|node| node.end_line.saturating_sub(node.start_line));
+        lines.iter().enumerate().any(|(index, line)| {
+            let line_number = index as u32 + 1;
+            let in_owner = owner.is_none_or(|owner| {
+                owner.start_line <= line_number && line_number <= owner.end_line
+            });
+            let in_nested_class = owner.is_some_and(|owner| {
+                nodes.iter().any(|node| {
+                    node.id != owner.id
+                        && node.kind == NodeKind::Class
+                        && owner.start_line <= node.start_line
+                        && node.end_line <= owner.end_line
+                        && node.start_line < line_number
+                        && line_number <= node.end_line
+                })
+            });
+            in_owner && !in_nested_class && (assign.is_match(line) || field.is_match(line))
+        })
     }
 
     /// @param r: resolved reference; @param target: candidate declaration.
@@ -1565,10 +1638,15 @@ impl ReferenceResolver {
                             && node.start_line <= r.original.line
                             && r.original.line <= node.end_line)
                 });
+            let in_class_or_enum = file_nodes.iter().any(|node| {
+                matches!(node.kind, NodeKind::Class | NodeKind::Enum)
+                    && node.start_line < line_number
+                    && line_number <= node.end_line
+            });
             let skip = (line_number >= target.start_line && line_number <= target.end_line)
                 || in_function
-                || (target.language == Language::Python
-                    && line.starts_with(char::is_whitespace));
+                || (target.language == Language::Python && in_class_or_enum)
+                || (is_js_family(target.language) && in_class_or_enum);
             if !skip {
                 for pattern in [&assign, &destructure, &increment] {
                     if let Some(found) = pattern.find(&blanked) {
@@ -1580,8 +1658,9 @@ impl ReferenceResolver {
                                 at_depth -= 1;
                             }
                         }
-                        let _ = at_depth;
-                        return true;
+                        if target.language == Language::Python || at_depth >= 0 {
+                            return true;
+                        }
                     }
                 }
             }

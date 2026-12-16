@@ -82,6 +82,10 @@ fn callers_exact_follows_fnref() {
         1,
         "duplicate identity asserted twice: {text}"
     );
+    assert!(
+        !text.contains("~at main.ts:3") && !text.contains("~at main.ts:5"),
+        "registration line asserted as a call site: {text}"
+    );
 }
 
 #[test]
