@@ -101,6 +101,7 @@ name_set!(PYTHON_BUILTIN_NAMES, [
 // imports bind, and whether it star-imports a module. References arrive grouped by file, so one
 // slot serves them all.
 crate::name_matcher::util::memo_map!(PythonFileBindingsMemo, (), Rc<(String, HashSet<String>, bool)>);
+crate::name_matcher::util::memo_map!(FnRefReboundMemo, String, bool);
 
 /// Whether a Python reference to a builtin's name (PYTHON_BUILTIN_NAMES) can only mean the builtin
 /// (upstream 962e8796, their #3232): written bare (`self.format()` and `errors.Timeout` name a
@@ -1425,6 +1426,13 @@ impl ReferenceResolver {
 
     /// @param target: candidate declaration.
     fn fnref_target_rebound(&self, target: &Node) -> bool {
+        crate::name_matcher::util::memoized::<FnRefReboundMemo>(&self.ctx, target.id.clone(), || {
+            self.fnref_target_rebound_uncached(target)
+        })
+    }
+
+    /// @param target: candidate declaration.
+    fn fnref_target_rebound_uncached(&self, target: &Node) -> bool {
         if target.language != Language::Python && !is_js_family(target.language) {
             return false;
         }

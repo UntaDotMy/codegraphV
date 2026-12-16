@@ -871,7 +871,7 @@ fn python_class_body_and_semicolon_suite_bindings_abstain() {
             "{name} asserted a class-body or semicolon-suite shadow as proven: {edges:?}"
         );
     }
-    let mut proven_count = 0usize;
+    let mut proven_sites = std::collections::HashSet::new();
     for node in fx.cg.store().get_all_nodes().unwrap() {
         if node.file_path != "main.py" {
             continue;
@@ -885,11 +885,11 @@ fn python_class_body_and_semicolon_suite_bindings_abstain() {
                 None => None,
             };
             if identity == Some("proven") {
-                proven_count += 1;
+                proven_sites.insert((edge.target.clone(), edge.line, edge.column));
             }
         }
     }
-    assert_eq!(proven_count, 2, "unexpected proven identity count in main.py");
+    assert_eq!(proven_sites.len(), 2, "unexpected proven identity sites in main.py: {proven_sites:?}");
     for name in ["inner_class_method", "inner_semicolon_nonlocal"] {
         let edges = fx.edges(name, "main.py");
         assert!(

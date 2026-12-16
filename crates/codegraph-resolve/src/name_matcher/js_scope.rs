@@ -1647,8 +1647,9 @@ pub fn is_import_shadowed_by_js_binding(
     {
         return false;
     }
-    // No function binds a name its file never does (read once per file and name).
-    if !is_locally_bound_js_name(name, &r.file_path, ctx) {
+    if r.reference_kind != ReferenceKind::FunctionRef
+        && !is_locally_bound_js_name(name, &r.file_path, ctx)
+    {
         return false;
     }
     if !member && is_calls(r) && bare_call_receiver(r, ctx).is_some() {
