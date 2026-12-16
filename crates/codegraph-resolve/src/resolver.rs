@@ -1343,12 +1343,21 @@ impl ReferenceResolver {
         };
         if target.decorators.as_ref().is_some_and(|decorators| !decorators.is_empty())
             || self.fnref_target_decorated(&target)
-            || self.fnref_target_rebound(&target)
+            || self.fnref_target_rebound(r, &target)
             || self.fnref_this_member_rebound(r, &target)
         {
             return false;
         }
         if self.fnref_reference_module_rebound(r, &target) {
+            return false;
+        }
+        if r.original.language == Language::Python
+            && crate::name_matcher::python::is_python_bound_around_call(&r.original, &self.ctx)
+            && !crate::name_matcher::python::python_nested_def_is_nearest_binding(
+                &r.original,
+                &self.ctx,
+            )
+        {
             return false;
         }
         let reference = &r.original;
@@ -1455,15 +1464,16 @@ impl ReferenceResolver {
         lines.iter().any(|line| assign.is_match(line) || field.is_match(line))
     }
 
-    /// @param target: candidate declaration.
-    fn fnref_target_rebound(&self, target: &Node) -> bool {
-        crate::name_matcher::util::memoized::<FnRefReboundMemo>(&self.ctx, target.id.clone(), || {
-            self.fnref_target_rebound_uncached(target)
+    /// @param r: resolved reference; @param target: candidate declaration.
+    fn fnref_target_rebound(&self, r: &ResolvedRef, target: &Node) -> bool {
+        let key = format!("{}\0{}\0{}", target.id, r.original.file_path, r.original.line);
+        crate::name_matcher::util::memoized::<FnRefReboundMemo>(&self.ctx, key, || {
+            self.fnref_target_rebound_uncached(r, target)
         })
     }
 
-    /// @param target: candidate declaration.
-    fn fnref_target_rebound_uncached(&self, target: &Node) -> bool {
+    /// @param r: resolved reference; @param target: candidate declaration.
+    fn fnref_target_rebound_uncached(&self, r: &ResolvedRef, target: &Node) -> bool {
         if target.language != Language::Python && !is_js_family(target.language) {
             return false;
         }
@@ -1480,6 +1490,7 @@ impl ReferenceResolver {
             &format!(r"(?:^|[;{{}}])\s*(?:\+\+|--)\s*{name}\b|(?:^|[;{{}}])\s*{name}\s*(?:\+\+|--)"),
             "",
         );
+        let file_nodes = self.ctx.get_nodes_in_file(&target.file_path);
         let mut depth = 0i64;
         for (index, line) in lines.iter().enumerate() {
             let line_number = index as u32 + 1;
@@ -1494,7 +1505,18 @@ impl ReferenceResolver {
                     net -= 1;
                 }
             }
+            let in_function = file_nodes
+                .iter()
+                .any(|node| {
+                    matches!(node.kind, NodeKind::Function | NodeKind::Method)
+                        && node.start_line <= line_number
+                        && line_number <= node.end_line
+                        && !(target.file_path == r.original.file_path
+                            && node.start_line <= r.original.line
+                            && r.original.line <= node.end_line)
+                });
             let skip = (line_number >= target.start_line && line_number <= target.end_line)
+                || in_function
                 || (target.language == Language::Python
                     && line.starts_with(char::is_whitespace));
             if !skip {

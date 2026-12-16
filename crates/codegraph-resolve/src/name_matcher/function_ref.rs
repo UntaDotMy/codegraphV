@@ -303,7 +303,7 @@ pub fn match_function_ref(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             if n.qualified_name.contains("::") {
                 nested_def_is_nearest
             } else {
-                !matches!(n.kind, NodeKind::Function | NodeKind::Class)
+                n.kind != NodeKind::Function
                     || !super::python::is_python_bound_around_call(r, ctx)
             }
         });
