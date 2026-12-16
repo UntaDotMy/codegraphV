@@ -819,6 +819,17 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_rust_doc_nested_generic_prefix_and_unsafe_block_regressions(self):
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "fn run() {\n/// @param value: v.\nif true {} == { let fs = [|value: u8| value]; }\n}\n")))
+        for text in (
+            "/// @param value: v.\nlet f: Pair<[u8; 1], Option<fn(value: u8)>> = todo!();\n",
+            "/// @param value: v.\nlet f: Pair<[u8; 1], unsafe fn(value: u8)> = todo!();\n",
+            "fn run() {\n/// @param value: v.\nif unsafe { true } { let fs = [|value: u8| value]; }\n}\n",
+            "fn run() {\n/// @param value: v.\nif !{ true } { let fs = [|value: u8| value]; }\n}\n",
+            "fn run() {\n/// @param value: v.\nif let Some(x) = unsafe { Some(1) } { let fs = [|value: u8| value]; }\n}\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
 
 if __name__ == "__main__":
     unittest.main()
