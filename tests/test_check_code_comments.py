@@ -838,6 +838,16 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_rust_doc_mut_ref_tuple_nested_and_unary_operand_regressions(self):
+        for text in (
+            "/// @param value: v.\ntype F = Pair<[u8; 1], (u8, fn(value: u8))>;\n",
+            "/// @param value: v.\ntype F = Pair<[u8; 1], &mut unsafe fn(value: u8)>;\n",
+            "/// @param value: v.\ntype F = Triple<[u8; 1], Vec<[u8; 2]>, unsafe extern \"C\" fn(value: u8)>;\n",
+            "fn run() {\n/// @param value: v.\nlet f: Result<Pair<[u8; 1], fn(u8)>, ()> = Pair(todo!(), |value: u8| value);\n}\n",
+            "fn run() {\n/// @param value: v.\nif unsafe { true } && !loop { break false } { let fs = [|value: u8| value]; }\n}\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
 
 if __name__ == "__main__":
     unittest.main()
