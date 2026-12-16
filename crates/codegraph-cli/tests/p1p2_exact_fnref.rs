@@ -1,0 +1,115 @@
+//! Exact fnRef traversal (0.0.17 accuracy): a function handed on as a
+//! value is dispatch for the exact surface only. The graph keeps the
+//! resolver's `references` edge with `fnRef` metadata and gains no
+//! synthesized `calls` edge (core graph-unchanged test); exact
+//! callers/callees/impact/explore follow that existing fnRef edge and
+//! assert it as `calls`. Mentions and comparisons record no fnRef
+//! edge, so they assert nothing. A returned bare name records no
+//! reference and is not invented.
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn binary(root: &Path, home: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_codegraphV"));
+    command
+        .current_dir(root)
+        .env_remove("CODEGRAPHV_MCP_TOOLS")
+        .env("CODEGRAPHV_NO_UPDATE_CHECK", "1")
+        .env("CODEGRAPHV_DAEMON", "0")
+        .env("DO_NOT_TRACK", "1");
+    for var in ["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME"] {
+        command.env(var, home);
+    }
+    command
+}
+fn out(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+fn err(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+fn project(files: &[(&str, &str)]) -> (tempfile::TempDir, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    for (name, body) in files {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+    let init = binary(dir.path(), home.path()).args(["init", "--yes", "."]).output().unwrap();
+    assert!(init.status.success(), "{} {}", out(&init), err(&init));
+    (dir, home)
+}
+fn run(dir: &Path, home: &Path, args: &[&str]) -> String {
+    let result = binary(dir, home).args(args).output().unwrap();
+    assert!(result.status.success(), "{} {}", out(&result), err(&result));
+    out(&result)
+}
+
+fn fixture() -> (tempfile::TempDir, tempfile::TempDir) {
+    project(&[
+        (
+            "a.ts",
+            "export function helper() { return 1; }\n\
+             export function other() { return 2; }\n",
+        ),
+        ("b.ts", "export function helper() { return 9; }\n"),
+        (
+            "main.ts",
+            "import { helper as util, other } from './a';\n\
+             export function apply_fn(cb: () => number) { return cb(); }\n\
+             export function run_it() { return apply_fn(util); }\n\
+             export function pick() { return util; }\n\
+             export function table() { const fns = [util, other]; return fns[0](); }\n\
+             export function mention() { return util.name; }\n\
+             export function compare() { return util === other; }\n\
+             export function top() { return run_it(); }\n",
+        ),
+    ])
+}
+
+#[test]
+fn callers_exact_follows_fnref() {
+    let (dir, home) = fixture();
+    let text = run(dir.path(), home.path(), &["callers", "helper", "--exact"]);
+    assert!(text.contains("S run_it function main.ts:3"), "{text}");
+    assert!(text.contains("E run_it -calls-> helper"), "{text}");
+    assert!(text.contains("E table -calls-> helper"), "{text}");
+    assert!(!text.contains("E pick -calls-> helper"), "returned name invented: {text}");
+    assert!(!text.contains("E mention -calls-> helper"), "{text}");
+    assert!(!text.contains("E compare -calls-> helper"), "{text}");
+    assert_eq!(
+        text.lines().filter(|l| *l == "E run_it -calls-> helper").count(),
+        1,
+        "duplicate identity asserted twice: {text}"
+    );
+}
+
+#[test]
+fn callees_exact_follows_fnref() {
+    let (dir, home) = fixture();
+    let text = run(dir.path(), home.path(), &["callees", "run_it", "--exact"]);
+    assert!(text.contains("E run_it -calls-> helper"), "{text}");
+    assert!(text.contains("E run_it -calls-> apply_fn"), "{text}");
+}
+
+#[test]
+fn impact_exact_follows_fnref() {
+    let (dir, home) = fixture();
+    let text = run(dir.path(), home.path(), &["impact", "helper", "-d", "2", "--exact"]);
+    assert!(text.contains("E run_it -calls-> helper"), "{text}");
+    assert!(text.contains("E top -calls-> run_it"), "depth-2 through fnRef: {text}");
+    assert!(!text.contains("E pick -calls-> helper"), "{text}");
+}
+
+#[test]
+fn explore_exact_follows_fnref() {
+    let (dir, home) = fixture();
+    let text = run(
+        dir.path(),
+        home.path(),
+        &["explore", "how does top reach helper", "--exact"],
+    );
+    assert!(text.contains("P[calls] top -> run_it -> helper"), "{text}");
+    assert!(text.contains("E run_it -calls-> helper"), "{text}");
+}
