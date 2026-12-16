@@ -1351,7 +1351,22 @@ def rust_type_alias_pointer_offsets(code):
 def rust_doc_applies(code, doc_end, pos):
     """@param code: masked Rust source. @param doc_end: documentation end offset. @param pos: callable offset."""
     prefix = code[doc_end:pos]
-    if code[pos:pos + 1] == "|" and re.match(r"\s*(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|extern|default)\s+)*(?:type|struct|enum|union|trait|impl|fn)\b", prefix) and (re.search(r"\blet\b", prefix) or re.search(r"(?:,|>)\s*(?:[A-Za-z_]\w*\s*)?=\s*\[$", prefix.rstrip())):
+    angle_depth = 0
+    brace_depth = 0
+    generic_let = False
+    for match in re.finditer(r"->|=>|<<|<=|>=|<|>|{|}|\blet\b", prefix):
+        token = match.group(0)
+        if token == "<":
+            angle_depth += 1
+        elif token == ">" and angle_depth > 0:
+            angle_depth -= 1
+        elif token == "{":
+            brace_depth += 1
+        elif token == "}" and brace_depth > 0:
+            brace_depth -= 1
+        elif token == "let" and angle_depth > 0 and brace_depth == 0:
+            generic_let = True
+    if re.match(r"\s*(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|extern|default)\s+)*(?:type|struct|enum|union|trait|impl|fn)\b", prefix) and (generic_let or (code[pos:pos + 1] == "|" and re.search(r"(?:,|>)\s*(?:[A-Za-z_]\w*\s*)?=\s*\[$", prefix.rstrip()))):
         return False
     stack = []
     pairs = {")": "(", "]": "[", "}": "{"}
@@ -1384,32 +1399,32 @@ def rust_doc_applies(code, doc_end, pos):
                 if following[:1] == ",":
                     continuation = generic_segment and bool(re.match(r",\s*(?:const\s+[A-Za-z_]\w*\s*:|'[A-Za-z_]\w*|(?!(?:let|fn|struct|enum|trait|impl|mod)\b)[A-Za-z_]\w*\s*(?::|=|,|>))", following))
                 elif following[:1] == ">":
-                    continuation = generic_segment and bool(re.match(r">\s*(?:\{|\(|;|=|where\b)", following))
+                    continuation = bool(re.search(r"\b(?:if|while|for)\b.*\bmatch\b", segment, re.S)) or ((generic_segment or bool(re.search(r"\b(?:let|static|const)\b[^;]*:", segment))) and bool(re.match(r">+\s*(?:\{|\(|;|=|where\b|,\s*(?:const\s+[A-Za-z_]\w*\s*:|'[A-Za-z_]\w*|[A-Za-z_]\w*\s*(?::|=)))", following)))
                 elif following[:1] == "{":
-                    continuation = bool(re.search(r"\b(?:if|while|match)\b", segment))
+                    continuation = bool(re.search(r"\b(?:if|while|match|for)\b", segment))
                 elif following[:1] in ".+-*/%&|^<>=!?:":
-                    continuation = "=" in segment or bool(re.search(r"\b(?:return|if|while|match)\b", segment))
+                    continuation = "=" in segment or bool(re.search(r"\b(?:return|if|while|match|let|static|const)\b", segment))
                 else:
-                    continuation = following[:1] in "])}"
+                    continuation = following[:1] in "])}" or bool(re.match(r"\s*(?:pub|async|unsafe|const|extern|default|type|struct|enum|union|trait|impl|fn|mod|static)\b", segment)) or segment.lstrip().startswith("#")
             elif closed[1] == "closure":
                 continuation = following[:1] in "])}" or (following[:1] == "," and bool(re.search(r"(?:^|[\[\(,{:]|=>)\s*\|[^|]*\|\s*$", segment)))
             elif re.match(r"else\b", following):
                 continuation = closed[1] == "block" and bool(re.search(r"\bif\b", segment)) and bool(re.match(r"else\s*(?:\{|if\b)", following))
             elif following[:1] == "{":
-                keywords = len(re.findall(r"\b(?:if|while|match)\b", segment))
+                keywords = len(re.findall(r"\b(?:if|while|match|for)\b", segment))
                 arrow_groups = min(segment.count("{"), segment.count("=>"))
                 body_segment = bool(re.search(r"\b(?:if|while)\s+(?!match\b)\S", segment)) and not segment.rstrip().endswith(("if", "while", "="))
                 else_if_body = bool(re.search(r"\belse\s+if\b", segment)) and (segment.rstrip().endswith("}") or bool(re.search(r"\belse\s+if\s+(?!match\b)\S", segment)))
-                compound_body = bool(re.search(r"\}\s*(?:&&|\|\||==|!=|<=|>=|<|>)(?!\s*match\b)", segment))
+                compound_body = bool(re.search(r"\}\s*(?:&&|\|\||==|!=|<=|>=|<<|>>|<|>|\.|\+|-|\*|/|%|&(?!&)|(?<!\|)\|(?!\|)|\^|\?|\[|as\b|await\b)(?!\s*match\b)", segment))
                 consumed = (1 if "=>" in code[closed[3]:index] or segment.rstrip().endswith("}") or body_segment else 0) + (1 if else_if_body else 0) + (1 if compound_body else 0)
                 continuation = closed[1] == "block" and keywords - arrow_groups - consumed > 0
             elif following[:1] == ">":
-                condition_operator = bool(re.search(r"\b(?:if|while)\b.*\bmatch\b", segment, re.S))
-                continuation = condition_operator or (header_generic and bool(re.match(r">\s*(?:\{|\(|;|=|where\b)", following)))
+                condition_operator = bool(re.search(r"\b(?:if|while|for)\b.*\bmatch\b", segment, re.S))
+                continuation = condition_operator or (header_generic and bool(re.match(r">+\s*(?:\{|\(|;|=|where\b|,\s*(?:const\s+[A-Za-z_]\w*\s*:|'[A-Za-z_]\w*|[A-Za-z_]\w*\s*(?::|=)))", following)))
             elif following[:1] == ",":
                 continuation = header_generic and bool(re.match(r",\s*(?:const\s+[A-Za-z_]\w*\s*:|'[A-Za-z_]\w*|(?!(?:let|fn|struct|enum|trait|impl|mod)\b)[A-Za-z_]\w*\s*(?::|=|,|>))", following))
-            elif following[:1] in ".+-*/%&|^<>=!?:":
-                condition_operator = bool(re.match(r"(?:&&|\|\||==|!=|<=|>=|<|>)", following)) and bool(re.search(r"\b(?:if|while)\b.*\bmatch\b", segment, re.S))
+            elif following[:1] in ".+-*/%&|^<>=!?:[(" or re.match(r"(?:as|await)\b", following):
+                condition_operator = bool(re.match(r"(?:&&|\|\||==|!=|<=|>=|<<|>>|<|>|\.|\+|-|\*|/|%|&|\||\^|\?|\[|\(|as\b|await\b)", following)) and bool(re.search(r"\b(?:if|while|for)\b.*\bmatch\b", segment, re.S))
                 continuation = closed[1] == "block" and (condition_operator or (("=" in segment or bool(re.search(r"\breturn\b", segment))) and not re.match(r"\s*(?:if|while|for|loop|match|unsafe)\b", segment)))
             else:
                 continuation = False

@@ -791,6 +791,16 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_rust_doc_operator_typed_binding_and_generic_guard_regressions(self):
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: v.\ntype F<T = Vec<u8>, let x = fn(value: u8)> = u8;\n")))
+        for text in (
+            "fn run() {\n/// @param value: v.\nif match 1 { _ => 1 } + 1 > 0 { let fs = [|value: u8| value]; }\n}\n",
+            "/// @param value: v.\nlet f: fn(u8) = |value: u8| value;\n",
+            "/// @param value: v.\npub(crate) type F<T = [u8; 2]> = fn(value: u8);\n",
+            "/// @param value: v.\nstruct S<T = Box<dyn Fn(u8)>> { f: fn(value: u8) }\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
 
 if __name__ == "__main__":
     unittest.main()
