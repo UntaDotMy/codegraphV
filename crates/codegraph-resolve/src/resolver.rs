@@ -1437,14 +1437,39 @@ impl ReferenceResolver {
             "",
         );
         let redef = Re::cached(
-            &format!(r"^(?:async\s+)?(?:def|class|function\s*\*?|const|let|var)\s+{name}\b"),
+            &format!(
+                r"^(?:export\s+)?(?:async\s+)?(?:def|class|function\s*\*?|const|let|var)\s+{name}\b"
+            ),
             "",
         );
-        lines.iter().enumerate().any(|(index, line)| {
+        let python = reference.language == Language::Python;
+        let mut depth = 0i64;
+        for (index, line) in lines.iter().enumerate() {
+            let blanked = String::from_utf16_lossy(
+                &crate::name_matcher::js_scope::blanked_code_units(line, None),
+            );
+            let module_level = if python {
+                !line.starts_with(char::is_whitespace)
+            } else {
+                depth == 0
+            };
             let own_declaration = target.file_path == reference.file_path
                 && index as u32 + 1 == target.start_line;
-            !own_declaration && (assign.is_match(line) || redef.is_match(line))
-        })
+            if module_level
+                && !own_declaration
+                && (assign.is_match(line) || redef.is_match(line))
+            {
+                return true;
+            }
+            for ch in blanked.chars() {
+                if ch == '{' {
+                    depth += 1;
+                } else if ch == '}' {
+                    depth -= 1;
+                }
+            }
+        }
+        false
     }
 
     /// @param r: resolved reference; @param target: candidate declaration.
