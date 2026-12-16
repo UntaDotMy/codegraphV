@@ -733,6 +733,16 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
 
+    def test_rust_doc_continuation_escape_and_nested_match_regressions(self):
+        for text in (
+            "fn run() {\n/// @param value: input value.\nlet x: Vec<u8> = { Vec::new() }, [|value: u8| value];\n}\n",
+            "fn run() {\n/// @param value: input value.\nstruct S<const N: usize = { 2 }> [|value: u8| value];\n}\n",
+            "fn run() {\n/// @param value: input value.\nif true {} else let fs = [|value: u8| value];\n}\n",
+            "fn run() {\n/// @param value: v. @param other: o.\nlet f = |other: u8| { other } { let fs = [|value: u8| value]; }\n}\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        self.assertEqual([], self.scan("lib.rs", "fn run() {\n/// @param value: input value.\nif match 1 { _ => true } { let fs = [|value: u8| value]; }\n}\n"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1187,8 +1187,9 @@ def rust_match_stored(code, opener, end):
 
 def rust_item_match(segment):
     """@param segment: masked Rust declaration segment."""
-    patterns = (("fn", r"\bfn\s+(?:r#)?[A-Za-z_]\w*\b"), ("impl", r"\bimpl\b"), ("trait", r"\btrait\s+(?:r#)?[A-Za-z_]\w*\b"), ("mod", r"\bmod\s+(?:r#)?[A-Za-z_]\w*\s*$"), ("const", r"\b(?:const|static)\s+(?:mut\s+)?(?:r#)?[A-Za-z_]\w*\b"), ("type", r"\b(?:struct|enum|union)\s+(?:r#)?[A-Za-z_]\w*\b"), ("extern", r"\bextern\b"), ("macro", r"\bmacro_rules!\s+(?:r#)?[A-Za-z_]\w*\b"))
-    for kind, pattern in patterns:
+    patterns = (("fn", r"\bfn\s+(?:r#)?[A-Za-z_]\w*\b"), ("impl", r"\bimpl\b"), ("trait", r"\btrait\s+(?:r#)?[A-Za-z_]\w*\b"), ("mod", r"\bmod\s+(?:r#)?[A-Za-z_]\w*\s*$"), ("const", r"\b(?:const|static)\s+(?:mut\s+)?(?!fn\b)(?:r#)?[A-Za-z_]\w*\b"), ("type", r"\b(?:struct|enum|union)\s+(?:r#)?[A-Za-z_]\w*\b"), ("extern", r"\bextern\s*$"), ("macro", r"\bmacro_rules!\s+(?:r#)?[A-Za-z_]\w*\b"))
+    candidates = []
+    for order, (kind, pattern) in enumerate(patterns):
         item = re.search(pattern, segment)
         if not item:
             continue
@@ -1205,7 +1206,10 @@ def rust_item_match(segment):
                 valid = False
                 break
         if valid:
-            return kind, item
+            candidates.append((item.start(), order, kind, item))
+    if candidates:
+        _, _, kind, item = min(candidates)
+        return kind, item
     return None
 
 
@@ -1370,18 +1374,25 @@ def rust_doc_applies(code, doc_end, pos):
             segment_start = closed[2]
             following = code[index + 1:pos].lstrip()
             segment = code[closed[2]:closed[3]]
-            header_generic = segment.rstrip().endswith("=") and "<" in segment
-            if re.match(r"else\b", following):
-                continuation = closed[1] == "block" and bool(re.search(r"\bif\b", segment))
+            item = rust_item_match(segment)
+            header_generic = bool(item) and segment.rstrip().endswith("=") and "<" in segment[item[1].start():]
+            if closed[1] == "closure":
+                continuation = following[:1] in ",])}"
+            elif re.match(r"else\b", following):
+                continuation = closed[1] == "block" and bool(re.search(r"\bif\b", segment)) and bool(re.match(r"else\s*(?:\{|if\b)", following))
             elif following[:1] == "{":
-                continuation = closed[1] == "block" and ((bool(re.search(r"\bmatch\b", segment)) and "=>" not in code[closed[3]:index]) or segment.rstrip().endswith(("if", "while")))
-            elif following[:1] in ">,":
-                continuation = header_generic
+                matches = list(re.finditer(r"\bmatch\b", segment))
+                scrutinee = bool(matches) and ("=>" not in code[closed[3]:index] or len(matches) > 1 or "=" in segment[:matches[0].start()] or bool(re.search(r"\breturn\b", segment[:matches[0].start()])))
+                continuation = closed[1] == "block" and (scrutinee or segment.rstrip().endswith(("if", "while")) or bool(re.search(r"\b(?:if|while)\b.*\bmatch\b", segment, re.S)))
+            elif following[:1] == ">":
+                continuation = header_generic and bool(re.match(r">\s*(?:\{|\(|;|where\b)", following))
+            elif following[:1] == ",":
+                continuation = header_generic and bool(re.match(r",\s*(?:const\b|['A-Za-z_])", following))
             elif following[:1] in ".+-*/%&|^<>=!?:":
                 continuation = closed[1] == "block" and ("=" in segment or bool(re.search(r"\breturn\b", segment))) and not re.match(r"\s*(?:if|while|for|loop|match|unsafe)\b", segment)
             else:
                 continuation = False
-            if char == "}" and not stack and closed[1] != "closure" and not continuation:
+            if char == "}" and not stack and not continuation:
                 completed_top_brace = True
         elif char == ";":
             if not stack:
