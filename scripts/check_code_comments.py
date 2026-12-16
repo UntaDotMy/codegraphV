@@ -1369,7 +1369,7 @@ def find_functions(path, lines, code_lines=None):
         if suffix == ".rs":
             for closure in re.finditer(r"(?:async\s+)?(?:move\s+)?\|([^|]{1,160})\|", code):
                 prefix = code[:closure.start()].rstrip()
-                stored = re.search(r"(?:\b(?:let|static|const)\s+(?:mut\s+)?[A-Za-z_]\w*\s*(?::[^=;]+)?=\s*[\(\[]?|[\w.\]]+\s*(?::|=)|\breturn|=>|\b(?:Box|Rc|Arc)::new\s*\(|\bSome\s*\(|\bvec!\s*\[|\.insert\s*\([^;]*,)\s*(?:move\s*)?$", prefix) or prefix in {"", "{"}
+                stored = re.search(r"(?:\b(?:let|static|const)\s+(?:mut\s+)?[A-Za-z_]\w*\s*(?::[^=;]+)?=\s*[\(\[]?|[\w.\]]+\s*(?::|=)|\breturn|=>|\b(?:Box|Rc|Arc)::new\s*\(|\bSome\s*\(|\bvec!\s*\[|\.(?:insert|push)\s*\([^;]*,?|\b(?:let|static|const)\b[^;]*=\s*[\(\[][^;]*,)\s*(?:move\s*)?$", prefix) or prefix in {"", "{"}
                 params_text = closure.group(1).strip()
                 if not stored or not params_text or any(token in params_text for token in ("==", "&&", "=>", ";")):
                     continue

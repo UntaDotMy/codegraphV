@@ -1221,3 +1221,72 @@ fn oversized_js_ordinary_call_survives_without_proven_identity() {
         "oversized scope kept proven identity: {edges:?}"
     );
 }
+
+#[test]
+fn rebound_forms_and_sibling_mutators_do_not_prove_identity() {
+    let fx = index(&[
+        (
+            "a.ts",
+            "export function helper() { return 1; }\nexport function other() { return 2; }\nexport function swap(flag: boolean) { if (flag) helper = other; return helper; }\n",
+        ),
+        (
+            "main.ts",
+            "import { helper } from './a';\nexport function apply_fn(cb: () => number) { return cb(); }\nexport function run_it() { return apply_fn(helper); }\n",
+        ),
+        (
+            "b.ts",
+            "export function helper() { return 1; }\nfunction other() { return 2; }\nexport function swap() { const identity = (helper: () => number) => helper; helper = other; return identity; }\nexport function apply_fn(cb: () => number) { return cb(); }\nexport function run_local() { return apply_fn(helper); }\n",
+        ),
+        (
+            "target.py",
+            "def helper():\n    return 1\n\ndef replace():\n    global helper\n    helper = lambda: 2\n",
+        ),
+        (
+            "consumer.py",
+            "from target import helper\n\ndef apply_fn(cb):\n    return cb()\n\ndef run_py():\n    return apply_fn(helper)\n",
+        ),
+        (
+            "nested.py",
+            "def apply_fn(cb):\n    return cb()\n\ndef outer():\n    def helper():\n        return 3\n    def mutator():\n        nonlocal helper\n        helper = lambda: 4\n    def inner():\n        return apply_fn(helper)\n    return inner\n",
+        ),
+        (
+            "event.ts",
+            "import { helper } from './a';\nexport function apply_fn(cb: () => number) { return cb(); }\nexport function register(bus: any) { apply_fn(helper); const inner = (helper: () => number) => bus.on('ready', helper); return inner; }\nexport function fire(bus: any) { bus.emit('ready'); }\n",
+        ),
+    ]);
+    for (name, file, target) in [
+        ("run_it", "main.ts", "helper@a.ts"),
+        ("run_local", "b.ts", "helper@b.ts"),
+        ("run_py", "consumer.py", "helper@target.py"),
+        ("inner", "nested.py", "helper@nested.py"),
+    ] {
+        let edges = fx.edges(name, file);
+        assert!(
+            !edges.iter().any(|e| e.contains(target) && e.contains("identity=proven")),
+            "{name} kept proven identity after rebound: {edges:?}"
+        );
+    }
+    let fire = fx.edges("fire", "event.ts");
+    assert!(
+        !fire.iter().any(|e| e.contains("synthesizedBy=event-emitter identity=proven")),
+        "event fallback laundered earlier proven reference: {fire:?}"
+    );
+}
+
+#[test]
+fn oversized_same_file_fnref_edge_survives_unproven() {
+    let padding = "x".repeat(300_000);
+    let main = format!(
+        "export function helper() {{ return 1; }}\nexport function apply_fn(cb) {{ return cb(); }}\nexport function run_it() {{ const pad = '{padding}'; return apply_fn(helper); }}\n"
+    );
+    let fx = index(&[("main.ts", &main)]);
+    let edges = fx.edges("run_it", "main.ts");
+    assert!(
+        edges.iter().any(|e| e.contains("references helper@main.ts") && e.contains("fnRef=true")),
+        "oversized scope deleted same-file fnRef edge: {edges:?}"
+    );
+    assert!(
+        !edges.iter().any(|e| e.contains("identity=proven")),
+        "oversized scope kept proven identity: {edges:?}"
+    );
+}

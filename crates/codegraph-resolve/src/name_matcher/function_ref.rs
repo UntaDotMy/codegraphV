@@ -312,6 +312,7 @@ pub fn match_function_ref(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
         }
     }
     if is_js_family(r.language)
+        && ctx.read_file(&r.file_path).is_none_or(|source| source.len() <= 262_144)
         && (is_locally_bound_js_name(&r.reference_name, &r.file_path, ctx)
             || candidates.iter().any(|n| n.file_path == r.file_path))
     {

@@ -398,6 +398,8 @@ class CodeCommentGateTests(unittest.TestCase):
             "let xs = Some(|value: u8| value);\n",
             "fn run() { handlers.insert(1, |value: u8| value); }\n",
             "fn run() { match x { _ => |value: u8| value } }\n",
+            "fn run() { handlers.push(|value: u8| value); }\n",
+            "let handlers = [|value: u8| value, |value: u8| value + 1];\n",
         ):
             self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
         self.assertEqual([], self.scan("lib.rs", "type F = fn(u8) -> u8;\n"))

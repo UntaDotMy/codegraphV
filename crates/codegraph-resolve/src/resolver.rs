@@ -1602,9 +1602,53 @@ impl ReferenceResolver {
         let Some(lines) = self.ctx.get_file_lines(&target.file_path) else {
             return false;
         };
+        if target.language == Language::Python {
+            let name = escape_regex(&target.name);
+            let rebind = Re::cached(
+                &format!(
+                    r"(?:^|[;:])\s*(?:{name}\s*(?:\*\*|//|<<|>>|[+\-*/%&|^])?=(?!=)|(?:\([^)]*\b{name}\b[^)]*\)|\[[^\]]*\b{name}\b[^\]]*]|[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*\s*,\s*{name}\b|{name}\s*(?:,\s*[A-Za-z_]\w*)+)\s*=(?!=)|for\s+(?:\([^)]*\b{name}\b[^)]*\)|\[[^\]]*\b{name}\b[^\]]*]|{name})\s+in\b|with\b[^:]*\bas\s+{name}\b|except\b[^:]*\bas\s+{name}\b|del\s+(?:[A-Za-z_]\w*\s*,\s*)*{name}\b|\(\s*{name}\s*:=)"
+                ),
+                "",
+            );
+            let import = Re::cached(
+                &format!(r"^\s*(?:from\s+\S+\s+import\b[^#]*\bas\s+{name}\b|from\s+\S+\s+import\s+(?:\([^)]*\b{name}\b|[^#]*\b{name}\b)|import\s+(?:[A-Za-z_][\w.]*\s+as\s+{name}\b|{name}\b))"),
+                "",
+            );
+            let global_decl = Re::cached(
+                &format!(r"(?:^|[;:])\s*global\s+(?:[A-Za-z_]\w*\s*,\s*)*{name}\b"),
+                "",
+            );
+            let nodes = self.ctx.get_nodes_in_file(&target.file_path);
+            for node in nodes.iter().filter(|node| {
+                matches!(node.kind, NodeKind::Function | NodeKind::Method)
+            }) {
+                let body: Vec<&String> = lines
+                    .iter()
+                    .skip(node.start_line.saturating_sub(1) as usize)
+                    .take((node.end_line + 1).saturating_sub(node.start_line) as usize)
+                    .collect();
+                if body.iter().any(|line| global_decl.is_match(line))
+                    && body.iter().any(|line| rebind.is_match(line))
+                {
+                    return true;
+                }
+            }
+            return lines.iter().enumerate().any(|(index, line)| {
+                let line_number = index as u32 + 1;
+                line_number != target.start_line
+                    && !nodes.iter().any(|node| {
+                        matches!(
+                            node.kind,
+                            NodeKind::Function | NodeKind::Method | NodeKind::Class
+                        ) && node.start_line < line_number
+                            && line_number <= node.end_line
+                    })
+                    && (rebind.is_match(line) || import.is_match(line))
+            });
+        }
         let name = escape_regex(&target.name);
         let assign = Re::cached(
-            &format!(r"(?:^|[;{{}}])\s*{name}\s*(?:\*\*|>>>?|<<|&&|\|\||\?\?|[+\-*/%&|^])?=(?![=>])"),
+            &format!(r"(?<![\w$.]){name}\s*(?:\*\*|>>>?|<<|&&|\|\||\?\?|[+\-*/%&|^])?=(?![=>])"),
             "",
         );
         let destructure = Re::cached(
@@ -1612,7 +1656,7 @@ impl ReferenceResolver {
             "",
         );
         let increment = Re::cached(
-            &format!(r"(?:^|[;{{}}])\s*(?:\+\+|--)\s*{name}\b|(?:^|[;{{}}])\s*{name}\s*(?:\+\+|--)"),
+            &format!(r"(?<![\w$.])(?:\+\+|--)\s*{name}\b|(?<![\w$.]){name}\s*(?:\+\+|--)"),
             "",
         );
         let file_nodes = self.ctx.get_nodes_in_file(&target.file_path);
@@ -1672,20 +1716,60 @@ impl ReferenceResolver {
                                 && matches!(node.kind, NodeKind::Function | NodeKind::Class)
                                 && func.start_line <= node.start_line
                                 && node.end_line <= func.end_line
-                        }) || crate::name_matcher::js_scope::js_code_binds_name(
-                            &target.name,
-                            func,
-                            &target.file_path,
-                            line_number,
-                            &self.ctx,
-                        )
+                        }) || {
+                            let decl = Re::cached(
+                                &format!(
+                                    r"\b(?:const|let|var)\s+(?:{}(?![\w$])|[\{{\[][^\}}\]]*\b{}\b[^\}}\]]*[\}}\]]\s*=)|\bcatch\s*\(\s*{}\b",
+                                    escape_regex(&target.name),
+                                    escape_regex(&target.name),
+                                    escape_regex(&target.name)
+                                ),
+                                "",
+                            );
+                            let param = Re::cached(
+                                &format!(r"[(,]\s*{}\s*[:=,)]", escape_regex(&target.name)),
+                                "",
+                            );
+                            lines
+                                .get(func.start_line.saturating_sub(1) as usize)
+                                .is_some_and(|line| param.is_match(line))
+                                || lines
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(index, _)| {
+                                        let at = *index as u32 + 1;
+                                        func.start_line <= at
+                                            && at <= line_number
+                                            && !file_nodes.iter().any(|node| {
+                                                node.id != func.id
+                                                    && matches!(
+                                                        node.kind,
+                                                        NodeKind::Function
+                                                            | NodeKind::Method
+                                                            | NodeKind::Class
+                                                    )
+                                                    && func.start_line <= node.start_line
+                                                    && node.end_line <= func.end_line
+                                                    && node.start_line <= at
+                                                    && at <= node.end_line
+                                            })
+                                    })
+                                    .any(|(_, line)| decl.is_match(line))
+                        }
                     });
             let skip = (line_number >= target.start_line && line_number <= target.end_line)
                 || (target.language == Language::Python && (in_function || in_any_function || in_class_or_enum))
                 || (is_js_family(target.language) && (in_class_or_enum || local_shadow || (target_nested && in_function)));
             if !skip {
                 for pattern in [&assign, &destructure, &increment] {
-                    if let Some(found) = pattern.find(&blanked) {
+                    for found in pattern.find_iter(&blanked) {
+                        let prefix = blanked[..found.start()].trim_end();
+                        if ["const", "let", "var", "function", "class"]
+                            .iter()
+                            .any(|keyword| prefix.ends_with(keyword))
+                        {
+                            continue;
+                        }
                         let mut at_depth = depth;
                         for ch in blanked[..found.start()].chars() {
                             if ch == '{' {

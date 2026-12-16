@@ -70,7 +70,6 @@ fn is_direct_call_edge(edge: &Edge) -> bool {
     matches!(edge.kind, EdgeKind::Calls | EdgeKind::Instantiates)
         && !edge.metadata.as_ref().is_some_and(|m| {
             m.get("fnRef").and_then(Value::as_bool) == Some(true)
-                && m.get("fnRefIdentity").and_then(Value::as_str) != Some("proven")
         })
 }
 /// @param edge: traversal edge being labelled.
@@ -134,7 +133,15 @@ pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Valu
             let rank = |edges: &[Edge]| {
                 if edges.iter().any(is_direct_call_edge) {
                     0
-                } else if edges.iter().any(is_proven_fnref) {
+                } else if edges.iter().any(|e| {
+                    is_proven_fnref(e)
+                        || (matches!(e.kind, EdgeKind::Calls | EdgeKind::Instantiates)
+                            && e.metadata.as_ref().is_some_and(|m| {
+                                m.get("fnRef").and_then(Value::as_bool) == Some(true)
+                                    && m.get("fnRefIdentity").and_then(Value::as_str)
+                                        == Some("proven")
+                            }))
+                }) {
                     1
                 } else {
                     2
@@ -261,10 +268,12 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
         let rows: Vec<&Value> = definition[rows_key].as_array().into_iter().flatten().collect();
         // A callee reached only by a type or value reference is not called (real-usage report
         // 0.0.14, finding 14): calls come first, the references after under their own heading.
+        let group_ids: Vec<&Value> = definition["overloads"].as_array().into_iter().flatten().collect();
         let called = |row: &Value| {
             callers
                 || data["edges"].as_array().into_iter().flatten().any(|e| {
-                    e["target"] == row["id"]
+                    group_ids.iter().any(|node| node["id"] == e["source"])
+                        && e["target"] == row["id"]
                         && ((matches!(e["kind"].as_str(), Some("calls" | "instantiates"))
                                 && !(e["metadata"]["fnRef"].as_bool() == Some(true)
                                     && e["metadata"]["fnRefIdentity"].as_str() != Some("proven")))

@@ -328,14 +328,17 @@ fn handler_at(ctx: &Ctx, env: &mut Env, facts: &FileFacts, m: &Caps, line: u32, 
         Tri::Null => return None,
         Tri::Undefined => {}
     }
-    resolved_reference(ctx, env, &sources, &ref_name, |_| true).or_else(|| if via_this { None } else { imported_function(ctx, facts, name).map(|n| (n, "unproven")) })
+    resolved_reference(ctx, env, &sources, &ref_name, |_| true)
+        .map(|(n, _)| (n, "unproven"))
+        .or_else(|| if via_this { None } else { imported_function(ctx, facts, name).map(|n| (n, "unproven")) })
 }
 
 /// @param ctx: resolution context; @param env: synthesis cache; @param facts: file facts; @param method: method name; @param chain: enclosing functions; @param sources: reference source ids.
 fn method_or_reference(ctx: &Ctx, env: &mut Env, facts: &FileFacts, method: &str, chain: &[NodeRef], sources: &[String]) -> Option<(NodeRef, &'static str)> {
     match own_method(ctx, env, facts, method, chain) {
         Tri::Value(n) => Some((n, "unproven")),
-        _ => resolved_reference(ctx, env, sources, &format!("this.{method}"), |_| true),
+        _ => resolved_reference(ctx, env, sources, &format!("this.{method}"), |_| true)
+            .map(|(n, _)| (n, "unproven")),
     }
 }
 

@@ -42,9 +42,9 @@ name-only matches, object-literal/static/instance members and other
 languages or shapes remain unproven until each path has its own proof and
 shadow test. A JavaScript namespace member such as `ns.helper` is not
 currently captured as a function-value reference, so it carries no proven
-identity. A target rebound by assignment, including assignment inside a mutator
-function for a top-level target in its module, unless that function
-declares a local namesake, or a `this.member` replaced by a field or
+identity. A target rebound by assignment in any expression position, including
+assignment inside a mutator function for a top-level target in its module
+unless that function itself declares a local namesake, or a `this.member` replaced by a field or
 constructor assignment, likewise stays unproven. The exact grammar
 is `S <name> <kind> <path>:<line>` for the representative definition,
 `E <source> -calls-> <target>` for an asserted direct or synthesized call,
@@ -53,9 +53,10 @@ is `S <name> <kind> <path>:<line>` for the representative definition,
 call. A registration site is never emitted as `~at`. When several same-name
 definitions compete for the representative slot, a definition with a direct
 call link wins over one reached only through a proven function value. Relation
-rows are ordered direct calls first, proven function values second and other
-references last before any limit applies, so registration rows cannot displace
-direct callers or callees. A proven function-value edge never extends exact
+rows are ordered direct calls first, proven function values and proven
+synthesized dispatch second and other references last before any limit
+applies, so registration rows cannot displace direct callers or callees.
+Synthesized dispatch lines are never emitted as `~at`. A proven function-value edge never extends exact
 impact depth; the registrar remains context unless a direct or synthesized
 call also links it toward the target.
 
@@ -72,8 +73,8 @@ identity; uncertainty withholds the proven marker without deleting an
 ordinary call or reference edge. A JavaScript/TypeScript file or enclosing
 function larger than the 262,144-byte scope-scan limit likewise abstains
 from identity proof, so bundled or minified code cannot make proof quadratic
-in file size; ordinary call and reference resolution keeps its existing
-scope scan. A late lexical declaration binds its whole block, a sibling
+in file size; ordinary call resolution keeps its existing scope scan and a
+same-file function-value edge remains unproven registration context. A late lexical declaration binds its whole block, a sibling
 block does not, and a replacing assignment, destructuring assignment,
 `for...of` assignment or nested mutator defeats proof for a nested
 declaration. A binding derived from a dynamic `import()` or `require()` call

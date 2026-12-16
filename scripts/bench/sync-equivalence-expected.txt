@@ -3,12 +3,12 @@
 # One row per line: <repo> <table> <-|+> <row as the gate's report prints it>.
 # The rows count only in a change that edits this file; a change that alters
 # the graph replaces them with its own.
-# Proven function-value identity: 302 fnRef edges gain fnRefIdentity where identity is
-# proven. Shadowed, replaced or otherwise uncertain function values abstain: 496 fnRef
-# edges are removed, with 338 unresolved references added. The remaining declared
-# deletions are 88 references, 4 instantiations and 1 call whose targets are no longer
-# asserted under the stricter identity rules. Synthesized callback edges propagate
-# identity, while event-emitter and Go fallback resolution stays unproven.
+# Proven function-value identity: 302 fnRef rows gain fnRefIdentity, replacing 302
+# unmarked rows; 194 further fnRef edges abstain and 338 unresolved references are
+# added, while 7 unresolved references are removed. Other declared graph changes are
+# 8 calls and 1 proven fnRef edge added, and 88 references, 4 instantiations and
+# 1 call removed under the stricter identity rules. Synthesized callback edges
+# propagate identity; event-emitter and Go fallback resolution stays unproven.
 serde_json edges + ('method:f41b7535d981b3255b687ef1e334d3e8', 'method:f41b7535d981b3255b687ef1e334d3e8', 'references', '{"confidence":0.95,"resolvedBy":"function-ref","refName":"Value::sort_all_objects","refKind":"function_ref","fnRef":true,"fnRefIdentity":"proven"}', 881, 53, None)
 serde_json edges - ('method:f41b7535d981b3255b687ef1e334d3e8', 'method:f41b7535d981b3255b687ef1e334d3e8', 'references', '{"confidence":0.95,"resolvedBy":"function-ref","refName":"Value::sort_all_objects","refKind":"function_ref","fnRef":true}', 881, 53, None)
 tokio edges + ('method:2f47c6f59bd2ffe2407d9d99d5dd5847', 'method:01e537847d4835cc84be8ac5aad33bfc', 'references', '{"confidence":0.95,"resolvedBy":"function-ref","refName":"Sender::new","refKind":"function_ref","fnRef":true,"fnRefIdentity":"proven"}', 1666, 57, None)

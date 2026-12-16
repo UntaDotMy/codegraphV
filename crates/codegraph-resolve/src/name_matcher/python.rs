@@ -1375,8 +1375,8 @@ pub fn python_class_body_binds(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool
     }
     if let Some(line) = lines.get(r.line.saturating_sub(1) as usize) {
         let prefix: String = line.chars().take(r.column as usize).collect();
-        let in_lambda_body = re!(r"\blambda\b[^:]*:[^;]*$").is_match(&prefix);
-        let in_comprehension = re!(r"[\[({][^;]*\bfor\b[^;]*\bin\b[^;]*$").is_match(&prefix);
+        let in_lambda_body = re!(r"\blambda\b[^:]*:[^;,]*$").is_match(&prefix);
+        let in_comprehension = re!(r"[\[({][^;]*\bfor\b[^;]*\bin\b[^;]*\b(?:for|if)\b[^;]*$").is_match(&prefix);
         if in_lambda_body || in_comprehension {
             return false;
         }
@@ -1554,6 +1554,41 @@ pub fn python_nested_def_is_nearest_binding(r: &UnresolvedRef, ctx: &Ctx) -> boo
             }
             continue;
         };
+        let sibling_nonlocal_rebind = nodes.iter().any(|child| {
+            child.id != scope.id
+                && child.id != nested.id
+                && matches!(child.kind, NodeKind::Function | NodeKind::Method)
+                && child.start_line > scope.start_line
+                && child.end_line <= scope.end_line
+                && !nodes.iter().any(|other| {
+                    other.id != scope.id
+                        && other.id != child.id
+                        && matches!(
+                            other.kind,
+                            NodeKind::Function | NodeKind::Method | NodeKind::Class
+                        )
+                        && other.start_line > scope.start_line
+                        && other.end_line <= scope.end_line
+                        && other.start_line <= child.start_line
+                        && other.end_line >= child.end_line
+                })
+                && {
+                    let own = python_own_lines(Some(child), &r.file_path, ctx);
+                    let child_bindings: Vec<PythonBinding> = own
+                        .iter()
+                        .flat_map(|&i| python_line_bindings(&lines, i, &statements, name))
+                        .collect();
+                    child_bindings
+                        .iter()
+                        .any(|b| matches!(b, PythonBinding::Nonlocal))
+                        && child_bindings
+                            .iter()
+                            .any(|b| !matches!(b, PythonBinding::Nonlocal))
+                }
+        });
+        if sibling_nonlocal_rebind {
+            return false;
+        }
         if scope_index == 0 && !closure_reference {
             if r.line <= nested.start_line {
                 return false;
