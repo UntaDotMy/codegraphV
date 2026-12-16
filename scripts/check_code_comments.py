@@ -1191,7 +1191,7 @@ def rust_block_stored(code, opener, end):
     segment = code[segment_start:opener]
     if "=>" in segment:
         return rust_match_stored(code, stack[-1][1], end) if stack and stack[-1][0] == "{" else True
-    if re.search(r"\bfn\s+(?:r#)?[A-Za-z_]\w*\s*(?:<.*>)?\s*\(.*\)[^;{}]*$", segment, re.S):
+    if re.search(r"\bfn\s+(?:r#)?[A-Za-z_]\w*\s*(?:<.*>)?\s*\(.*\)(?:\[[^\]]*\]|[^;{}\[\]])*$", segment, re.S):
         return True
     return rust_value_stored(code, opener, end)
 
@@ -1328,7 +1328,7 @@ def rust_doc_applies(code, doc_end, pos):
         char = code[index]
         if char in "([{":
             kind = "block"
-            if char == "{" and re.search(r"\bfn\s+(?:r#)?[A-Za-z_]\w*\s*(?:<.*>)?\s*\(.*\)[^;{}]*$", code[segment_start:index], re.S):
+            if char == "{" and re.search(r"\bfn\s+(?:r#)?[A-Za-z_]\w*\s*(?:<.*>)?\s*\(.*\)(?:\[[^\]]*\]|[^;{}\[\]])*$", code[segment_start:index], re.S):
                 kind = "function"
             stack.append((char, kind, segment_start))
             segment_start = index + 1
@@ -2313,7 +2313,7 @@ def rust_enclosing_item_spans(code, pos):
             if char == "{":
                 segment = code[segment_start:index]
                 item = None
-                for pattern in (r"\bfn\s+(?:r#)?[A-Za-z_]\w*\s*(?:<.*>)?\s*\(.*\)[^;{}]*$", r"\bimpl\b[^;{}]*$", r"\btrait\s+(?:r#)?[A-Za-z_]\w*\b[^;{}]*$", r"\bmod\s+(?:r#)?[A-Za-z_]\w*\s*$", r"\b(?:const|static)\s+(?:mut\s+)?(?:r#)?[A-Za-z_]\w*\b[^;{}]*$"):
+                for pattern in (r"\bfn\s+(?:r#)?[A-Za-z_]\w*\s*(?:<.*>)?\s*\(.*\)(?:\[[^\]]*\]|[^;{}\[\]])*$", r"\bimpl\b(?:\[[^\]]*\]|[^;{}\[\]])*$", r"\btrait\s+(?:r#)?[A-Za-z_]\w*\b(?:\[[^\]]*\]|[^;{}\[\]])*$", r"\bmod\s+(?:r#)?[A-Za-z_]\w*\s*$", r"\b(?:const|static)\s+(?:mut\s+)?(?:r#)?[A-Za-z_]\w*\b(?:\[[^\]]*\]|[^;{}\[\]])*$"):
                     item = re.search(pattern, segment, re.S)
                     if item:
                         break
@@ -2326,7 +2326,8 @@ def rust_enclosing_item_spans(code, pos):
             segment_start = index + 1
         elif char in pairs:
             if stack and stack[-1][0] == pairs[char]:
-                segment_start = stack.pop()[2]
+                restored = stack.pop()[2]
+                segment_start = index + 1 if char == "}" else restored
         elif char == ";":
             segment_start = index + 1
     return [span for _, span, _ in stack if span]
