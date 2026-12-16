@@ -1378,8 +1378,10 @@ def rust_doc_applies(code, doc_end, pos):
             header_generic = bool(item) and item[0] in {"type", "trait", "fn", "impl", "alias"} and segment.rstrip().endswith("=") and "<" in segment[item[1].start():]
             generic_segment = bool(item) and item[0] in {"type", "trait", "fn", "impl", "alias"} and "<" in segment[item[1].start():]
             if char in "])":
-                if following[:1] in ",>":
-                    continuation = generic_segment
+                if following[:1] == ",":
+                    continuation = generic_segment and bool(re.match(r",\s*(?:const\s+[A-Za-z_]\w*\s*:|'[A-Za-z_]\w*|(?!(?:let|fn|struct|enum|trait|impl|mod)\b)[A-Za-z_]\w*\s*(?::|=|,|>))", following))
+                elif following[:1] == ">":
+                    continuation = generic_segment and bool(re.match(r">\s*(?:\{|\(|;|=|where\b)", following))
                 elif following[:1] == "{":
                     continuation = bool(re.search(r"\b(?:if|while|match)\b", segment))
                 elif following[:1] in ".+-*/%&|^<>=!?:":
@@ -1394,14 +1396,16 @@ def rust_doc_applies(code, doc_end, pos):
                 keywords = len(re.findall(r"\b(?:if|while|match)\b", segment))
                 arrow_groups = min(segment.count("{"), segment.count("=>"))
                 body_segment = bool(re.search(r"\b(?:if|while)\s+(?!match\b)\S", segment)) and not segment.rstrip().endswith(("if", "while", "="))
-                consumed = 1 if "=>" in code[closed[3]:index] or segment.rstrip().endswith("}") or body_segment else 0
+                else_if_body = bool(re.search(r"\belse\s+if\b", segment)) and (segment.rstrip().endswith("}") or bool(re.search(r"\belse\s+if\s+(?!match\b)\S", segment)))
+                consumed = (1 if "=>" in code[closed[3]:index] or segment.rstrip().endswith("}") or body_segment else 0) + (1 if else_if_body else 0)
                 continuation = closed[1] == "block" and keywords - arrow_groups - consumed > 0
             elif following[:1] == ">":
                 continuation = header_generic and bool(re.match(r">\s*(?:\{|\(|;|=|where\b)", following))
             elif following[:1] == ",":
                 continuation = header_generic and bool(re.match(r",\s*(?:const\s+[A-Za-z_]\w*\s*:|'[A-Za-z_]\w*|(?!(?:let|fn|struct|enum|trait|impl|mod)\b)[A-Za-z_]\w*\s*(?::|=|,|>))", following))
             elif following[:1] in ".+-*/%&|^<>=!?:":
-                continuation = closed[1] == "block" and ("=" in segment or bool(re.search(r"\breturn\b", segment))) and not re.match(r"\s*(?:if|while|for|loop|match|unsafe)\b", segment)
+                condition_operator = following.startswith(("&&", "||")) and bool(re.search(r"\b(?:if|while)\b.*\bmatch\b", segment, re.S))
+                continuation = closed[1] == "block" and (condition_operator or (("=" in segment or bool(re.search(r"\breturn\b", segment))) and not re.match(r"\s*(?:if|while|for|loop|match|unsafe)\b", segment)))
             else:
                 continuation = False
             if not stack and not continuation:
@@ -1796,6 +1800,8 @@ def find_functions(path, lines, code_lines=None):
         """@param index: declaration line. @param start_column: declaration column. @param doc: documentation text. @param doc_range: documentation range."""
         if suffix != ".rs" or not doc:
             return doc, doc_range
+        if re.search(r"\b(?:fn|type|struct|enum|union|trait|impl|mod|const|static|extern|macro_rules!)\b[^;{}]*(?:;|\})", code_lines[index][:start_column]):
+            return "", None
         if index in claimed_doc_lines and claimed_doc_lines[index] < start_column:
             return "", None
         claimed_doc_lines[index] = min(start_column, claimed_doc_lines.get(index, start_column))

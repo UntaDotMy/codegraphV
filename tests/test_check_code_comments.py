@@ -757,6 +757,15 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertEqual([], self.scan("lib.rs", "fn run() {\n/// @param value: input value.\nif match match 1 { _ => true } { _ => true } { let fs = [|value: u8| value]; }\n}\n"))
         self.assertEqual([], self.scan("lib.rs", "/// @param value: input value.\ntype F<const N: usize = { 2 }> = fn(value: u8);\n"))
 
+    def test_rust_doc_generic_delimiter_compound_and_same_line_regressions(self):
+        for text in (
+            "/// @param value: v.\ntype F<T = [u8; 2], let fs = [|value: u8| value]> = u8;\n",
+            "fn run() {\n/// @param value: v.\nif true {} else if true {} { let fs = [|value: u8| value]; }\n}\n",
+            "/// @param value: v.\ntype F<T = (u8, u8)> = u8; type G = fn(value: u8);\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        self.assertEqual([], self.scan("lib.rs", "fn run() {\n/// @param value: v.\nif match 1 { _ => true } && match 2 { _ => true } { let fs = [|value: u8| value]; }\n}\n"))
+
 
 if __name__ == "__main__":
     unittest.main()
