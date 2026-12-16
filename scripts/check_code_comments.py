@@ -1350,6 +1350,9 @@ def rust_type_alias_pointer_offsets(code):
 
 def rust_doc_applies(code, doc_end, pos):
     """@param code: masked Rust source. @param doc_end: documentation end offset. @param pos: callable offset."""
+    prefix = code[doc_end:pos]
+    if re.match(r"\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:type|struct|enum|union|trait|impl|fn)\b", prefix) and (re.search(r"\blet\b", prefix) or re.search(r"(?:,|>)\s*(?:[A-Za-z_]\w*\s*)?=\s*\[", prefix)):
+        return False
     stack = []
     pairs = {")": "(", "]": "[", "}": "{"}
     segment_start = doc_end
@@ -1385,7 +1388,7 @@ def rust_doc_applies(code, doc_end, pos):
                 elif following[:1] == "{":
                     continuation = bool(re.search(r"\b(?:if|while|match)\b", segment))
                 elif following[:1] in ".+-*/%&|^<>=!?:":
-                    continuation = "=" in segment or bool(re.search(r"\breturn\b", segment))
+                    continuation = "=" in segment or bool(re.search(r"\b(?:return|if|while|match)\b", segment))
                 else:
                     continuation = following[:1] in "])}"
             elif closed[1] == "closure":
@@ -1397,14 +1400,15 @@ def rust_doc_applies(code, doc_end, pos):
                 arrow_groups = min(segment.count("{"), segment.count("=>"))
                 body_segment = bool(re.search(r"\b(?:if|while)\s+(?!match\b)\S", segment)) and not segment.rstrip().endswith(("if", "while", "="))
                 else_if_body = bool(re.search(r"\belse\s+if\b", segment)) and (segment.rstrip().endswith("}") or bool(re.search(r"\belse\s+if\s+(?!match\b)\S", segment)))
-                consumed = (1 if "=>" in code[closed[3]:index] or segment.rstrip().endswith("}") or body_segment else 0) + (1 if else_if_body else 0)
+                compound_body = bool(re.search(r"\}\s*(?:&&|\|\|)(?!\s*match\b)", segment))
+                consumed = (1 if "=>" in code[closed[3]:index] or segment.rstrip().endswith("}") or body_segment else 0) + (1 if else_if_body else 0) + (1 if compound_body else 0)
                 continuation = closed[1] == "block" and keywords - arrow_groups - consumed > 0
             elif following[:1] == ">":
                 continuation = header_generic and bool(re.match(r">\s*(?:\{|\(|;|=|where\b)", following))
             elif following[:1] == ",":
                 continuation = header_generic and bool(re.match(r",\s*(?:const\s+[A-Za-z_]\w*\s*:|'[A-Za-z_]\w*|(?!(?:let|fn|struct|enum|trait|impl|mod)\b)[A-Za-z_]\w*\s*(?::|=|,|>))", following))
             elif following[:1] in ".+-*/%&|^<>=!?:":
-                condition_operator = following.startswith(("&&", "||")) and bool(re.search(r"\b(?:if|while)\b.*\bmatch\b", segment, re.S))
+                condition_operator = bool(re.match(r"(?:&&|\|\||==|!=|<=|>=|<|>)", following)) and bool(re.search(r"\b(?:if|while)\b.*\bmatch\b", segment, re.S))
                 continuation = closed[1] == "block" and (condition_operator or (("=" in segment or bool(re.search(r"\breturn\b", segment))) and not re.match(r"\s*(?:if|while|for|loop|match|unsafe)\b", segment)))
             else:
                 continuation = False

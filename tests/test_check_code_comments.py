@@ -766,6 +766,18 @@ class CodeCommentGateTests(unittest.TestCase):
             self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
         self.assertEqual([], self.scan("lib.rs", "fn run() {\n/// @param value: v.\nif match 1 { _ => true } && match 2 { _ => true } { let fs = [|value: u8| value]; }\n}\n"))
 
+    def test_rust_doc_generic_let_compound_and_let_body_regressions(self):
+        for text in (
+            "/// @param value: v.\ntype F<T = Vec<u8>, let fs = [|value: u8| value]> = u8;\n",
+            "fn run() {\n/// @param value: v.\nif match 1 { _ => true } && x {} { let fs = [|value: u8| value]; }\n}\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        for text in (
+            "fn run() {\n/// @param value: v.\nif true {} else if let Some(_) = x { let fs = [|value: u8| value]; }\n}\n",
+            "fn run() {\n/// @param value: v.\nif (match 1 { _ => true }) && (match 2 { _ => true }) { let fs = [|value: u8| value]; }\n}\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
 
 if __name__ == "__main__":
     unittest.main()
