@@ -460,6 +460,17 @@ The TypeScript engine stays in `src/` as the parity reference. `scripts/bench/la
 diffs the two graphs on any repo, `scripts/bench/bench.py` reproduces the tables above, and
 `cargo xtask check-names` checks that no user-visible text still uses the original's names.
 
+## Changelog
+
+Release history lives in three places, all in this repository:
+
+- [`CHANGELOG.md`](CHANGELOG.md) — unreleased changes, plus the inherited upstream
+  history kept for provenance (see the note at the top of that file).
+- [`release-notes/`](release-notes/) — one file per codegraphV release,
+  [v0.0.1](release-notes/v0.0.1.md) through [v0.0.16](release-notes/v0.0.16.md).
+- [GitHub Releases](https://github.com/UntaDotMy/codegraphV/releases) — the published
+  release for each version, with its downloadable archives.
+
 ## License
 
 MIT, the same as the original. See [LICENSE](LICENSE): Copyright (c) 2026 Colby McHenry. The
