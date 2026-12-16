@@ -709,6 +709,14 @@ class CodeCommentGateTests(unittest.TestCase):
             (root / "lib.rs").write_text('const F: [[u8; 2]; 3] = [[1, 2]; 3];\nfn run() { include!("legacy.rs"); }\n')
             self.assertEqual([], CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}, {1}))
 
+    def test_rust_completed_item_doc_does_not_leak_into_container(self):
+        for text in (
+            "/// @param value: input value.\nfn other(value: u8) {}\nlet fs = [|value: u8| value];\n",
+            "fn run() {\n/// @param value: input value.\nstruct S { x: u8 }\nlet f = match 1 { _ => |value: u8| value };\n}\n",
+            "/// @param value: input value.\nstruct S { a: fn(value: u8) }\nstruct T { b: fn(value: u8) }\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1374,7 +1374,7 @@ def rust_doc_applies(code, doc_end, pos):
             if not stack:
                 return False
             segment_start = index + 1
-    return not any(kind == "function" for _, kind, _ in stack) and not (completed_top_brace and not stack)
+    return not any(kind == "function" for _, kind, _ in stack) and not completed_top_brace
 
 
 def rust_closure_doc(lines, string_code, code, offsets, pos, names):
