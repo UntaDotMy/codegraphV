@@ -1367,7 +1367,7 @@ def rust_doc_applies(code, doc_end, pos):
             brace_depth -= 1
         elif token == "let" and angle_depth > 0 and brace_depth == 0:
             generic_let = True
-        elif token == "=" and angle_depth > 0 and brace_depth == 0:
+        elif token == "=" and angle_depth > 0:
             generic_assignment = True
     generic_assignment_bracket = angle_depth > 0 and brace_depth == 0 and bool(re.search(r"=\s*\[$", prefix.rstrip()))
     if re.match(r"\s*(?:#\[[^\]]*\]\s*)*(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|extern|default)\s+)*(?:type|struct|enum|union|trait|impl|fn|let|static|const)\b", prefix) and (generic_let or (bool(re.match(r"(?:\||move\b|async\b)", code[pos:])) and (generic_assignment or generic_assignment_bracket or re.search(r"(?:,|>)\s*(?:[A-Za-z_]\w*\s*)?=\s*\[$", prefix.rstrip())))):
@@ -1407,7 +1407,7 @@ def rust_doc_applies(code, doc_end, pos):
                 elif following[:1] == "{":
                     continuation = bool(re.search(r"\b(?:if|while|match|for)\b", segment))
                 elif following[:1] in ".+-*/%&|^<>=!?:":
-                    continuation = "=" in segment or bool(re.search(r"\b(?:return|if|while|match|let|static|const)\b", segment))
+                    continuation = "=" in segment or following.startswith("->") or bool(re.search(r"\b(?:return|if|while|match|let|static|const)\b", segment))
                 else:
                     continuation = following[:1] in "])}" or bool(re.match(r"\s*(?:pub|async|unsafe|const|extern|default|type|struct|enum|union|trait|impl|fn|mod|static)\b", segment)) or segment.lstrip().startswith("#")
             elif closed[1] == "closure":
@@ -2098,7 +2098,7 @@ def find_functions(path, lines, code_lines=None):
                 continue
             doc, doc_range = rust_closure_doc(lines, string_code, joined_code, offsets, pointer.start(), names)
             documented = documented_params(doc)
-            outer = [item for item in functions if item[0] not in {"closure", "fn"} and item[1] <= index + 1 <= item[2] and item[4] == doc and item[5] and doc_range and item[5][:2] == doc_range[:2]]
+            outer = [item for item in functions if item[0] not in {"closure", "fn"} and len(item) > 6 and re.match(r"(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|extern|default)\s+)*fn\b", joined_code[item[6]:]) and item[1] <= index + 1 <= item[2] and item[4] == doc and item[5] and doc_range and item[5][:2] == doc_range[:2]]
             if outer and not any(name in documented and name not in outer[0][3] for name in names):
                 doc, doc_range = "", None
             functions.append(("fn", index + 1, line_at(end) + 1, names, doc, doc_range))

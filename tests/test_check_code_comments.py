@@ -901,6 +901,14 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_rust_doc_generic_assoc_declared_brace_leak_and_return_fn_regressions(self):
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "/// @param value: v.\nstruct S { f: <T as Trait<Assoc<U = move |value: u8| value>>>::Out }\n")))
+        for text in (
+            "/// @param value: v.\ntype F<'a> = <T as Trait<Assoc<'a> = fn(value: u8)>>::Out;\n",
+            "/// @param value: v.\nfn make() -> Pair<[u8; 1], &<T as Trait<Assoc = fn(value: u8)>>::Out> { todo!() }\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
 
 if __name__ == "__main__":
     unittest.main()
