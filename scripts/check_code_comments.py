@@ -1658,8 +1658,13 @@ def include_targets(path):
     return targets
 
 
-def scan_included(path, seen):
-    """@param path: source path. @param seen: visited real paths."""
+def scan_included(path, seen, changed=None):
+    """@param path: source path. @param seen: visited real paths. @param changed: changed lines."""
+    if changed is not None:
+        lines = path.read_text(errors="ignore").splitlines()
+        declaration = re.compile(r"\b(?:include\s*!|mod\s+(?:r#)?\w+\s*;|#\s*\[\s*(?:cfg_attr\(.*?,\s*)?path\s*=)")
+        if not any(1 <= line <= len(lines) and declaration.search(lines[line - 1]) for line in changed):
+            return []
     findings = []
     for include in include_targets(path):
         target = (path.parent / include).resolve()
@@ -1708,7 +1713,7 @@ def main(argv=None):
                                 findings.extend(scan_included(resolved, {resolved}))
             elif path.is_file() and is_source(path) and (not excluded(Path(name), args.exclude) or name in moved_source):
                 findings.extend(scan_file(path, None if name in full_scan else lines))
-                findings.extend(scan_included(path, {path.resolve()}))
+                findings.extend(scan_included(path, {path.resolve()}, None if name in full_scan else lines))
                 if re.search(r'include\s*!\s*[\(\{\[]\s*(?:concat!\s*\([^)]*env!|[A-Za-z_]\w*\s*[\)\}\]])', path.read_text(errors="ignore")):
                     findings.append(Finding(str(path), 1, "C005", "unresolved include target requires reviewer classification"))
         changed_targets = {(root / name).resolve() for name in changed if (root / name).is_file()}

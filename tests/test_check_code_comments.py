@@ -383,6 +383,13 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertEqual([], self.scan("lib.rs", text))
         stored = "let pick = |value: u8| value + 1;\n"
         self.assertIn("C003", self.codes(self.scan("lib.rs", stored)))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "resolver").mkdir()
+            (root / "resolver.rs").write_text("mod sync;\n/// @param value: input value.\nfn run(value: u8) {}\n")
+            (root / "resolver" / "sync.rs").write_text("// Summary explains logic.\nfn legacy(value: u8) {}\n")
+            self.assertEqual([], CHECKER.scan_included(root / "resolver.rs", {(root / "resolver.rs").resolve()}, {2, 3}))
+            self.assertTrue(CHECKER.scan_included(root / "resolver.rs", {(root / "resolver.rs").resolve()}, {1}))
 
 
 if __name__ == "__main__":
