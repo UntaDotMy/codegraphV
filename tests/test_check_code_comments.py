@@ -809,6 +809,16 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_rust_doc_delimiter_comma_fn_and_reverse_block_regressions(self):
+        for text in (
+            "/// @param value: v.\nlet f: Pair<[u8; 1], fn(value: u8)> = todo!();\n",
+            "fn run() {\n/// @param value: v.\nif { 0 } > match 1 { _ => 1 } { let fs = [|value: u8| value]; }\n}\n",
+            "fn run() {\n/// @param value: v.\nif { 0 } <= match 1 { _ => 1 } { let fs = [|value: u8| value]; }\n}\n",
+            "fn run() {\n/// @param value: v.\nif match 1 { _ => true } == unsafe { true } { let fs = [|value: u8| value]; }\n}\n",
+            "fn run() {\n/// @param value: v.\nif { true } == x { let fs = [|value: u8| value]; }\n}\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
 
 if __name__ == "__main__":
     unittest.main()
