@@ -3011,7 +3011,7 @@ def mask_doc_code(doc):
                     if not inner:
                         break
                     scan = inner.end()
-                    if inner.group(2).lower() == tag:
+                    if inner.group(2).lower() == tag and (inner.group(1) or not inner.group(3).rstrip().endswith("/")):
                         depth += -1 if inner.group(1) else 1
                         if not depth:
                             end = inner.end(); break
@@ -3166,6 +3166,8 @@ def mask_doc_code(doc):
                             for pos2 in range(len(open_mids) - 1, -1, -1):
                                 if open_mids[pos2].group(2).lower() == mid.group(2).lower():
                                     del open_mids[pos2:]; break
+                        elif mid.group(3).rstrip().endswith("/"):
+                            pass
                         else:
                             if open_mids and ((open_mids[-1].group(2).lower() == "p" and mid.group(2).lower() in {"div", "p", "section", "article", "ul", "ol", "table", "form", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6"}) or (open_mids[-1].group(2).lower() == "li" and mid.group(2).lower() == "li") or (open_mids[-1].group(2).lower() in {"dt", "dd"} and mid.group(2).lower() in {"dt", "dd"}) or (open_mids[-1].group(2).lower() in {"h1", "h2", "h3", "h4", "h5", "h6"} and mid.group(2).lower() in {"h1", "h2", "h3", "h4", "h5", "h6"}) or (open_mids[-1].group(2).lower() in {"td", "th"} and mid.group(2).lower() in {"td", "th", "tr"}) or (open_mids[-1].group(2).lower() in {"a", "button"} and mid.group(2).lower() == open_mids[-1].group(2).lower())):
                                 open_mids.pop()
