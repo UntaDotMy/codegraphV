@@ -2780,9 +2780,44 @@ def mask_doc_code(doc):
             """@param value: CSS identifier text."""
             def repl(match):
                 """@param match: CSS escape match."""
-                return chr(int(match.group(1), 16)) if match.group(1) else match.group(2)
-            return re.sub(r"\\(?:([0-9a-fA-F]{1,6})[ \t\n\r\f]?|(.))", repl, value, flags=re.S)
-        hidden, display, seen = False, None, set()
+                if match.group(1):
+                    point = int(match.group(1), 16)
+                    char = chr(point) if 0 < point <= 0x10FFFF and not 0xD800 <= point <= 0xDFFF else "\ufffd"
+                else:
+                    char = match.group(2)
+                return "\ue000" if char in " \t\n\r\f!;:()[]{},\"'/*" else char
+            return re.sub(r"\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[ \t\n\r\f])?|(.))", repl, value, flags=re.S)
+        def declarations(value):
+            """@param value: style attribute text."""
+            out, buf, quote, depth, index = [], [], None, 0, 0
+            while index < len(value):
+                char = value[index]
+                if quote:
+                    buf.append(char)
+                    if char == "\\" and index + 1 < len(value):
+                        buf.append(value[index + 1]); index += 1
+                    elif char == quote:
+                        quote = None
+                elif value.startswith("/*", index):
+                    close = value.find("*/", index + 2)
+                    buf.append(" ")
+                    index = len(value) if close < 0 else close + 1
+                elif char in "\"'":
+                    quote = char; buf.append(char)
+                elif char == "\\" and index + 1 < len(value):
+                    buf.append(value[index:index + 2]); index += 1
+                elif char == "(":
+                    depth += 1; buf.append(char)
+                elif char == ")":
+                    depth = max(0, depth - 1); buf.append(char)
+                elif char == ";" and not depth:
+                    out.append("".join(buf)); buf = []
+                else:
+                    buf.append(char)
+                index += 1
+            out.append("".join(buf))
+            return out
+        hidden, display, seen, custom = False, None, set(), {}
         for attr in re.finditer(r"([A-Za-z_:][\w:.-]*)(?:\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'=<>`]+)))?", attrs):
             name = attr.group(1).lower()
             if name in seen:
@@ -2790,25 +2825,49 @@ def mask_doc_code(doc):
             seen.add(name)
             if name == "hidden":
                 hidden = True
-            if name == "style":
-                value = next((group for group in attr.groups()[1:] if group is not None), "")
-                value = re.sub(r"/\*.*?\*/|/\*.*", "", html.unescape(value), flags=re.S)
-                for declaration in value.split(";"):
-                    prop, sep, val = declaration.partition(":")
-                    if not sep or css_unescape(prop.strip()).lower() != "display":
+            if name != "style":
+                continue
+            value = next((group for group in attr.groups()[1:] if group is not None), "")
+            parsed = []
+            for declaration in declarations(html.unescape(value)):
+                prop, sep, val = declaration.partition(":")
+                if sep:
+                    parsed.append((css_unescape(prop.strip(" \t\n\r\f")).lower(), val.strip(" \t\n\r\f")))
+            for prop, val in parsed:
+                if prop.startswith("--"):
+                    custom[prop] = val
+            def resolve(val, depth=0):
+                """@param val: display value. @param depth: substitution depth."""
+                match = re.fullmatch(r"var\(\s*(--[\w-]+)\s*(?:,(.*))?\)", val, flags=re.S | re.I)
+                if not match or depth > 4:
+                    return val
+                if match.group(1) in custom:
+                    return resolve(custom[match.group(1)].strip(" \t\n\r\f"), depth + 1)
+                return resolve(match.group(2).strip(" \t\n\r\f"), depth + 1) if match.group(2) is not None else "initial"
+            for prop, raw in parsed:
+                if prop not in {"display", "all"}:
+                    continue
+                val = css_unescape(resolve(raw)).lower()
+                important = bool(re.search(r"![ \t\n\r\f]*important$", val))
+                val = re.sub(r"![ \t\n\r\f]*important$", "", val).strip(" \t\n\r\f")
+                tokens = val.split()
+                valid = {"none", "block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid", "contents", "flow-root", "list-item", "table", "inline-table", "table-caption", "table-cell", "table-column", "table-column-group", "table-footer-group", "table-header-group", "table-row", "table-row-group", "ruby", "ruby-base", "ruby-text", "run-in", "math", "inherit", "initial", "unset", "revert", "revert-layer"}
+                if prop == "all":
+                    if val not in {"initial", "inherit", "unset", "revert", "revert-layer"}:
                         continue
-                    val = css_unescape(val.strip()).lower()
-                    important = bool(re.search(r"!\s*important$", val))
-                    val = re.sub(r"!\s*important$", "", val).strip()
-                    if val not in {"none", "block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid", "contents", "flow-root", "list-item", "table", "inline-table", "table-row", "table-cell", "run-in", "inherit", "initial", "unset", "revert", "revert-layer"} and "(" not in val:
+                    val = "revert" if val.startswith("revert") else "initial"
+                elif not tokens or any(token not in valid | {"flow", "list-item"} for token in tokens) or (len(tokens) > 1 and "none" in tokens):
+                    if not re.fullmatch(r"(?:var|env)\(.*\)", val, flags=re.S):
                         continue
-                    if display is None or important or not display[1]:
-                        display = (val, important)
-        return bool(display and display[0] == "none") or (hidden and display is None)
+                    val = "initial"
+                if display is None or important or not display[1]:
+                    display = (val, important)
+        return bool(display and display[0] == "none") or (hidden and (display is None or display[0].startswith("revert")))
     def mask_non_rendered(source):
         """@param source: documentation text."""
         tag_re = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9-]*)((?:[^>\"']|\"[^\"]*\"|'[^']*')*)>", re.S)
         void = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
+        raw = {"script", "style", "template", "title", "textarea", "xmp", "iframe", "noembed", "noframes"}
         out, index = [], 0
         while True:
             match = tag_re.search(source, index)
@@ -2820,9 +2879,30 @@ def mask_doc_code(doc):
                 out.append(source[index:match.end()])
                 index = match.end()
                 continue
-            depth, end = 1, len(source)
-            for inner in tag_re.finditer(source, match.end()):
-                if inner.group(2).lower() != tag:
+            depth, end, scan = 1, len(source), match.end()
+            while True:
+                inner = tag_re.search(source, scan)
+                if not inner:
+                    break
+                name = inner.group(2).lower()
+                if not inner.group(1) and name in raw and name != tag:
+                    nested, scan = 1, inner.end()
+                    while True:
+                        close = tag_re.search(source, scan)
+                        if not close:
+                            scan = len(source); break
+                        scan = close.end()
+                        if close.group(2).lower() != name:
+                            continue
+                        if close.group(1):
+                            nested -= 1
+                            if not nested:
+                                break
+                        elif name == "template":
+                            nested += 1
+                    continue
+                scan = inner.end()
+                if name != tag:
                     continue
                 if inner.group(1):
                     depth -= 1

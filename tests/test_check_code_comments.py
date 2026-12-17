@@ -1573,6 +1573,12 @@ class CodeCommentGateTests(unittest.TestCase):
             ("lib.rs", "/// <span style=\"display:n\\6fne\">@param value: v.</span>\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// <span style=\"display:none;display:banana\">@param value: v.</span>\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// <span style=\"display:none\" style=\"display:block\">@param value: v.</span>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <span style=\"content:'/*';display:none\">@param value: v.</span>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <span style=\"display:none;display:banana()\">@param value: v.</span>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <span style=\"--x:none;display:var(--x)\">@param value: v.</span>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <div hidden style=\"display:revert\">@param value: v.</div>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <div hidden><template></div></template>@param value: v.</div>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <div hidden><script>var s=\"</div>\";</script>@param value: v.</div>\nfn g(value: u8) {}\n"),
             ("sample.js", "/** <div hidden>@param value: v.</div> */\nfunction g(value) {}\n"),
             ("sample.py", "def g(value):\n    \"\"\"<span style=\\\"display:none\\\">@param value: v.</span>\"\"\"\n    pass\n"),
         ):
@@ -1588,6 +1594,9 @@ class CodeCommentGateTests(unittest.TestCase):
             ("lib.rs", "/// <div data-hidden title=\"hidden\">@param value: v.</div>\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// <div hidden style=\"display:block\">@param value: v.</div>\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// <span style=\"display:block\" style=\"display:none\">@param value: v.</span>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <span style=\"display:no/**/ne\">@param value: v.</span>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <span style=\"display:none;display:inline flow-root\">@param value: v.</span>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <div hidden style=\"all:initial\">@param value: v.</div>\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// <template>x</template> @param value: v.\nfn g(value: u8) {}\n"),
         ):
             self.assertEqual([], self.scan(name, text), text)
