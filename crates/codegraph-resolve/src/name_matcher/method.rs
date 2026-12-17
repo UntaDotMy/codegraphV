@@ -103,15 +103,45 @@ pub fn receiver_link(receiver: &str) -> &str {
     }
 }
 
-/// Whether a JS/TS value only named like a class (`ky` beside `class Ky`) would wrongly reach its static method.
-/// @param receiver - the call receiver; @param method - the candidate method node.
-fn js_namesake_static(receiver: &str, method: &Node) -> bool {
-    is_js_family(method.language)
-        && method.is_static == Some(true)
-        && owner_of(&method.qualified_name).is_some_and(|owner| {
-            owner != receiver_link(receiver)
-                && owner.eq_ignore_ascii_case(receiver_link(receiver))
-        })
+/// Whether a JS/TS value only named like a class (`ky` beside `class Ky`, or `sub` beside a subclass) would wrongly reach a static method.
+/// @param receiver - the call receiver; @param method - the candidate method node; @param ctx - resolution context.
+fn js_namesake_static(receiver: &str, method: &Node, ctx: &Ctx) -> bool {
+    if !is_js_family(method.language) || method.is_static != Some(true) {
+        return false;
+    }
+    let link = receiver_link(receiver);
+    let Some(owner) = owner_of(&method.qualified_name) else {
+        return false;
+    };
+    if owner != link && owner.eq_ignore_ascii_case(link) {
+        return true;
+    }
+    // A value named like a subclass is still an instance: it cannot reach a static method the
+    // subclass inherits from the method's owner either.
+    let mut chars = link.chars();
+    let capitalized = match chars.next() {
+        Some(first) if first.is_ascii_lowercase() => {
+            first.to_ascii_uppercase().to_string() + chars.as_str()
+        }
+        _ => return false,
+    };
+    let mut frontier = vec![capitalized];
+    for _ in 0..4 {
+        let mut next = Vec::new();
+        for name in &frontier {
+            for supertype in es_class_supertypes(name, method.language, ctx) {
+                if supertype == owner {
+                    return true;
+                }
+                next.push(supertype);
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    false
 }
 
 pub fn split_camel_case(s: &str) -> Vec<String> {
@@ -1914,7 +1944,7 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             if let Some(method) = method {
                 // Upstream 1.6.6 (#3429): a value only named like the class is an instance, and an
                 // instance cannot reach the class's static method.
-                if js_namesake_static(&object_or_class, &method) {
+                if js_namesake_static(&object_or_class, &method, ctx) {
                     continue;
                 }
                 if through_cpp_namespace() {
@@ -2080,7 +2110,7 @@ fn match_by_method_name(
     // Upstream 1.6.6 (#3429): the by-name guess likewise never lands on a static method of a
     // class the receiver is only named like; an instance method of that name stays reachable.
     if is_js_family(r.language) {
-        target.retain(|m| !js_namesake_static(object_or_class, m));
+        target.retain(|m| !js_namesake_static(object_or_class, m, ctx));
     }
     // Nor a Ruby test another suite's: its classes exist only in that suite's runs
     // (is_ruby_declaration_visible). The ones left are scored as they were with it among them,

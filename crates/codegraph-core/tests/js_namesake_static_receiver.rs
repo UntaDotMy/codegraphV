@@ -42,20 +42,22 @@ fn a_value_named_like_a_class_links_no_static_method() {
     let (_dir, cg) = index(&[
         (
             "src/ky.js",
-            "export class Ky {\n  static create() {}\n  run() {}\n}\n",
+            "export class Ky {\n  static create() {}\n  run() {}\n}\nexport class Sub extends Ky {}\n",
         ),
         (
             "src/use.js",
-            "import { Ky } from './ky';\n\
+            "import { Ky, Sub } from './ky';\n\
              export function viaValue(ky) { ky.create(); ky.run(); }\n\
-             export function viaClass() { Ky.create(); }\n\
+             export function viaSub(sub) { sub.create(); sub.run(); }\n\
+             export function viaClass() { Ky.create(); Sub.create(); }\n\
              const alias = Ky;\n\
              export function viaAlias() { alias.create(); }\n",
         ),
     ]);
     let calls = calls_from(&cg, "src/use.js");
     assert!(!calls.contains("viaValue -> Ky::create"), "static leaked to a value: {calls:?}");
-    for want in ["viaValue -> Ky::run", "viaClass -> Ky::create", "viaAlias -> Ky::create"] {
+    assert!(!calls.contains("viaSub -> Ky::create"), "inherited static leaked to a value: {calls:?}");
+    for want in ["viaValue -> Ky::run", "viaSub -> Ky::run", "viaClass -> Ky::create", "viaAlias -> Ky::create"] {
         assert!(calls.contains(want), "missing {want} in {calls:?}");
     }
     cg.close();
