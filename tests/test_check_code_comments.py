@@ -1455,9 +1455,14 @@ class CodeCommentGateTests(unittest.TestCase):
             ("lib.rs", "/// Use ``` zig should_panic(expected = \"x\").\n/// @param value: v.\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// Use ``` zig ignore.\n/// @param value: v.\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// Use ``` rust.\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use ``` zig.\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use a fence like ``` zig\n/// @param value: v.\n/// ```\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use a fence like ``` nim\n/// @param value: v.\n/// ```\nfn g(value: u8) {}\n"),
             ("lib.rs", "///  > Example:\n///  >\n///  >     @param value: v.\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// Example\n/// ===\n///     @param value: v.\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// Example\n/// ---\n///     @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Example\n/// -\n///     @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Example\n/// --\n///     @param value: v.\nfn g(value: u8) {}\n"),
         ):
             self.assertIn("C003", self.codes(self.scan(name, text)), text)
         for name, text in (
@@ -1483,6 +1488,7 @@ class CodeCommentGateTests(unittest.TestCase):
             ("lib.rs", "/// @param value: v. Mention ```rust ignore fences.\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// Use ``` to ignore\n/// @param value: v.\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// Mention ``` zig ignore fences.\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Mention ``` zig fences.\n/// @param value: v.\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// <code>x</code> @param value: v.\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// @param <code>value</code>: v.\nfn g(value: u8) {}\n"),
         ):

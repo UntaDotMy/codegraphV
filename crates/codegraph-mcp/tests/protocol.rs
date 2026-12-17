@@ -45,15 +45,51 @@ fn file_project_path_keeps_the_sensitive_folder_refusal() {
     assert_eq!(handler.open_project_count(), 0);
 }
 #[test]
-fn initialize_advertises_a_title_and_an_inline_icon() {
+fn initialize_advertises_a_title_without_an_inline_icon() {
     let mut session = Session::new(None, false);
     let init = request(&mut session, 1, "initialize", json!({}));
     let info = &init["result"]["serverInfo"];
     assert_eq!(info["name"], "codegraphV");
     assert_eq!(info["title"], "CodeGraphV");
     assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
-    assert!(info["icons"][0]["src"].as_str().unwrap().starts_with("data:image/svg+xml;base64,"));
-    assert_eq!(info["icons"][0]["mimeType"], "image/svg+xml");
+    assert!(info.get("icons").is_none(), "no inline icon in the envelope: {info}");
+}
+
+#[test]
+fn no_root_schema_keeps_project_path_compact_on_all_nine_tools() {
+    let definitions = codegraph_mcp::tools::tool_definitions(true);
+    assert_eq!(definitions.len(), 9);
+    for definition in &definitions {
+        let schema = &definition["inputSchema"];
+        assert_eq!(schema["type"], "object", "{}", definition["name"]);
+        assert_eq!(
+            schema["properties"]["projectPath"],
+            json!({}),
+            "{}",
+            definition["name"]
+        );
+        let required = schema["required"].as_array().cloned().unwrap_or_default();
+        assert!(
+            required.iter().all(|v| v != "projectPath"),
+            "{}: {required:?}",
+            definition["name"]
+        );
+    }
+    let compact = serde_json::to_string(&definitions).unwrap();
+    assert!(
+        compact.len() <= 1902,
+        "no-root tools compact is {} bytes, over the 1902 budget",
+        compact.len()
+    );
+    let indexed = codegraph_mcp::tools::tool_definitions(false);
+    assert_eq!(indexed.len(), 9);
+    for definition in &indexed {
+        assert!(
+            definition["inputSchema"]["properties"].get("projectPath").is_none(),
+            "{}",
+            definition["name"]
+        );
+    }
 }
 
 #[test]

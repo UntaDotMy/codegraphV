@@ -2737,7 +2737,7 @@ def mask_doc_code(doc):
             kept.append("")
             continue
         kept.append(line)
-        if re.match(r"(?:#{1,6}(?:\s|$)|=+\s*$|-{3,}\s*$)", contents[index][0].strip()):
+        if re.match(r"(?:#{1,6}(?:\s|$)|=+\s*$|-+\s*$)", contents[index][0].strip()):
             previous_blank = True
         runs = list(re.finditer(r"```+|~~~+", line))
         if len(runs) == 1:
@@ -2747,7 +2747,7 @@ def mask_doc_code(doc):
                 rest = rest.rstrip()[:-1]
             token = r"(?:=|(?=[^\s]*[A-Za-z0-9])[^\s`~!?]*[^\s`~!?.])"
             info = re.fullmatch(r"\s*(?:" + token + r"[ \t]+)*" + token + r"\s*(?:\*/)?\s*", rest)
-            lang = re.match(r"\s+(?:rust|rs|javascript|js|typescript|ts|jsx|tsx|python3?|py|java|c\+\+|c#|cpp|cs|go|golang|sh|bash|zsh|shell|jsonc?|toml|ya?ml|xml|html|css|scss|sql|markdown|md|text|txt|diff|ruby|rb|php|swift|kotlin|kt|scala|haskell|hs|lua|perl|pl|dart|elixir|erlang|clojure|clj|julia|jl|groovy|gradle|dockerfile|makefile|cmake|ini|cfg|conf|env|regex|graphql|proto(?:buf)?|wasm|wat|asm|mermaid|plantuml|dot|console|terminal|powershell|ps1|r)(?=[\s,]|$)", rest, re.I)
+            lang = re.match(r"\s+(?:rust|rs|javascript|js|typescript|ts|jsx|tsx|python3?|py|java|c\+\+|c#|cpp|cs|go|golang|sh|bash|zsh|shell|jsonc?|toml|ya?ml|xml|html|css|scss|sql|markdown|md|text|txt|diff|ruby|rb|php|swift|kotlin|kt|scala|haskell|hs|lua|perl|pl|dart|elixir|erlang|clojure|clj|julia|jl|groovy|gradle|dockerfile|makefile|cmake|ini|cfg|conf|env|regex|graphql|proto(?:buf)?|wasm|wat|asm|mermaid|plantuml|dot|console|terminal|powershell|ps1|zig|nim|crystal|gleam|r)(?=[\s,]|$)", rest, re.I)
             attr = re.search(r"(?:^|[\s,])(?:ignore|should[-_]panic(?:\([^)]*\))?|no[-_]run|compile[-_]fail|allow[-_]fail|does[-_]not[-_]compile|editable|linenums|edition\d{4})(?=[\s,]|$)", rest, re.I) and not re.match(r"\s+(?:to|for|in|on|as|an?|the|with|and|or|when|if|is|are|be|by|at|from|into)[\s,]", rest, re.I)
             if not rest.strip() or (info and (not rest[:1].isspace() or lang or attr)) or re.search(r"(?::|—|–|\s-)\s*$", line[:intro.start()]):
                 kept[-1] = line[:intro.start()]

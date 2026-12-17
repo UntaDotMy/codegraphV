@@ -148,16 +148,11 @@ pub(crate) fn read_frame(reader: &mut impl BufRead) -> io::Result<Option<String>
 }
 pub const PROTOCOL_VERSION: &str = "2024-11-05";
 
-/// A host may show this in place of `name`. The SVG is a data URI so the server carries its
-/// identity without a network fetch (upstream f4c4dae9).
-const SERVER_ICON: &str = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMTYxNTBmIiBzdHJva2Utd2lkdGg9IjIiPjxyZWN0IHdpZHRoPSIzMiIgaGVpZ2h0PSIzMiIgcng9IjYiIGZpbGw9IiNmN2Y2ZjIiIHN0cm9rZT0ibm9uZSIvPjxsaW5lIHgxPSIxNiIgeTE9IjgiIHgyPSI4IiB5Mj0iMjMiLz48bGluZSB4MT0iMTYiIHkxPSI4IiB4Mj0iMjQiIHkyPSIyMyIvPjxsaW5lIHgxPSI4IiB5MT0iMjMiIHgyPSIyNCIgeTI9IjIzIi8+PGNpcmNsZSBjeD0iMTYiIGN5PSI4IiByPSIzLjQiIGZpbGw9IiMxNjE1MGYiLz48Y2lyY2xlIGN4PSI4IiBjeT0iMjMiIHI9IjMuNCIgZmlsbD0iI2Y3ZjZmMiIvPjxjaXJjbGUgY3g9IjI0IiBjeT0iMjMiIHI9IjMuNCIgZmlsbD0iI2Y3ZjZmMiIvPjwvc3ZnPg==";
-
 fn server_info() -> Value {
     json!({
         "name": "codegraphV",
         "title": "CodeGraphV",
-        "version": env!("CARGO_PKG_VERSION"),
-        "icons": [{"src": SERVER_ICON, "mimeType": "image/svg+xml"}]
+        "version": env!("CARGO_PKG_VERSION")
     })
 }
 pub struct Session {

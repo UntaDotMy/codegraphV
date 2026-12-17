@@ -48,7 +48,7 @@ fn instructions_keep_the_essential_guidance() {
     ] {
         assert!(INSTRUCTIONS.contains(phrase), "indexed instructions lost: {phrase}");
     }
-    for phrase in ["codegraphV_explore", "projectPath", ".codegraphV/", "codegraphV init"] {
+    for phrase in ["codegraphV_explore", "projectPath", ".codegraphV/", "codegraphV init", "Queue-full: retry"] {
         assert!(NO_INDEX_INSTRUCTIONS.contains(phrase), "no-index instructions lost: {phrase}");
     }
 }
