@@ -713,7 +713,8 @@ impl<'a> Synth<'a> {
             }
         }
         let reference = if refs.len() == 1 { self.ctx.node_by_id(&refs[0]) } else { None };
-        let matching: Vec<&Edge> = self.fn_refs(owner).iter().filter(|e| e.line == Some(line) && e.metadata.as_ref().and_then(|m| m.get("refName")).and_then(|v| v.as_str()) == Some(name.as_str())).collect();
+        let owner_refs = self.fn_refs(owner);
+        let matching: Vec<&Edge> = owner_refs.iter().filter(|e| e.line == Some(line) && e.metadata.as_ref().and_then(|m| m.get("refName")).and_then(|v| v.as_str()) == Some(name.as_str())).collect();
         let ref_identity = if matching.len() == 1 && matching[0].metadata.as_ref().and_then(|m| m.get("fnRefIdentity")).and_then(|v| v.as_str()) == Some("proven") { "proven" } else { "unproven" };
         let ref_fn = reference.filter(|r| r.kind == NodeKind::Function || r.kind == NodeKind::Method);
         let is_undefined = matches!(local, Lookup::Undefined);
