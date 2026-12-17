@@ -6,7 +6,14 @@
 # Options:
 #   CODEGRAPHV_VERSION      release tag to install, for example v0.0.2 (default: latest)
 #   CODEGRAPHV_INSTALL_DIR  where codegraphV goes (default: ~/.local/bin)
-# The download is checked against the release's SHA256SUMS; temporary files are deleted.
+#   CODEGRAPHV_SKIP_ATTESTATION=1  skip provenance verification (explicit override, see below)
+#   CODEGRAPHV_GH           GitHub CLI to verify with (default: gh on PATH)
+# The download is checked against the release's SHA256SUMS and its GitHub artifact
+# attestation (SLSA build provenance) is verified with the GitHub CLI, pinned to this
+# repository's release workflow, before anything is installed. Without gh, or when
+# verification fails, nothing is installed (fail closed); the only way past is the
+# explicit CODEGRAPHV_SKIP_ATTESTATION=1 override, which still checks SHA256SUMS.
+# Temporary files are deleted.
 set -eu
 repo=UntaDotMy/codegraphV
 
@@ -96,6 +103,24 @@ actual=$(sha256_of "$tmp/$name.tar.gz")
 if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
   echo "Checksum mismatch for $name.tar.gz; nothing was installed." >&2
   exit 1
+fi
+# Provenance, not just integrity: SHA256SUMS comes from the same release as the
+# archive, so it cannot prove origin. The attestation binds this archive's digest
+# to the release workflow's identity; verify it before extracting anything.
+if [ "${CODEGRAPHV_SKIP_ATTESTATION:-}" = "1" ]; then
+  echo "Warning: CODEGRAPHV_SKIP_ATTESTATION=1 set; provenance NOT verified for $name.tar.gz (checksum only)." >&2
+else
+  gh=${CODEGRAPHV_GH:-gh}
+  if ! command -v "$gh" >/dev/null 2>&1; then
+    echo "GitHub CLI (gh) is required to verify the release attestation; nothing was installed." >&2
+    echo "Install gh (https://cli.github.com), or set CODEGRAPHV_SKIP_ATTESTATION=1 to skip provenance verification explicitly." >&2
+    exit 1
+  fi
+  if ! "$gh" attestation verify "$tmp/$name.tar.gz" -R "$repo" \
+      --signer-workflow "$repo/.github/workflows/rust-release.yml"; then
+    echo "Attestation verification failed for $name.tar.gz; nothing was installed." >&2
+    exit 1
+  fi
 fi
 tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
 # Replace by rename so a running codegraphV (an MCP server) keeps its old file. The stage name

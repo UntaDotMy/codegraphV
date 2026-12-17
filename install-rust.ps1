@@ -5,8 +5,15 @@
 # Options (environment variables, so the one-liner above can use them too):
 #   CODEGRAPHV_VERSION      release tag to install, for example v0.0.2 (default: latest)
 #   CODEGRAPHV_INSTALL_DIR  where codegraphV.exe goes (default: %LOCALAPPDATA%\codegraphV\bin)
-# The download is checked against the release's SHA256SUMS, and the temporary files are
-# deleted afterwards. The install folder is added to your user PATH.
+#   CODEGRAPHV_SKIP_ATTESTATION=1  skip provenance verification (explicit override, see below)
+#   CODEGRAPHV_GH           GitHub CLI to verify with (default: gh on PATH)
+# The download is checked against the release's SHA256SUMS and its GitHub artifact
+# attestation (SLSA build provenance) is verified with the GitHub CLI, pinned to this
+# repository's release workflow, before anything is installed. Without gh, or when
+# verification fails, nothing is installed (fail closed); the only way past is the
+# explicit CODEGRAPHV_SKIP_ATTESTATION=1 override, which still checks SHA256SUMS.
+# The temporary files are deleted afterwards. The install folder is added to your
+# user PATH.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $repo = 'UntaDotMy/codegraphV'
@@ -82,6 +89,20 @@ try {
     $expected = (Get-Content -LiteralPath "$tmp\SHA256SUMS" | Where-Object { $_ -match "\s\*?$name\.zip$" }) -replace '\s.*$', ''
     $actual = (Get-FileHash -LiteralPath "$tmp\$name.zip" -Algorithm SHA256).Hash.ToLower()
     if (-not $expected -or $expected.ToLower() -ne $actual) { throw "Checksum mismatch for $name.zip; nothing was installed." }
+    # Provenance, not just integrity: SHA256SUMS comes from the same release as the
+    # archive, so it cannot prove origin. The attestation binds this archive's
+    # digest to the release workflow's identity; verify before extracting anything.
+    if ($env:CODEGRAPHV_SKIP_ATTESTATION -eq '1') {
+        Write-Warning "CODEGRAPHV_SKIP_ATTESTATION=1 set; provenance NOT verified for $name.zip (checksum only)."
+    } else {
+        $ghExe = if ($env:CODEGRAPHV_GH) { $env:CODEGRAPHV_GH } else { 'gh' }
+        $ghCommand = Get-Command $ghExe -ErrorAction SilentlyContinue
+        if (-not $ghCommand) {
+            throw "GitHub CLI (gh) is required to verify the release attestation; nothing was installed. Install gh (https://cli.github.com), or set CODEGRAPHV_SKIP_ATTESTATION=1 to skip provenance verification explicitly."
+        }
+        & $ghCommand.Source attestation verify "$tmp\$name.zip" -R 'UntaDotMy/codegraphV' --signer-workflow 'UntaDotMy/codegraphV/.github/workflows/rust-release.yml'
+        if ($LASTEXITCODE -ne 0) { throw "Attestation verification failed for $name.zip; nothing was installed." }
+    }
     Expand-Archive -LiteralPath "$tmp\$name.zip" -DestinationPath $tmp
 
     $target = Join-Path $dir 'codegraphV.exe'
