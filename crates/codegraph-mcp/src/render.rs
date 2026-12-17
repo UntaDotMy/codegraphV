@@ -1824,6 +1824,7 @@ pub fn files(cg: &CodeGraph, args: &Value) -> Result<String> {
     }
     Ok(out)
 }
+/// @param cg: open project.
 pub fn status(cg: &CodeGraph) -> Result<Value> {
     let mut data = serde_json::to_value(cg.get_stats()?)?;
     let build = cg.get_index_build_info();
@@ -1858,6 +1859,10 @@ pub fn status(cg: &CodeGraph) -> Result<Value> {
     let coverage = cg.get_language_coverage()?;
     data["parsedFilesByLanguage"] = json!(coverage.parsed_files_by_language);
     data["unparsedLanguages"] = json!(coverage.unparsed_languages);
+    let pending = cg.get_pending_files();
+    if !pending.is_empty() || cg.get_watcher_degraded_reason().is_some() || cg.is_watcher_recovering() {
+        data["watcher"] = json!({"pendingFiles": pending.iter().map(|p| &p.path).collect::<Vec<_>>(), "degradedReason": cg.get_watcher_degraded_reason(), "recovering": cg.is_watcher_recovering()});
+    }
     data["index"] = json!({"builtWithVersion":build.version,"builtWithExtractionVersion":build.extraction_version,"currentExtractionVersion":codegraph_core::codegraph::EXTRACTION_VERSION,"reindexRecommended":!rebuilding && (cg.is_index_stale() || framework_changes.is_some()),"frameworksChangedSinceIndex":framework_changes.map(|c| json!({"added":c.added,"removed":c.removed})),"state":cg.get_index_state().map(|s|s.as_str()),"pendingRefs":cg.get_pending_reference_count()?,"filesNeedingReindex":health.needs_reindex,"filesWithParseErrors":health.parse_errors,"changedSinceSync":changed});
     Ok(data)
 }
