@@ -1,10 +1,10 @@
-//! A bare name with several same-named declarations and no import, qualifier
-//! or positional evidence is a guess, not a reference: it stays unresolved.
+//! A bare name with several namesakes and no import, qualifier or positional evidence stays unresolved.
 //! A unique name, a proven import and the caller's own copy still resolve.
 use codegraph_core::CodeGraph;
 use codegraph_types::{EdgeKind, Node};
 use std::fs;
 
+/// @param files: fixture paths and contents to index.
 fn index(files: &[(&str, &str)]) -> (tempfile::TempDir, CodeGraph) {
     let dir = tempfile::tempdir().unwrap();
     for (relative, content) in files {
@@ -16,6 +16,7 @@ fn index(files: &[(&str, &str)]) -> (tempfile::TempDir, CodeGraph) {
     (dir, cg)
 }
 
+/// @param cg: indexed graph; @param name: symbol name; @param file: declaring file.
 fn node(cg: &CodeGraph, name: &str, file: &str) -> Node {
     cg.get_nodes_by_name(name)
         .unwrap()
@@ -24,6 +25,7 @@ fn node(cg: &CodeGraph, name: &str, file: &str) -> Node {
         .unwrap_or_else(|| panic!("no {name} in {file}"))
 }
 
+/// @param cg: indexed graph; @param from: calling node.
 fn call_targets(cg: &CodeGraph, from: &Node) -> Vec<String> {
     cg.get_outgoing_edges(&from.id)
         .unwrap()

@@ -142,6 +142,8 @@ fn objc_type_declarations(candidates: Vec<NodeRef>, r: &UnresolvedRef) -> Vec<No
     }
 }
 
+/// Resolve a reference by exact name, abstaining on an ambiguous guessed namesake.
+/// @param r: the reference; @param ctx: resolution context.
 pub fn match_by_exact_name(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     let bare_js = is_bare_js_call(r, ctx);
     let bare_no_members = is_bare_go_call(r, ctx) || is_bare_r_call(r, ctx);
@@ -348,15 +350,19 @@ pub fn match_by_exact_name(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> 
     None
 }
 
+/// @param path: file path whose final segment is returned.
+fn file_basename(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
 /// A guessed-by-name winner with no score or positional evidence over its namesakes.
 /// @param pool: weighed candidates; @param margin: winner score lead; @param proximity: winner path proximity.
 fn is_ambiguous_name_guess(pool: &[NodeRef], margin: f64, proximity: i64) -> bool {
     let first = &pool[0];
-    let basename = |p: &str| p.rsplit('/').next().unwrap_or(p);
     let overloads = pool.iter().all(|c| c.qualified_name == first.qualified_name && c.file_path == first.file_path);
     let deep_copies = proximity >= 30
         && pool.iter().all(|c| {
-            c.qualified_name == first.qualified_name && c.kind == first.kind && basename(&c.file_path) == basename(&first.file_path)
+            c.qualified_name == first.qualified_name && c.kind == first.kind && file_basename(&c.file_path) == file_basename(&first.file_path)
         });
     !overloads && !deep_copies && (margin == 0.0 || (proximity < 30 && margin <= 10.0))
 }
