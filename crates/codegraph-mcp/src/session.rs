@@ -149,10 +149,6 @@ pub(crate) fn read_frame(reader: &mut impl BufRead) -> io::Result<Option<String>
 pub const PROTOCOL_VERSION: &str = "2024-11-05";
 
 fn server_info() -> Value {
-    // No `icons`: the inline base64 SVG cost 386 o200k / 449 cl100k tokens
-    // of every session's initialize envelope (measured 2026-12-16) for a
-    // cosmetic host-UI identity. MCP icons are optional; name/title/version
-    // carry the identity at a fraction of the envelope.
     json!({
         "name": "codegraphV",
         "title": "CodeGraphV",

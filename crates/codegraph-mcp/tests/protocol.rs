@@ -46,10 +46,6 @@ fn file_project_path_keeps_the_sensitive_folder_refusal() {
 }
 #[test]
 fn initialize_advertises_a_title_without_an_inline_icon() {
-    // The base64 SVG icon cost 386 o200k / 449 cl100k tokens of every
-    // session's initialize envelope (measured on the PR223 artifact,
-    // 2026-12-16) for a purely cosmetic host-UI identity; MCP icons are
-    // optional, so the envelope carries name/title/version only.
     let mut session = Session::new(None, false);
     let init = request(&mut session, 1, "initialize", json!({}));
     let info = &init["result"]["serverInfo"];
@@ -61,13 +57,6 @@ fn initialize_advertises_a_title_without_an_inline_icon() {
 
 #[test]
 fn no_root_schema_keeps_project_path_compact_on_all_nine_tools() {
-    // No-default-project schema budget (2026-12-16): injecting a typed,
-    // required `projectPath` into all nine tools cost 110 o200k tokens
-    // over the indexed schema (593 vs 499 schema+instructions). The
-    // property stays on every tool, untyped and not in `required` (the
-    // no-index instructions state every tool needs it, and a call without
-    // it answers with projectPath guidance); the primary argument stays
-    // required. Measured after this shape: tools 491 o200k / 454 cl100k.
     let definitions = codegraph_mcp::tools::tool_definitions(true);
     assert_eq!(definitions.len(), 9);
     for definition in &definitions {
@@ -92,7 +81,6 @@ fn no_root_schema_keeps_project_path_compact_on_all_nine_tools() {
         "no-root tools compact is {} bytes, over the 1902 budget",
         compact.len()
     );
-    // With a default project the schema is unchanged: no projectPath at all.
     let indexed = codegraph_mcp::tools::tool_definitions(false);
     assert_eq!(indexed.len(), 9);
     for definition in &indexed {

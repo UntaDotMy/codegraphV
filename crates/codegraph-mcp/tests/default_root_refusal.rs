@@ -84,19 +84,18 @@ fn explore(session: &mut Session, id: u32, query: &str, project_path: Option<&Pa
     request(session, id, "tools/call", json!({"name":"codegraphV_explore","arguments":arguments}))
 }
 
-/// What the session says once initialized: whether it counts as having a default project, and
-/// how its tools read.
+/// @param session - session under test; @param params - initialize parameters.
+/// @returns the initialize instructions and whether every tool advertises `projectPath`.
 fn handshake(session: &mut Session, params: Value) -> (String, bool) {
     let initialized = request(session, 1, "initialize", params);
     let instructions = initialized["result"]["instructions"].as_str().unwrap().to_string();
     let tools = request(session, 2, "tools/list", json!({}));
-    // Since 2026-12-16 the no-root schema advertises projectPath on every
-    // tool without putting it in `required` (token budget); the property
-    // being present is the ask, the instructions state it is needed.
     let project_path_advertised = tools["result"]["tools"].as_array().unwrap().iter().all(|t| t["inputSchema"]["properties"].get("projectPath").is_some());
     (instructions, project_path_advertised)
 }
 
+/// @param session - session under test; @param f - fixture; @param how - case label.
+/// @returns nothing; panics when a default project leaks.
 fn assert_no_default_project(session: &mut Session, f: &Fixture, how: &str) {
     let (_, project_path_advertised) = handshake(session, json!({}));
     assert!(project_path_advertised, "{how}: the tools ask for projectPath");
