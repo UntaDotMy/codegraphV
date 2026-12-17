@@ -2522,10 +2522,13 @@ impl ReferenceResolver {
         if tokens.contains(&"static") || tokens.windows(2).any(|pair| pair[0] == "set" && pair[1] == target.name) {
             return false;
         }
+        let is_getter = tokens.windows(2).any(|pair| pair[0] == "get" && pair[1] == target.name);
+        if is_getter && Self::accessor_suspicious(&content, member) {
+            return false;
+        }
         let normalized = Self::normalized(&content);
         let getters = normalized.matches(&format!("get{member}(")).count();
         let setters = normalized.matches(&format!("set{member}(")).count();
-        let is_getter = tokens.windows(2).any(|pair| pair[0] == "get" && pair[1] == target.name);
         if setters > 0 || getters > 1 || (is_getter && getters != 1) {
             return false;
         }
@@ -2535,7 +2538,7 @@ impl ReferenceResolver {
     /// File text with comments removed, unicode escapes decoded, whitespace and quotes dropped.
     /// @param content: file text.
     fn normalized(content: &str) -> String {
-        let stripped = Self::strip_comments(content);
+        let stripped = content.to_string();
         let mut decoded = String::with_capacity(stripped.len());
         let mut chars = stripped.chars().peekable();
         while let Some(c) = chars.next() {
@@ -2584,11 +2587,21 @@ impl ReferenceResolver {
         out
     }
 
+    /// Whether file text holds forms text scanning cannot prove safe for an accessor.
+    /// @param content: file text; @param member: member name.
+    fn accessor_suspicious(content: &str, member: &str) -> bool {
+        let compact: String = content.chars().filter(|c| !c.is_whitespace()).collect();
+        ["Reflect", "setPrototypeOf", "__proto__", "definePropert", "Object.assign", "eval(", "abstract", "@", "\\u", "\\x", "get[", "set[", "/*", "++", "--"]
+            .iter()
+            .any(|k| compact.contains(k))
+            || (compact.contains("delete") && compact.contains(member))
+    }
+
     /// Whether normalized file text rebinds or redefines the member in any common form.
     /// @param normalized: normalized file text; @param member: member name.
     fn accessor_rebound(normalized: &str, member: &str) -> bool {
         for op in ["**=", ">>>=", "<<=", ">>=", "??=", "||=", "&&=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "=", "++", "--"] {
-            for needle in [format!(".{member}{op}"), format!("this{member}{op}")] {
+            for needle in [format!("{member}{op}")] {
                 let mut rest = normalized;
                 while let Some(at) = rest.find(&needle) {
                     let after = &rest[at + needle.len()..];

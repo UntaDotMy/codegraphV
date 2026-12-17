@@ -221,5 +221,24 @@ fn accessor_computed_static_override_and_redefine_stay_unproven() {
          export class InhChild extends InhBase { register() { (this as any).on('k', this.kappa); } }\n",
     )]);
     let refs = fx.fn_ref_references();
+    for name in ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa"] {
+        assert!(refs.iter().any(|e| e.contains(&format!("-> {name}@main.ts"))), "registration {name} missing: {refs:?}");
+    }
     assert!(!refs.iter().any(|e| e.contains("identity=proven")), "uncertain accessor form proven: {refs:?}");
+}
+
+#[test]
+fn accessor_reflective_field_and_computed_forms_stay_unproven() {
+    let fx = index(&[(
+        "main.ts",
+        "export class Field { lambda = () => 2; get lambda() { return () => 1; } register() { (this as any).on('l', this.lambda); } }\n\
+         export class Proto { get mu() { return () => 1; } register() { (this as any).on('m', this.mu); } swap() { Object.setPrototypeOf(this, { mu: () => 2 }); } }\n\
+         export class Concat { get nu() { return () => 1; } set ['n' + 'u'](v: any) {} register() { (this as any).on('n', this.nu); } }\n\
+         export class Paren { get xi() { return () => 1; } register() { (this as any).on('x', this.xi); } swap() { (this.xi) = () => 2; } }\n",
+    )]);
+    let refs = fx.fn_ref_references();
+    for name in ["lambda", "mu", "nu", "xi"] {
+        assert!(refs.iter().any(|e| e.contains(&format!("-> {name}@main.ts"))), "registration {name} missing: {refs:?}");
+    }
+    assert!(!refs.iter().any(|e| e.contains("identity=proven")), "reflective accessor form proven: {refs:?}");
 }
