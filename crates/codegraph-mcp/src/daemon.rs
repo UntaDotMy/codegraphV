@@ -287,12 +287,7 @@ fn spawn_daemon(root: &str, executable: &Path) -> io::Result<Child> {
     command.spawn()
 }
 
-/// Connect to the daemon that serves the project, starting `executable`'s when none is usable.
-/// A daemon that leaves for an upgrade removes its endpoint before closing its clients, so the
-/// endpoint found here is a live daemon or a crashed one's leftover. `Ok(None)`: a live daemon of
-/// an older version holds the project outside a provable rollback state; it predates hand-offs
-/// and keeps its lock, so the caller serves in-process. In a rollback state the older daemon is
-/// the previous binary a rollback restored, and this proxy hands its session back to it.
+/// Connect to the project's daemon, starting one when needed; `None` serves in-process.
 /// @param root project root; @param executable daemon binary to start when needed.
 fn open_daemon(root: &str, executable: &Path) -> Result<Option<TcpStream>> {
     let own = env!("CARGO_PKG_VERSION");

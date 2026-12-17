@@ -66,6 +66,8 @@ fn hold_lock(root: &Path) {
     .unwrap();
 }
 
+/// Publish a fake endpoint record with the private mode a real daemon uses.
+/// @param root project root; @param port fake daemon port; @param token fake daemon token.
 fn write_endpoint(root: &Path, port: u16, token: &str) {
     let endpoint = json!({
         "pid": std::process::id(),
@@ -98,9 +100,8 @@ fn auth_proof(token: &str, label: &str, nonce: &str) -> String {
     outer.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// A stand-in daemon: accepts one client, checks its token, reads one request and answers it
-/// with `reply(id)`; `None` closes the connection without answering. The request it saw arrives
-/// on the returned channel, so a CLI that never asks fails `asked` instead of hanging the test.
+/// A stand-in daemon that proves its token by challenge, then answers one request.
+/// @param root project root; @param reply answer builder, or `None` to close silently.
 fn fake_daemon(
     root: &Path,
     reply: impl FnOnce(&Value) -> Option<Value> + Send + 'static,
@@ -117,6 +118,7 @@ fn fake_daemon(
             if reader.read_line(&mut auth).is_err() {
                 continue;
             }
+            assert!(!auth.contains(token.as_str()), "the CLI sent the token: {auth}");
             let challenge = serde_json::from_str::<Value>(&auth)
                 .ok()
                 .and_then(|a| a["challenge"].as_str().map(str::to_owned));
@@ -349,4 +351,23 @@ fn sync_never_starts_a_daemon() {
     let out = run(dir.path(), &["sync"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(!dir.path().join(".codegraphV/native-daemon.json").exists());
+}
+
+/// A loose-mode endpoint record is refused, so the CLI never asks that daemon.
+#[cfg(unix)]
+#[test]
+fn a_loose_mode_endpoint_is_never_asked() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = project();
+    hold_lock(dir.path());
+    let daemon = fake_daemon(dir.path(), success);
+    std::fs::set_permissions(
+        dir.path().join(".codegraphV/native-daemon.json"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    let out = run(dir.path(), &["sync"]);
+    assert!(!out.status.success(), "{}", text(&out.stdout));
+    assert!(text(&out.stderr).contains(LOCKED), "{}", text(&out.stderr));
+    assert!(daemon.recv_timeout(Duration::from_millis(500)).is_err());
 }
