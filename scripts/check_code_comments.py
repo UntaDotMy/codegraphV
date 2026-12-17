@@ -613,12 +613,15 @@ def check_line_comments(path, lines, changed):
             probe = number
             while probe < len(lines) and comments[probe] and not lines[probe][:comments[probe][0]].strip():
                 probe += 1
-            while probe < len(lines) and re.match(r"\s*(#\[|@\w+)", lines[probe]) and mask_strings(lines[probe]).rstrip().endswith("]"):
-                depth = lines[probe].count("(") - lines[probe].count(")")
+            while probe < len(lines) and re.match(r"\s*(#\[|@\w+)", lines[probe]) and (mask_strings(lines[probe]).rstrip().endswith("]") or mask_strings(lines[probe]).count("[") > mask_strings(lines[probe]).count("]")):
+                depth = mask_strings(lines[probe]).count("[") - mask_strings(lines[probe]).count("]")
                 probe += 1
                 while depth > 0 and probe < len(lines):
-                    depth += lines[probe].count("(") - lines[probe].count(")")
+                    depth += mask_strings(lines[probe]).count("[") - mask_strings(lines[probe]).count("]")
                     probe += 1
+                if depth < 0:
+                    probe -= 1
+                    break
             following = lines[probe] if probe < len(lines) else ""
             allowed = not re.match(r"\s*(if|while|for|switch|catch|match)\b", following) and bool(re.search(
                 r"\b(func|def|fn|function)\b|^\s*[\w.-]+\s*\(\s*\)|^\s*(?:abstract\s+)?\w+\s*\([^)]*\)\s*(?:\{|:[^;{]+;|[\w*\[\].,() ]+$)|=\s*(?:async\s*)?(?:func|function|fn|\(|\|)|=>|lambda\b|\btype\s+\w+\s*(?:=|\[)|^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*(?::[^=]+)?=\s*(?:async\s*)?(?:function|func|\(|\w+\s*=>)",
@@ -736,16 +739,15 @@ def check_block_comments(path, lines, changed, original=None):
                 findings.append(Finding(str(path), start, "C002", "summary or explanatory block comment is prohibited"))
     if canonical_suffix(path) == ".rs":
         joined = "\n".join(original or lines)
-        for match in re.finditer(r'#\[(?:cfg_attr\([^]]*,\s*)?doc\s*=\s*(?:concat!\s*\((.*?)\)|r#"(.*?)"#|include_str!\s*\(\s*"([^"]+)"\s*\))', joined, re.S):
-            if match.group(3):
-                name = match.group(3)
-                target = (path.parent / name)
+        for match in re.finditer(r'#\[(?:cfg_attr\(.*,\s*)?doc\s*=\s*(?:concat!\s*\((?P<concat>.*?)\)|r(?P<hashes>#*)"(?P<raw>.*?)"(?P=hashes)|include_str!\s*\(\s*"(?P<include>[^"]+)"\s*\))', joined, re.S):
+            if match.group("include"):
+                target = (path.parent / match.group("include"))
                 content = target.read_text(errors="ignore") if target.is_file() else ""
                 embedded = content.count("\n")
-            elif match.group(2) is not None:
-                embedded = match.group(2).count("\n")
+            elif match.group("raw") is not None:
+                embedded = match.group("raw").count("\n")
             else:
-                embedded = (match.group(1) or "").count("\\n") + (match.group(1) or "").count("\\u{a}") + (match.group(1) or "").count("\\x0a") + (match.group(1) or "").lower().count("\\u{000a}")
+                embedded = (match.group("concat") or "").count("\n") + (match.group("concat") or "").count("\\n") + (match.group("concat") or "").count("\\u{a}") + (match.group("concat") or "").count("\\x0a") + (match.group("concat") or "").lower().count("\\u{000a}")
             start = joined.count("\n", 0, match.start()) + 1
             if embedded >= 2 and intersects(start, start, changed):
                 findings.append(Finding(str(path), start, "C001", "comment block exceeds two lines"))
@@ -966,7 +968,7 @@ def preceding_doc(lines, start, suffix):
         while probe >= 0 and "#[" not in lines[probe]:
             probe -= 1
         if 0 <= probe < index:
-            index = probe - 1
+            index = probe if "/*" in lines[probe][:lines[probe].find("#[")] else probe - 1
     if index >= 0 and "///" in lines[index]:
         head, _, tail = lines[index].partition("///")
         if head.rstrip().endswith(("{", "}", ";", ",", "(", "[")) and "@param" in tail:
@@ -978,14 +980,14 @@ def preceding_doc(lines, start, suffix):
         if comment and not lines[index][:comment[0]].strip():
             collected.append((index + 1, lines[index]))
             index -= 1
-        elif re.match(r"#\[|@\w+", block) and collected:
-            index -= 1
         elif block.startswith("#[doc") or (block.startswith("#[cfg_attr") and "doc" in block):
-            collected.append((index + 1, lines[index]))
+            collected.append((index + 1, "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', lines[index])) or lines[index]))
+            index -= 1
+        elif re.match(r"#\[|@\w+", block) and collected:
             index -= 1
         elif block.startswith(("*", "/*", "<#")) or block.endswith("*/"):
             tail = block.rsplit("*/", 1)[1].strip() if "*/" in block else ""
-            if tail and not re.fullmatch(r"(?:#\[(?:[^\[\]]|\[[^\]]*\])*\]\s*)+", mask_strings(tail)) and not tail.startswith("@"):
+            if tail and not re.fullmatch(r"(?:#\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\]]*\])*\])*\]\s*)+", mask_strings(tail)) and not (tail.startswith("#[") and mask_strings(tail).count("[") > mask_strings(tail).count("]")) and not tail.startswith("@"):
                 break
             collected.append((index + 1, lines[index]))
             index -= 1
@@ -1004,7 +1006,7 @@ def same_line_block_doc(line, column):
     candidates = [match for match in re.finditer(r"/\*.*?\*/", line[:column]) if "@param" in match.group(0)]
     for match in reversed(candidates):
         between = mask_strings(line[match.end():column])
-        if ";" not in between and "}" not in between and not re.search(r"(?:\{|[^\W\d]\w*!\s*[\{\[\(])\s*(?:#\[(?:[^\[\]]|\[[^\]]*\])*\]\s*)*(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|default|extern(?:\s+\"[^\"]*\")?)\s+)*(?:fn\s+(?:r#)?[^\W\d]\w*|type\s+[^\W\d]\w*|let\s|const\s+[^\W\d]\w*|static\s+[^\W\d]\w*|mod\s+[^\W\d]\w*|impl\b|trait\s+[^\W\d]\w*|struct\s+[^\W\d]\w*|enum\s+[^\W\d]\w*|union\s+[^\W\d]\w*|macro_rules!)", between):
+        if ";" not in between and "}" not in between and not re.search(r"(?:\{|[^\W\d]\w*!\s*[\{\[\(])\s*(?:#\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\]]*\])*\])*\]\s*)*(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|default|extern(?:\s+\"[^\"]*\")?)\s+)*(?:fn\s+(?:r#)?[^\W\d]\w*|type\s+[^\W\d]\w*|let\s|const\s+[^\W\d]\w*|static\s+[^\W\d]\w*|mod\s+[^\W\d]\w*|impl\b|trait\s+[^\W\d]\w*|struct\s+[^\W\d]\w*|enum\s+[^\W\d]\w*|union\s+[^\W\d]\w*|macro_rules!)", between):
             return match.group(0)
     return ""
 
@@ -1379,7 +1381,7 @@ def rust_doc_applies(code, doc_end, pos):
     generic_assignment_bracket = angle_depth > 0 and brace_depth == 0 and bool(re.search(r"=\s*\[$", prefix.rstrip()))
     if generic_let or (bool(re.match(r"(?:\||move\b|async\b)", code[pos:])) and generic_assignment and not re.search(r">\s*=\s*(?:move|async)?\s*$", prefix.rstrip())):
         return False
-    if re.match(r"\s*(?:#\[(?:[^\[\]]|\[[^\]]*\])*\]\s*)*(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|extern|default)\s+)*(?:type|struct|enum|union|trait|impl|fn|let|static|const)\b", prefix) and (generic_let or (bool(re.match(r"(?:\||move\b|async\b)", code[pos:])) and ((generic_assignment and not re.search(r">\s*=\s*(?:move|async)?\s*$", prefix.rstrip())) or generic_assignment_bracket or re.search(r"(?:,|>)\s*(?:[A-Za-z_]\w*\s*)?=\s*\[$", prefix.rstrip())))):
+    if re.match(r"\s*(?:#\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\]]*\])*\])*\]\s*)*(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|extern|default)\s+)*(?:type|struct|enum|union|trait|impl|fn|let|static|const)\b", prefix) and (generic_let or (bool(re.match(r"(?:\||move\b|async\b)", code[pos:])) and ((generic_assignment and not re.search(r">\s*=\s*(?:move|async)?\s*$", prefix.rstrip())) or generic_assignment_bracket or re.search(r"(?:,|>)\s*(?:[A-Za-z_]\w*\s*)?=\s*\[$", prefix.rstrip())))):
         return False
     stack = []
     pairs = {")": "(", "]": "[", "}": "{"}
@@ -1419,10 +1421,10 @@ def rust_doc_applies(code, doc_end, pos):
                     continuation = bool(re.search(r"\b(?:if|while|for)\b.*\bmatch\b", segment, re.S)) or ((generic_segment or bool(re.search(r"\b(?:let|static|const)\b[^;]*:", segment))) and bool(re.match(r">+\s*(?:as\b(?:.|\n)*\b(?:r#)?[A-Za-z_]\w*(?:<[^>]*>)?\s*=(?:.|\n)*$|as\b(?:.|\n)*>::(?:r#)?[A-Za-z_]\w*\s*<|\{|\(|;|=|where\b|,\s*(?:const\s+[A-Za-z_]\w*\s*:|'[A-Za-z_]\w*|(?:unsafe\s+|extern(?:\s+\"[^\"]*\")?\s+|&\s*(?:'[A-Za-z_]\w*\s+)?(?:mut\s+)?|\*\s*(?:const|mut)\s+)*fn\s*\(|(?:unsafe\s+|extern(?:\s+\"[^\"]*\")?\s+|&\s*(?:'[A-Za-z_]\w*\s+)?(?:mut\s+)?|\*\s*(?:const|mut)\s+)+(?:(?:::)?(?:r#)?[A-Za-z_]\w*(?:\s*::\s*(?:r#)?[A-Za-z_]\w*)*\s*<|\(\s*(?:.|\n)*$)|(?:unsafe\s+|extern(?:\s+\"[^\"]*\")?\s+|&\s*(?:'[A-Za-z_]\w*\s+)?(?:mut\s+)?|\*\s*(?:const|mut)\s+|unsafe|extern|&|\*\s*(?:const|mut))+\s*$|(?:unsafe\s+|extern(?:\s+\"[^\"]*\")?\s+|&\s*(?:'[A-Za-z_]\w*\s+)?(?:mut\s+)?|\*\s*(?:const|mut)\s+)+<(?:.|\n)*>::(?:r#)?[A-Za-z_]\w*\s*<|(?:unsafe\s+|extern(?:\s+\"[^\"]*\")?\s+|&\s*(?:'[A-Za-z_]\w*\s+)?(?:mut\s+)?|\*\s*(?:const|mut)\s+)*<(?:.|\n)*\b(?:r#)?[A-Za-z_]\w*(?:<[^>]*>)?\s*=(?:.|\n)*$|<(?:.|\n)*>::(?:r#)?[A-Za-z_]\w*\s*<|(?:::)?(?:r#)?[A-Za-z_]\w*(?:\s*::\s*(?:r#)?[A-Za-z_]\w*)*\s*(?::|=|,|>|<)|\(\s*(?:.|\n)*$|(?:&\s*(?:'[A-Za-z_]\w*\s+)?(?:mut\s+)?|\*\s*(?:const|mut)\s+)\[|\[|\s*$))", following)))
                 elif following[:1] == "{":
                     continuation = bool(re.search(r"\b(?:if|while|match|for)\b", segment))
-                elif following[:1] in ".+-*/%&|^<>=!?:":
+                elif following[:1] and following[:1] in ".+-*/%&|^<>=!?:":
                     continuation = "=" in segment or following.startswith("->") or bool(re.search(r"\b(?:return|if|while|match|let|static|const)\b", segment))
                 else:
-                    continuation = following[:1] in "])}" or bool(re.match(r"\s*(?:pub|async|unsafe|const|extern|default|type|struct|enum|union|trait|impl|fn|mod|static)\b", segment)) or segment.lstrip().startswith("#")
+                    continuation = following[:1] in "])}" or bool(re.match(r"\s*(?:pub|async|unsafe|const|extern|default|type|struct|enum|union|trait|impl|fn|mod|static)\b", segment)) or segment.lstrip().startswith("#") or (char == "]" and closed[3] > 0 and code[closed[3] - 1] == "#")
             elif closed[1] == "closure":
                 continuation = following[:1] in "])}" or (following[:1] == "," and bool(re.search(r"(?:^|[\[\(,{:]|=>)\s*\|[^|]*\|\s*$", segment)))
             elif re.match(r"else\b", following):
@@ -1886,7 +1888,7 @@ def find_functions(path, lines, code_lines=None):
                 continue
             if suffix == ".rs" and re.match(r"macro(?:_rules!)?\s", code[match.start():]):
                 body = "\n".join(code_lines[index:index + 10000])
-                params = sorted(set("$" + name for name in re.findall(r"\$([A-Za-z_]\w*)\s*:", body)))
+                params = sorted(set("$" + name for name in re.findall(r"\$([^\W\d]\w*)\s*:", body)))
                 doc, doc_range = claim_doc(index, match.start(), *preceding_doc(lines, index, suffix))
                 functions.append((match.group(1), index + 1, index + 1, params, doc, doc_range, rust_offsets[index] + match.start()))
                 continue
