@@ -1,31 +1,5 @@
-//! P2 exact surface (0.0.17): candidate-filtered, labelled facts for agents
-//! and exact-fact evaluation. Only facts the graph already holds are printed;
-//! nothing is inferred here. Grammar v3 (compact: the queried symbol is
-//! never repeated back, it is in the command the agent just ran):
-//!
-//! ```text
-//! query --exact:  n=0                          absent (status minimum)
-//!                 <kind> <path>:<line>         one exact-name definition
-//! !exact <class> n=<assertion facts> [truncated=<k>]
-//! S <name> <kind> <path>:<line>     SymbolFact (assertion)
-//! E <from> -<kind>-> <to>           EdgeFact (assertion)
-//! P[<kind>] <a> -> <b> -> <c>       PathFact (assertion)
-//! ~<label> ...                      context, NOT an assertion
-//! ```
-//!
-//! Kinds are canonical: class/struct/interface/trait/protocol/enum/
-//! type_alias/union assert as `type`, component/route as `function`;
-//! non-definition kinds (variable/constant/property/field/...) are
-//! `~context`, never assertions. Relations/impact assert one
-//! representative `S` per name (non-test definition first, then
-//! path/line); other same-name definitions are counted in `~also n=<k>`
-//! and remain listable via `query --exact`. `instantiates` asserts as
-//! `calls` (a constructor invocation is a call). `~at` lists call-site
-//! lines only, never import/reference lines.
-//!
-//! Non-call relationships, targets and call sites are `~` context so an
-//! evaluator never counts them as facts, while the agent still sees them.
-//! The default surfaces are unchanged.
+//! Exact surface: candidate-filtered, labelled facts for agents and
+//! exact-fact evaluation, printed only from facts the graph already holds.
 use crate::render::{impact_data, lookup, relation_data};
 use crate::tools::ToolResult;
 use codegraph_core::CodeGraph;
@@ -77,6 +51,37 @@ fn value_context(v: &Value) -> String {
 }
 fn is_call_kind(kind: &str) -> bool {
     matches!(kind, "calls" | "instantiates")
+}
+/// @param metadata: edge metadata, when present.
+fn is_unproven_fnref_metadata(metadata: Option<&Metadata>) -> bool {
+    metadata.is_some_and(|m| {
+        m.get("fnRef").and_then(Value::as_bool) == Some(true)
+            && m.get("fnRefIdentity").and_then(Value::as_str) != Some("proven")
+    })
+}
+/// @param e: serialized graph edge.
+fn is_unproven_fnref_call(e: &Value) -> bool {
+    is_call_kind(e["kind"].as_str().unwrap_or_default())
+        && e["metadata"]["fnRef"].as_bool() == Some(true)
+        && e["metadata"]["fnRefIdentity"].as_str() != Some("proven")
+}
+/// @param e: serialized graph edge.
+fn is_dispatch_edge(e: &Value) -> bool {
+    is_call_kind(e["kind"].as_str().unwrap_or_default()) && !is_unproven_fnref_call(e)
+}
+/// @param e: serialized graph edge.
+fn dispatch_tier(e: &Value) -> u8 {
+    if e["metadata"]["fnRef"].as_bool() != Some(true) {
+        0
+    } else if e["metadata"]["fnRefIdentity"].as_str() == Some("proven") {
+        1
+    } else {
+        2
+    }
+}
+/// @param kind: edge kind; @param metadata: edge metadata, when present.
+fn is_asserted_call(kind: &str, metadata: Option<&Metadata>) -> bool {
+    is_call_kind(kind) && !is_unproven_fnref_metadata(metadata)
 }
 /// Container kinds whose contained children share the container's
 /// impact depth. Mirrors `is_impact_container` in the graph traversal
@@ -154,8 +159,7 @@ pub fn query(cg: &CodeGraph, search: &str, _limit: usize, kind: Option<NodeKind>
     Ok(out)
 }
 
-/// `callers|callees --exact`: caller/callee definition `S` (real definition
-/// line, not the call site) plus labelled `E`; call sites are `~at`.
+/// @param cg: indexed graph; @param args: symbol and limit arguments; @param callers: incoming direction when true.
 pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResult> {
     let class = if callers { "callers" } else { "callees" };
     let data = relation_data(cg, args, callers)?;
@@ -174,23 +178,34 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
         }
     }
     let edges: Vec<&Value> = data["edges"].as_array().into_iter().flatten().collect();
-    // Representative definition per asserted name: non-test first, then
-    // path/line. Other same-name call-linked definitions are counted in
-    // ~also, not asserted as extra S facts.
+    let dispatch_pairs: HashSet<(&str, &str)> = edges
+        .iter()
+        .filter(|e| is_dispatch_edge(e))
+        .filter_map(|e| Some((e["source"].as_str()?, e["target"].as_str()?)))
+        .collect();
     let rows_key0 = if callers { "callers" } else { "callees" };
     let mut rep_id: HashMap<String, String> = HashMap::new();
-    let mut rep_best: HashMap<String, (bool, String, u64)> = HashMap::new();
+    let mut rep_best: HashMap<String, (u8, bool, String, u64)> = HashMap::new();
     let mut also_ids: HashSet<String> = HashSet::new();
     for def in data["definitions"].as_array().unwrap() {
         let target_ids: HashSet<&str> = def["overloads"].as_array().into_iter().flatten().filter_map(|n| n["id"].as_str()).collect();
         for row in def[rows_key0].as_array().into_iter().flatten() {
             let row_id = row["id"].as_str().unwrap_or_default();
-            let call_linked = edges.iter().any(|e| {
-                let (src, dst) = (e["source"].as_str().unwrap_or_default(), e["target"].as_str().unwrap_or_default());
-                is_call_kind(e["kind"].as_str().unwrap_or_default())
-                    && if callers { src == row_id && target_ids.contains(dst) } else { dst == row_id && target_ids.contains(src) }
-            });
-            if !call_linked || !is_assertion_kind(row["kind"].as_str().unwrap_or_default()) {
+            let tier = edges
+                .iter()
+                .filter(|e| {
+                    let (src, dst) = (e["source"].as_str().unwrap_or_default(), e["target"].as_str().unwrap_or_default());
+                    is_dispatch_edge(e)
+                        && if callers {
+                            src == row_id && target_ids.contains(dst)
+                        } else {
+                            dst == row_id && target_ids.contains(src)
+                        }
+                })
+                .map(|e| dispatch_tier(e))
+                .min();
+            let Some(tier) = tier else { continue };
+            if !is_assertion_kind(row["kind"].as_str().unwrap_or_default()) {
                 continue;
             }
             let name = row["name"].as_str().unwrap_or_default().to_string();
@@ -198,7 +213,7 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
                 row["filePath"].as_str().unwrap_or_default(),
                 row["startLine"].as_u64().unwrap_or_default(),
             );
-            let rank = (rank.0, rank.1.to_string(), rank.2);
+            let rank = (tier, rank.0, rank.1.to_string(), rank.2);
             match rep_best.get(&name) {
                 Some(best) if *best <= rank => {
                     also_ids.insert(row_id.to_string());
@@ -234,7 +249,7 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
             // context, not an asserted caller/callee symbol.
             let call_linked = edges.iter().any(|e| {
                 let (src, dst) = (e["source"].as_str().unwrap_or_default(), e["target"].as_str().unwrap_or_default());
-                is_call_kind(e["kind"].as_str().unwrap_or_default())
+                is_dispatch_edge(e)
                     && if callers { src == row_id && target_ids.contains(dst) } else { dst == row_id && target_ids.contains(src) }
             });
             if seen_s.insert(row_id.into()) {
@@ -271,19 +286,22 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
                 if !linked {
                     continue;
                 }
+                let dispatch = is_dispatch_edge(e);
                 let line = format!(
                     "E {} -{}-> {}",
                     names.get(src).map_or(src, String::as_str),
-                    edge_label(kind),
+                    if dispatch { "calls" } else { edge_label(kind) },
                     names.get(dst).map_or(dst, String::as_str)
                 );
-                if is_call_kind(kind) {
+                if dispatch {
                     if seen_e.insert(line.clone()) {
                         body.push_str(&line);
                         body.push('\n');
                         n_facts += 1;
                     }
-                } else if seen_e.insert(format!("~{line}")) {
+                } else if !dispatch_pairs.contains(&(src, dst))
+                    && seen_e.insert(format!("~{line}"))
+                {
                     body.push_str(&format!("~other {}", line.trim_start_matches("E ")));
                     body.push('\n');
                 }
@@ -304,12 +322,7 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
     ))
 }
 
-/// `impact --exact`: affected symbols grouped by call-graph depth from the
-/// target, each with its labelled edge; target, file nodes and non-call
-/// relationships are `~` context, never assertions. A container target
-/// (class/interface/...) seeds its contained children transitively at
-/// depth 0, matching the traversal, so a contained method's caller is
-/// depth 1; the contained children themselves stay unasserted.
+/// @param cg: indexed graph; @param args: symbol and depth arguments.
 pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     let data = impact_data(cg, args)?;
     let targets: Vec<&Value> = data["targets"].as_array().into_iter().flatten().collect();
@@ -358,9 +371,7 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     while let Some(id) = queue.pop_front() {
         let d = depth[&id];
         for e in &edges {
-            if e["target"].as_str() == Some(id.as_str())
-                && is_call_kind(e["kind"].as_str().unwrap_or_default())
-            {
+            if e["target"].as_str() == Some(id.as_str()) && is_dispatch_edge(e) {
                 if let Some(src) = e["source"].as_str() {
                     if by_id.contains_key(src) && !depth.contains_key(src) {
                         depth.insert(src.to_string(), d + 1);
@@ -386,9 +397,8 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
         .max()
         .unwrap_or(0)
         .min(requested_depth);
-    // Representative definition per asserted name (non-test, path/line).
     let mut rep_id: HashMap<String, String> = HashMap::new();
-    let mut rep_best: HashMap<String, (bool, String, u64)> = HashMap::new();
+    let mut rep_best: HashMap<String, (u8, bool, String, u64)> = HashMap::new();
     let mut also_ids: HashSet<String> = HashSet::new();
     for n in &affected {
         let id = n["id"].as_str().unwrap_or_default();
@@ -400,11 +410,23 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
             continue;
         }
         let name = n["name"].as_str().unwrap_or_default().to_string();
+        let tier = edges
+            .iter()
+            .filter(|e| {
+                e["source"].as_str() == Some(id)
+                    && is_dispatch_edge(e)
+                    && e["target"].as_str().is_some_and(|dst| {
+                        depth.get(dst).is_some_and(|&dd| dd < d)
+                    })
+            })
+            .map(|e| dispatch_tier(e))
+            .min()
+            .unwrap_or(2);
         let rank = rep_rank(
             n["filePath"].as_str().unwrap_or_default(),
             n["startLine"].as_u64().unwrap_or_default(),
         );
-        let rank = (rank.0, rank.1.to_string(), rank.2);
+        let rank = (tier, rank.0, rank.1.to_string(), rank.2);
         match rep_best.get(&name) {
             Some(best) if *best <= rank => {
                 also_ids.insert(id.to_string());
@@ -451,17 +473,16 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
             // that placed it at its depth: a depth-1 caller that also
             // calls another depth-1 caller is part of the blast radius.
             for e in &edges {
-                let (src, dst, kind) = (
+                let (src, dst) = (
                     e["source"].as_str().unwrap_or_default(),
                     e["target"].as_str().unwrap_or_default(),
-                    e["kind"].as_str().unwrap_or_default(),
                 );
                 if src == id
-                    && is_call_kind(kind)
+                    && is_dispatch_edge(e)
                     && depth.get(dst).is_some_and(|&dd| dd + 1 <= requested_depth)
                     && name_of(src) != name_of(dst)
                 {
-                    let line = format!("E {} -{}-> {}", name_of(src), edge_label(kind), name_of(dst));
+                    let line = format!("E {} -calls-> {}", name_of(src), name_of(dst));
                     if seen_e.insert(line.clone()) {
                         body.push_str(&line);
                         body.push('\n');
@@ -648,14 +669,7 @@ fn named_symbols(cg: &CodeGraph, query: &str) -> Result<Vec<NamedSymbol>> {
     Ok(named)
 }
 
-/// Shortest recorded path from any source definition to any target
-/// definition. Returns (node, edge kind into it) steps, source first.
-/// Narrow mode follows calls/instantiates only; wide mode is the fallback
-/// when no call path exists and also follows reference/type/inheritance
-/// edges (a callback or value reference is still how the code reaches the
-/// named symbol), never contains/imports/exports hubs. Depth and visit
-/// caps keep a dense graph bounded; ties break by definition location so
-/// the answer is deterministic.
+/// @param cg: indexed graph; @param sources: starting definitions; @param targets: target definition ids; @param wide: follow context edges when true.
 fn shortest_call_path(
     cg: &CodeGraph,
     sources: &[Node],
@@ -692,7 +706,7 @@ fn shortest_call_path(
         let mut next: Vec<(Node, String)> = Vec::new();
         for edge in cg.get_outgoing_edges(&id)? {
             let kind = edge.kind.as_str();
-            let follow = is_call_kind(kind)
+            let follow = is_asserted_call(kind, edge.metadata.as_ref())
                 || (wide
                     && matches!(
                         kind,
@@ -719,8 +733,14 @@ fn shortest_call_path(
             }
         }
         next.sort_by(|a, b| {
-            (&a.0.name, &a.0.file_path, a.0.start_line, &a.0.id)
-                .cmp(&(&b.0.name, &b.0.file_path, b.0.start_line, &b.0.id))
+            /// @param kind: edge kind being ranked.
+            let rank = |kind: &str| match kind {
+                "calls" => 0,
+                "instantiates" => 1,
+                _ => 2,
+            };
+            (rank(&a.1), &a.0.name, &a.0.file_path, a.0.start_line, &a.0.id)
+                .cmp(&(rank(&b.1), &b.0.name, &b.0.file_path, b.0.start_line, &b.0.id))
         });
         next.dedup_by(|a, b| a.0.id == b.0.id);
         for (node, kind) in next {
@@ -735,17 +755,7 @@ fn shortest_call_path(
     Ok(None)
 }
 
-/// `explore --exact`: the shortest path between the two symbols the
-/// question names, as `P` (only when it has an intermediate; a direct edge
-/// is `S`+`E` alone) + node `S` + explicit `E`. Call paths win first; only
-/// when no call path connects the pair does the wide reference/type/
-/// inheritance fallback run. Unlike default explore's named flow there is
-/// no unnamed-bridge limit and no small token cap, because an exact answer
-/// must not silently drop intermediates or the second named symbol. No
-/// path: one proximate definition per named symbol (the same-file /
-/// same-directory definition is the one the question means), any direct
-/// edges among them, plus `~no-path`; omitted overloads count as
-/// truncated, and query --exact still lists every definition.
+/// @param cg: indexed graph; @param query: exact explore question text.
 pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
     let named = named_symbols(cg, query)?;
     // Candidate pairs in written direction, best tier first: both symbols
@@ -921,23 +931,37 @@ pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
         let shown_ids: HashSet<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
         let name_of: HashMap<&str, &str> =
             nodes.iter().map(|n| (n.id.as_str(), n.name.as_str())).collect();
+        let mut dispatch_pairs: HashSet<(String, String)> = HashSet::new();
+        for node in &nodes {
+            for edge in cg.get_outgoing_edges(&node.id)? {
+                if shown_ids.contains(edge.target.as_str())
+                    && is_asserted_call(edge.kind.as_str(), edge.metadata.as_ref())
+                {
+                    dispatch_pairs.insert((node.id.clone(), edge.target.clone()));
+                }
+            }
+        }
         let mut seen_e: HashSet<String> = HashSet::new();
         for node in &nodes {
             for edge in cg.get_outgoing_edges(&node.id)? {
                 if shown_ids.contains(edge.target.as_str()) && edge.target != node.id {
+                    let dispatch = is_asserted_call(edge.kind.as_str(), edge.metadata.as_ref());
                     let line = format!(
                         "E {} -{}-> {}",
                         node.name,
-                        edge_label(edge.kind.as_str()),
+                        if dispatch { "calls" } else { edge_label(edge.kind.as_str()) },
                         name_of[edge.target.as_str()]
                     );
-                    if is_call_kind(edge.kind.as_str()) {
+                    if dispatch {
                         if seen_e.insert(line.clone()) {
                             body.push_str(&line);
                             body.push('\n');
                             n_facts += 1;
                         }
-                    } else if seen_e.insert(format!("~{line}")) {
+                    } else if !dispatch_pairs
+                        .contains(&(node.id.clone(), edge.target.clone()))
+                        && seen_e.insert(format!("~{line}"))
+                    {
                         body.push_str(&format!("~other {}\n", line.trim_start_matches("E ")));
                     }
                 }

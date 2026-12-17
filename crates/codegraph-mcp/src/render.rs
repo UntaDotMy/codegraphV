@@ -57,25 +57,55 @@ pub fn search(cg: &CodeGraph, args: &Value) -> Result<String> {
 fn location(n: &Node) -> String {
     format!("{} ({}) — {}:{}", n.name, n.kind, n.file_path, n.start_line)
 }
+/// @param edge: candidate graph edge.
+fn is_proven_fnref(edge: &Edge) -> bool {
+    edge.kind == EdgeKind::References
+        && edge.metadata.as_ref().is_some_and(|m| {
+            m.get("fnRef").and_then(Value::as_bool) == Some(true)
+                && m.get("fnRefIdentity").and_then(Value::as_str) == Some("proven")
+        })
+}
+/// @param edge: candidate graph edge.
+fn is_direct_call_edge(edge: &Edge) -> bool {
+    matches!(edge.kind, EdgeKind::Calls | EdgeKind::Instantiates)
+        && !edge.metadata.as_ref().is_some_and(|m| {
+            m.get("fnRef").and_then(Value::as_bool) == Some(true)
+        })
+}
+/// @param edge: candidate graph edge.
+fn edge_priority(edge: &Edge) -> u8 {
+    let marked = edge.metadata.as_ref().is_some_and(|m| {
+        m.get("fnRef").and_then(Value::as_bool) == Some(true)
+    });
+    let proven = marked
+        && edge.metadata.as_ref().is_some_and(|m| {
+            m.get("fnRefIdentity").and_then(Value::as_str) == Some("proven")
+        });
+    if is_direct_call_edge(edge) {
+        0
+    } else if proven {
+        1
+    } else if marked {
+        3
+    } else {
+        2
+    }
+}
+/// @param edge: traversal edge being labelled.
 fn hop(edge: &Edge) -> String {
     describe_synthesized_hop(Some(edge))
         .map(|h| format!(" — {}", h.summary))
         .unwrap_or_else(|| {
             if edge.kind == EdgeKind::Calls {
                 String::new()
-            } else if edge
-                .metadata
-                .as_ref()
-                .and_then(|m| m.get("fnRef"))
-                .and_then(Value::as_bool)
-                == Some(true)
-            {
+            } else if is_proven_fnref(edge) {
                 " — via callback registration".into()
             } else {
                 format!(" — via {}", edge.kind)
             }
         })
 }
+/// @param cg: indexed graph; @param args: symbol and limit arguments; @param callers: incoming direction when true.
 pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Value> {
     let symbol = args["symbol"].as_str().unwrap_or("");
     let matches = lookup(cg, symbol)?;
@@ -83,6 +113,7 @@ pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Valu
     let limit = number(args, "limit", 20, 1, 100);
     let direction = if callers { "callers" } else { "callees" };
     let mut union = IndexMap::<String, Node>::new();
+    let mut union_rank = HashMap::<String, u8>::new();
     let mut edges = IndexMap::<String, Edge>::new();
     // Caller/callee id → (every line it calls from, recursive); shared by all overloads.
     let mut sites = IndexMap::<String, (Vec<u32>, bool)>::new();
@@ -103,28 +134,40 @@ pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Valu
                 }
                 union.entry(id.clone()).or_insert_with(|| row.node.clone());
                 for edge in &row.edges {
-                    edges.entry(format!("{}|{}|{}", edge.source, edge.target, edge.kind)).or_insert_with(|| edge.clone());
+                    let rank = edge_priority(edge);
+                    let best = union_rank.entry(id.clone()).or_insert(rank);
+                    *best = (*best).min(rank);
+                    let key = format!("{}|{}|{}", edge.source, edge.target, edge.kind);
+                    if edges.get(&key).is_none_or(|existing| rank < edge_priority(existing)) {
+                        edges.insert(key, edge.clone());
+                    }
                 }
                 let entry = per_definition.entry(id).or_insert_with(|| (row.node, Vec::new(), row.recursive));
                 entry.1.extend(row.edges);
                 entry.2 |= row.recursive;
             }
         }
+        let mut ordered: Vec<&(Node, Vec<Edge>, bool)> = per_definition.values().collect();
+        ordered.sort_by(|a, b| {
+            /// @param edges: relation edges for one row.
+            let rank = |edges: &[Edge]| {
+                edges.iter().map(edge_priority).min().unwrap_or(2).min(2)
+            };
+            (rank(&a.1), &a.0.file_path, a.0.start_line, &a.0.name, &a.0.id)
+                .cmp(&(rank(&b.1), &b.0.file_path, b.0.start_line, &b.0.name, &b.0.id))
+        });
         let mut references = Vec::new();
         let mut rows = Vec::new();
-        for (node, row_edges, recursive) in per_definition.values() {
-            if let Some(edge) = row_edges.first() {
+        for (node, row_edges, recursive) in ordered {
+            if let Some(edge) = row_edges.iter().min_by_key(|e| edge_priority(e)) {
                 references.push(json!({"node":node,"edge":edge}));
             }
             let mut lines: Vec<u32> = row_edges.iter().filter_map(|e| e.line).collect();
             lines.sort_unstable();
             lines.dedup();
-            // Call-site lines only: import/reference edges to the same
-            // target are not call sites, and exact ~at must never assert
-            // an import line as one.
             let mut call_lines: Vec<u32> = row_edges
                 .iter()
-                .filter(|e| matches!(e.kind, EdgeKind::Calls | EdgeKind::Instantiates))
+                .filter(|e| is_direct_call_edge(e))
                 .filter_map(|e| e.line)
                 .collect();
             call_lines.sort_unstable();
@@ -140,8 +183,15 @@ pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Valu
         definition[direction] = json!(rows.into_iter().take(limit).collect::<Vec<_>>());
         definitions.push(definition);
     }
+    let mut union_nodes: Vec<&Node> = union.values().collect();
+    union_nodes.sort_by(|a, b| {
+        /// @param n: union row node.
+        let rank = |n: &Node| union_rank.get(&n.id).copied().unwrap_or(2).min(2);
+        (rank(a), &a.file_path, a.start_line, &a.name, &a.id)
+            .cmp(&(rank(b), &b.file_path, b.start_line, &b.name, &b.id))
+    });
     let mut out_rows = Vec::new();
-    for node in union.values().take(limit) {
+    for node in union_nodes.into_iter().take(limit) {
         let mut value = serde_json::to_value(node)?;
         let (mut lines, recursive) = sites.get(&node.id).cloned().unwrap_or_default();
         lines.sort_unstable();
@@ -204,6 +254,7 @@ pub fn drift_notice(cg: &CodeGraph, data: &Value) -> Option<String> {
     })
 }
 
+/// @param cg: indexed graph; @param args: symbol, file and limit arguments; @param callers: incoming direction when true.
 pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResult> {
     if let Err(e) = required(args, "symbol") {
         return Ok(ToolResult::text(e.message()));
@@ -230,10 +281,17 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
         let rows: Vec<&Value> = definition[rows_key].as_array().into_iter().flatten().collect();
         // A callee reached only by a type or value reference is not called (real-usage report
         // 0.0.14, finding 14): calls come first, the references after under their own heading.
+        let group_ids: Vec<&Value> = definition["overloads"].as_array().into_iter().flatten().collect();
+        /// @param row: relation row being classified.
         let called = |row: &Value| {
             callers
                 || data["edges"].as_array().into_iter().flatten().any(|e| {
-                    e["target"] == row["id"] && matches!(e["kind"].as_str(), Some("calls" | "instantiates"))
+                    group_ids.iter().any(|node| node["id"] == e["source"])
+                        && e["target"] == row["id"]
+                        && ((matches!(e["kind"].as_str(), Some("calls" | "instantiates"))
+                                && !(e["metadata"]["fnRef"].as_bool() == Some(true)
+                                    && e["metadata"]["fnRefIdentity"].as_str() != Some("proven")))
+                            )
                 })
         };
         let (calls, references): (Vec<&Value>, Vec<&Value>) = rows.into_iter().partition(|row| called(row));
@@ -273,6 +331,7 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
     }
     Ok(ToolResult::text(out))
 }
+/// @param cg: indexed graph; @param args: symbol, file and depth arguments.
 pub fn impact_data(cg: &CodeGraph, args: &Value) -> Result<Value> {
     let symbol = args["symbol"].as_str().unwrap_or_default();
     let nodes = lookup(cg, symbol)?;
@@ -303,8 +362,13 @@ pub fn impact_data(cg: &CodeGraph, args: &Value) -> Result<Value> {
                 affected.insert(id, n);
             }
             for e in graph.edges {
-                edges.insert(format!("{}|{}|{}", e.source, e.target, e.kind), e.clone());
-                es.insert(format!("{}|{}|{}", e.source, e.target, e.kind), e);
+                let key = format!("{}|{}|{}", e.source, e.target, e.kind);
+                if edges.get(&key).is_none_or(|existing| edge_priority(&e) < edge_priority(existing)) {
+                    edges.insert(key.clone(), e.clone());
+                }
+                if es.get(&key).is_none_or(|existing| edge_priority(&e) < edge_priority(existing)) {
+                    es.insert(key, e);
+                }
             }
         }
         definitions.push(json!({"definition":group[0],"roots":group.iter().map(|n|&n.id).collect::<Vec<_>>(),"affected":affected.values().collect::<Vec<_>>(),"edges":es.values().collect::<Vec<_>>()}));
