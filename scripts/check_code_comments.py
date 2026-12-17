@@ -969,7 +969,7 @@ def preceding_doc(lines, start, suffix):
             index = probe - 1
     if index >= 0 and "///" in lines[index]:
         head, _, tail = lines[index].partition("///")
-        if head.rstrip().endswith(("{", "}", ";")) and "@param" in tail:
+        if head.rstrip().endswith(("{", "}", ";", ",")) and "@param" in tail:
             return lines[index][len(head):], (index + 1, index + 1)
     collected = []
     while index >= 0:
@@ -985,7 +985,7 @@ def preceding_doc(lines, start, suffix):
             index -= 1
         elif block.startswith(("*", "/*", "<#")) or block.endswith("*/"):
             tail = block.rsplit("*/", 1)[1].strip() if "*/" in block else ""
-            if tail and not re.fullmatch(r"(?:#\[[^\]]*\]\s*)+", tail) and not tail.startswith("@"):
+            if tail and not re.fullmatch(r"(?:#\[[^\]]*\]\s*)+", mask_strings(tail)) and not tail.startswith("@"):
                 break
             collected.append((index + 1, lines[index]))
             index -= 1
@@ -1004,7 +1004,7 @@ def same_line_block_doc(line, column):
     candidates = [match for match in re.finditer(r"/\*.*?\*/", line[:column]) if "@param" in match.group(0)]
     for match in reversed(candidates):
         between = mask_strings(line[match.end():column])
-        if ";" not in between and "}" not in between and not re.search(r"\{\s*(?:#\[[^\]]*\]\s*)*(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|default|extern(?:\s+\"[^\"]*\")?)\s+)*(?:fn\s+(?:r#)?[A-Za-z_]\w*|type\s+[A-Za-z_]\w*|let\s|const\s+[A-Za-z_]\w*|static\s+[A-Za-z_]\w*|mod\s+[A-Za-z_]\w*|impl\b|trait\s+[A-Za-z_]\w*|struct\s+[A-Za-z_]\w*|enum\s+[A-Za-z_]\w*|union\s+[A-Za-z_]\w*|macro_rules!)", between):
+        if ";" not in between and "}" not in between and not re.search(r"(?:\{|[^\W\d_]\w*!\s*[\{\[\(])\s*(?:#\[[^\]]*\]\s*)*(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|default|extern(?:\s+\"[^\"]*\")?)\s+)*(?:fn\s+(?:r#)?[^\W\d]\w*|type\s+[^\W\d_]\w*|let\s|const\s+[^\W\d_]\w*|static\s+[^\W\d_]\w*|mod\s+[^\W\d_]\w*|impl\b|trait\s+[^\W\d_]\w*|struct\s+[^\W\d_]\w*|enum\s+[^\W\d_]\w*|union\s+[^\W\d_]\w*|macro_rules!)", between):
             return match.group(0)
     return ""
 
@@ -1194,7 +1194,7 @@ def rust_match_stored(code, opener, end):
 
 def rust_item_match(segment):
     """@param segment: masked Rust declaration segment."""
-    patterns = (("fn", r"\bfn\s+(?:r#)?[A-Za-z_]\w*\b"), ("impl", r"\bimpl\b"), ("trait", r"\btrait\s+(?:r#)?[A-Za-z_]\w*\b"), ("mod", r"\bmod\s+(?:r#)?[A-Za-z_]\w*\s*$"), ("const", r"\b(?:const|static)\s+(?:mut\s+)?(?!fn\b)(?:r#)?[A-Za-z_]\w*\b"), ("type", r"\b(?:struct|enum|union)\s+(?:r#)?[A-Za-z_]\w*\b"), ("alias", r"\btype\s+(?:r#)?[A-Za-z_]\w*\b"), ("extern", r"\bextern\s*$"), ("macro", r"\bmacro_rules!\s+(?:r#)?[A-Za-z_]\w*\b"))
+    patterns = (("fn", r"\bfn\s+(?:r#)?[^\W\d]\w*\b"), ("impl", r"\bimpl\b"), ("trait", r"\btrait\s+(?:r#)?[^\W\d_]\w*\b"), ("mod", r"\bmod\s+(?:r#)?[^\W\d_]\w*\s*$"), ("const", r"\b(?:const|static)\s+(?:mut\s+)?(?!fn\b)(?:r#)?[^\W\d_]\w*\b"), ("type", r"\b(?:struct|enum|union)\s+(?:r#)?[^\W\d_]\w*\b"), ("alias", r"\btype\s+(?:r#)?[^\W\d_]\w*\b"), ("extern", r"\bextern\s*$"), ("macro", r"\bmacro_rules!\s+(?:r#)?[^\W\d_]\w*\b"))
     candidates = []
     for order, (kind, pattern) in enumerate(patterns):
         item = re.search(pattern, segment)
@@ -1394,7 +1394,7 @@ def rust_doc_applies(code, doc_end, pos):
                 kind = "function"
             elif item and item[0] in {"mod", "impl", "trait", "extern", "macro"}:
                 kind = "container"
-            elif re.search(r"(?:^|[\s=(:,])(?:r#)?[A-Za-z_]\w*!\s*$", code[segment_start:index]) or (char == "{" and not code[segment_start:index].strip()):
+            elif re.search(r"(?:^|[\s=(:,])(?:r#)?[^\W\d_]\w*!\s*$", code[segment_start:index]) or (char == "{" and not code[segment_start:index].strip()):
                 kind = "container"
             elif item:
                 kind = "item"
@@ -1472,7 +1472,7 @@ def rust_closure_doc(lines, string_code, code, offsets, pos, names):
     string_lines = string_code.splitlines()
     for line_index, string_line in enumerate(string_lines):
         marker = string_line.find("///")
-        if marker > 0 and string_line[:marker].rstrip().endswith(("{", "}", ";")) and "@param" in string_line[marker:] and offsets[line_index] + len(lines[line_index]) <= pos:
+        if marker > 0 and string_line[:marker].rstrip().endswith(("{", "}", ";", ",")) and "@param" in string_line[marker:] and offsets[line_index] + len(lines[line_index]) <= pos:
             candidates.append((offsets[line_index] + len(lines[line_index]), offsets[line_index] + marker, lines[line_index][marker:], (line_index + 1, line_index + 1, offsets[line_index] + marker)))
     index = 0
     while index < len(lines):
@@ -1501,7 +1501,7 @@ def declaration_patterns(suffix):
     """@param suffix: lowercase file suffix."""
     if suffix == ".rs":
         return [
-            re.compile(r"\bfn\s+(?:r#)?([^\W\d_]\w*)\s*(?:<.+>)?\s*\("),
+            re.compile(r"\bfn\s+(?:r#)?([^\W\d]\w*)\s*(?:<.+>)?\s*\("),
             re.compile(r"\btype\s+([A-Za-z_]\w*)\s*(?:<[^;{}]*>)?\s*=\s*(?:unsafe\s+)?(?:extern\s+(?:[A-Za-z_]\w*\s+)?)?fn\s*\("),
             re.compile(r"(?:\b(?:let|static|const)\s+(?:mut\s+)?|\b)([A-Za-z_]\w*)\s*(?::[^=;]+)?=\s*(?:Box::new\s*\(\s*)?(?:move\s*)?(?:\||$)"),
             re.compile(r"\blet\s+\([^)]*\)\s*=\s*\(?(closure)(?=\|)"),
@@ -1846,7 +1846,7 @@ def find_functions(path, lines, code_lines=None):
             return doc, doc_range
         if re.search(r"\b(?:fn|type|struct|enum|union|trait|impl|mod|const|static|extern|macro_rules!)\b[^;{}]*(?:;|\})", code_lines[index][:start_column]):
             return "", None
-        if re.search(r"(?:\b(?:mod\s+(?:r#)?[A-Za-z_]\w*|impl\b[^;{}]*|trait\s+(?:r#)?[A-Za-z_]\w*[^;{}]*|extern(?:\s+\"[^\"]*\")?\s*|macro_rules!\s+(?:r#)?[A-Za-z_]\w*|fn\s+(?:r#)?[A-Za-z_]\w*\s*\([^)]*\)|unsafe|loop|else|if\b[^;{}]*|match\b[^;{}]*|while\b[^;{}]*|for\b[^;{}]*)|[A-Za-z_]\w*!|=|=>|^\s*)\s*(?:\{|\(|\[)", code_lines[index][:start_column]):
+        if re.search(r"(?:\b(?:mod\s+(?:r#)?[^\W\d_]\w*|impl\b[^;{}]*|trait\s+(?:r#)?[^\W\d_]\w*[^;{}]*|extern(?:\s+\"[^\"]*\")?\s*|macro_rules!\s+(?:r#)?[^\W\d_]\w*|fn\s+(?:r#)?[^\W\d]\w*\s*\([^)]*\)|unsafe|loop|else|if\b[^;{}]*|match\b[^;{}]*|while\b[^;{}]*|for\b[^;{}]*)|[^\W\d_]\w*!|=|=>|^\s*)\s*(?:\{|\(|\[)", code_lines[index][:start_column]):
             return "", None
         if index in claimed_doc_lines and claimed_doc_lines[index] < start_column:
             return "", None
@@ -2019,7 +2019,7 @@ def find_functions(path, lines, code_lines=None):
         # @param offset: source offset.
         line_at = lambda offset: max(0, min(len(lines) - 1, bisect.bisect_right(offsets, offset) - 1))
         declaration_offsets = {item[6] for item in functions if len(item) > 6}
-        for declaration in re.finditer(r"\bfn\s+(?:r#)?([^\W\d_]\w*)\s*", joined_code):
+        for declaration in re.finditer(r"\bfn\s+(?:r#)?([^\W\d]\w*)\s*", joined_code):
             if declaration.start() in declaration_offsets:
                 continue
             position = declaration.end()

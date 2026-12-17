@@ -39,7 +39,8 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   const-generic associated-type arguments, and named functions inside
   macro invocations, bare blocks and const blocks, including qualified
   inner items, second items in a container, and braced associated-type
-  closure bindings.
+  closure bindings, macro parenthesis and bracket bodies, Unicode and
+  underscore-prefixed names, attribute strings and comma separators.
 - The code comment checker now fails closed on unknown, double, trailing
   and Unicode suffixes, with the trailing suffix deciding the language so a
   stem cannot spoof another language. It full-scans rename, copy and mode

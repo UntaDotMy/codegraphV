@@ -973,6 +973,25 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_rust_doc_macro_block_unicode_underscore_and_separator_regressions(self):
+        for text in (
+            "/** @param value: v. */ m!(fn g(value: u8) {})\n",
+            "/** @param value: v. */ m![type F = fn(value: u8);]\n",
+            "/** @param value: v. */ a::m!(pub async fn g(value: u8) {})\n",
+            "/** @param value: v. */ mod m { fn \u03b1(value: u8) {} }\n",
+            "/// @param value: v.\nmod \u03b1 { fn g(value: u8) {} }\n",
+            "/// @param value: v.\n\u03b1!(fn g(value: u8) {})\n",
+            "fn _g(value: u8) {}\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        for text in (
+            "/// @param value: v.\nfn _g(value: u8) {}\n",
+            "/** @param value: v. */ #[doc = \"]\"]\nfn g(value: u8) {}\n",
+            "struct S { a: u8, /// @param value: v.\nf: fn(value: u8) }\n",
+            "enum E { A(u8), /// @param value: v.\nB(fn(value: u8)) }\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
 
 if __name__ == "__main__":
     unittest.main()
