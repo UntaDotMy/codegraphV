@@ -487,11 +487,7 @@ pub fn number(args: &Value, name: &str, default: usize, min: usize, max: usize) 
         .unwrap_or(default)
         .clamp(min, max)
 }
-/// @param args - tool arguments object.
-/// @param name - boolean argument name.
-/// @param default - value when absent or not a boolean string.
-/// @returns the boolean argument, accepting "true"/"false" strings.
-pub fn boolean(args: &Value, name: &str, default: bool) -> bool {
+pub(crate) fn boolean(args: &Value, name: &str, default: bool) -> bool {
     match args.get(name) {
         Some(Value::Bool(value)) => *value,
         Some(Value::String(value)) if value == "true" => true,
