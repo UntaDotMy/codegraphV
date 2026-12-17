@@ -118,6 +118,7 @@ pub fn field_channel_edges(ctx: &Ctx) -> Vec<Edge> {
             if !arg.starts_with("this.") && f.file_path != caller.file_path && !resolved_by_import {
                 continue;
             }
+            let identity = if refs[0].metadata.as_ref().and_then(|m| m.get("fnRefIdentity")).and_then(Value::as_str) == Some("proven") { "proven" } else { "unproven" };
             for disp in &ch_dispatchers {
                 if disp.node.id == f.id {
                     continue;
@@ -135,17 +136,6 @@ pub fn field_channel_edges(ctx: &Ctx) -> Vec<Edge> {
                     continue;
                 }
                 seen.insert(key, edges.len());
-                let identity = if refs[0]
-                    .metadata
-                    .as_ref()
-                    .and_then(|m| m.get("fnRefIdentity"))
-                    .and_then(Value::as_str)
-                    == Some("proven")
-                {
-                    "proven"
-                } else {
-                    "unproven"
-                };
                 edges.push(calls_edge(
                     &disp.node.id,
                     &f.id,

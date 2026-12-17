@@ -209,7 +209,7 @@ pub fn event_emitter_edges(ctx: &Ctx) -> Vec<Edge> {
         }
     }
 
-    let mut edges = Vec::new();
+    let mut edges: Vec<Edge> = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
     for (event, emits, ons) in &channels {
         for e in emits {
