@@ -41,6 +41,9 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Preact, Solid and Vue JSX components that write `class=` and `for=` are
+  covered end to end: the component and the calls inside its element stay
+  in the graph, with no stand-in name stored (upstream 1.6.6, #3498).
 - Exact `callers`, `callees`, `impact` and `explore` now treat a function
   handed on as a value as registration context rather than dispatch: it is
   not asserted as a call, not listed as a call site and does not extend

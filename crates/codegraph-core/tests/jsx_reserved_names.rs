@@ -209,3 +209,72 @@ fn leaves_the_words_where_they_are_javascripts_own_and_in_text() {
     assert_eq!(calls(&cg, &named(&cg, "src/keep.js", "function", "page")), ["helper"]);
     assert_eq!(named(&cg, "src/keep.js", "constant", "options").signature.as_deref(), Some("= { class: 'a', for: 'b', default: helper('d') }"));
 }
+
+// Preact, Solid and Vue JSX all write `class=` and `for=`; no component or call may be lost.
+const FRAMEWORKS: &[(&str, &str)] = &[
+    ("package.json", r#"{"name":"app","dependencies":{"preact":"^10.0.0","solid-js":"^1.9.0","vue":"^3.5.0"}}"#),
+    ("src/helper.js", "export function helper(label) { return String(label).trim(); }\n"),
+    (
+        "src/preact/Title.jsx",
+        r#"import { h } from 'preact';
+import { helper } from '../helper';
+
+export function PreactTitle({ label }) {
+  return <div class="title"><label for="name">{helper(label)}</label></div>;
+}
+
+export const PreactField = () => <label for="name" class="field">{helper('preact')}</label>;
+"#,
+    ),
+    (
+        "src/solid/Title.jsx",
+        r#"import { createSignal } from 'solid-js';
+import { helper } from '../helper';
+
+export function SolidTitle(props) {
+  const label = createSignal(props.label)[0];
+  return <div class="title"><label for="name">{helper(props.label)}</label></div>;
+}
+
+export const SolidField = () => <label for="name" class="field">{helper('solid')}</label>;
+"#,
+    ),
+    (
+        "src/vue/SetupTitle.vue",
+        r#"<script setup lang="jsx">
+import { helper } from '../helper';
+
+const VueTitle = () => <div class="title"><label for="name">{helper('vue')}</label></div>;
+</script>
+"#,
+    ),
+];
+
+#[test]
+fn keeps_preact_solid_and_vue_components_that_write_class_and_for() {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, text) in FRAMEWORKS {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let cg = CodeGraph::init_and_index(dir.path().to_str().unwrap(), None).unwrap();
+    for (file, _) in FRAMEWORKS.iter().filter(|(f, _)| *f != "package.json") {
+        let record = cg.store().get_file_by_path(file).unwrap().unwrap_or_else(|| panic!("{file} is stored"));
+        let errors = record.errors.unwrap_or_default();
+        assert!(errors.is_empty(), "{file}: {errors:?}");
+        for node in cg.store().get_nodes_by_file(file).unwrap() {
+            let text = format!("{} {} {}", node.name, node.qualified_name, node.signature.clone().unwrap_or_default());
+            assert!(!text.contains("_$"), "{file}: {text}");
+        }
+    }
+    for (file, name) in [
+        ("src/preact/Title.jsx", "PreactTitle"),
+        ("src/preact/Title.jsx", "PreactField"),
+        ("src/solid/Title.jsx", "SolidTitle"),
+        ("src/solid/Title.jsx", "SolidField"),
+        ("src/vue/SetupTitle.vue", "VueTitle"),
+    ] {
+        assert_eq!(calls(&cg, &named(&cg, file, "function", name)), ["helper"], "{file} {name}");
+    }
+}
