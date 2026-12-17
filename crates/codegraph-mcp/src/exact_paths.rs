@@ -74,7 +74,9 @@ fn edge_label(kind: &str) -> &str {
 /// @param query: exact explore question text.
 fn question_tokens(query: &str) -> Vec<String> {
     let chars: Vec<char> = query.chars().collect();
+    /// @param c: character being classified.
     let start = |c: char| c.is_alphabetic() || c == '_' || c == '$';
+    /// @param c: character being classified.
     let part = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     let mut tokens = Vec::new();
     let mut i = 0;
@@ -306,6 +308,7 @@ fn directed_path(
     let targets: HashSet<String> = to.nodes.iter().map(|n| n.id.clone()).collect();
     let mut sources = from.nodes.clone();
     sources.sort_by(|x, y| {
+        /// @param n: source definition being ranked.
         let near = |n: &Node| {
             to.nodes
                 .iter()
