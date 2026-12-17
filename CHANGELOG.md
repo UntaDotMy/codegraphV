@@ -22,6 +22,14 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- The site deploy workflow is manual-only while GitHub Pages is not
+  enabled, pins every action to a full commit SHA, checks out without
+  persisted credentials, and grants Pages/OIDC write permissions only to
+  the deploy job.
+
+
 ### Changed
 
 - The MCP `initialize` envelope no longer carries an inline `serverInfo`
