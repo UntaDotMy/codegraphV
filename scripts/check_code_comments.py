@@ -2778,7 +2778,10 @@ def mask_doc_code(doc):
             return True
         def css_unescape(value):
             """@param value: CSS identifier text."""
-            return re.sub(r"\\(?:([0-9a-fA-F]{1,6})[ \t\n\r\f]?|(.))", lambda m: chr(int(m.group(1), 16)) if m.group(1) else m.group(2), value, flags=re.S)
+            def repl(match):
+                """@param match: CSS escape match."""
+                return chr(int(match.group(1), 16)) if match.group(1) else match.group(2)
+            return re.sub(r"\\(?:([0-9a-fA-F]{1,6})[ \t\n\r\f]?|(.))", repl, value, flags=re.S)
         hidden, display, seen = False, None, set()
         for attr in re.finditer(r"([A-Za-z_:][\w:.-]*)(?:\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'=<>`]+)))?", attrs):
             name = attr.group(1).lower()
