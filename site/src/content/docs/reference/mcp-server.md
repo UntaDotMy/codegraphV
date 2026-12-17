@@ -1,46 +1,54 @@
 ---
 title: MCP Server
-description: The tools CodeGraph exposes to AI agents over MCP.
+description: The tools codegraphV exposes to AI agents over MCP.
 ---
 
-CodeGraph runs as a [Model Context Protocol](https://modelcontextprotocol.io/) server. Agents configured by the installer launch it automatically — you don't start it by hand:
+Agents configured by `codegraphV install` launch the MCP server
+automatically:
 
 ```bash
-codegraph serve --mcp
+codegraphV serve --mcp
 ```
 
-When a `.codegraph/` index exists, the agent gets the tool below. In a workspace with **no** index, the server announces itself inactive and lists **no** tools — the agent works normally with its built-in tools, and indexing stays your decision.
-
-## One tool by default: `codegraph_explore`
-
-By default the server exposes a **single tool**, `codegraph_explore`. It's Read-equivalent: give it a natural-language question or a bag of symbol and file names, and it returns the **verbatim, line-numbered source** of the relevant symbols grouped by file — the same shape the `Read` tool gives you — plus the call paths between them (including dynamic-dispatch hops like callbacks, React re-render, and JSX children that grep can't follow) and a blast-radius summary of what depends on them. One call usually answers the whole question.
-
-Exposing a single strong tool is deliberate. Measured agent behavior showed that one well-aimed tool steers agents to a direct answer better than a menu of narrower ones — fewer mis-picks — and agents reach for it both when answering questions and while editing code.
-
-## The other tools
-
-Seven more tools exist and stay fully functional, but are **unlisted by default** — everything they return already arrives inline on a `codegraph_explore` response (its blast-radius section, the relationship map, a symbol's body and its callee list):
+## Nine tools, listed by default
 
 | Tool | Purpose |
 |---|---|
-| `codegraph_node` | One symbol's source + caller/callee trail, or a whole file read with line numbers (Read-parity). Returns every overload's body for an ambiguous name. |
-| `codegraph_search` | Find symbols by name across the codebase (locations only) |
-| `codegraph_callers` | Find what calls a function |
-| `codegraph_callees` | Find what a function calls |
-| `codegraph_impact` | Analyze what code is affected by changing a symbol |
-| `codegraph_files` | Get the indexed file structure (faster than filesystem scanning) |
-| `codegraph_status` | Check index health and statistics |
+| `codegraphV_explore` | Relevant symbols' source plus call paths, in one call |
+| `codegraphV_node` | One symbol's source and trail, or a file read with line numbers |
+| `codegraphV_search` | Find symbols by name |
+| `codegraphV_callers` | Find what calls a function |
+| `codegraphV_callees` | Find what a function calls |
+| `codegraphV_impact` | Analyze what a change to a symbol would affect |
+| `codegraphV_files` | Indexed file structure |
+| `codegraphV_status` | Index health and statistics |
+| `codegraphV_context` | Build task context from the graph |
 
-Re-enable any of them with the `CODEGRAPH_MCP_TOOLS` environment variable — a comma-separated allowlist of short names that replaces the default:
+Set `CODEGRAPHV_MCP_TOOLS` to a comma list of short names (for example
+`explore,callers`) to list fewer tools.
 
-```bash
-CODEGRAPH_MCP_TOOLS=explore,node,search,callers
-```
+With no default project, every tool still advertises a compact
+`projectPath` property; pass `projectPath` naming a directory that contains
+`.codegraphV/`. Indexing a project stays the user's decision: the server
+does not run `codegraphV init` by itself.
 
-Each also has a CLI equivalent (`codegraph node` / `query` / `callers` / `callees` / `impact` / `files` / `status`) for scripts and non-MCP harnesses.
+## Exact session profile
 
-## How agents should use it
+`CODEGRAPHV_MCP_EXACT=1` makes `search`, `callers`, `callees`, `impact` and
+`explore` answer in the compact exact grammar (`!exact` header, `S`/`E`
+assertions, `P[...]` paths, `~` context that asserts nothing) without
+changing the advertised tool schema. The default surface stays
+human-readable.
 
-CodeGraph *is* the pre-built search index. For "how does X work?", architecture, a flow ("how does X reach Y"), or where-is-X questions — and while editing code — an agent should answer with `codegraph_explore` and stop, typically with **zero file reads**, rather than re-deriving the answer with `grep` + `Read`. A direct CodeGraph answer is one to a few calls; a grep/read exploration is dozens.
+## Guidance delivered to agents
 
-The MCP server delivers this guidance to the main agent automatically, in the MCP `initialize` response. Because subagents and non-MCP harnesses never see that response, the installer also writes a short marker-fenced section into each agent's instructions file pointing at the `codegraph explore` CLI equivalent.
+The server sends short instructions in the MCP `initialize` response:
+explore first, name symbols and both ends of a call path, and treat
+returned source as already read. The installer also writes a short
+marker-fenced instructions block for agents that read an instructions
+file, so subagents and non-MCP harnesses learn the
+`codegraphV explore` CLI equivalent.
+
+Retrieval accuracy is below the project's 1.0 gate (recall 0.7218,
+precision 0.8006, completeness 0.7632); exact context lines assert nothing
+and must not be read as proven edges.

@@ -1,49 +1,17 @@
-# Starlight Starter Kit: Basics
+# codegraphV documentation site content
 
-[![Built with Starlight](https://astro.badg.es/v2/built-with-starlight/tiny.svg)](https://starlight.astro.build)
+This directory holds documentation-site content for codegraphV, the Rust
+rewrite of the original CodeGraph project. The canonical documentation is
+the repository [README](../README.md): current release v0.0.16
+(14 December 2026), x64 release archives for Windows, macOS (Intel) and
+Linux, one native executable with no Node.js, no npm and no telemetry.
 
-```
-npm create astro@latest -- --template starlight
-```
+The site is not currently published from this repository. GitHub Pages is
+not enabled for it, and the site configuration and landing page still carry
+upstream identity and routing. Do not link this site as the published
+codegraphV documentation until that configuration work is done and Pages
+is enabled deliberately.
 
-> 🧑‍🚀 **Seasoned astronaut?** Delete this file. Have fun!
-
-## 🚀 Project Structure
-
-Inside of your Astro + Starlight project, you'll see the following folders and files:
-
-```
-.
-├── public/
-├── src/
-│   ├── assets/
-│   ├── content/
-│   │   └── docs/
-│   └── content.config.ts
-├── astro.config.mjs
-├── package.json
-└── tsconfig.json
-```
-
-Starlight looks for `.md` or `.mdx` files in the `src/content/docs/` directory. Each file is exposed as a route based on its file name.
-
-Images can be added to `src/assets/` and embedded in Markdown with a relative link.
-
-Static assets, like favicons, can be placed in the `public/` directory.
-
-## 🧞 Commands
-
-All commands are run from the root of the project, from a terminal:
-
-| Command                   | Action                                           |
-| :------------------------ | :----------------------------------------------- |
-| `npm install`             | Installs dependencies                            |
-| `npm run dev`             | Starts local dev server at `localhost:4321`      |
-| `npm run build`           | Build your production site to `./dist/`          |
-| `npm run preview`         | Preview your build locally, before deploying     |
-| `npm run astro ...`       | Run CLI commands like `astro add`, `astro check` |
-| `npm run astro -- --help` | Get help using the Astro CLI                     |
-
-## 👀 Want to learn more?
-
-Check out [Starlight’s docs](https://starlight.astro.build/), read [the Astro documentation](https://docs.astro.build), or jump into the [Astro Discord server](https://astro.build/chat).
+Retrieval accuracy is below the project's 1.0 gate (latest measured recall
+0.7218, precision 0.8006, completeness 0.7632). No page here claims perfect
+or 1.0 accuracy.

@@ -1,34 +1,38 @@
 ---
 title: Introduction
-description: What CodeGraph is, and why it makes AI coding agents faster and more precise.
+description: What codegraphV is, and how it helps AI coding agents answer structural questions.
 ---
 
-CodeGraph is a **local-first code-intelligence tool**. It parses your codebase with [tree-sitter](https://tree-sitter.github.io/), stores every symbol, edge, and file in a local SQLite database, and exposes the result as a queryable **knowledge graph** — over the [Model Context Protocol (MCP)](/codegraph/reference/mcp-server/), a CLI, and a TypeScript library.
+codegraphV is a **local-first code-intelligence tool** and a full rewrite in
+Rust of the original CodeGraph project. It parses a codebase with
+[tree-sitter](https://tree-sitter.github.io/), stores symbols, edges and
+files in a local SQLite database in `.codegraphV/`, and exposes the result
+as a queryable knowledge graph over the Model Context Protocol (MCP) and a
+CLI. There is no npm package, no JavaScript library API and no browser
+viewer in a codegraphV release.
 
-It exists to make AI coding agents — Claude Code, Cursor, Codex CLI, opencode, Hermes Agent, Gemini CLI, Antigravity IDE, and Kiro — **answer structural questions without scanning files**. Instead of fanning out across `grep`, `glob`, and `Read` to reconstruct how code fits together, an agent queries a pre-built index and gets the answer in a handful of calls.
+Current release: **v0.0.16** (14 December 2026). Release archives are x64
+only: Windows x64, macOS x64 (Intel) and Linux x64. Apple Silicon and Linux
+arm64 build from source.
 
-## Why it matters
+An agent queries the pre-built index instead of fanning out across grep,
+glob and file reads to reconstruct how code fits together, so a question
+such as "how does a login request reach the database?" can be answered by
+one `codegraphV_explore` call with the relevant source and the call paths
+between symbols.
 
-When an agent explores a codebase, it spends most of its budget on *discovery* — finding the right files before it can read them. CodeGraph removes that step: it hands the agent the exact code it needs in one call, so symbol relationships, call graphs, and structure don't have to be rebuilt file by file.
+## Accuracy limitation
 
-The universal win is **surgical context and speed** — fewer tool calls, faster answers, on every codebase. Tested across 7 real-world open-source codebases (median of 4 runs per arm), giving an agent CodeGraph meant, regardless of repo size:
+Retrieval accuracy is **below the project's 1.0 gate**: latest measured
+recall **0.7218**, precision **0.8006** and completeness **0.7632**.
+codegraphV does not claim perfect or 1.0 accuracy; answers can miss
+relevant symbols or edges, and important conclusions should be checked
+against the source.
 
-- **58% fewer tool calls**
-- **22% faster**
-- **file reads cut to ~zero**
+## Local by default
 
-Token and dollar savings are real too, but they're the **scale-dependent bonus** that shows up on large, tangled codebases run at volume — small and noisy on a modest repo, material only once the codebase (and the team) gets big.
-
-## What's in the graph
-
-- **Symbols** — functions, classes, methods, types, routes, components, and more.
-- **Edges** — calls, imports, inheritance, references, and framework-specific relationships.
-- **Files** — structure plus full-text search (FTS5).
-
-Extraction is **deterministic** — derived from the AST, never LLM-summarized.
-
-## 100% local
-
-No data leaves your machine. No API keys, no external services — just a SQLite database in `.codegraph/`.
-
-Ready to try it? Head to the [Quickstart](/codegraph/getting-started/quickstart/).
+Indexing and queries run on the local machine and no usage telemetry is
+sent anywhere. The only network behaviour is the daily release check
+(turn it off with `CODEGRAPHV_NO_UPDATE_CHECK=1` or `DO_NOT_TRACK=1`) and
+downloading a release archive on an explicit upgrade or with the opt-in
+`CODEGRAPHV_AUTO_UPGRADE=1`.

@@ -1,6 +1,6 @@
 ---
 title: Languages
-description: Every language CodeGraph parses, and the extensions it recognizes.
+description: Every language codegraphV parses, and the extensions it recognizes.
 ---
 
 Language support is automatic from the file extension — there's nothing to configure.
@@ -31,3 +31,16 @@ Language support is automatic from the file extension — there's nothing to con
 | Lua | `.lua` | Full support (functions, methods, locals, `require` imports, call edges) |
 | R | `.R`, `.r` | Full support (functions, S4/R5/R6 classes with methods, `library`/`require` imports, `source()` file references, call edges) |
 | Luau | `.luau` | Full support (Lua, plus typed signatures, `type` aliases, Roblox `require`) |
+| CFML | `.cfc`, `.cfm`, `.cfs` | Supported |
+| COBOL | `.cbl`, `.cob`, `.cobol`, `.cpy` | Supported |
+| VB.NET | `.vb` | Supported |
+| Erlang | `.erl`, `.hrl`, `.escript` | Supported |
+| Solidity | `.sol` | Supported |
+| Terraform | `.tf`, `.tfvars`, `.tofu` | Supported |
+| Nix | `.nix` | Supported |
+| ArkTS | `.ets` | Supported |
+
+Language support means extraction and resolution are implemented for the
+language; it is not a claim of perfect accuracy. Retrieval accuracy is
+below the project's 1.0 gate (recall 0.7218, precision 0.8006,
+completeness 0.7632).

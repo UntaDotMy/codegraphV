@@ -3,7 +3,7 @@ title: The Knowledge Graph
 description: The node and edge kinds the graph is built from.
 ---
 
-CodeGraph stores three things: **nodes** (symbols and files), **edges** (relationships between them), and **files**. Every node and edge carries an exact `kind`, drawn from a fixed vocabulary so queries are consistent across languages.
+codegraphV stores three things: **nodes** (symbols and files), **edges** (relationships between them), and **files**. Every node and edge carries an exact `kind`, drawn from a fixed vocabulary so queries are consistent across languages.
 
 ## Node kinds
 
@@ -24,4 +24,9 @@ Most edges come straight from the AST. A few — at dynamic-dispatch boundaries 
 - **Impact** computes the transitive radius affected by a change.
 - **Explore** returns source for several related symbols grouped by file, plus the call path among them, in one call.
 
-See the [CLI](/codegraph/reference/cli/) and [MCP Server](/codegraph/reference/mcp-server/) references for how to run these.
+See the [CLI](../../reference/cli/) and [MCP Server](../../reference/mcp-server/) references for how to run these.
+
+In exact answers, a synthesized hop without proven function-value identity
+stays `~` context that asserts nothing; only proven hops are asserted as
+edges. Retrieval accuracy is below the project's 1.0 gate (recall 0.7218,
+precision 0.8006, completeness 0.7632).

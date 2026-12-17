@@ -2,14 +2,14 @@
 
 Status: current
 Owner role: Documentation
-Review date: 16 December 2026
+Review date: 18 December 2026
 
 ## Contribution process
 
 1. Open or reference an issue describing the problem, expected behaviour, platform and evidence.
 2. Keep each pull request focused on one change, with one writer per branch.
 3. Add or update tests for behaviour changes and regression tests for defects.
-4. Update user documentation and the changelog in the same pull request when behaviour, configuration, limitations or installation changes.
+4. Update user documentation and the changelog in the same pull request when behaviour, configuration, limitations or installation changes. Every user-facing change merged since the last release tag needs a changelog entry under `[Unreleased]`; internal checker or CI changes may share one aggregated entry, but the pull request must state that classification instead of omitting the entry silently.
 5. Ensure continuous integration passes on the exact pull-request head, including sibling jobs and supported operating systems.
 6. Address review findings and record unresolved limitations honestly.
 
@@ -32,4 +32,4 @@ advisory at server level until a repository ruleset requires it
 
 ## Documentation standard
 
-Documentation must be professional, factual and free of personal names and casual pronouns. A limitation must not be removed until a merged fix and verification evidence exist.
+Documentation must be professional, factual and free of personal names and casual pronouns. A limitation must not be removed until a merged fix and verification evidence exist. Version numbers in documentation must match the latest release and the workspace version; inherited upstream material must be labelled as such and must not be presented as current codegraphV behaviour. Security reporting guidance lives in [SECURITY.md](SECURITY.md).

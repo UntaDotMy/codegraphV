@@ -1,31 +1,55 @@
 ---
 title: Troubleshooting
-description: Fixes for the most common CodeGraph issues.
+description: Fixes for common codegraphV problems.
 ---
 
-## "CodeGraph not initialized"
+## The agent cannot see the tools
 
-Run `codegraph init` in your project directory first.
+Restart the agent once after `codegraphV install` and check its MCP server
+status. `codegraphV install --print-config <target>` shows the expected
+configuration for a target without changing anything.
 
-## Indexing is slow
+## Project is not indexed
 
-Check that `node_modules` and other large directories are excluded (they are, if gitignored). Use `--quiet` to reduce output overhead.
+Run `codegraphV init` in the project directory. Indexing is the user's
+decision; the MCP server does not index a project by itself. In a monorepo
+or a session with no default project, pass `projectPath` naming the
+indexed project directory (the one containing `.codegraphV/`).
 
-## MCP hits `database is locked`
+## A CLI answer looks stale
 
-Current builds shouldn't: CodeGraph bundles its own Node runtime and uses Node's built-in `node:sqlite` in WAL mode, where concurrent reads never block on a writer. If you still see it:
-
-- **You're on an old (pre-0.9) install.** Reinstall to get the bundled runtime — `curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.sh | sh` (macOS/Linux), `irm https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.ps1 | iex` (Windows), or `npm i -g @colbymchenry/codegraph@latest`.
-- **`codegraph status` shows `Journal:` other than `wal`** — WAL couldn't be enabled on this filesystem (common on network shares and WSL2 `/mnt`), so reads can block on writes. Move the project (with its `.codegraph/` folder) onto a local disk.
-
-## MCP server not connecting
-
-Your agent starts the server itself, so you don't launch it by hand. Make sure the project is initialized and indexed (`codegraph status`) and that the path in your MCP config is correct. If it still won't connect, re-run `codegraph install` to rewrite the config.
+`query`, `explore`, `node`, `callers`, `callees` and `impact` auto-sync
+before answering unless `CODEGRAPHV_NO_AUTO_SYNC=1` is set. `files`,
+`status`, `context`, `affected`, `implementations` and `cycles` read the
+index as it is; run `codegraphV sync` first when those must include recent
+edits and no agent session is keeping the index current. `codegraphV status`
+reports staleness without changing the index.
 
 ## Missing symbols
 
-The MCP server auto-syncs on save (wait a couple of seconds). Run `codegraph sync` manually if needed. Check that the file's language is [supported](/codegraph/reference/languages/) and isn't inside a `.gitignore`d or default-excluded directory (e.g. `node_modules`, `dist`).
+Check that the file's language is supported, that the file is not inside a
+gitignored or default-excluded directory, and that it is not larger than
+the indexed size limit (`CODEGRAPHV_MAX_FILE_MB`, default 10). Matching is
+lexical; use an exact symbol name or an indexed file path. Retrieval
+accuracy is below the project's 1.0 gate (recall 0.7218, precision 0.8006,
+completeness 0.7632), so a missing edge is a known limitation, not proof
+that no relationship exists.
 
-## Sharing one checkout between Windows and WSL
+## Database is locked
 
-Don't point both at the same `.codegraph/`: the background-server lock and the SQLite index are tied to the OS that wrote them, and SQLite locking across the WSL2/Windows filesystem boundary is unreliable (WSL reports it as a `disk I/O error`). For a project on a Windows drive (a `/mnt/c/…` path), WSL keeps its own index automatically: an index first built from WSL goes in `.codegraph-wsl/`, leaving `.codegraph/` to Windows. An index already in `.codegraph/` stays where it is, so if Windows built that one, give WSL its own by setting `CODEGRAPH_DIR=.codegraph-wsl` in WSL and running `codegraph init` there. `CODEGRAPH_DIR` always picks the name when set, on either side. CodeGraph skips any sibling `.codegraph-*` directory when indexing and watching, so the two never trip over each other.
+Close other codegraphV sessions for the project, then retry. If a lock is
+stale because its owner exited, `codegraphV unlock` removes it. Do not
+point Windows and WSL at the same `.codegraphV/` index; keep a separate
+index per operating system.
+
+## Migration reports a damaged destination
+
+Keep both `.codegraph/` and `.codegraphV/` folders, move the destination
+aside as directed, then rerun `codegraphV migrate`. Running migration
+again is safe, and configuration backups are saved before files change.
+
+## Unsupported platform
+
+Release archives cover Windows x64, macOS x64 (Intel) and Linux x64 only.
+On Apple Silicon or Linux arm64 the install script stops and prints the
+build-from-source command: `cargo build --release -p codegraph-cli`.
