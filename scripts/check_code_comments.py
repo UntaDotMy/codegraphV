@@ -2797,7 +2797,7 @@ def mask_doc_code(doc):
                     elif not tag.group(3):
                         stack.append(tag.group(2))
                 foreign = any(name in {"svg", "math"} for name in stack) and any(name in {"text", "mtext"} for name in stack[max(pos for pos, name in enumerate(stack) if name in {"svg", "math"}):]) if any(name in {"svg", "math"} for name in stack) else False
-                if re.search(r"<text(?=[\s/>])[^>]*>\s*<(span|div|p|b|i|a)(?=[\s/>])", before):
+                if re.search(r"<(?:text|mtext)(?=[\s/>])[^>]*>.*?<(span|div|p|b|i|a|blockquote|pre|ul|ol|li|table|form|h1|h2|h3|h4|h5|h6|section|article|header|footer|nav|main|figure|figcaption|dl|dt|dd|fieldset|address|hr|br|font|center|listing|menu|dir|search|summary|details|dialog)(?=[\s/>])", before):
                     foreign = False
                 if "annotation-xml" in stack and not re.search(r"<annotation-xml[^>]*encoding\s*=\s*(?:\"(?:text/html|application/xhtml\+xml)\"|'(?:text/html|application/xhtml\+xml)'|(?:text/html|application/xhtml\+xml))(?=[\s/>])", html.unescape(source[:match.start()]).lower()):
                     foreign = False
@@ -3002,7 +3002,7 @@ def mask_doc_code(doc):
                 close = re.search(r"</" + tag + r"(?:\s[^>]*)?/?>", source[match.end():], flags=re.I)
                 end = len(source) if tag == "plaintext" else match.end() + close.end() if close else len(source)
                 out.append(source[index:end]); index = end; continue
-            if not match.group(1) and ((tag == "defs" and any(name == "svg" for name, _ in stack)) or (tag == "annotation-xml" and not re.search(r"encoding\s*=\s*(?:\"(?:text/html|application/xhtml\+xml)\"|'(?:text/html|application/xhtml\+xml)'|(?:text/html|application/xhtml\+xml))(?=[\s/>])", html.unescape(match.group(3)), flags=re.I))):
+            if not match.group(1) and ((tag == "defs" and any(name == "svg" for name, _ in stack)) or (tag == "annotation-xml" and (lambda enc: not enc or enc.group(1).strip("\"'").lower() not in {"text/html", "application/xhtml+xml"})(re.search(r"encoding\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", html.unescape(match.group(3)), flags=re.I)))):
                 depth, scan, end = 1, match.end(), len(source)
                 while True:
                     inner = tag_re.search(source, scan)
@@ -3204,15 +3204,24 @@ def mask_doc_code(doc):
                                 vis = own.get(inner_var.group(1), ((inner_var.group(2) or "").strip().rstrip(")"), False))[0].lower()
                     if vis not in {"visible", "initial"}:
                         continue
-                    between = segment[pos:child.start()]
-                    for mid in tag_re.finditer(between):
-                        if not mid.group(1):
-                            for name, val in re.findall(r"(--[\w-]+)\s*:\s*([^;]+)", mid.group(3)):
-                                parent_custom[name] = (val.strip().strip(chr(34)+chr(39)), False)
-                    if any((mid.group(2).lower() in {"svg", "math", "iframe", "template", "plaintext", "script", "style", "title", "textarea", "xmp"} or (non_rendered(mid.group(2).lower(), mid.group(3), parent_custom) and not (re.search(r"(?<!content-)visibility\s*:\s*(hidden|collapse)", mid.group(3), flags=re.I) and not non_rendered(mid.group(2).lower(), re.sub(r"(?<!content-)visibility\s*:[^;'\"]*;?", "", mid.group(3), flags=re.I), parent_custom)))) for mid in open_mids):
+                    blocked, seq_custom = False, dict(base_custom)
+                    for mid in open_mids:
+                        if mid.group(2).lower() in {"svg", "math", "iframe", "template", "plaintext", "script", "style", "title", "textarea", "xmp"} or (non_rendered(mid.group(2).lower(), mid.group(3), seq_custom) and not (re.search(r"(?<!content-)visibility\s*:\s*(hidden|collapse)", mid.group(3), flags=re.I) and not non_rendered(mid.group(2).lower(), re.sub(r"(?<!content-)visibility\s*:[^;'\"]*;?", "", mid.group(3), flags=re.I), seq_custom))):
+                            blocked = True; break
+                        for name, val in re.findall(r"(--[\w-]+)\s*:\s*([^;]+)", html.unescape(mid.group(3))):
+                            seq_custom[name] = (val.strip().strip(chr(34)+chr(39)), False)
+                    if blocked:
                         continue
-                    depth, vend = 1, len(segment)
-                    for inner in tag_re.finditer(segment, child.end()):
+                    depth, vend, scan_pos = 1, len(segment), child.end()
+                    while True:
+                        inner = tag_re.search(segment, scan_pos)
+                        if not inner:
+                            break
+                        scan_pos = inner.end()
+                        if not inner.group(1) and inner.group(2).lower() in {"template", "script", "style", "title", "textarea", "xmp"}:
+                            raw_close = re.search(r"</" + inner.group(2).lower() + r"(?:\s[^>]*)?/?>", segment[scan_pos:], flags=re.I)
+                            scan_pos = scan_pos + raw_close.end() if raw_close else len(segment)
+                            continue
                         if inner.group(2).lower() != child.group(2).lower():
                             continue
                         depth += -1 if inner.group(1) else 1
