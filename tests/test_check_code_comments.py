@@ -1383,6 +1383,10 @@ class CodeCommentGateTests(unittest.TestCase):
             ("lib.rs", "#[doc = \"`@param value: v.`\"]\nfn g(value: u8) {}\n"),
             ("sample.js", "/** `@param value: v.` */\nfunction g(value) {}\n"),
             ("sample.py", "def g(value):\n    \"\"\"```\n    @param value: v.\n    ```\"\"\"\n    pass\n"),
+            ("lib.rs", "/// Example: ```\n/// @param value: v.\n/// ```\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Example: ~~~\n/// @param value: v.\n/// ~~~\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// \\\`@param value: v.\\\`\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// @param value: `.`\nfn g(value: u8) {}\n"),
         ):
             self.assertIn("C003", self.codes(self.scan(name, text)), text)
         for name, text in (
@@ -1390,6 +1394,8 @@ class CodeCommentGateTests(unittest.TestCase):
             ("lib.rs", "/// @param value: `other`\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// @param value: v. Example: `@param other: w.`\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// @param value: a \\` b.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// ```code```\n/// @param value: real.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// \\\\@param value: v.\nfn g(value: u8) {}\n"),
         ):
             self.assertEqual([], self.scan(name, text), text)
 

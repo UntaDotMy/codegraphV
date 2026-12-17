@@ -2686,26 +2686,35 @@ def find_functions(path, lines, code_lines=None):
 
 def mask_doc_code(doc):
     """@param doc: documentation comment text."""
+    lines = doc.split("\n")
+    markers = []
+    for line in lines:
+        marker = re.match(r"\s*(?:///?|/\*\*?|\*|#)?[ \t]*(```+|~~~+)(.*)$", line)
+        if marker and marker.group(1)[0] == "`" and "`" in marker.group(2):
+            marker = None
+        markers.append(marker)
     kept = []
     fence = None
-    for line in doc.split("\n"):
-        marker = re.match(r"\s*(?:///?|/\*\*?|\*|#)?[ \t]*(```+|~~~+)", line)
+    for index, line in enumerate(lines):
+        marker = markers[index]
         if fence is not None:
             kept.append("")
-            if marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence):
+            if marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence) and not marker.group(2).strip():
                 fence = None
             continue
-        if marker:
+        if marker and any(other and other.group(1)[0] == marker.group(1)[0] and len(other.group(1)) >= len(marker.group(1)) and not other.group(2).strip() for other in markers[index + 1:]):
             fence = marker.group(1)
             kept.append("")
             continue
         kept.append(line)
-    text = "\n".join(kept)
-    text = text.replace("\\`", " ").replace("\\@param", " param")
+    text = "\n".join(kept).replace("\\\\", "\x00")
+    text = text.replace("\\`", " ").replace("\\@param", " param").replace("\x00", "\\\\")
     def replace_span(match):
         """@param match: inline code span match."""
-        return " " * len(match.group(0)) if match.group(2).lstrip().startswith("@param") else "code".ljust(len(match.group(0)))
-    return re.sub(r"(`+)((?:(?!\1).)*?)\1", replace_span, text, flags=re.S)
+        blank = match.group(2).lstrip().startswith("@param") or not any(char.isalnum() for char in match.group(2))
+        return " " * len(match.group(0)) if blank else "code".ljust(len(match.group(0)))
+    text = re.sub(r"(`+)((?:(?!\1).)*?)\1", replace_span, text, flags=re.S)
+    return re.sub(r"(~~~+)((?:(?!\1).)*?)\1", replace_span, text, flags=re.S)
 
 
 def documented_params(doc):
