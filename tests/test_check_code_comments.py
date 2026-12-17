@@ -952,6 +952,27 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_rust_doc_qualified_container_second_item_and_macro_sibling_regressions(self):
+        for text in (
+            "/** @param value: v. */ mod m { async fn g(value: u8) {} }\n",
+            "/** @param value: v. */ impl S { unsafe fn g(&self, value: u8) {} }\n",
+            "/** @param value: v. */ mod m { #[inline] fn g(value: u8) {} }\n",
+            "/** @param value: v. */ #[allow(dead_code)] mod m {\nfn g(value: u8) {}\n}\n",
+            "/// @param value: v.\nm!(fn g(value: u8) {})\n",
+            "/// @param value: v.\nm![fn g(value: u8) {}]\n",
+            "/// @param value: v.\nconst F: u8 = if true { fn g(value: u8) {} 1 } else { 2 };\n",
+            "/// @param value: v.\nconst F: u8 = match 1 { _ => { fn g(value: u8) {} 1 } };\n",
+            "/// @param value: v.\nm! { const F: fn(u8) = |value: u8| {}; }\n",
+            "/// @param value: v.\n{ let f = |value: u8| value; }\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        for text in (
+            "mod m { fn a() {} /// @param value: v.\nfn g(value: u8) {} }\n",
+            "mod m { fn a() {} /// @param value: v.\ntype F = fn(value: u8); }\n",
+            "/// @param value: v.\ntype F = <T as Trait<Assoc<{2}, {3}> = move |value: u8| value>>::Out;\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
 
 if __name__ == "__main__":
     unittest.main()

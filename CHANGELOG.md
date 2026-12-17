@@ -37,7 +37,9 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   same-line block documentation before a container item, documentation
   written inside a container after its opening brace, consecutive braced
   const-generic associated-type arguments, and named functions inside
-  macro invocations, bare blocks and const blocks.
+  macro invocations, bare blocks and const blocks, including qualified
+  inner items, second items in a container, and braced associated-type
+  closure bindings.
 - The code comment checker now fails closed on unknown, double, trailing
   and Unicode suffixes, with the trailing suffix deciding the language so a
   stem cannot spoof another language. It full-scans rename, copy and mode
