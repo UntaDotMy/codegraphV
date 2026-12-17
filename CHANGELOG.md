@@ -41,6 +41,14 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- TypeScript type-position references are emitted once per occurrence: a
+  return type is no longer walked again as a plain annotation, and a type
+  alias member's types are not duplicated by the alias value walk. A name
+  bound by a local type parameter (function, method, class, interface, type
+  alias, generic function type, mapped type or `infer`) no longer becomes a
+  reference to a same-name definition, while real, imported and qualified
+  types still link, and constraint and default types of a type parameter
+  (`<T extends Real, U = Real>`) are now recorded. Reindex to pick this up.
 - Exact `callers`, `callees`, `impact` and `explore` now treat a function
   handed on as a value as registration context rather than dispatch: it is
   not asserted as a call, not listed as a call site and does not extend

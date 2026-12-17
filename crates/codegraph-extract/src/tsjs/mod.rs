@@ -255,6 +255,8 @@ pub struct Walker<'t> {
     /// The function of a `module.exports = {…}` member being extracted: the module exports it
     /// (#2966). Mirrors TreeSitterExtractor.exportedMemberFn.
     exported_member_fn: Option<usize>,
+    /// Type-position references already emitted, by (from row, name, line, column).
+    type_refs_seen: HashSet<(u32, String, u32, u32)>,
 }
 
 const MAX_VALUE_REF_NODES: usize = 20_000;
@@ -303,6 +305,7 @@ pub fn extract_with_text(file_path: &str, source: &str, as_written: &str, langua
         owns_objects: variant.is_chain() && !util::is_generated_file(file_path) && !util::is_minified_content(file_path, source),
         scope_declarations: HashMap::new(),
         exported_member_fn: None,
+        type_refs_seen: HashSet::new(),
     };
 
     // File node (TreeSitterExtractor.extract): id `file:<path>`, endLine =
