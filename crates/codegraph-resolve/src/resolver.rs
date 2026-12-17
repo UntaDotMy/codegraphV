@@ -2511,42 +2511,102 @@ impl ReferenceResolver {
         Some(hit)
     }
 
-    /// Proven when unique: plain member, or getter with no setter or rebinding in file.
+    /// Proven when unique: plain member, or sole instance getter with no rebinding in file.
     /// @param ctx: resolution context; @param target: candidate member; @param member: member name.
     fn identity_proven(ctx: &Ctx, target: &NodeRef, member: &str) -> bool {
         let Some(content) = ctx.read_file(&target.file_path) else { return false };
         let head: String = content.split('\n').skip((target.start_line as usize).saturating_sub(1)).take(3).collect::<Vec<_>>().join("\n");
+        let head = Self::strip_comments(&head);
         let head = head.split('(').next().unwrap_or_default();
         let tokens: Vec<&str> = head.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).filter(|t| !t.is_empty()).collect();
-        let is_setter = tokens.windows(2).any(|pair| pair[0] == "set" && pair[1] == target.name);
-        if is_setter {
+        if tokens.contains(&"static") || tokens.windows(2).any(|pair| pair[0] == "set" && pair[1] == target.name) {
             return false;
         }
-        !Self::accessor_rebound(&content, member)
+        let normalized = Self::normalized(&content);
+        let getters = normalized.matches(&format!("get{member}(")).count();
+        let setters = normalized.matches(&format!("set{member}(")).count();
+        let is_getter = tokens.windows(2).any(|pair| pair[0] == "get" && pair[1] == target.name);
+        if setters > 0 || getters > 1 || (is_getter && getters != 1) {
+            return false;
+        }
+        !Self::accessor_rebound(&normalized, member)
     }
 
-    /// Whether file text rebinds `this.member`, declares its setter, or redefines it.
-    /// @param content: file text; @param member: member name.
-    fn accessor_rebound(content: &str, member: &str) -> bool {
-        let compact: String = content.chars().filter(|c| !c.is_whitespace()).collect();
-        let dotted = format!(".{member}");
-        for op in ["=", "+=", "-=", "*=", "/=", "%=", "??=", "||=", "&&="] {
-            let needle = format!("{dotted}{op}");
-            let mut rest = compact.as_str();
-            while let Some(at) = rest.find(&needle) {
-                let after = &rest[at + needle.len()..];
-                if op != "=" || !(after.starts_with('=') || after.starts_with('>')) {
-                    return true;
+    /// File text with comments removed, unicode escapes decoded, whitespace and quotes dropped.
+    /// @param content: file text.
+    fn normalized(content: &str) -> String {
+        let stripped = Self::strip_comments(content);
+        let mut decoded = String::with_capacity(stripped.len());
+        let mut chars = stripped.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\\' && chars.peek() == Some(&'u') {
+                let hex: String = chars.by_ref().skip(1).take(4).collect();
+                if let Some(ch) = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                    decoded.push(ch);
+                    continue;
                 }
-                rest = &rest[at + needle.len()..];
+                decoded.push_str("\\u");
+                decoded.push_str(&hex);
+            } else {
+                decoded.push(c);
             }
         }
-        compact.contains(&format!("set{member}("))
-            || compact.contains(&format!("this['{member}']="))
-            || compact.contains(&format!("this[\"{member}\"]="))
-            || compact.contains(&format!("deletethis.{member}")) || compact.contains(&format!("delete(thisasany).{member}"))
-            || compact.contains(&format!("defineProperty(this,'{member}'"))
-            || compact.contains(&format!("defineProperty(this,\"{member}\""))
+        decoded.chars().filter(|c| !c.is_whitespace() && !matches!(c, '\'' | '"' | '`' | '[' | ']')).collect()
+    }
+
+    /// File text with block and line comments replaced by spaces.
+    /// @param content: file text.
+    fn strip_comments(content: &str) -> String {
+        let mut out = String::with_capacity(content.len());
+        let mut chars = content.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '/' && chars.peek() == Some(&'*') {
+                chars.next();
+                let mut prev = '\0';
+                for d in chars.by_ref() {
+                    if prev == '*' && d == '/' {
+                        break;
+                    }
+                    prev = d;
+                }
+                out.push(' ');
+            } else if c == '/' && chars.peek() == Some(&'/') {
+                for d in chars.by_ref() {
+                    if d == '\n' {
+                        out.push('\n');
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    /// Whether normalized file text rebinds or redefines the member in any common form.
+    /// @param normalized: normalized file text; @param member: member name.
+    fn accessor_rebound(normalized: &str, member: &str) -> bool {
+        for op in ["**=", ">>>=", "<<=", ">>=", "??=", "||=", "&&=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "=", "++", "--"] {
+            for needle in [format!(".{member}{op}"), format!("this{member}{op}")] {
+                let mut rest = normalized;
+                while let Some(at) = rest.find(&needle) {
+                    let after = &rest[at + needle.len()..];
+                    if op != "=" || !(after.starts_with('=') || after.starts_with('>')) {
+                        return true;
+                    }
+                    rest = &rest[at + needle.len()..];
+                }
+            }
+        }
+        let named = normalized.contains(member);
+        (named && ["defineProperty", "defineProperties", "Reflect.set", "Object.assign"].iter().any(|k| normalized.contains(k)))
+            || normalized.contains(&format!("delete.{member}"))
+            || normalized.contains(&format!("deletethis{member}"))
+            || normalized.contains(&format!("this.{member}}}"))
+            || normalized.contains(&format!("this.{member}="))
+            || normalized.contains(&format!("for(this.{member}"))
+            || normalized.contains(&format!("for((thisasany).{member}"))
     }
 
     // -- Gates ---------------------------------------------------------------------

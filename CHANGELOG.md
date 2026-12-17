@@ -29,8 +29,6 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Duplicate or overloaded definitions, setter pairs, rebinding, and
   inherited members still abstain and stay unproven.
 
-### Changed
-
 - The MCP `initialize` envelope no longer carries an inline `serverInfo`
   icon. The base64 SVG icon was optional in MCP and cost 386 o200k / 449
   cl100k tokens in every session (measured 2026-12-16); `serverInfo` now
@@ -62,7 +60,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   registration reference; fallback resolution stays unproven, so exact
   surfaces keep those hops as context. A unique same-file `this.member`
   registration now records proven identity, so a synthesized dispatch hop
-  matched to that registration is asserted in exact mode; accessor reads,
+  matched to that registration is asserted in exact mode; non-unique accessor reads,
   duplicate definitions and inherited members stay unproven, and
   registration itself is still never asserted as a call. Reindex to pick
   up proven identity on existing projects.

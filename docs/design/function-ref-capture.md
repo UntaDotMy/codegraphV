@@ -54,8 +54,7 @@ callees list a function value under "References (not calls)"; the "via
 callback registration" hop label is reserved for a proven function-value
 edge. No `calls` edge is synthesized for a function value by this
 registration contract; separate dispatch synthesis may still bridge a
-registered callback to its dispatcher,
-Proven identity is recorded for a unique same-file `this.member`
+registered callback to its dispatcher. Proven identity is recorded for a unique same-file `this.member`
 registration only: no local can shadow `this`, and no second definition of
 the member competes. A unique same-file getter accessor is also proven when
 the file declares no setter for it and never rebinds it (`this.m = other`,

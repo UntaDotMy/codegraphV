@@ -202,3 +202,24 @@ fn accessor_setter_overload_and_rebinding_stay_unproven() {
     assert!(refs.iter().any(|e| e.contains("-> ready@main.ts")), "rebound registration missing: {refs:?}");
     assert!(!refs.iter().any(|e| e.contains("identity=proven")), "uncertain accessor identity proven: {refs:?}");
 }
+
+#[test]
+fn accessor_computed_static_override_and_redefine_stay_unproven() {
+    let fx = index(&[(
+        "main.ts",
+        "export class Comp { get alpha() { return () => 1; } get ['alpha']() { return () => 2; } register() { (this as any).on('a', this.alpha); } }\n\
+         export class StrSet { get beta() { return () => 1; } set 'beta'(v: any) {} register() { (this as any).on('b', this.beta); } }\n\
+         export class SoleSet { set /*x*/ gamma(v: any) {} register() { (this as any).on('g', this.gamma); } }\n\
+         export class Stat { static get delta() { return () => 1; } register() { (this as any).on('d', this.delta); } }\n\
+         export class Base { get epsilon() { return () => 1; } register() { (this as any).on('e', this.epsilon); } }\n\
+         export class Sub extends Base { get epsilon() { return () => 2; } }\n\
+         export class Redef { get zeta() { return () => 1; } register() { (this as any).on('z', this.zeta); } swap() { Object.defineProperty(this as any, 'zeta', { value: () => 2 }); } }\n\
+         export class Bracket { get eta() { return () => 1; } register() { (this as any).on('h', this.eta); } swap() { (this as any)['eta'] = () => 2; } }\n\
+         export class Compound { get theta() { return () => 1; } register() { (this as any).on('t', this.theta); } swap() { (this as any).theta **= 2; } }\n\
+         export class Reflective { get iota() { return () => 1; } register() { (this as any).on('i', this.iota); } swap() { Reflect.set(this, 'iota', () => 2); } }\n\
+         export class InhBase { get kappa() { return () => 1; } }\n\
+         export class InhChild extends InhBase { register() { (this as any).on('k', this.kappa); } }\n",
+    )]);
+    let refs = fx.fn_ref_references();
+    assert!(!refs.iter().any(|e| e.contains("identity=proven")), "uncertain accessor form proven: {refs:?}");
+}
