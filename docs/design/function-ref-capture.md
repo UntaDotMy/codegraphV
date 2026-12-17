@@ -55,13 +55,19 @@ callback registration" hop label is reserved for a proven function-value
 edge. No `calls` edge is synthesized for a function value by this
 registration contract; separate dispatch synthesis may still bridge a
 registered callback to its dispatcher,
-and no producer records proven identity yet: the consumer rules land first
-so later identity work cannot assert dispatch by accident. Callback-channel,
-event-emitter and Go function-field synthesis now carry the function-value
+The first producer records proven identity for a unique same-file
+`this.member` registration only: no local can shadow `this`, and no second
+definition of the member competes. An accessor read stays unproven because
+it runs the accessor and hands on its result, as do duplicate definitions
+and inherited members found through the supertype pass; rebinding the member
+after registration (`this.m = other`) is not tracked. Callback-channel,
+event-emitter and Go function-field synthesis carry the function-value
 marker and propagate identity only from the matching registration reference;
 inline, fallback, copied-name and otherwise unmatched handler or field
 resolution is recorded as unproven, and deduplication upgrades an unproven
-synthesized edge only when a later matching registration is proven.
+synthesized edge only when a later matching registration is proven. Every
+other registration shape stays unproven until its own resolution path has a
+proof and shadow tests.
 
 Exact output grammar: a `!exact <class> n=<facts>` header (with
 `truncated=<k>` when facts were cut), `S <name> <kind> <path>:<line>`

@@ -411,7 +411,9 @@ which prints compact labelled facts instead of prose: a `!exact` header,
 handed on as a value is registration context, not dispatch: it is never
 asserted as a call, never listed as a call site and never extends impact
 depth, and a synthesized hop without proven function-value identity stays
-context. Relation rows and same-name representatives order direct calls
+context. A unique same-file `this.member` registration records proven
+identity, so its matched dispatch hop is asserted; other registrations
+stay context. Relation rows and same-name representatives order direct calls
 before proven function values before other references, before any limit
 applies.
 

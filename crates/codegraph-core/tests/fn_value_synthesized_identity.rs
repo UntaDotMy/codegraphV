@@ -1,6 +1,7 @@
 //! Synthesized function-value dispatch carries identity only from a matching proven reference.
 //! Fallback synthesis remains unproven and cannot launder a handler or field value.
 use codegraph_core::CodeGraph;
+use codegraph_types::{Edge, EdgeKind};
 use std::fs;
 
 struct Fixture {
@@ -23,12 +24,26 @@ fn index(files: &[(&str, &str)]) -> Fixture {
 impl Fixture {
     /// @param synthesized_by: synthesis mechanism.
     fn synthesized(&self, synthesized_by: &str) -> Vec<String> {
+        self.listed(|edge| {
+            edge.metadata.as_ref().and_then(|m| m.get("synthesizedBy")).and_then(|v| v.as_str()) == Some(synthesized_by)
+        })
+    }
+
+    fn fn_ref_references(&self) -> Vec<String> {
+        self.listed(|edge| {
+            edge.kind == EdgeKind::References
+                && edge.metadata.as_ref().and_then(|m| m.get("fnRef")).and_then(|v| v.as_bool()) == Some(true)
+        })
+    }
+
+    /// @param keep: edge predicate.
+    fn listed(&self, keep: impl Fn(&Edge) -> bool) -> Vec<String> {
         let nodes = self.cg.store().get_all_nodes().unwrap();
         let mut out = Vec::new();
         for node in &nodes {
             for edge in self.cg.get_outgoing_edges(&node.id).unwrap() {
                 let Some(metadata) = edge.metadata.as_ref() else { continue };
-                if metadata.get("synthesizedBy").and_then(|v| v.as_str()) != Some(synthesized_by) {
+                if !keep(&edge) {
                     continue;
                 }
                 let Some(target) = self.cg.get_node(&edge.target).unwrap() else { continue };
@@ -103,4 +118,50 @@ fn go_func_field_copy_and_duplicate_wiring_stay_unproven() {
     let edges = fx.synthesized("go-func-field");
     assert!(edges.iter().any(|e| e.contains("dispatch@main.go -> helper@main.go fnRef=true identity=unproven")), "Go copy identity missing: {edges:?}");
     assert!(!edges.iter().any(|e| e.contains("identity=proven")), "Go copy or duplicate wiring invented proven identity: {edges:?}");
+}
+
+#[test]
+fn unique_this_member_identity_is_proven_and_propagates() {
+    let fx = index(&[(
+        "main.ts",
+        "export class Bus {\n\
+           onReady() { return 1; }\n\
+           register() { (this as any).on('ready', this.onReady); }\n\
+           fire() { (this as any).emit('ready'); }\n\
+         }\n",
+    )]);
+    let refs = fx.fn_ref_references();
+    assert!(refs.iter().any(|e| e.contains("register@main.ts -> onReady@main.ts fnRef=true identity=proven")), "unique this.member identity not proven: {refs:?}");
+    let edges = fx.synthesized("event-emitter");
+    assert!(edges.iter().any(|e| e.contains("fire@main.ts -> onReady@main.ts fnRef=true identity=proven")), "proven identity did not propagate to dispatch: {edges:?}");
+}
+
+#[test]
+fn accessor_duplicate_and_inherited_this_member_stay_unproven() {
+    let fx = index(&[(
+        "main.ts",
+        "export class Bus {\n\
+           get handler() { return () => 2; }\n\
+           register() { (this as any).on('h', this.handler); }\n\
+           fire() { (this as any).emit('h'); }\n\
+         }\n\
+         export class Dup {\n\
+           handle() { return 1; }\n\
+           handle(x: number) { return x; }\n\
+           register() { (this as any).on('x', this.handle); }\n\
+         }\n\
+         export class Base {\n\
+           onReady() { return 1; }\n\
+         }\n\
+         export class Child extends Base {\n\
+           register() { (this as any).on('ready', this.onReady); }\n\
+         }\n",
+    )]);
+    let refs = fx.fn_ref_references();
+    assert!(refs.iter().any(|e| e.contains("-> handler@main.ts")), "accessor registration missing: {refs:?}");
+    assert!(refs.iter().any(|e| e.contains("-> handle@main.ts")), "duplicate registration missing: {refs:?}");
+    assert!(refs.iter().any(|e| e.contains("-> onReady@main.ts")), "inherited registration missing: {refs:?}");
+    assert!(!refs.iter().any(|e| e.contains("identity=proven")), "uncertain this.member identity proven: {refs:?}");
+    let edges = fx.synthesized("event-emitter");
+    assert!(!edges.iter().any(|e| e.contains("identity=proven")), "uncertain identity propagated as proven: {edges:?}");
 }

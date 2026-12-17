@@ -335,3 +335,18 @@ fn explore_exact_prefers_instantiates_over_references_hop() {
     assert!(text.contains("E Mid -references-> helper"), "{text}");
     cg.close();
 }
+
+#[test]
+fn exact_asserts_proven_this_member_dispatch_not_registration() {
+    let (dir, home) = project(&[(
+        "main.ts",
+        "export class Bus {\n\
+           onReady() { return 1; }\n\
+           register() { (this as any).on('ready', this.onReady); }\n\
+           fire() { (this as any).emit('ready'); }\n\
+         }\n",
+    )]);
+    let text = run(dir.path(), home.path(), &["callers", "onReady", "--exact"]);
+    assert!(text.contains("E fire -calls-> onReady"), "proven dispatch not asserted: {text}");
+    assert!(!text.contains("E register -calls-> onReady"), "registration asserted as call: {text}");
+}
