@@ -62,11 +62,33 @@ fn binary_name() -> &'static str {
 }
 
 /// The version a binary reports (`codegraph 0.0.1` → `v0.0.1`).
+/// @param program - The binary to probe.
 fn reported_version(program: &Path) -> Option<String> {
-    let out = Command::new(program).arg("--version").stdin(Stdio::null()).output().ok()?;
+    let mut command = Command::new(program);
+    command.arg("--version").stdin(Stdio::null());
+    let out = output_retrying_busy(&mut command).ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     let version = text.split_whitespace().last()?;
     Some(normalize_version(version))
+}
+
+/// Runs a version probe, retrying only while the executable is busy (ETXTBSY).
+/// @param command - The configured version-probe command.
+fn output_retrying_busy(command: &mut Command) -> std::io::Result<std::process::Output> {
+    const ATTEMPTS: u32 = 50;
+    let mut attempt = 1;
+    loop {
+        match command.output() {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && attempt < ATTEMPTS =>
+            {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
 }
 
 /// `powershell.exe -NoProfile` for codegraph's own scripts. It gets no PSModulePath, so it builds
@@ -504,6 +526,29 @@ mod tests {
     fn rollback_needs_a_kept_previous_binary() {
         let dir = tempfile::tempdir().unwrap();
         assert!(restore_previous(dir.path(), None, None).is_err());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn reported_version_retries_while_the_binary_is_busy() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("codegraphV.prev");
+        let mut writer = std::fs::File::create(&program).unwrap();
+        writer
+            .write_all(b"#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 0.0.14; fi\n")
+            .unwrap();
+        writer.flush().unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let closer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            drop(writer);
+        });
+
+        assert_eq!(reported_version(&program).as_deref(), Some("v0.0.14"));
+        closer.join().unwrap();
     }
 
     /// A runnable stand-in for the kept binary: a shell script answering --version.

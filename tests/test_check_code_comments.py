@@ -1373,5 +1373,104 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertEqual([], self.scan("sample.js", "// @param value - v.\nfunction g(value) {}\n"))
         self.assertEqual([], self.scan("sample.ts", "// @param value - v.\nfunction g(value: number) {}\n"))
 
+    def test_param_in_doc_code_span_or_fence_earns_no_credit(self):
+        for name, text in (
+            ("lib.rs", "/// `@param value: v.`\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// ``@param value: v.``\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// \\@param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// ```\n/// @param value: v.\n/// ```\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// ~~~rust\n/// @param value: v.\n/// ~~~\nfn g(value: u8) {}\n"),
+            ("lib.rs", "#[doc = \"`@param value: v.`\"]\nfn g(value: u8) {}\n"),
+            ("sample.js", "/** `@param value: v.` */\nfunction g(value) {}\n"),
+            ("sample.py", "def g(value):\n    \"\"\"```\n    @param value: v.\n    ```\"\"\"\n    pass\n"),
+            ("lib.rs", "/// Example: ```\n/// @param value: v.\n/// ```\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Example: ~~~\n/// @param value: v.\n/// ~~~\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// \\\\`@param value: v.\\\\`\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// @param value: `.`\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// ```\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// ~~~\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// ```rust\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// `@param value: v.\\`\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use ``` to fence.\n/// ```\n/// @param value: v.\n/// ```\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use ~~~ to fence.\n/// ~~~\n/// @param value: v.\n/// ~~~\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use ``` to fence.\n/// Details follow.\n/// ```\n/// @param value: v.\n/// ```\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Example: ```rust\n/// @param value: v.\n/// ```\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use ```` to nest.\n/// ````\n/// @param value: v.\n/// ````\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// ```\n/// example\n/// ```\n/// Or ``` inline.\n/// ```\n/// @param value: v.\n/// ```\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Example: ```\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Example: ~~~\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// > ```\n/// > @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// - ```rust ignore\n///   @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "#[doc = \"> ```\"]\n#[doc = \"> @param value: v.\"]\nfn g(value: u8) {}\n"),
+            ("lib.rs", "#[doc = \"- ```\"]\n#[doc = \"  @param value: v.\"]\nfn g(value: u8) {}\n"),
+            ("sample.js", "/** Use ``` to fence.\n * ```\n * @param value: v.\n * ```\n */\nfunction g(value) {}\n"),
+            ("lib.rs", "/// Example: ```rust ignore\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Example: ``` rust\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Example: ~~~rust ignore\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Example: ``` @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Usage: ```rust ignore\n/// @param value: v.\n/// ```\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// See: ```rust ignore\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Examples: ```rust ignore\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Example — ```rust ignore\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Usage: ``` @param value: v.\nfn g(value: u8) {}\n"),
+            ("sample.js", "/** Usage: ```js ignore\n * @param value: v.\n */\nfunction g(value) {}\n"),
+            ("sample.py", "def g(value):\n    \"\"\"Usage: ```python ignore\n    @param value: v.\n    \"\"\"\n    pass\n"),
+            ("lib.rs", "#[doc = \"Usage: ```rust ignore\"]\n#[doc = \"@param value: v.\"]\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use a fence like ```rust ignore\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use a fence like ```rust ignore\n/// @param value: v.\n/// ```\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use a fence like ~~~rust ignore\n/// @param value: v.\n/// ~~~\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use a fence like ``` rust ignore\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use a fence like ````rust ignore should_panic\n/// @param value: v.\n/// ````\nfn g(value: u8) {}\n"),
+            ("sample.js", "/** Use a fence like ```js ignore\n * @param value: v.\n */\nfunction g(value) {}\n"),
+            ("sample.js", "/** Use a fence like ~~~js ignore\n * @param value: v.\n * ~~~\n */\nfunction g(value) {}\n"),
+            ("sample.py", "def g(value):\n    \"\"\"Use a fence like ```python ignore\n    @param value: v.\n    \"\"\"\n    pass\n"),
+            ("sample.py", "def g(value):\n    \"\"\"Use a fence like ~~~python ignore\n    @param value: v.\n    ~~~\"\"\"\n    pass\n"),
+            ("lib.rs", "#[doc = \"Use a fence like ```rust ignore\"]\n#[doc = \"@param value: v.\"]\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use a fence like ``` zig ignore\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use a fence like ~~~ zig ignore\n/// @param value: v.\n/// ~~~\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use a fence like ``` nim should_panic\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use a fence like ``` crystal no_run\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use a fence like ``` gleam compile_fail\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use a fence like ``` zig ignore should_panic\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use a fence like ``` zig,ignore\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("sample.js", "/** Use a fence like ``` zig ignore\n * @param value: v.\n */\nfunction g(value) {}\n"),
+            ("sample.py", "def g(value):\n    \"\"\"Use a fence like ``` zig ignore\n    @param value: v.\n    \"\"\"\n    pass\n"),
+            ("lib.rs", "#[doc = \"Use a fence like ``` zig ignore\"]\n#[doc = \"@param value: v.\"]\nfn g(value: u8) {}\n"),
+        ):
+            self.assertIn("C003", self.codes(self.scan(name, text)), text)
+        for name, text in (
+            ("lib.rs", "/// @param value: the `other` value.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// @param value: `other`\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// @param value: v. Example: `@param other: w.`\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// @param value: a \\` b.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// ```code```\n/// @param value: real.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// \\\\@param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// @param value: `@param other: w.`\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// `code \\` @param value: v. `\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use ``` to fence.\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use ~~~ to fence.\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// @param `value`: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// `code`` @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// ``code``` @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// @param `_value`: v.\nfn g(_value: u8) {}\n"),
+            ("sample.js", "/** @param `$value`: v. */\nfunction g($value) {}\n"),
+            ("lib.rs", "/// Use ``` or ````\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("sample.js", "/** @param `value$`: v. */\nfunction g(value$) {}\n"),
+            ("sample.js", "/** @param `$`: v. */\nfunction g($) {}\n"),
+            ("lib.rs", "/// Mention ```rust in prose.\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// @param value: v. Mention ```rust ignore fences.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use ``` to ignore\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Mention ``` zig ignore fences.\n/// @param value: v.\nfn g(value: u8) {}\n"),
+        ):
+            self.assertEqual([], self.scan(name, text), text)
+        after_fence = "/// Use ``` to fence.\n/// ```\n/// example\n/// ```\n/// @param value: v.\nfn g(value: u8) {}\n"
+        self.assertNotIn("C003", self.codes(self.scan("lib.rs", after_fence)), after_fence)
+        longer_close = "/// > ```\n/// > @param other: w.\n/// > ````\n/// @param value: v.\nfn g(value: u8) {}\n"
+        self.assertNotIn("C003", self.codes(self.scan("lib.rs", longer_close)), longer_close)
+        prose_fence_close = "/// Use a fence like ```rust ignore\n/// @param other: w.\n/// ```\n/// @param value: v.\nfn g(value: u8) {}\n"
+        self.assertNotIn("C003", self.codes(self.scan("lib.rs", prose_fence_close)), prose_fence_close)
+        spaced_fence_close = "/// Use a fence like ``` zig ignore\n/// @param other: w.\n/// ```\n/// @param value: v.\nfn g(value: u8) {}\n"
+        self.assertNotIn("C003", self.codes(self.scan("lib.rs", spaced_fence_close)), spaced_fence_close)
+
 if __name__ == "__main__":
     unittest.main()

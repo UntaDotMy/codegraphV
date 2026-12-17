@@ -2684,9 +2684,91 @@ def find_functions(path, lines, code_lines=None):
     return functions
 
 
+def mask_doc_code(doc):
+    """@param doc: documentation comment text."""
+    lines = doc.split("\n")
+    markers = []
+    for line in lines:
+        marker = re.match(r"\s*(?:///?|/\*\*?|\*|#)?[ \t]*(?:>[ \t]*|[-+*][ \t]+|\d+[.)][ \t]+)*(```+|~~~+)(.*)$", line)
+        if marker and marker.group(1)[0] == "`" and "`" in marker.group(2):
+            marker = None
+        markers.append(marker)
+    kept = []
+    fence = None
+    inline_fence = None
+    for index, line in enumerate(lines):
+        marker = markers[index]
+        if fence is not None:
+            kept.append("")
+            if marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence) and not marker.group(2).strip():
+                fence = None
+            continue
+        if inline_fence is not None:
+            kept.append("")
+            if marker and marker.group(1)[0] == inline_fence[0] and len(marker.group(1)) >= len(inline_fence) and not marker.group(2).strip():
+                inline_fence = None
+            continue
+        if marker:
+            fence = marker.group(1)
+            kept.append("")
+            continue
+        kept.append(line)
+        runs = list(re.finditer(r"```+|~~~+", line))
+        if len(runs) == 1:
+            intro = runs[0]
+            rest = line[intro.end():]
+            token = r"(?=[^\s]*[A-Za-z0-9])[^\s`~!?]*[^\s`~!?.]"
+            info = re.fullmatch(r"\s*(?:" + token + r"[ \t]+)*" + token + r"\s*(?:\*/)?\s*", rest)
+            lang = re.match(r"\s+(?:rust|rs|javascript|js|typescript|ts|jsx|tsx|python3?|py|java|c\+\+|c#|cpp|cs|go|golang|sh|bash|zsh|shell|jsonc?|toml|ya?ml|xml|html|css|scss|sql|markdown|md|text|txt|diff|ruby|rb|php|swift|kotlin|kt|scala|haskell|hs|lua|perl|pl|dart|elixir|erlang|clojure|clj|julia|jl|groovy|gradle|dockerfile|makefile|cmake|ini|cfg|conf|env|regex|graphql|proto(?:buf)?|wasm|wat|asm|mermaid|plantuml|dot|console|terminal|powershell|ps1|r)(?=[\s,]|$)", rest, re.I)
+            attr = re.search(r"(?:^|[\s,])(?:ignore|should[-_]panic(?:\([^)]*\))?|no[-_]run|compile[-_]fail|allow[-_]fail|does[-_]not[-_]compile|editable|linenums|edition\d{4})(?=[\s,]|$)", rest, re.I) and not re.match(r"\s+(?:to|for|in|on|as|an?|the|with|and|or|when|if|is|are|be|by|at|from|into)[\s,]", rest, re.I)
+            if not rest.strip() or (info and (not rest[:1].isspace() or lang or attr)) or re.search(r"(?::|—|–|\s-)\s*$", line[:intro.start()]):
+                kept[-1] = line[:intro.start()]
+                inline_fence = intro.group(0)
+    text = "\n".join(kept)
+    out = []
+    index = 0
+    while index < len(text):
+        if text.startswith("\\\\", index):
+            out.append("\\\\")
+            index += 2
+            continue
+        if text.startswith("\\`", index) or text.startswith("\\@param", index):
+            out.append(" ")
+            index += 2
+            continue
+        char = text[index]
+        if char == "`" or text.startswith("~~~", index):
+            run = len(text[index:]) - len(text[index:].lstrip(char))
+            closing = -1
+            position = index + run
+            while position < len(text) and (run < 3 or text[position] != "\n"):
+                if text[position] != char:
+                    position += 1
+                    continue
+                end = position + len(text[position:]) - len(text[position:].lstrip(char))
+                if end - position == run:
+                    closing = position
+                    break
+                position = end
+            if closing < 0:
+                out.append(text[index:index + run])
+                index += run
+                continue
+            content = text[index + run:closing]
+            blank = not any(item.isalnum() for item in content)
+            name_span = re.fullmatch(r"\[?\*{0,2}(?:r#)?(?:\$?[_$]*[^\W\d_][\w$\u0300-\u036f]*|\$?\d+|\$@|\$\*|\$|_)(?:=[^\]\s]*)?\*?\]?", content.strip()) and re.search(r"@param[ \t]+$", "".join(out))
+            out.append(" " * run + content + " " * run if name_span else " " * (closing + run - index) if blank else "code".ljust(closing + run - index))
+            index = closing + run
+            continue
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
 def documented_params(doc):
     """@param doc: documentation comment text."""
-    name = r"\[?\*{0,2}(?:r#)?(\$?[_$]*[^\W\d_][\w\u0300-\u036f]*|\$?\d+|\$@|\$\*|_)(?:=[^\]\s]*)?\]?"
+    doc = mask_doc_code(doc)
+    name = r"\[?\*{0,2}(?:r#)?(\$?[_$]*[^\W\d_][\w$\u0300-\u036f]*|\$?\d+|\$@|\$\*|\$|_)(?:=[^\]\s]*)?\]?"
     found = []
     for pattern in (
         r"@param[ \t]+(?:\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}[ \t]*)?" + name + r"[ \t]*[-:\u2014][ \t]*(?=\S*[^\W_])\S",
