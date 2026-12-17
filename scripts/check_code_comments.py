@@ -661,6 +661,16 @@ def check_line_comments(path, lines, changed):
     return findings
 
 
+def blank_match(match):
+    """@param match: raw string match."""
+    return re.sub(r"[^\n]", " ", match.group(0))
+
+
+def raw_body(match):
+    """@param match: raw string match."""
+    return match.group(2).replace("\\n", " ")
+
+
 def check_block_comments(path, lines, changed, original=None):
     """@param path: source path. @param lines: masked lines. @param changed: changed lines. @param original: original lines."""
     findings = []
@@ -726,12 +736,6 @@ def check_block_comments(path, lines, changed, original=None):
             body_lines = [line for line in body_lines if line]
             if not body_lines or not all(allowed_directive(line) for line in body_lines):
                 findings.append(Finding(str(path), start, "C002", "summary or explanatory block comment is prohibited"))
-    if canonical_suffix(path) == ".rs":
-        for number, line in enumerate(original or lines, 1):
-            match = re.search(r'#\[(?:doc|cfg_attr\([^]]*doc)\s*=\s*(?:concat!\s*\()?"((?:[^"\\]|\\.)*)"', line)
-            embedded = line.count("\\n") + line.count("\\u{000a}") + line.count("\\u{a}")
-            if match and embedded >= 2 and intersects(number, number, changed):
-                findings.append(Finding(str(path), number, "C001", "comment block exceeds two lines"))
     for pattern in (r"<!--.*?-->", r"--\[\[.*?\]\]"):
         for match in re.finditer(pattern, text, re.S):
             start = text.count("\n", 0, match.start()) + 1
@@ -742,7 +746,8 @@ def check_block_comments(path, lines, changed, original=None):
                 findings.append(Finding(str(path), start, "C002", "summary or explanatory block comment is prohibited"))
     if canonical_suffix(path) == ".rs":
         joined = "\n".join(original or lines)
-        doc_matches = list(re.finditer(r'#\s*!?\s*\[(?:cfg_attr\(.*,\s*)?doc\s*=\s*(?:concat!\s*\((?P<concat>.*?)\)|r(?P<hashes>#*)"(?P<raw>.*?)"(?P=hashes)|include_str!\s*\(\s*"(?P<include>[^"]+)"\s*\)|"(?P<plain>(?:[^"\\]|\\.)*)")', joined, re.S))
+        joined = re.sub(r'r(#+)"(?:(?!\1").)*#\s*!?\s*\[\s*(?:cfg_attr|doc\b)(?:(?!\1").)*"\1', blank_match, joined, flags=re.S)
+        doc_matches = list(re.finditer(r'#\s*!?\s*\[\s*(?:cfg_attr\s*\(.*,\s*)?doc\s*=\s*(?:concat\s*!\s*\((?P<concat>.*)\)\s*\)?\s*\]|r(?P<hashes>#*)"(?P<raw>.*?)"(?P=hashes)|include_str\s*!\s*\(\s*"(?P<include>[^"]+)"\s*\)|"(?P<plain>(?:[^"\\]|\\.)*)")', joined, re.S))
         group_lines = 0
         group_start = None
         previous_end = None
@@ -755,12 +760,16 @@ def check_block_comments(path, lines, changed, original=None):
                 embedded = match.group("raw").count("\n")
             else:
                 body = match.group("plain") if match.group("plain") is not None else (match.group("concat") or "")
-                embedded = body.count("\n") + len(re.findall(r"\\(?:n|x0[aA]|u\{0*[aA]\})", body))
+                body = re.sub(r'r(#*)"(.*?)"\1', raw_body, body, flags=re.S)
+                body = body.replace("\\\\", " ")
+                embedded = body.count("\n") + len(re.findall(r"\\(?:n|x0[aA]|u\{(?:0|_)*[aA]\})", body))
             start = joined.count("\n", 0, match.start()) + 1
             between = joined[previous_end:match.start()] if previous_end is not None else ""
-            adjacent = previous_end is not None and not re.sub(r"///[^\n]*|#\[[^\]]*\]|\]|\s", "", between)
+            adjacent = previous_end is not None and not re.sub(r"[#!\s\])]", "", strip_balanced(re.sub(r"/\*.*?\*/|//[/!][^\n]*", "", between, flags=re.S)))
             if not adjacent:
-                group_lines = len(re.findall(r"(?m)^\s*///", joined[max(0, joined.rfind("\n\n", 0, match.start())):match.start()])) if previous_end is None or "\n\n" not in joined[previous_end:match.start()] else 0
+                boundary = max(joined.rfind("}", 0, match.start()), joined.rfind(";", 0, match.start()))
+                head = joined[boundary + 1:match.start()] if previous_end is None else joined[previous_end:match.start()]
+                group_lines = len(re.findall(r"(?m)^\s*//[/!]", head)) + len(re.findall(r"/\*\*?[^*]*\*/", head))
                 group_start = start
             group_lines += embedded + 1
             if group_lines > 2 and intersects(group_start, start, changed):
@@ -996,8 +1005,16 @@ def rust_attributes_end(code, start):
 
 def preceding_doc(lines, start, suffix):
     """@param lines: source lines. @param start: declaration line. @param suffix: file suffix."""
+    if 0 <= start < len(lines):
+        same = re.search(r"#\s*\[\s*(?:cfg_attr\s*\(.*?,\s*)?doc\s*=\s*(?:concat\s*!\s*\((.*?)\)|r#*\"(.*?)\"#*|\"((?:[^\"\\]|\\.)*)\")\s*\)?\s*\]", lines[start])
+        if same:
+            body = same.group(1) or same.group(2) or same.group(3) or ""
+            parts = re.findall(r'"((?:[^"\\]|\\.)*)"', body)
+            content = "".join(parts) if parts else body
+            if "@param" in content:
+                return content, (start + 1, start + 1)
     index = start - 1
-    while index >= 0 and re.match(r"\s*(#\[|@\w+|\[)", lines[index]) and ("]" not in lines[index] or lines[index].rstrip().endswith("]")):
+    while index >= 0 and re.match(r"\s*(#\s*!?\s*\[|@\w+|\[)", lines[index]) and ("]" not in lines[index] or lines[index].rstrip().endswith("]")):
         if lines[index].strip().startswith("#[doc") or "doc =" in lines[index] or "doc=" in lines[index]:
             break
         index -= 1
@@ -1012,8 +1029,8 @@ def preceding_doc(lines, start, suffix):
         if head.rstrip().endswith(("{", "}", ";", ",", "(", "[")) and "@param" in tail:
             return lines[index][len(head):], (index + 1, index + 1)
     probe = start - 1
-    while probe >= 0 and (re.match(r"\s*#\[", lines[probe]) or "@param" in lines[probe] or (probe < start - 1 and lines[probe].strip() and not re.search(r"[;{}]\s*$", mask_strings(lines[probe])))):
-        if "#[doc" in lines[probe] or "doc =" in lines[probe] or "doc=" in lines[probe]:
+    while probe >= 0 and (re.match(r"\s*#\s*!?\s*\[", lines[probe]) or "@param" in lines[probe] or (probe < start - 1 and lines[probe].strip() and not re.search(r"[;{}]\s*$", mask_strings(lines[probe])))):
+        if re.match(r"\s*#\s*!?\s*\[\s*(?:cfg_attr\s*\(.*)?doc\s*=", lines[probe]):
             segment = "\n".join(lines[probe:start])
             if "@param" in segment:
                 parts = re.findall(r'r#*"(.*?)"#*|r"(.*?)"|"((?:[^"\\]|\\.)*)"', segment, re.S)
@@ -1023,12 +1040,14 @@ def preceding_doc(lines, start, suffix):
         probe -= 1
     while index >= 0:
         probe = index
-        while probe >= 0 and not re.match(r"\s*#\[", lines[probe]):
+        while probe >= 0 and not re.match(r"\s*#\s*!?\s*\[", lines[probe]):
             probe -= 1
         if probe < 0:
             break
-        depth = sum(mask_strings(line).count("[") - mask_strings(line).count("]") for line in lines[probe:start])
-        segment = "\n".join(mask_strings(line) for line in lines[probe:start])
+        depth = sum(mask_strings(line).count("[") - mask_strings(line).count("]") for line in lines[probe:start + 1])
+        segment = "\n".join(mask_strings(line) for line in lines[probe:start + 1])
+        if re.search(r"\]\s*(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|extern(?:\s+\"[^\"]*\")?)\s+)*fn\b", segment):
+            segment = segment[:segment.rfind("]") + 1]
         if depth > 0 or probe == index and "#[doc" in lines[probe] or "{" in segment or re.search(r"\b(mod|impl|trait|struct|enum|union|extern|macro_rules)\b", segment):
             break
         index = probe - 1
@@ -1575,7 +1594,7 @@ def rust_closure_doc(lines, string_code, code, offsets, pos, names):
             candidates.append((stop, start, doc, (index + 1, end + 1, start)))
         index = end + 1
     joined_lines = "\n".join(lines)
-    for match in re.finditer(r"#\[\s*(?:cfg_attr\([^)]*,\s*)?doc\s*=\s*(?:concat!\s*\((.*?)\)|r#*\"(.*?)\"#*|\"((?:[^\"\\]|\\.)*)\")\s*\]", joined_lines[:pos], re.S):
+    for match in re.finditer(r"#\[\s*(?:cfg_attr\([^)]*,\s*)?doc\s*=\s*(?:concat!\s*\((.*?)\)|r#*\"(.*?)\"#*|\"((?:[^\"\\]|\\.)*)\")\s*\)?\s*\]", joined_lines[:pos], re.S):
         body = match.group(1) or match.group(2) or match.group(3) or ""
         if "@param" not in body:
             continue
@@ -1941,6 +1960,8 @@ def find_functions(path, lines, code_lines=None):
     def claim_doc(index, start_column, doc, doc_range):
         """@param index: declaration line. @param start_column: declaration column. @param doc: documentation text. @param doc_range: documentation range."""
         if suffix != ".rs" or not doc:
+            return doc, doc_range
+        if re.fullmatch(r"[\s#\[\](),0-9]*", code_lines[index][:start_column]):
             return doc, doc_range
         if re.search(r"\b(?:fn|type|struct|enum|union|trait|impl|mod|const|static|extern|use|macro_rules!)\b[^;{}]*(?:;|\})", code_lines[index][:start_column]):
             return "", None
@@ -2385,7 +2406,15 @@ def parse_diff(text):
 def scan_file(path, changed, suffix_override=None):
     """@param path: source path. @param changed: changed lines or None. @param suffix_override: forced suffix."""
     raw = path.read_text(errors="ignore").lstrip("\ufeff")
-    lines = "".join("a" if unicodedata.category(char).startswith("M") else char for char in raw).splitlines()
+    marks = {}
+    normalized = []
+    for char in unicodedata.normalize("NFC", raw):
+        if unicodedata.category(char).startswith("M"):
+            marks.setdefault(char, "a" + str(len(marks)))
+            normalized.append(marks[char])
+        else:
+            normalized.append(char)
+    lines = "".join(normalized).splitlines()
     suffix = suffix_override or canonical_suffix(path)
     masked = mask_python_strings(lines) if suffix == ".py" else mask_multiline(lines, suffix)
     code_lines = mask_line_comments(mask_block_comments(masked, suffix), suffix)
@@ -2553,7 +2582,15 @@ def rust_enclosing_item_spans(code, pos):
 def include_declarations(path):
     """@param path: Rust source path."""
     raw = path.read_text(errors="ignore").lstrip("\ufeff")
-    lines = "".join("a" if unicodedata.category(char).startswith("M") else char for char in raw).splitlines()
+    marks = {}
+    normalized = []
+    for char in unicodedata.normalize("NFC", raw):
+        if unicodedata.category(char).startswith("M"):
+            marks.setdefault(char, "a" + str(len(marks)))
+            normalized.append(marks[char])
+        else:
+            normalized.append(char)
+    lines = "".join(normalized).splitlines()
     masked = mask_multiline(lines, ".rs")
     code = "\n".join(mask_line_comments(mask_block_comments(masked, ".rs"), ".rs"))
     original = "\n".join(lines)

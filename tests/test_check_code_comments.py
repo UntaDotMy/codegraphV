@@ -1065,6 +1065,28 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_rust_doc_spaced_aggregation_fake_credit_and_nfc_regressions(self):
+        for text in (
+            "#[ doc = \"x\ny\nz\"]\nfn g() {}\n",
+            "#[doc = concat !(\"x\n\", \"y\n\", \"z\")]\nfn g() {}\n",
+            "#[doc = \"x\\u{000_00a}y\\u{000_00a}z\"]\nfn g() {}\n",
+            "#[doc = concat!(concat!(\"x\", \"y\"), \"\\n\", \"\\n\", \"z\")]\nfn g() {}\n",
+            "/** x */\n#[doc = \"y\nz\"]\nfn g() {}\n",
+            "#[doc = \"x\ny\"]\n#[foo([[1]])]\n#[doc = \"z\"]\nfn g() {}\n",
+            "#[foo(doc = \"@param value: v.\")]\nfn g(value: u8) {}\n",
+            "/// @param e\u0301: v.\nfn g(e\u0301: u8, e\u0300: u8) {}\n",
+        ):
+            self.assertTrue(self.scan("lib.rs", text), text)
+        for text in (
+            "#[doc = \"x\\\\ny\\\\nz\"]\nfn g() {}\n",
+            "#[doc = concat!(r\"x\\ny\", r\"z\\nw\")]\nfn g() {}\n",
+            "struct S {\n#[cfg_attr(test, doc = \"@param value: v.\")]\nf: fn(value: u8) }\n",
+            "#[doc = \"@param value: v.\"] fn g(value: u8) {}\n",
+            "/// @param value: v.\n#[foo([[1],\n[2]])] fn g(value: u8) {}\n",
+            "/// @param \u00e9: v.\nfn g(e\u0301: u8) {}\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
 
 if __name__ == "__main__":
     unittest.main()
