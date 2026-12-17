@@ -2695,6 +2695,7 @@ def mask_doc_code(doc):
         markers.append(marker)
     kept = []
     fence = None
+    inline_fence = None
     for index, line in enumerate(lines):
         marker = markers[index]
         if fence is not None:
@@ -2702,11 +2703,19 @@ def mask_doc_code(doc):
             if marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence) and not marker.group(2).strip():
                 fence = None
             continue
-        if marker and marker.group(1) not in "\n".join(kept):
+        if inline_fence is not None:
+            kept.append("")
+            if re.search(re.escape(inline_fence[0]) + "{" + str(len(inline_fence)) + ",}", line):
+                inline_fence = None
+            continue
+        if marker:
             fence = marker.group(1)
             kept.append("")
             continue
         kept.append(line)
+        intro = re.search(r"(```+|~~~+)[^\s`~]*\s*$", line)
+        if intro and line.count(intro.group(1)) % 2:
+            inline_fence = intro.group(1)
     text = "\n".join(kept)
     out = []
     index = 0
