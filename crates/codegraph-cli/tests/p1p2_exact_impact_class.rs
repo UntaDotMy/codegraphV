@@ -207,8 +207,6 @@ fn impact_exact_method_target_still_asserts_internal_caller() {
 
 #[test]
 fn callers_exact_same_name_callers_each_assert() {
-    // Distinct same-name callers are distinct facts: exact callers
-    // asserts each definition, not one representative per name.
     let (dir, home) = project(&[
         ("a.ts", "export function target() { return 1; }\nexport function boot() { return target(); }\n"),
         ("b.ts", "import { target } from './a.js';\nexport function boot() { return target(); }\n"),
@@ -229,8 +227,6 @@ fn callers_exact_same_name_callers_each_assert() {
 
 #[test]
 fn callees_exact_same_name_callees_each_assert() {
-    // Two boot definitions each call their local dup_target; exact
-    // callees asserts both dup_target definitions, edge once.
     let (dir, home) = project(&[
         ("a.ts", "export function dup_target() { return 1; }\nexport function boot() { return dup_target(); }\n"),
         ("b.ts", "export function dup_target() { return 2; }\nexport function boot() { return dup_target(); }\n"),
@@ -249,8 +245,6 @@ fn callees_exact_same_name_callees_each_assert() {
 
 #[test]
 fn impact_exact_same_name_edge_asserts() {
-    // boot in b.ts calls boot in a.ts, which calls target; impact
-    // asserts the same-name edge boot -> boot inside the depth set.
     let (dir, home) = project(&[
         ("a.ts", "export function target() { return 1; }\nexport function boot() { return target(); }\n"),
         ("b.ts", "import { boot as boot_a } from './a.js';\nexport function boot() { return boot_a(); }\n"),

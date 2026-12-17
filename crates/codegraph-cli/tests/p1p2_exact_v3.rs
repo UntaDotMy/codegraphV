@@ -1,9 +1,5 @@
-//! Exact surface v3 (0.0.17 accuracy): canonical kind taxonomy
-//! (class/struct/interface/trait/enum/type_alias -> type, component/route
-//! -> function), non-definition kinds as context in query, every
-//! same-name definition asserted in relations/impact, instantiates asserted
-//! as calls, ~at restricted to call-site lines (never import/reference
-//! lines), and impact asserting every call edge inside the depth-2 set.
+//! Exact surface v3 (0.0.17 accuracy): canonical kinds, context kinds, every same-name definition,
+//! instantiates as calls, call-site-only ~at, and every depth-2 impact call edge asserted.
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -81,8 +77,6 @@ fn callers_exact_at_lines_are_call_sites_only() {
 
 #[test]
 fn callers_exact_same_name_definitions_each_assert() {
-    // Three definitions named dup_caller call target_fn; exact asserts
-    // every distinct definition, including the test-path one.
     let (dir, home) = project(&[
         ("a.py", "def target_fn():\n    return 1\n\ndef dup_caller():\n    return target_fn()\n"),
         ("b.py", "from a import target_fn\n\ndef dup_caller():\n    return target_fn()\n"),
