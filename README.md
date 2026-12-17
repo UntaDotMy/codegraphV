@@ -1,9 +1,11 @@
 <div align="center">
 
+<h1>
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/logo/lockup-dark.svg">
-  <img alt="codegraphV" src="assets/logo/lockup-light.svg" width="320">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo/lockup-dark-transparent.svg">
+  <img alt="codegraphV" src="assets/logo/lockup-light.svg" width="320" height="68">
 </picture>
+</h1>
 
 **A full rewrite in Rust of the original [CodeGraph](https://github.com/colbymchenry/codegraph) project.**
 One native executable: indexer, CLI and MCP server. No Node.js, no npm, no telemetry.

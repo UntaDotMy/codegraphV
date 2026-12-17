@@ -29,10 +29,14 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Approved codegraphV logo: V-trace mark with two edges, three nodes and a
   copper diamond node, in `assets/logo/` (mark, dark, mono, lockup,
   favicon and app-icon variants; usage in `assets/logo/README.md`). The
-  README header uses the light/dark lockup, and the documentation site
-  uses the same mark in its header and footer, the new favicon and
-  app icon, a web app manifest, and brand tokens matching the logo
-  palette. GitHub Pages remains disabled and deploy stays manual-only.
+  README header uses the light lockup and a transparent dark lockup, and
+  the documentation site uses the same mark in its header and footer,
+  the new favicon and app icon, PNG apple-touch and manifest icons
+  (180, 192 and 512 pixels), a web app manifest, and brand tokens
+  matching the logo palette. The landing hero leads with product
+  advantages; measured accuracy and its limits stay stated in the
+  accuracy section below it. GitHub Pages remains disabled and deploy
+  stays manual-only.
 
 - Site ledger redesign: paper, ink and one teal accent with rust reserved
   for the failed accuracy gate; full-width headline, trace sheet pairing

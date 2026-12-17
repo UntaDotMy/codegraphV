@@ -23,7 +23,7 @@ const stars = await getStarsLabel();
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<link rel="icon" href={`${base}/favicon.svg`} type="image/svg+xml" />
 		<link rel="icon" href={`${base}/favicon-16.svg`} type="image/svg+xml" sizes="16x16" />
-		<link rel="apple-touch-icon" href={`${base}/app-icon.svg`} />
+		<link rel="apple-touch-icon" href={`${base}/apple-touch-icon.png`} />
 		<link rel="manifest" href={`${base}/site.webmanifest`} />
 		<title>codegraphV — Trace code. Query the map.</title>
 		<meta
@@ -61,13 +61,11 @@ const stars = await getStarsLabel();
 		<main id="main">
 			<section class="hero">
 				<p class="fact-line">
-					<StatusNote>{facts.version}</StatusNote>
+					<StatusNote>One native Rust binary</StatusNote>
 					<span aria-hidden="true">·</span>
-					<StatusNote>{facts.platforms}</StatusNote>
+					<StatusNote>Nine MCP tools for coding agents</StatusNote>
 					<span aria-hidden="true">·</span>
-					<StatusNote tone="warn">{`Gate ${facts.gate} ${facts.gateStatus}`}</StatusNote>
-					<span aria-hidden="true">·</span>
-					<StatusNote>Native Rust binary, MCP server</StatusNote>
+					<StatusNote>100% local, no telemetry</StatusNote>
 				</p>
 				<h1>Trace code. Query the map.</h1>
 				<p class="lede">

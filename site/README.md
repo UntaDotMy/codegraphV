@@ -21,7 +21,9 @@ recall 0.7262, precision 0.7993, completeness 0.7632, exact pass
 Identity: the approved V-trace logo (two edges, three nodes, copper
 diamond node) is canonical in `../assets/logo/`; `public/` carries only
 the favicon, 16px favicon and app-icon copies a static site must serve
-from its own root, plus `site.webmanifest`. The header and footer mark
+from its own root, PNG icons rendered from the app icon
+(`apple-touch-icon.png` 180 by 180, `icon-192.png`, `icon-512.png`),
+plus `site.webmanifest`. The header and footer mark
 is the same geometry drawn from brand tokens in `src/styles/tokens.css`,
 whose brand palette matches the logo. Facts and
 metrics live in `src/lib/site-facts.ts`, and shared components in

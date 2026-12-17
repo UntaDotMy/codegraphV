@@ -1,7 +1,5 @@
 /** One source for every release fact, metric and outbound link on the site. */
 export const facts = {
-	version: 'v0.0.16',
-	platforms: 'x64 only',
 	gate: '1.0',
 	gateStatus: 'FAIL',
 	exactPass: '872/1170',

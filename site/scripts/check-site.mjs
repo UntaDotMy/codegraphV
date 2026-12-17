@@ -69,7 +69,8 @@ function walk(dir) {
 		return statSync(join(root, p)).isDirectory() ? walk(p) : [p];
 	});
 }
-const sources = [...walk('src'), ...walk('public'), 'astro.config.mjs', 'README.md'];
+const allSources = [...walk('src'), ...walk('public'), 'astro.config.mjs', 'README.md'];
+const sources = allSources.filter((f) => /\.(astro|ts|css|md|mjs|svg|webmanifest)$/.test(f));
 const brandValues = new Set(Object.values(brand));
 for (const file of sources) {
 	if (file === 'src/styles/tokens.css') continue;
@@ -135,8 +136,29 @@ for (const needle of ['viewBox="0 0 64 64"', 'M16 14 L32 48 L48 14',
 	if (!logoMark.includes(needle)) fail(`LogoMark missing approved geometry ${needle}`);
 }
 for (const file of ['public/favicon.svg', 'public/favicon-16.svg',
-	'public/app-icon.svg', 'public/site.webmanifest']) {
-	if (!sources.includes(file)) fail(`missing brand asset ${file}`);
+	'public/app-icon.svg', 'public/apple-touch-icon.png',
+	'public/icon-192.png', 'public/icon-512.png', 'public/site.webmanifest']) {
+	if (!allSources.includes(file)) fail(`missing brand asset ${file}`);
+}
+if (!logoMark.includes('aria-hidden="true"') || logoMark.includes('aria-label')) {
+	fail('LogoMark must be aria-hidden inside labelled links');
+}
+const landing = read('src/pages/index.astro');
+for (const stale of ['facts.version', 'facts.platforms', 'facts.gateStatus']) {
+	if (landing.includes(stale)) fail(`landing hero must lead with advantages, found ${stale}`);
+}
+const astroConfig = read('astro.config.mjs');
+if (!astroConfig.includes("borderRadius: '2px'") || astroConfig.includes('14px')) {
+	fail('Expressive Code borderRadius must match the 2px radius cap');
+}
+for (const needle of ['${base}/favicon-16.svg', '${base}/site.webmanifest',
+	'${base}/apple-touch-icon.png']) {
+	if (!astroConfig.includes(needle)) fail(`Starlight head must follow base: ${needle}`);
+}
+const manifest = read('public/site.webmanifest');
+for (const needle of ['"sizes":"192x192"', '"src":"icon-192.png"',
+	'"sizes":"512x512"', '"src":"icon-512.png"', '"type":"image/png"']) {
+	if (!manifest.includes(needle)) fail(`manifest missing PNG icon ${needle}`);
 }
 console.log(failures ? `${failures} failure(s)` : 'check-site: all pass');
 process.exit(failures ? 1 : 0);

@@ -2,11 +2,12 @@
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 
-// Project page on GitHub Pages: https://untadotmy.github.io/codegraphV/
-// `site` + `base` make every internal link resolve under the /codegraphV/ prefix.
+/* Project page on GitHub Pages: https://untadotmy.github.io/codegraphV/
+   `site` + `base` make every internal link resolve under the base prefix. */
+const base = '/codegraphV';
 export default defineConfig({
 	site: 'https://untadotmy.github.io',
-	base: '/codegraphV',
+	base,
 	integrations: [
 		starlight({
 			title: 'codegraphV',
@@ -14,8 +15,12 @@ export default defineConfig({
 				'Trace code, query the map: one native Rust binary maps symbols and edges for coding agents.',
 			favicon: '/favicon.svg',
 			head: [
-				{ tag: 'link', attrs: { rel: 'manifest', href: '/codegraphV/site.webmanifest' } },
-				{ tag: 'link', attrs: { rel: 'apple-touch-icon', href: '/codegraphV/app-icon.svg' } },
+				{
+					tag: 'link',
+					attrs: { rel: 'icon', href: `${base}/favicon-16.svg`, type: 'image/svg+xml', sizes: '16x16' },
+				},
+				{ tag: 'link', attrs: { rel: 'manifest', href: `${base}/site.webmanifest` } },
+				{ tag: 'link', attrs: { rel: 'apple-touch-icon', href: `${base}/apple-touch-icon.png` } },
 			],
 			social: [
 				{
@@ -36,7 +41,7 @@ export default defineConfig({
 			expressiveCode: {
 				themes: ['github-dark'],
 				styleOverrides: {
-					borderRadius: '14px',
+					borderRadius: '2px',
 					borderColor: '#21414a',
 					codeBackground: '#10201f',
 					codeFontFamily: "'JetBrains Mono Variable', ui-monospace, monospace",
