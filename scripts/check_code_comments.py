@@ -3011,7 +3011,7 @@ def mask_doc_code(doc):
                     if not inner:
                         break
                     scan = inner.end()
-                    if inner.group(1) and inner.group(2).lower() in {"svg", "math"}:
+                    if inner.group(1) and (inner.group(2).lower() in {"svg", "math"} or (tag == "defs" and inner.group(2).lower() in {"div", "span", "p"})):
                         end = inner.start(); break
                     if inner.group(2).lower() == tag and (inner.group(1) or not bool(re.search(r"(?:\s|\"|')/>$|^<[A-Za-z][^\s/>]*/>$", inner.group(0)))):
                         depth += -1 if inner.group(1) else 1
@@ -3124,14 +3124,14 @@ def mask_doc_code(doc):
                     depth += 1
                 if name == "button":
                     button_depth = max(0, button_depth + (-1 if inner.group(1) else 1))
-                if name in {"applet", "caption", "marquee", "object", "table", "td", "th", "template", "svg", "math"}:
+                if name in {"applet", "caption", "marquee", "object", "table", "td", "th", "template", "svg", "math", "annotation-xml"}:
                     scope_depth = max(0, scope_depth + (-1 if inner.group(1) else 1))
                 if inner.group(1):
                     seen_start = max(0, seen_start - 1)
                 elif name not in void:
                     seen_start += 1
                 scan = inner.end()
-                if name != tag:
+                if name != tag or scope_depth:
                     continue
                 if inner.group(1):
                     depth -= 1
