@@ -61,7 +61,8 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   nested multiline attributes and combining-mark identifiers, spaced
   doc attributes, nested concat, fake doc credit, NFC equivalence and
   inner-attribute doc credit, trailing doc aggregation, mixed doc-unit
-  credit, inner doc comments and Unicode field parameters.
+  credit, inner doc comments and Unicode field parameters, per-unit
+  aggregation and strict doc-string credit extraction.
 - The code comment checker now fails closed on unknown, double, trailing
   and Unicode suffixes, with the trailing suffix deciding the language so a
   stem cannot spoof another language. It full-scans rename, copy and mode

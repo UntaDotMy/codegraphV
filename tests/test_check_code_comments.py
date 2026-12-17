@@ -1131,6 +1131,23 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_rust_doc_unit_aggregation_and_strict_credit_regressions(self):
+        for text in (
+            "#[doc = \"x\ny\"]\n/// z\nfn g() {}\n#[doc = \"a\"]\nfn h() {}\n",
+            "#[cfg_attr(test, foo(a, doc = \"@param value: v.\"))]\nfn g(value: u8) {}\n",
+            "#[foo(\"@param value: v.\")]\n#[doc = \"x\"]\nfn g(value: u8) {}\n",
+            "/*! @param value: v. */\nfn g(value: u8) {}\n",
+        ):
+            self.assertTrue(self.scan("lib.rs", text), text)
+        for text in (
+            "struct S { #[doc = \"x\ny\"] f: u8 }\n/// @param value: v.\nfn g(value: u8) {}\n",
+            "/** @param a: x. */\n#[doc = \"@param b: y.\"]\nfn g(a: u8, b: u8) {}\n",
+            "mod m { #[doc = \"@param value: v.\"] pub fn g(value: u8) {} }\n",
+            "#[doc = \"@param val\\\n    ue: v.\"]\nfn g(value: u8) {}\n",
+            "#[doc\n= \"@param value: v.\"]\nfn g(value: u8) {}\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
 
 if __name__ == "__main__":
     unittest.main()
