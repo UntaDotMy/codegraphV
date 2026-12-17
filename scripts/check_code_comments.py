@@ -2991,7 +2991,7 @@ def mask_doc_code(doc):
             for _, props in stack:
                 inherited.update(props)
             names = [name for name, _ in stack]
-            svg_defs = "svg" in names and "defs" in names and "foreignobject" not in names and max(pos for pos, name in enumerate(names) if name == "svg") < max(pos for pos, name in enumerate(names) if name == "defs")
+            svg_defs = "svg" in names and "defs" in names and (("foreignobject" not in names) or max(pos for pos,name in enumerate(names) if name=="svg") > max(pos for pos,name in enumerate(names) if name=="foreignobject")) and max(pos for pos, name in enumerate(names) if name == "svg") < max(pos for pos, name in enumerate(names) if name == "defs")
             ann = list(re.finditer(r"<annotation-xml([^>]*)>", source[:match.start()], flags=re.I))
             enc = re.search(r"(?:^|\s)encoding\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.sub(r"[A-Za-z_:][\w:.-]*\s*=\s*(?:\"[^\"]*\"|'[^']*')", lambda m: m.group(0) if m.group(0).lower().startswith("encoding") else " ", ann[-1].group(1)), flags=re.I) if ann else None
             annotation_html = bool(enc and html.unescape(enc.group(1)[1:-1] if enc.group(1)[:1] in "\"'" else enc.group(1)).strip("\"'").lower() in {"text/html", "application/xhtml+xml"})
@@ -3004,14 +3004,14 @@ def mask_doc_code(doc):
                 close = re.search(r"</" + tag + r"(?:\s[^>]*)?/?>", source[match.end():], flags=re.I)
                 end = len(source) if tag == "plaintext" else match.end() + close.end() if close else len(source)
                 out.append(source[index:end]); index = end; continue
-            if not match.group(1) and not bool(re.search(r"(?:\s|\"|')/>$|^<[A-Za-z][^\s/>]*/>$", match.group(0))) and ((tag == "defs" and any(name == "svg" for name, _ in stack) and not any(name == "foreignobject" for name, _ in stack)) or (tag == "annotation-xml" and any(name == "math" for name, _ in stack) and (lambda enc: not enc or html.unescape(enc.group(1).strip("\"'")).lower() not in {"text/html", "application/xhtml+xml"})(re.search(r"(?<![-\w])encoding\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.sub(r"[A-Za-z_:][\w:.-]*\s*=\s*(?:\"[^\"]*\"|'[^']*')", lambda m: m.group(0) if m.group(0).lower().startswith("encoding") else " ", match.group(3)), flags=re.I)))):
+            if not match.group(1) and not bool(re.search(r"(?:\s|\"|')/>$|^<[A-Za-z][^\s/>]*/>$", match.group(0))) and ((tag == "defs" and any(name == "svg" for name, _ in stack) and not (any(name == "foreignobject" for name, _ in stack) and max(pos for pos,(name,_) in enumerate(stack) if name=="svg") < max(pos for pos,(name,_) in enumerate(stack) if name=="foreignobject"))) or (tag == "annotation-xml" and any(name == "math" for name, _ in stack) and not any(name in {"mtext", "annotation-xml"} for name, _ in stack) and (lambda enc: not enc or html.unescape(enc.group(1).strip("\"'")).lower() not in {"text/html", "application/xhtml+xml"})(re.search(r"(?<![-\w])encoding\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.sub(r"[A-Za-z_:][\w:.-]*\s*=\s*(?:\"[^\"]*\"|'[^']*')", lambda m: m.group(0) if m.group(0).lower().startswith("encoding") else " ", match.group(3)), flags=re.I)))):
                 depth, scan, end, nested = 1, match.end(), len(source), []
                 while True:
                     inner = tag_re.search(source, scan)
                     if not inner:
                         break
                     scan = inner.end()
-                    if inner.group(1) and inner.group(2).lower() in {"svg", "math", "div", "span", "p", "section", "article", "main", "a", "button", "li", "h1", "form", "label"} and depth == 1 and not any(name in {"foreignobject", "mtext"} for name in nested):
+                    if inner.group(1) and inner.group(2).lower() not in nested and depth == 1 and not any(name in {"foreignobject", "mtext"} for name in nested):
                         end = inner.start(); break
                     if not inner.group(1):
                         nested.append(inner.group(2).lower())
@@ -3140,6 +3140,8 @@ def mask_doc_code(doc):
                 elif name not in void:
                     seen_start += 1
                 scan = inner.end()
+                if inner.group(1) and name != tag and not scope_depth and name in [n for n, _ in stack]:
+                    end = inner.start(); break
                 if name != tag or scope_depth:
                     continue
                 if inner.group(1):
