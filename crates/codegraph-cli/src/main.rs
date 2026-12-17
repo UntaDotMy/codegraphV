@@ -1046,7 +1046,7 @@ fn run() -> Result<()> {
             if exact {
                 ensure_fresh(&project)?;
                 let cg = open_read_only(&project, true)?;
-                print!("{}", codegraph_mcp::exact::explore(&cg, &query.join(" "))?);
+                print!("{}", codegraph_mcp::exact_paths::explore(&cg, &query.join(" "))?);
                 cg.close();
                 return Ok(());
             }

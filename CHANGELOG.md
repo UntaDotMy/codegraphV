@@ -41,6 +41,12 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Exact `explore` now asserts the best recorded path for each relevant
+  named source-target pair (at most four pairs, chosen deterministically;
+  dropped pairs are counted in `truncated=`) instead of one global path,
+  and wide traversal also follows proven `overrides` edges so they stay
+  in the asserted path. Weaker-tier pairs do not flood a stronger pair,
+  and a question with no connecting path keeps the previous answer.
 - Exact `callers`, `callees`, `impact` and `explore` now treat a function
   handed on as a value as registration context rather than dispatch: it is
   not asserted as a call, not listed as a call site and does not extend

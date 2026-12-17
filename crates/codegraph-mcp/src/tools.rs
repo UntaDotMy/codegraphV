@@ -422,7 +422,7 @@ impl ToolHandler {
                         Ok(s) => s,
                         Err(e) => return Ok(e),
                     };
-                    return Ok(ToolResult::text(crate::exact::explore(cg, query)?));
+                    return Ok(ToolResult::text(crate::exact_paths::explore(cg, query)?));
                 }
                 _ => {}
             }
