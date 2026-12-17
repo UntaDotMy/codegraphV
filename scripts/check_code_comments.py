@@ -2797,9 +2797,9 @@ def mask_doc_code(doc):
                     elif not tag.group(3):
                         stack.append(tag.group(2))
                 foreign = any(name in {"svg", "math"} for name in stack) and any(name in {"text", "mtext"} for name in stack[max(pos for pos, name in enumerate(stack) if name in {"svg", "math"}):]) if any(name in {"svg", "math"} for name in stack) else False
-                if "mtext" in stack and not any(name in {"svg", "math"} for name in stack[stack.index("mtext"):]):
+                if re.search(r"<text(?=[\s/>])[^>]*>\s*<(span|div|p|b|i|a)(?=[\s/>])", before):
                     foreign = False
-                if "annotation-xml" in stack and not re.search(r"<annotation-xml[^>]*encoding\s*=\s*(?:\"(?:text/html|application/xhtml\+xml)\"|'(?:text/html|application/xhtml\+xml)'|(?:text/html|application/xhtml\+xml))(?=[\s/>])", before):
+                if "annotation-xml" in stack and not re.search(r"<annotation-xml[^>]*encoding\s*=\s*(?:\"(?:text/html|application/xhtml\+xml)\"|'(?:text/html|application/xhtml\+xml)'|(?:text/html|application/xhtml\+xml))(?=[\s/>])", html.unescape(source[:match.start()]).lower()):
                     foreign = False
                     end_whole = True
                 else:
@@ -2991,8 +2991,8 @@ def mask_doc_code(doc):
             for _, props in stack:
                 inherited.update(props)
             names = [name for name, _ in stack]
-            svg_defs = "svg" in names and "defs" in names and names.index("svg") < names.index("defs") and "mtext" not in names[names.index("svg"):names.index("defs")]
-            annotation_html = bool(re.search(r"<annotation-xml[^>]*encoding\s*=\s*(?:\"(?:text/html|application/xhtml\+xml|text&#47;html)\"|'(?:text/html|application/xhtml\+xml|text&#47;html)'|(?:text/html|application/xhtml\+xml))(?=[\s/>])[^>]*>(?!.*</annotation-xml\s*>)", source[:match.start()], flags=re.I))
+            svg_defs = "svg" in names and "defs" in names and max(pos for pos, name in enumerate(names) if name == "svg") < max(pos for pos, name in enumerate(names) if name == "defs")
+            annotation_html = bool(re.search(r"<annotation-xml[^>]*encoding\s*=\s*(?:\"(?:text/html|application/xhtml\+xml|text&#47;html)\"|'(?:text/html|application/xhtml\+xml|text&#47;html)'|(?:text/html|application/xhtml\+xml))(?=[\s/>])[^>]*>(?!.*</annotation-xml\s*>)", html.unescape(source[:match.start()]), flags=re.I))
             integration = any(name in {"foreignobject", "mtext"} for name in names) or ("annotation-xml" in names and annotation_html)
             if not match.group(1) and tag in {"xmp", "plaintext", "textarea"} and ((any(name in {"svg", "math"} for name in names) and not integration) or svg_defs):
                 close = re.search(r"</" + tag + r"(?:\s[^>]*)?/?>", source[match.end():], flags=re.I)
@@ -3002,6 +3002,18 @@ def mask_doc_code(doc):
                 close = re.search(r"</" + tag + r"(?:\s[^>]*)?/?>", source[match.end():], flags=re.I)
                 end = len(source) if tag == "plaintext" else match.end() + close.end() if close else len(source)
                 out.append(source[index:end]); index = end; continue
+            if not match.group(1) and ((tag == "defs" and any(name == "svg" for name, _ in stack)) or (tag == "annotation-xml" and not re.search(r"encoding\s*=\s*(?:\"(?:text/html|application/xhtml\+xml)\"|'(?:text/html|application/xhtml\+xml)'|(?:text/html|application/xhtml\+xml))(?=[\s/>])", html.unescape(match.group(3)), flags=re.I))):
+                depth, scan, end = 1, match.end(), len(source)
+                while True:
+                    inner = tag_re.search(source, scan)
+                    if not inner:
+                        break
+                    scan = inner.end()
+                    if inner.group(2).lower() == tag:
+                        depth += -1 if inner.group(1) else 1
+                        if not depth:
+                            end = inner.end(); break
+                out.append(source[index:match.start()]); out.append(re.sub(r"[^\n]", " ", source[match.start():end])); index = end; continue
             if match.group(1):
                 for pos in range(len(stack) - 1, -1, -1):
                     if stack[pos][0] == tag:
@@ -3153,17 +3165,20 @@ def mask_doc_code(doc):
                                 if open_mids[pos2].group(2).lower() == mid.group(2).lower():
                                     del open_mids[pos2:]; break
                         else:
-                            if open_mids and open_mids[-1].group(2).lower() == "p" and mid.group(2).lower() in {"div", "p", "section", "article", "ul", "ol", "table", "form", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6"}:
+                            if open_mids and ((open_mids[-1].group(2).lower() == "p" and mid.group(2).lower() in {"div", "p", "section", "article", "ul", "ol", "table", "form", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6"}) or (open_mids[-1].group(2).lower() == "li" and mid.group(2).lower() == "li") or (open_mids[-1].group(2).lower() in {"dt", "dd"} and mid.group(2).lower() in {"dt", "dd"}) or (open_mids[-1].group(2).lower() in {"h1", "h2", "h3", "h4", "h5", "h6"} and mid.group(2).lower() in {"h1", "h2", "h3", "h4", "h5", "h6"}) or (open_mids[-1].group(2).lower() in {"td", "th"} and mid.group(2).lower() in {"td", "th", "tr"}) or (open_mids[-1].group(2).lower() in {"a", "button"} and mid.group(2).lower() == open_mids[-1].group(2).lower())):
                                 open_mids.pop()
                             open_mids.append(mid)
                     for mid in open_mids:
-                        for name, val in re.findall(r"(--[\w\\-]+)\s*:\s*([^;]+)", mid.group(3)):
+                        for name, val in re.findall(r"(--[\w\\-]+)\s*:\s*([^;]+)", html.unescape(mid.group(3))):
                             # @param m: CSS escape match.
                             name = re.sub(r"\\([0-9a-fA-F]{1,6})[ \t]?", lambda m: chr(int(m.group(1), 16)), name)
                             # @param m: CSS escape match.
                             val = re.sub(r"\\(.)", r"\1", re.sub(r"\\([0-9a-fA-F]{1,6})[ \t]?", lambda m: chr(int(m.group(1), 16)), html.unescape(val)))
                             name = re.sub(r"\\(.)", r"\1", name)
-                            parent_custom[name] = (val.strip().strip(chr(34)+chr(39)), False)
+                            imp = bool(re.search(r"!\s*important$", val.strip(), flags=re.I))
+                            val = re.sub(r"!\s*important$", "", val.strip(), flags=re.I).strip()
+                            if name not in parent_custom or imp or not parent_custom[name][1]:
+                                parent_custom[name] = (val.strip().strip(chr(34)+chr(39)), imp)
                     vis, vis_imp = None, False
                     # @param m: CSS escape match.
                     css = re.sub(r"\\(.)", r"\1", re.sub(r"\\([0-9a-fA-F]{1,6})[ \t]?", lambda m: chr(int(m.group(1), 16)), css))
@@ -3194,7 +3209,7 @@ def mask_doc_code(doc):
                         if not mid.group(1):
                             for name, val in re.findall(r"(--[\w-]+)\s*:\s*([^;]+)", mid.group(3)):
                                 parent_custom[name] = (val.strip().strip(chr(34)+chr(39)), False)
-                    if any(not mid.group(1) and (mid.group(2).lower() in {"svg", "math", "iframe", "template", "plaintext", "script", "style", "title", "textarea", "xmp"} or (non_rendered(mid.group(2).lower(), mid.group(3), parent_custom) and not (re.search(r"(?<!content-)visibility\s*:\s*(hidden|collapse)", mid.group(3), flags=re.I) and not non_rendered(mid.group(2).lower(), re.sub(r"(?<!content-)visibility\s*:[^;'\"]*;?", "", mid.group(3), flags=re.I), parent_custom)))) for mid in tag_re.finditer(between)):
+                    if any((mid.group(2).lower() in {"svg", "math", "iframe", "template", "plaintext", "script", "style", "title", "textarea", "xmp"} or (non_rendered(mid.group(2).lower(), mid.group(3), parent_custom) and not (re.search(r"(?<!content-)visibility\s*:\s*(hidden|collapse)", mid.group(3), flags=re.I) and not non_rendered(mid.group(2).lower(), re.sub(r"(?<!content-)visibility\s*:[^;'\"]*;?", "", mid.group(3), flags=re.I), parent_custom)))) for mid in open_mids):
                         continue
                     depth, vend = 1, len(segment)
                     for inner in tag_re.finditer(segment, child.end()):
