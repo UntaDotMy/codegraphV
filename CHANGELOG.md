@@ -22,6 +22,15 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- A documentation registry at `docs/registry.toml` lists each Markdown
+  file under `docs/` with its category, owner, reviewer, status and
+  review dates. Owner and reviewer are roles, not people; an empty
+  `last_reviewed` means no review is recorded in the document itself,
+  and `next_review` is a proposal from the generated date plus the
+  entry's review cadence.
+
 ### Changed
 
 - The MCP `initialize` envelope no longer carries an inline `serverInfo`

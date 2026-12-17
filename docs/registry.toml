@@ -1,6 +1,3 @@
-# Documentation registry: one entry per Markdown file under docs/.
-# Owner and reviewer are roles, not people; status values are defined below.
-
 [registry]
 version = 1
 generated = "2026-12-18"
@@ -9,9 +6,6 @@ scope = "docs/**/*.md"
 document_count = 75
 status_values = ["current", "reference", "historical", "needs-review", "deprecated"]
 owner_values = ["documentation", "engineering", "testing", "design", "release", "security", "devops"]
-
-# last_reviewed is empty when no review is recorded in the document itself.
-# next_review is a proposal from generated date plus review_cadence_days.
 
 documents = [
   { path = "docs/AGENTS.md", category = "guide", owner = "documentation", reviewer = "engineering", status = "needs-review", review_cadence_days = 30, last_reviewed = "", next_review = "2027-01-17" },
