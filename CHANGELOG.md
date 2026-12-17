@@ -24,6 +24,14 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The installer's default auto-allow grant is now the single explore tool,
+  `mcp__codegraphV__codegraphV_explore`, for Claude Code and Qwen Code,
+  instead of every codegraphV tool (`mcp__codegraphV__*` in Claude Code, the
+  whole-server `mcp__codegraphV` rule in Qwen Code). Other codegraphV tools
+  now ask first unless allowed by hand. A refresh narrows the old broad
+  grant an earlier install wrote, while preserving an opt-out and any
+  entries added by hand; `--no-permissions` and uninstall remove the grant
+  as before.
 - The MCP `initialize` envelope no longer carries an inline `serverInfo`
   icon. The base64 SVG icon was optional in MCP and cost 386 o200k / 449
   cl100k tokens in every session (measured 2026-12-16); `serverInfo` now

@@ -52,7 +52,7 @@ const PI_HOOKS_BIN_TOKEN: &str = "__CODEGRAPHV_BIN__";
 pub struct Brand {
     /// The MCP server key (`mcpServers.<server>`, `[mcp_servers.<server>]`, ...).
     pub server: &'static str,
-    /// Claude's tool permission; allow entries starting with `permission_prefix` are this product's.
+    /// Its default tool permission entry; entries starting with `permission_prefix` are this product's.
     pub permission: &'static str,
     pub permission_prefix: &'static str,
     /// Its program name: a prompt hook running `<path>/<binary>[.exe|.cmd] prompt-hook` is its.
@@ -65,7 +65,7 @@ pub struct Brand {
 }
 pub const CODEGRAPHV: Brand = Brand {
     server: "codegraphV",
-    permission: "mcp__codegraphV__*",
+    permission: "mcp__codegraphV__codegraphV_explore",
     permission_prefix: "mcp__codegraphV__",
     binary: "codegraphV",
     hook_forms: &[PROMPT_HOOK_COMMAND],
@@ -627,9 +627,7 @@ impl Environment {
                 let legacy = if id == "opencode" {
                     edit::json(&before, &["mcp", brand.server], None)?
                 } else if id == "qwen" {
-                    // Qwen Code's allow rule names the server (upstream 61e16218).
-                    let rule = format!("mcp__{}", brand.server);
-                    qwen_allow_rule(&before, &rule, if remove { Some(false) } else { options.auto_allow.then_some(true) })?
+                    qwen_allow_rule(&before, brand, remove, options)?
                 } else {
                     before.clone()
                 };
@@ -768,16 +766,30 @@ impl Environment {
             // Permissions, then the prompt hook, applied in turn to the same file.
             let mut after: Option<String> = Some(before.clone());
             validate_claude_settings(&parse(&before)?)?;
-            if (remove || !options.preserve_permissions) && (!before.is_empty() || options.auto_allow) {
+            if !before.is_empty() || (!remove && !options.preserve_permissions && options.auto_allow) {
                 let data = parse(&before)?;
                 let mut allow = data["permissions"]["allow"]
                     .as_array()
                     .cloned()
                     .unwrap_or_default();
                 let prior = allow.clone();
-                allow.retain(|v| !v.as_str().is_some_and(|s| s.starts_with(brand.permission_prefix)));
-                if !remove && options.auto_allow {
-                    allow.push(json!(brand.permission));
+                if remove || !options.preserve_permissions {
+                    allow.retain(|v| !v.as_str().is_some_and(|s| s.starts_with(brand.permission_prefix)));
+                    if !remove && options.auto_allow {
+                        allow.push(json!(brand.permission));
+                    }
+                } else {
+                    let legacy = format!("{}*", brand.permission_prefix);
+                    if allow.iter().any(|v| v.as_str() == Some(legacy.as_str())) {
+                        let mut narrowed: Vec<Value> = Vec::new();
+                        for entry in allow {
+                            let entry = if entry.as_str() == Some(legacy.as_str()) { json!(brand.permission) } else { entry };
+                            if entry.as_str() != Some(brand.permission) || !narrowed.contains(&entry) {
+                                narrowed.push(entry);
+                            }
+                        }
+                        allow = narrowed;
+                    }
                 }
                 if allow != prior {
                     after = if allow.is_empty() {
@@ -955,36 +967,49 @@ fn ts_string_escape(path: &str) -> String {
 fn mcp_args(entry: &Value) -> Vec<String> {
     entry["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned)).collect()
 }
-/// Qwen Code's `permissions.allow` with `rule` added (`Some(true)`), removed (`Some(false)`, with
-/// an emptied `allow` and a then-empty `permissions` dropped) or left alone (`None`). A shape
-/// other than an object holding an array is the user's and is never changed.
-fn qwen_allow_rule(text: &str, rule: &str, add: Option<bool>) -> Result<String> {
-    let Some(add) = add else { return Ok(text.to_owned()) };
+/// @param text — Qwen settings; @param brand — product whose grant is managed; @param remove — uninstall.
+/// @param options — auto-allow and refresh-preserve choices; @returns settings with only the explore grant.
+fn qwen_allow_rule(text: &str, brand: &Brand, remove: bool, options: InstallOptions) -> Result<String> {
     let data = jsonc_parser::parse_to_serde_value(if text.trim().is_empty() { "{}" } else { text }, &Default::default())?
         .unwrap_or(json!({}));
     let permissions = data.get("permissions");
-    let allow = permissions.and_then(|p| p.get("allow"));
-    if add {
-        let next = match (permissions, allow) {
-            (None, _) => json!([rule]),
-            (Some(p), _) if !p.is_object() => return Ok(text.to_owned()),
-            (Some(_), None) => json!([rule]),
-            (Some(_), Some(Value::Array(rules))) if !rules.iter().any(|r| r == rule) => {
-                let mut rules = rules.clone();
-                rules.push(json!(rule));
-                Value::Array(rules)
-            }
-            _ => return Ok(text.to_owned()),
-        };
-        return edit::json(text, &["permissions", "allow"], Some(&next));
-    }
-    let Some(Value::Array(rules)) = allow else { return Ok(text.to_owned()) };
-    if !rules.iter().any(|r| r == rule) {
+    if permissions.is_some_and(|p| !p.is_object())
+        || permissions.and_then(|p| p.get("allow")).is_some_and(|a| !a.is_array())
+    {
         return Ok(text.to_owned());
     }
-    if rules.len() > 1 {
-        let rest: Vec<Value> = rules.iter().filter(|r| *r != rule).cloned().collect();
-        return edit::json(text, &["permissions", "allow"], Some(&Value::Array(rest)));
+    let prior: Vec<Value> = permissions
+        .and_then(|p| p.get("allow"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let legacy = format!("mcp__{}", brand.server);
+    let mut rules: Vec<Value> = Vec::new();
+    if remove || (!options.preserve_permissions && !options.auto_allow) {
+        rules = prior.iter().filter(|r| r.as_str() != Some(brand.permission) && r.as_str() != Some(legacy.as_str())).cloned().collect();
+    } else if options.preserve_permissions {
+        if !prior.iter().any(|r| r.as_str() == Some(legacy.as_str())) {
+            return Ok(text.to_owned());
+        }
+        for entry in &prior {
+            let entry = if entry.as_str() == Some(legacy.as_str()) { json!(brand.permission) } else { entry.clone() };
+            if entry.as_str() != Some(brand.permission) || !rules.contains(&entry) {
+                rules.push(entry);
+            }
+        }
+    } else if prior.iter().any(|r| r.as_str() == Some(brand.permission))
+        && !prior.iter().any(|r| r.as_str() == Some(legacy.as_str()))
+    {
+        return Ok(text.to_owned());
+    } else {
+        rules = prior.iter().filter(|r| r.as_str() != Some(brand.permission) && r.as_str() != Some(legacy.as_str())).cloned().collect();
+        rules.push(json!(brand.permission));
+    }
+    if rules == prior {
+        return Ok(text.to_owned());
+    }
+    if !rules.is_empty() {
+        return edit::json(text, &["permissions", "allow"], Some(&Value::Array(rules)));
     }
     let only_allow = permissions.and_then(Value::as_object).is_some_and(|p| p.len() == 1);
     let path: &[&str] = if only_allow { &["permissions"] } else { &["permissions", "allow"] };
@@ -1000,7 +1025,7 @@ fn config_keys<'a>(id: &str, server: &'a str) -> Vec<&'a str> {
 #[derive(Debug, Clone, Copy)]
 pub struct InstallOptions {
     pub auto_allow: bool,
-    /// Refresh leaves the user's current allow list exactly as configured.
+    /// Refresh preserves the user's allow choices, narrowing only this product's old broad grant.
     pub preserve_permissions: bool,
     /// Claude's front-load `UserPromptSubmit` hook: Some(true) writes it, Some(false) strips it
     /// (an opt-out round-trips), None leaves whatever is there (a refresh).

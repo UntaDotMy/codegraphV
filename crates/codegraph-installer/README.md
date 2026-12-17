@@ -30,7 +30,13 @@ restores an entry that was deleted by hand; uninstall removes it. Users switch i
 off with `CODEGRAPHV_GUARD=0` in Claude Code's environment. It allows the call on
 any failure. A refresh also rewrites the matcher and timeout of an entry already
 there, so a guard written by an older version starts inspecting the new tools.
-`--no-permissions` explicitly removes CodeGraphV permissions.
+The default auto-allow grant is the single explore tool,
+`mcp__codegraphV__codegraphV_explore`, in Claude Code and Qwen Code; other
+CodeGraphV tools ask first unless allowed by hand. A refresh narrows the
+broad grant an earlier install wrote (Claude Code's `mcp__codegraphV__*`,
+Qwen Code's whole-server `mcp__codegraphV`) to that one tool, preserving an
+opt-out and entries added by hand. `--no-permissions` explicitly removes
+CodeGraphV permissions.
 `--prompt-hook preserve|on|off` independently controls hook installation. The hook
 accepts at most 1 MiB of input and exits silently after a default two-second
 budget. `CODEGRAPHV_PROMPT_HOOK_TIMEOUT_MS` selects 100–5000 milliseconds.

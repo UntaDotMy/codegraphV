@@ -17,12 +17,50 @@ fn audit_refresh_preserves_permission_opt_out_and_narrow_permissions() {
         refreshed.as_object_mut().unwrap().remove("hooks");
         assert_eq!(refreshed.to_string(), original);
         env.apply("claude", Location::Global, InstallOptions::default(), false).unwrap();
-        assert!(fs::read_to_string(&path).unwrap().contains("mcp__codegraphV__*"));
+        let granted: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let granted = granted["permissions"]["allow"].as_array().unwrap();
+        assert!(granted.iter().any(|p| p == "mcp__codegraphV__codegraphV_explore"), "{granted:?}");
+        assert!(!granted.iter().any(|p| p == "mcp__codegraphV__*"), "{granted:?}");
         env.apply("claude", Location::Global, InstallOptions { auto_allow: false, ..InstallOptions::default() }, false).unwrap();
         let data: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         let allow = data["permissions"]["allow"].as_array().cloned().unwrap_or_default();
         assert!(!allow.iter().any(|p| p.as_str().is_some_and(|p| p.starts_with("mcp__codegraphV__"))), "{data}");
     }
+}
+
+#[test]
+fn claude_default_grant_is_explore_only_and_refresh_narrows_the_old_wildcard() {
+    let refresh = InstallOptions { preserve_permissions: true, ..InstallOptions::default() };
+    for (before, after) in [
+        (serde_json::json!(["Read(*)"]), serde_json::json!(["Read(*)"])),
+        (
+            serde_json::json!(["Read(*)", "mcp__codegraphV__*", "mcp__codegraphV__codegraphV_search"]),
+            serde_json::json!(["Read(*)", "mcp__codegraphV__codegraphV_explore", "mcp__codegraphV__codegraphV_search"]),
+        ),
+        (
+            serde_json::json!(["mcp__codegraphV__codegraphV_explore", "mcp__codegraphV__*"]),
+            serde_json::json!(["mcp__codegraphV__codegraphV_explore"]),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let env = env(&dir);
+        let path = env.home.join(".claude/settings.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, serde_json::json!({"permissions": {"allow": before}}).to_string()).unwrap();
+        env.apply("claude", Location::Global, refresh, false).unwrap();
+        let data: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(data["permissions"]["allow"], after, "{data}");
+        let once = fs::read_to_string(&path).unwrap();
+        let again = env.apply("claude", Location::Global, refresh, false).unwrap();
+        assert!(again.files.iter().all(|f| f.action == "unchanged"), "{again:?}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), once);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let env = env(&dir);
+    env.apply("claude", Location::Global, InstallOptions::default(), false).unwrap();
+    let path = env.home.join(".claude/settings.json");
+    let data: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(data["permissions"]["allow"], serde_json::json!(["mcp__codegraphV__codegraphV_explore"]), "{data}");
 }
 
 #[test]
