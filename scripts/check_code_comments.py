@@ -3004,7 +3004,7 @@ def mask_doc_code(doc):
                 close = re.search(r"</" + tag + r"(?:\s[^>]*)?/?>", source[match.end():], flags=re.I)
                 end = len(source) if tag == "plaintext" else match.end() + close.end() if close else len(source)
                 out.append(source[index:end]); index = end; continue
-            if not match.group(1) and ((tag == "defs" and any(name == "svg" for name, _ in stack) and not any(name == "foreignobject" for name, _ in stack)) or (tag == "annotation-xml" and any(name == "math" for name, _ in stack) and (lambda enc: not enc or enc.group(1).strip("\"'").lower() not in {"text/html", "application/xhtml+xml"})(re.search(r"(?<![-\w])encoding\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", match.group(3), flags=re.I)))):
+            if not match.group(1) and not match.group(3).rstrip().endswith("/") and ((tag == "defs" and any(name == "svg" for name, _ in stack) and not any(name == "foreignobject" for name, _ in stack)) or (tag == "annotation-xml" and any(name == "math" for name, _ in stack) and (lambda enc: not enc or enc.group(1).strip("\"'").lower() not in {"text/html", "application/xhtml+xml"})(re.search(r"(?<![-\w])encoding\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", match.group(3), flags=re.I)))):
                 depth, scan, end = 1, match.end(), len(source)
                 while True:
                     inner = tag_re.search(source, scan)
@@ -3020,7 +3020,7 @@ def mask_doc_code(doc):
                 for pos in range(len(stack) - 1, -1, -1):
                     if stack[pos][0] == tag:
                         del stack[pos:]; break
-            if match.group(1) or tag in void or not non_rendered(tag, match.group(3), inherited):
+            if match.group(1) or tag in void or (match.group(3).rstrip().endswith("/") and any(name in {"svg", "math"} for name, _ in stack)) or not non_rendered(tag, match.group(3), inherited):
                 if not match.group(1) and tag not in void and not match.group(3).rstrip().endswith("/"):
                     if stack and ((tag == "li" and stack[-1][0] == "li") or (tag in {"dt", "dd"} and stack[-1][0] in {"dt", "dd"}) or (tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and stack[-1][0] in {"h1", "h2", "h3", "h4", "h5", "h6"}) or stack[-1][0] == "p"):
                         stack.pop()
@@ -3122,7 +3122,7 @@ def mask_doc_code(doc):
                     depth += 1
                 if name == "button":
                     button_depth = max(0, button_depth + (-1 if inner.group(1) else 1))
-                if name in {"applet", "caption", "marquee", "object", "table", "td", "th", "template"}:
+                if name in {"applet", "caption", "marquee", "object", "table", "td", "th", "template", "svg", "math"}:
                     scope_depth = max(0, scope_depth + (-1 if inner.group(1) else 1))
                 if inner.group(1):
                     seen_start = max(0, seen_start - 1)
