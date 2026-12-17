@@ -405,12 +405,15 @@ codegraphV migrate              move over from the original codegraph
 `codegraphV <command> --help` lists each command's options.
 
 `query`, `callers`, `callees`, `impact` and `explore` also accept `--exact`,
-which prints compact labelled facts (`!exact` header, `S`/`E` lines, `~`
-context) instead of prose. In exact mode a function handed on as a value is
-registration context, not dispatch: it is never asserted as a call, never
-listed as a call site and never extends impact depth, and a synthesized hop
-without proven function-value identity stays context. Direct callers and
-callees are ordered before registration rows under a limit.
+which prints compact labelled facts instead of prose: a `!exact` header,
+`S` symbol and `E` edge assertions, `P[...]` path assertions, and
+`~`-prefixed context lines that assert nothing. In exact mode a function
+handed on as a value is registration context, not dispatch: it is never
+asserted as a call, never listed as a call site and never extends impact
+depth, and a synthesized hop without proven function-value identity stays
+context. Relation rows and same-name representatives order direct calls
+before proven function values before other references, before any limit
+applies.
 
 ## Getting useful answers from your agent
 

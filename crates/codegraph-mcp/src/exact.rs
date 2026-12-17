@@ -52,12 +52,6 @@ fn value_context(v: &Value) -> String {
 fn is_call_kind(kind: &str) -> bool {
     matches!(kind, "calls" | "instantiates")
 }
-/// @param e: serialized graph edge.
-fn is_fnref_edge(e: &Value) -> bool {
-    e["kind"].as_str() == Some("references")
-        && e["metadata"]["fnRef"].as_bool() == Some(true)
-        && e["metadata"]["fnRefIdentity"].as_str() == Some("proven")
-}
 /// @param metadata: edge metadata, when present.
 fn is_unproven_fnref_metadata(metadata: Option<&Metadata>) -> bool {
     metadata.is_some_and(|m| {
@@ -74,6 +68,16 @@ fn is_unproven_fnref_call(e: &Value) -> bool {
 /// @param e: serialized graph edge.
 fn is_dispatch_edge(e: &Value) -> bool {
     is_call_kind(e["kind"].as_str().unwrap_or_default()) && !is_unproven_fnref_call(e)
+}
+/// @param e: serialized graph edge.
+fn dispatch_tier(e: &Value) -> u8 {
+    if e["metadata"]["fnRef"].as_bool() != Some(true) {
+        0
+    } else if e["metadata"]["fnRefIdentity"].as_str() == Some("proven") {
+        1
+    } else {
+        2
+    }
 }
 /// @param kind: edge kind; @param metadata: edge metadata, when present.
 fn is_asserted_call(kind: &str, metadata: Option<&Metadata>) -> bool {
@@ -181,28 +185,27 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
         .collect();
     let rows_key0 = if callers { "callers" } else { "callees" };
     let mut rep_id: HashMap<String, String> = HashMap::new();
-    let mut rep_best: HashMap<String, (bool, bool, String, u64)> = HashMap::new();
+    let mut rep_best: HashMap<String, (u8, bool, String, u64)> = HashMap::new();
     let mut also_ids: HashSet<String> = HashSet::new();
     for def in data["definitions"].as_array().unwrap() {
         let target_ids: HashSet<&str> = def["overloads"].as_array().into_iter().flatten().filter_map(|n| n["id"].as_str()).collect();
         for row in def[rows_key0].as_array().into_iter().flatten() {
             let row_id = row["id"].as_str().unwrap_or_default();
-            /// @param direct: require a direct asserted call link.
-            let linked = |direct: bool| {
-                edges.iter().any(|e| {
+            let tier = edges
+                .iter()
+                .filter(|e| {
                     let (src, dst) = (e["source"].as_str().unwrap_or_default(), e["target"].as_str().unwrap_or_default());
-                    (if direct {
-                        is_dispatch_edge(e) && !is_fnref_edge(e)
-                    } else {
-                        is_dispatch_edge(e)
-                    }) && if callers {
-                        src == row_id && target_ids.contains(dst)
-                    } else {
-                        dst == row_id && target_ids.contains(src)
-                    }
+                    is_dispatch_edge(e)
+                        && if callers {
+                            src == row_id && target_ids.contains(dst)
+                        } else {
+                            dst == row_id && target_ids.contains(src)
+                        }
                 })
-            };
-            if !linked(false) || !is_assertion_kind(row["kind"].as_str().unwrap_or_default()) {
+                .map(|e| dispatch_tier(e))
+                .min();
+            let Some(tier) = tier else { continue };
+            if !is_assertion_kind(row["kind"].as_str().unwrap_or_default()) {
                 continue;
             }
             let name = row["name"].as_str().unwrap_or_default().to_string();
@@ -210,7 +213,7 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
                 row["filePath"].as_str().unwrap_or_default(),
                 row["startLine"].as_u64().unwrap_or_default(),
             );
-            let rank = (!linked(true), rank.0, rank.1.to_string(), rank.2);
+            let rank = (tier, rank.0, rank.1.to_string(), rank.2);
             match rep_best.get(&name) {
                 Some(best) if *best <= rank => {
                     also_ids.insert(row_id.to_string());
@@ -395,7 +398,7 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
         .unwrap_or(0)
         .min(requested_depth);
     let mut rep_id: HashMap<String, String> = HashMap::new();
-    let mut rep_best: HashMap<String, (bool, bool, String, u64)> = HashMap::new();
+    let mut rep_best: HashMap<String, (u8, bool, String, u64)> = HashMap::new();
     let mut also_ids: HashSet<String> = HashSet::new();
     for n in &affected {
         let id = n["id"].as_str().unwrap_or_default();
@@ -407,18 +410,23 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
             continue;
         }
         let name = n["name"].as_str().unwrap_or_default().to_string();
-        let direct = edges.iter().any(|e| {
-            e["source"].as_str() == Some(id)
-                && is_dispatch_edge(e) && !is_fnref_edge(e)
-                && e["target"].as_str().is_some_and(|dst| {
-                    depth.get(dst).is_some_and(|&dd| dd < d)
-                })
-        });
+        let tier = edges
+            .iter()
+            .filter(|e| {
+                e["source"].as_str() == Some(id)
+                    && is_dispatch_edge(e)
+                    && e["target"].as_str().is_some_and(|dst| {
+                        depth.get(dst).is_some_and(|&dd| dd < d)
+                    })
+            })
+            .map(|e| dispatch_tier(e))
+            .min()
+            .unwrap_or(2);
         let rank = rep_rank(
             n["filePath"].as_str().unwrap_or_default(),
             n["startLine"].as_u64().unwrap_or_default(),
         );
-        let rank = (!direct, rank.0, rank.1.to_string(), rank.2);
+        let rank = (tier, rank.0, rank.1.to_string(), rank.2);
         match rep_best.get(&name) {
             Some(best) if *best <= rank => {
                 also_ids.insert(id.to_string());
@@ -472,7 +480,6 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
                 if src == id
                     && is_dispatch_edge(e)
                     && depth.get(dst).is_some_and(|&dd| dd + 1 <= requested_depth)
-                    && (!is_fnref_edge(e) || depth.get(dst).is_some_and(|&dd| dd < d))
                     && name_of(src) != name_of(dst)
                 {
                     let line = format!("E {} -calls-> {}", name_of(src), name_of(dst));
@@ -726,8 +733,14 @@ fn shortest_call_path(
             }
         }
         next.sort_by(|a, b| {
-            (a.1 != "calls", &a.0.name, &a.0.file_path, a.0.start_line, &a.0.id)
-                .cmp(&(b.1 != "calls", &b.0.name, &b.0.file_path, b.0.start_line, &b.0.id))
+            /// @param kind: edge kind being ranked.
+            let rank = |kind: &str| match kind {
+                "calls" => 0,
+                "instantiates" => 1,
+                _ => 2,
+            };
+            (rank(&a.1), &a.0.name, &a.0.file_path, a.0.start_line, &a.0.id)
+                .cmp(&(rank(&b.1), &b.0.name, &b.0.file_path, b.0.start_line, &b.0.id))
         });
         next.dedup_by(|a, b| a.0.id == b.0.id);
         for (node, kind) in next {

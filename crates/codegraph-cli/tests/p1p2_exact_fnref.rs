@@ -1,5 +1,8 @@
 //! Exact function-value contract: registration is context, not dispatch;
 //! direct calls order first and registration never extends impact.
+use codegraph_core::{CodeGraph, OpenOptions};
+use codegraph_types::{Edge, EdgeKind};
+use serde_json::json;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -175,4 +178,160 @@ fn exact_callers_limit_keeps_direct_callers_over_fnref_rows() {
     let text = run(dir.path(), home.path(), &["callers", "helper", "--exact"]);
     assert!(text.contains("S direct_caller function zzz.ts:2"), "{text}");
     assert!(text.contains("E direct_caller -calls-> helper"), "{text}");
+}
+
+/// @param dir: project directory.
+fn open_graph(dir: &Path) -> CodeGraph {
+    CodeGraph::open(
+        dir.to_str().unwrap(),
+        OpenOptions { sync: false, read_only: false },
+    )
+    .unwrap()
+}
+/// @param cg: indexed graph; @param name: symbol name; @param file: defining file.
+fn node_id(cg: &CodeGraph, name: &str, file: &str) -> String {
+    cg.get_nodes_by_name(name)
+        .unwrap()
+        .into_iter()
+        .find(|n| n.file_path == file)
+        .unwrap_or_else(|| panic!("no {name} in {file}"))
+        .id
+}
+/// @param cg: indexed graph; @param source: source node id; @param target: target node id; @param kind: edge kind; @param line: edge line; @param proven: proven identity when true.
+fn insert_fnref_edge(cg: &CodeGraph, source: &str, target: &str, kind: EdgeKind, line: u32, proven: bool) {
+    let mut edge = Edge::new(source, target, kind);
+    edge.line = Some(line);
+    edge.metadata = Some(
+        if proven {
+            json!({"fnRef": true, "fnRefIdentity": "proven"})
+        } else {
+            json!({"fnRef": true})
+        }
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    cg.store().insert_edge(&edge).unwrap();
+}
+
+#[test]
+fn exact_representative_prefers_direct_over_proven_fnref() {
+    let (dir, home) = project(&[
+        ("target.ts", "export function helper() { return 1; }\n"),
+        ("aaa.ts", "export function worker() { return 1; }\n"),
+        (
+            "zzz.ts",
+            "import { helper } from './target';\nexport function worker() { return helper(); }\n",
+        ),
+    ]);
+    let _home = home;
+    let cg = open_graph(dir.path());
+    let helper = node_id(&cg, "helper", "target.ts");
+    let proven_worker = node_id(&cg, "worker", "aaa.ts");
+    insert_fnref_edge(&cg, &proven_worker, &helper, EdgeKind::Calls, 1, true);
+    let callers = codegraph_mcp::exact::relations(&cg, &json!({"symbol": "helper"}), true)
+        .unwrap()
+        .message();
+    assert!(callers.contains("S worker function zzz.ts:2"), "{callers}");
+    assert!(!callers.contains("S worker function aaa.ts:1"), "{callers}");
+    assert!(callers.contains("~also n=1"), "{callers}");
+    let impact = codegraph_mcp::exact::impact(&cg, &json!({"symbol": "helper", "depth": 2}))
+        .unwrap()
+        .message();
+    assert!(impact.contains("S worker function zzz.ts:2"), "{impact}");
+    assert!(!impact.contains("S worker function aaa.ts:1"), "{impact}");
+    cg.close();
+}
+
+#[test]
+fn exact_dedup_prefers_direct_over_unproven_fnref_same_pair() {
+    let (dir, home) = project(&[
+        ("target.ts", "export function helper() { return 1; }\n"),
+        (
+            "zzz.ts",
+            "import { helper } from './target';\nexport function direct_caller() { return helper(); }\n",
+        ),
+    ]);
+    let _home = home;
+    let cg = open_graph(dir.path());
+    let helper = node_id(&cg, "helper", "target.ts");
+    let direct = node_id(&cg, "direct_caller", "zzz.ts");
+    insert_fnref_edge(&cg, &direct, &helper, EdgeKind::Calls, 1, false);
+    let data = codegraph_mcp::render::relation_data(&cg, &json!({"symbol": "helper"}), true).unwrap();
+    assert!(
+        data["edges"].as_array().unwrap().iter().any(|e| {
+            e["source"] == direct.as_str()
+                && e["kind"] == "calls"
+                && e["metadata"]["fnRef"].as_bool() != Some(true)
+        }),
+        "{data}"
+    );
+    let callers = codegraph_mcp::exact::relations(&cg, &json!({"symbol": "helper"}), true)
+        .unwrap()
+        .message();
+    assert!(callers.contains("S direct_caller function zzz.ts:2"), "{callers}");
+    assert!(callers.contains("E direct_caller -calls-> helper"), "{callers}");
+    let impact = codegraph_mcp::exact::impact(&cg, &json!({"symbol": "helper", "depth": 2}))
+        .unwrap()
+        .message();
+    assert!(impact.contains("E direct_caller -calls-> helper"), "{impact}");
+    cg.close();
+}
+
+#[test]
+fn relation_union_rows_rank_direct_before_limit() {
+    let (dir, home) = project(&[
+        ("target.ts", "export function helper() { return 1; }\n"),
+        (
+            "aaa.ts",
+            "import { helper } from './target';\n\
+             export function apply_fn(cb: () => number) { return cb(); }\n\
+             export function register_0() { return apply_fn(helper); }\n\
+             export function register_1() { return apply_fn(helper); }\n\
+             export function register_2() { return apply_fn(helper); }\n",
+        ),
+        (
+            "zzz.ts",
+            "import { helper } from './target';\nexport function direct_caller() { return helper(); }\n",
+        ),
+    ]);
+    let _home = home;
+    let cg = open_graph(dir.path());
+    let data = codegraph_mcp::render::relation_data(
+        &cg,
+        &json!({"symbol": "helper", "limit": 2}),
+        true,
+    )
+    .unwrap();
+    let names: Vec<&str> = data["callers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["name"].as_str())
+        .collect();
+    assert_eq!(names.len(), 2, "{data}");
+    assert!(names.contains(&"direct_caller"), "{data}");
+    cg.close();
+}
+
+#[test]
+fn explore_exact_prefers_instantiates_over_references_hop() {
+    let (dir, home) = project(&[(
+        "main.ts",
+        "export class Mid {}\n\
+         export function helper() { return 1; }\n\
+         export function start() { return new Mid(); }\n",
+    )]);
+    let _home = home;
+    let cg = open_graph(dir.path());
+    let start = node_id(&cg, "start", "main.ts");
+    let mid = node_id(&cg, "Mid", "main.ts");
+    let helper = node_id(&cg, "helper", "main.ts");
+    insert_fnref_edge(&cg, &start, &mid, EdgeKind::References, 1, false);
+    insert_fnref_edge(&cg, &mid, &helper, EdgeKind::References, 1, false);
+    let text = codegraph_mcp::exact::explore(&cg, "how does start reach helper").unwrap();
+    assert!(text.contains("E start -calls-> Mid"), "{text}");
+    assert!(!text.contains("E start -references-> Mid"), "{text}");
+    assert!(text.contains("E Mid -references-> helper"), "{text}");
+    cg.close();
 }
