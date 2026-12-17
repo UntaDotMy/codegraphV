@@ -14,7 +14,7 @@ use codegraph_types::jscompat::{js_trim, utf16_len};
 use codegraph_types::{Edge, EdgeKind, Language, NodeKind};
 use indexmap::{IndexMap, IndexSet};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 const CC_FANOUT_CAP: usize = 8; // skip a field name with more dispatchers/registrars than this
@@ -47,7 +47,7 @@ fn dispatcher_field(src: &str) -> Option<String> {
     re!(r"this\.(\w+)\.forEach\(").captures(src).and_then(|m| m.text(1).map(String::from))
 }
 
-/// Phase 1: field-backed observer channels (registrar/dispatcher share a store).
+/// @param ctx: resolution context.
 pub fn field_channel_edges(ctx: &Ctx) -> Vec<Edge> {
     struct Site {
         node: NodeRef,
@@ -76,7 +76,7 @@ pub fn field_channel_edges(ctx: &Ctx) -> Vec<Edge> {
     });
 
     let mut edges = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
     for reg in &registrars {
         let ch_dispatchers: Vec<&Site> =
             dispatchers.iter().filter(|d| d.node.file_path == reg.node.file_path && d.field == reg.field).collect();
@@ -123,16 +123,36 @@ pub fn field_channel_edges(ctx: &Ctx) -> Vec<Edge> {
                     continue;
                 }
                 let key = format!("{}>{}", disp.node.id, f.id);
-                if !seen.insert(key) {
+                if let Some(&had) = seen.get(&key) {
+                    if identity == "proven" {
+                        if let Some(metadata) = edges[had].metadata.as_mut() {
+                            if metadata.get("fnRefIdentity").and_then(Value::as_str) != Some("proven") {
+                                metadata.insert("fnRefIdentity".to_string(), identity.into());
+                                metadata.insert("registeredAt".to_string(), format!("{}:{}", caller.file_path, e_line).into());
+                            }
+                        }
+                    }
                     continue;
                 }
+                seen.insert(key, edges.len());
+                let identity = if refs[0]
+                    .metadata
+                    .as_ref()
+                    .and_then(|m| m.get("fnRefIdentity"))
+                    .and_then(Value::as_str)
+                    == Some("proven")
+                {
+                    "proven"
+                } else {
+                    "unproven"
+                };
                 edges.push(calls_edge(
                     &disp.node.id,
                     &f.id,
                     Some(disp.node.start_line),
                     meta! {
                         "synthesizedBy" => "callback", "via" => reg.node.name.as_str(), "field" => reg.field.as_str(),
-                        // Where the callback was wired up (`scene.onUpdate(this.triggerRender)`).
+                        "fnRef" => true, "fnRefIdentity" => identity,
                         "registeredAt" => format!("{}:{}", caller.file_path, e_line),
                     },
                 ));
