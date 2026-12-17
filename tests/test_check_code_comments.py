@@ -1450,6 +1450,9 @@ class CodeCommentGateTests(unittest.TestCase):
             ("lib.rs", "/// <!-- @param value: v. -->\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// <!--\n/// @param value: v.\n/// -->\nfn g(value: u8) {}\n"),
             ("sample.js", "/** <code>@param value: v.</code> */\nfunction g(value) {}\n"),
+            ("lib.rs", "/// > Example:\n/// >\n/// >     @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// # Example\n///     @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use ``` zig should_panic(expected = \"x\").\n/// @param value: v.\nfn g(value: u8) {}\n"),
         ):
             self.assertIn("C003", self.codes(self.scan(name, text)), text)
         for name, text in (
