@@ -137,15 +137,26 @@ fn unique_this_member_identity_is_proven_and_propagates() {
 }
 
 #[test]
-fn accessor_duplicate_and_inherited_this_member_stay_unproven() {
+fn unique_accessor_identity_is_proven_and_propagates() {
     let fx = index(&[(
         "main.ts",
         "export class Bus {\n\
            get handler() { return () => 2; }\n\
            register() { (this as any).on('h', this.handler); }\n\
            fire() { (this as any).emit('h'); }\n\
-         }\n\
-         export class Dup {\n\
+         }\n",
+    )]);
+    let refs = fx.fn_ref_references();
+    assert!(refs.iter().any(|e| e.contains("register@main.ts -> handler@main.ts fnRef=true identity=proven")), "unique accessor identity not proven: {refs:?}");
+    let edges = fx.synthesized("event-emitter");
+    assert!(edges.iter().any(|e| e.contains("fire@main.ts -> handler@main.ts fnRef=true identity=proven")), "accessor identity did not propagate: {edges:?}");
+}
+
+#[test]
+fn accessor_duplicate_and_inherited_this_member_stay_unproven() {
+    let fx = index(&[(
+        "main.ts",
+        "export class Dup {\n\
            handle() { return 1; }\n\
            handle(x: number) { return x; }\n\
            register() { (this as any).on('x', this.handle); }\n\
@@ -158,10 +169,36 @@ fn accessor_duplicate_and_inherited_this_member_stay_unproven() {
          }\n",
     )]);
     let refs = fx.fn_ref_references();
-    assert!(refs.iter().any(|e| e.contains("-> handler@main.ts")), "accessor registration missing: {refs:?}");
     assert!(refs.iter().any(|e| e.contains("-> handle@main.ts")), "duplicate registration missing: {refs:?}");
     assert!(refs.iter().any(|e| e.contains("-> onReady@main.ts")), "inherited registration missing: {refs:?}");
     assert!(!refs.iter().any(|e| e.contains("identity=proven")), "uncertain this.member identity proven: {refs:?}");
     let edges = fx.synthesized("event-emitter");
     assert!(!edges.iter().any(|e| e.contains("identity=proven")), "uncertain identity propagated as proven: {edges:?}");
+}
+
+#[test]
+fn accessor_setter_overload_and_rebinding_stay_unproven() {
+    let fx = index(&[(
+        "main.ts",
+        "export class Pair {\n\
+           get handler() { return () => 1; }\n\
+           set handler(v: any) { (this as any).saved = v; }\n\
+           register() { (this as any).on('h', this.handler); }\n\
+         }\n\
+         export class Over {\n\
+           get handle() { return () => 1; }\n\
+           get handle() { return () => 2; }\n\
+           register() { (this as any).on('x', this.handle); }\n\
+         }\n\
+         export class Rebound {\n\
+           get ready() { return () => 3; }\n\
+           register() { (this as any).on('r', this.ready); }\n\
+           swap() { (this as any).ready = () => 4; }\n\
+         }\n",
+    )]);
+    let refs = fx.fn_ref_references();
+    assert!(refs.iter().any(|e| e.contains("-> handler@main.ts")), "setter-pair registration missing: {refs:?}");
+    assert!(refs.iter().any(|e| e.contains("-> handle@main.ts")), "overload registration missing: {refs:?}");
+    assert!(refs.iter().any(|e| e.contains("-> ready@main.ts")), "rebound registration missing: {refs:?}");
+    assert!(!refs.iter().any(|e| e.contains("identity=proven")), "uncertain accessor identity proven: {refs:?}");
 }

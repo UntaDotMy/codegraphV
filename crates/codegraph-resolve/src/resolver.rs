@@ -2503,7 +2503,7 @@ impl ReferenceResolver {
             }
         }
         let mut hit = ResolvedRef::new(r, target.id.clone(), 0.95, ResolvedBy::FunctionRef);
-        if candidates.len() == 1 && !Self::is_accessor_member(ctx, &target) {
+        if candidates.len() == 1 && Self::identity_proven(ctx, &target, member) {
             let mut metadata = Metadata::new();
             metadata.insert("fnRefIdentity".to_string(), Value::String("proven".to_string()));
             hit.metadata = Some(metadata);
@@ -2511,19 +2511,42 @@ impl ReferenceResolver {
         Some(hit)
     }
 
-    /// Whether a member declaration is a `get`/`set` accessor, from its head tokens.
-    /// @param ctx: resolution context; @param target: candidate member node.
-    fn is_accessor_member(ctx: &Ctx, target: &NodeRef) -> bool {
+    /// Proven when unique: plain member, or getter with no setter or rebinding in file.
+    /// @param ctx: resolution context; @param target: candidate member; @param member: member name.
+    fn identity_proven(ctx: &Ctx, target: &NodeRef, member: &str) -> bool {
         let Some(content) = ctx.read_file(&target.file_path) else { return false };
-        let head: String = content
-            .split('\n')
-            .skip((target.start_line as usize).saturating_sub(1))
-            .take(3)
-            .collect::<Vec<_>>()
-            .join("\n");
+        let head: String = content.split('\n').skip((target.start_line as usize).saturating_sub(1)).take(3).collect::<Vec<_>>().join("\n");
         let head = head.split('(').next().unwrap_or_default();
         let tokens: Vec<&str> = head.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).filter(|t| !t.is_empty()).collect();
-        tokens.windows(2).any(|pair| matches!(pair[0], "get" | "set") && pair[1] == target.name)
+        let is_setter = tokens.windows(2).any(|pair| pair[0] == "set" && pair[1] == target.name);
+        if is_setter {
+            return false;
+        }
+        !Self::accessor_rebound(&content, member)
+    }
+
+    /// Whether file text rebinds `this.member`, declares its setter, or redefines it.
+    /// @param content: file text; @param member: member name.
+    fn accessor_rebound(content: &str, member: &str) -> bool {
+        let compact: String = content.chars().filter(|c| !c.is_whitespace()).collect();
+        let dotted = format!(".{member}");
+        for op in ["=", "+=", "-=", "*=", "/=", "%=", "??=", "||=", "&&="] {
+            let needle = format!("{dotted}{op}");
+            let mut rest = compact.as_str();
+            while let Some(at) = rest.find(&needle) {
+                let after = &rest[at + needle.len()..];
+                if op != "=" || !(after.starts_with('=') || after.starts_with('>')) {
+                    return true;
+                }
+                rest = &rest[at + needle.len()..];
+            }
+        }
+        compact.contains(&format!("set{member}("))
+            || compact.contains(&format!("this['{member}']="))
+            || compact.contains(&format!("this[\"{member}\"]="))
+            || compact.contains(&format!("deletethis.{member}")) || compact.contains(&format!("delete(thisasany).{member}"))
+            || compact.contains(&format!("defineProperty(this,'{member}'"))
+            || compact.contains(&format!("defineProperty(this,\"{member}\""))
     }
 
     // -- Gates ---------------------------------------------------------------------
