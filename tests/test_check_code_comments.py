@@ -1165,6 +1165,20 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_rust_doc_inner_unit_and_previous_item_regressions(self):
+        for text in (
+            "/// @param a: x.\nfn x(a: u8) {}\n#[doc = \"@param b: y.\"] fn g(a: u8, b: u8) {}\n",
+            "#[cfg_attr(test, foo(doc = \"@param value: v.\"))]\n#[doc = \"x\"]\nfn g(value: u8) {}\n",
+            "//! x\n//! y\n//! z\nfn g() {}\n",
+            "/// x\n/** y\nz */\nfn g() {}\n",
+        ):
+            self.assertTrue(self.scan("lib.rs", text), text)
+        for text in (
+            "#![doc = \"x\"]\n/// y\n/// z\nfn g() {}\n",
+            "struct S { f: u8, /// z\ng: u8 }\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
 
 if __name__ == "__main__":
     unittest.main()
