@@ -2780,16 +2780,16 @@ def mask_doc_code(doc):
     def mask_comments(source):
         """@param source: documentation text."""
         out, index = [], 0
-        for match in re.finditer(r"<!--->|<!-->|<!--(.*?)--!?>|<!--(.*)|<!\[CDATA\[.*?\]\]>|<\?.*?>|<![A-Za-z][^>]*>", source, flags=re.S):
-            before = ("".join(out) + source[index:match.start()]).lower()
+        for match in re.finditer(r"<!--->|<!-->|<!--(.*?)--!?>|<!--(.*)|<!\[CDATA\[.*?\]\]>|<\?.*?>|<![A-Za-z][^>]*>|</[^A-Za-z][^>]*>", source, flags=re.S):
+            before = re.sub(r"\"[^\"]*\"|'[^']*'", " ", "".join(out) + source[index:match.start()]).lower()
             if any(before.rfind("<" + raw) > before.rfind("</" + raw) for raw in ("script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes")):
                 continue
             out.append(source[index:match.start()]); out.append(mask_comment_keep_raw(match)); index = match.end()
         out.append(source[index:])
         return "".join(out)
     text = mask_comments(text)
-    def non_rendered(tag, attrs):
-        """@param tag: element name. @param attrs: attribute text."""
+    def non_rendered(tag, attrs, inherited=None):
+        """@param tag: element name. @param attrs: attribute text. @param inherited: inherited custom properties."""
         if tag in {"script", "style", "template", "title", "iframe", "noembed", "noframes"}:
             return True
         def css_unescape(value):
@@ -2833,7 +2833,7 @@ def mask_doc_code(doc):
                 index += 1
             out.append("".join(buf))
             return out
-        hidden, display, seen, custom, until_found, visibility = False, None, set(), {}, False, None
+        hidden, display, seen, custom, until_found, visibility = False, None, set(), dict(inherited or {}), False, None
         for attr in re.finditer(r"([A-Za-z_:][\w:.-]*)(?:\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'=<>`]+)))?", attrs):
             name = attr.group(1).lower()
             if name in seen:
@@ -2942,19 +2942,33 @@ def mask_doc_code(doc):
         """@param source: documentation text."""
         tag_re = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9-]*)((?:[^>\"']|\"[^\"]*\"|'[^']*')*)>", re.S)
         void = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
-        raw = {"script", "style", "template", "title", "textarea", "xmp", "iframe", "noembed", "noframes"}
-        out, index = [], 0
+        raw = {"script", "style", "template", "title", "textarea", "xmp", "iframe", "noembed", "noframes", "plaintext"}
+        out, index, stack = [], 0, []
         while True:
             match = tag_re.search(source, index)
             if not match:
                 out.append(source[index:])
                 return "".join(out)
             tag = match.group(2).lower()
-            if not match.group(1) and tag in {"xmp", "plaintext"}:
+            if not match.group(1) and tag in {"xmp", "plaintext"} and not non_rendered(tag, match.group(3)):
                 close = re.search(r"</" + tag + r"\s*>", source[match.end():], flags=re.I)
                 end = match.end() + close.end() if close else len(source)
                 out.append(source[index:end]); index = end; continue
-            if match.group(1) or tag in void or not non_rendered(tag, match.group(3)):
+            inherited = {}
+            for _, props in stack:
+                inherited.update(props)
+            if match.group(1):
+                for pos in range(len(stack) - 1, -1, -1):
+                    if stack[pos][0] == tag:
+                        del stack[pos:]; break
+            if match.group(1) or tag in void or not non_rendered(tag, match.group(3), inherited):
+                if not match.group(1) and tag not in void:
+                    style = re.search(r"style\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", match.group(3), flags=re.I)
+                    props = {}
+                    if style:
+                        for name, val in re.findall(r"(--[\w-]+)\s*:\s*([^;]+)", style.group(1) or style.group(2) or ""):
+                            props[name] = (val.strip(" \t\n\r\f"), False)
+                    stack.append((tag, props))
                 out.append(source[index:match.end()])
                 index = match.end()
                 continue
@@ -2967,6 +2981,8 @@ def mask_doc_code(doc):
                 if not inner.group(1) and name in raw and name != tag and tag not in {"script", "style", "title", "textarea"}:
                     def skip_raw(raw_name, pos):
                         """@param raw_name: raw element name. @param pos: scan position."""
+                        if raw_name == "plaintext":
+                            return len(source)
                         nested, escape = 1, 0
                         while True:
                             close = tag_re.search(source, pos)
@@ -3013,7 +3029,11 @@ def mask_doc_code(doc):
                     end = inner.start()
                     break
                 if tag == "li" and name in {"ul", "ol"}:
+                    if inner.group(1) and depth > 1:
+                        depth -= 1
                     list_depth = max(0, list_depth + (-1 if inner.group(1) else 1))
+                if tag == "li" and name == "li" and not inner.group(1) and list_depth:
+                    depth += 1
                 if name == "button":
                     button_depth = max(0, button_depth + (-1 if inner.group(1) else 1))
                 if name in {"applet", "caption", "marquee", "object", "table", "td", "th", "template"}:
