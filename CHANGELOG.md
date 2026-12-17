@@ -41,6 +41,11 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The code comment gate no longer grants `@param` credit for text that is
+  not rendered as documentation: content of HTML `script`, `style`,
+  `template` and `title` elements, and `@param` text inside HTML tag
+  attributes, is masked before credit is counted. Visible text inside
+  ordinary HTML elements keeps its credit.
 - Exact `callers`, `callees`, `impact` and `explore` now treat a function
   handed on as a value as registration context rather than dispatch: it is
   not asserted as a call, not listed as a call site and does not extend

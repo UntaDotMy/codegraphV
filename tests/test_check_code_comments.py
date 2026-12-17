@@ -1547,5 +1547,29 @@ class CodeCommentGateTests(unittest.TestCase):
         py_real = "def g(value):\n    \"\"\"Summary.\n\n    @param value: v.\n    \"\"\"\n    pass\n"
         self.assertNotIn("C003", self.codes(self.scan("sample.py", py_real)), py_real)
 
+    def test_param_in_non_rendered_html_earns_no_credit(self):
+        for name, text in (
+            ("lib.rs", "/// <script>@param value: v.</script>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <style>@param value: v.</style>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <template>@param value: v.</template>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <title>@param value: v.</title>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <SCRIPT>@param value: v.</SCRIPT>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <script type=\"text/plain\">\n/// @param value: v.\n/// </script>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <span title=\"@param value: v.\">x</span>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <img alt='@param value: v.'>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// @param <script>value</script>: v.\nfn g(value: u8) {}\n"),
+            ("sample.js", "/** <span data-note=\"@param value: v.\">x</span> */\nfunction g(value) {}\n"),
+            ("sample.py", "def g(value):\n    \"\"\"<script>@param value: v.</script>\"\"\"\n    pass\n"),
+        ):
+            self.assertIn("C003", self.codes(self.scan(name, text)), text)
+        for name, text in (
+            ("lib.rs", "/// <span>@param value: v.</span>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <a href=\"https://example.invalid\">@param value: v.</a>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// @param <code>value</code>: v.\nfn g(value: u8) {}\n"),
+            ("sample.js", "/** @param {Array<string>} value - v. */\nfunction g(value) {}\n"),
+            ("lib.rs", "/// @param value: a < b and c > d.\nfn g(value: u8) {}\n"),
+        ):
+            self.assertEqual([], self.scan(name, text), text)
+
 if __name__ == "__main__":
     unittest.main()

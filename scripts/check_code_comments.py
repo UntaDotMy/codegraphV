@@ -2763,14 +2763,16 @@ def mask_doc_code(doc):
         group = 2 if match.group(2) is not None else 4
         body = match.group(group) or ""
         name = re.fullmatch(r"\[?\*{0,2}(?:r#)?(?:\$?[_$]*[^\W\d_][\w$\u0300-\u036f]*|\$?\d+|\$@|\$\*|\$|_)(?:=[^\]\s]*)?\*?\]?", body.strip())
-        if name and re.search(r"@param[ \t]+$", text[:match.start()]):
+        tag = (match.group(1) or match.group(3)).lower()
+        if name and tag in {"code", "pre"} and re.search(r"@param[ \t]+$", text[:match.start()]):
             return " " * (match.start(group) - match.start()) + body + " " * (match.end() - match.end(group))
         return re.sub(r"[^\n]", " ", match.group(0))
     def mask_comment(match):
         """@param match: HTML comment match."""
         return re.sub(r"[^\n]", " ", match.group(0))
     text = re.sub(r"<!--(.*?)-->|<!--(.*)", mask_comment, text, flags=re.S)
-    text = re.sub(r"<(code|pre)\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>(.*?)</\1\s*>|<(code|pre)\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>(.*)", mask_html, text, flags=re.S | re.I)
+    text = re.sub(r"<(code|pre|script|style|template|title)\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>(.*?)</\1\s*>|<(code|pre|script|style|template|title)\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>(.*)", mask_html, text, flags=re.S | re.I)
+    text = re.sub(r"</?[A-Za-z][A-Za-z0-9-]*(?:[^>\"']|\"[^\"]*\"|'[^']*')*>", mask_comment, text)
     out = []
     index = 0
     while index < len(text):
