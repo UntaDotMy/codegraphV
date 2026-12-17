@@ -2780,8 +2780,8 @@ def mask_doc_code(doc):
     def mask_comments(source):
         """@param source: documentation text."""
         out, index = [], 0
-        for match in re.finditer(r"<!-->|<!--(.*?)--!?>|<!--(.*)|<!\[CDATA\[.*?\]\]>|<\?.*?>|<![A-Za-z][^>]*>", source, flags=re.S):
-            before = source[:match.start()].lower()
+        for match in re.finditer(r"<!--->|<!-->|<!--(.*?)--!?>|<!--(.*)|<!\[CDATA\[.*?\]\]>|<\?.*?>|<![A-Za-z][^>]*>", source, flags=re.S):
+            before = ("".join(out) + source[index:match.start()]).lower()
             if any(before.rfind("<" + raw) > before.rfind("</" + raw) for raw in ("script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes")):
                 continue
             out.append(source[index:match.start()]); out.append(mask_comment_keep_raw(match)); index = match.end()
@@ -2887,7 +2887,7 @@ def mask_doc_code(doc):
                     elif sep:
                         result = resolve(fallback.strip(" \t\n\r\f"), seen)
                     else:
-                        result = "initial"
+                        result = "\ue000" if seen else "initial"
                     if "\ue000" in result and sep and name not in seen:
                         result = resolve(fallback.strip(" \t\n\r\f"), seen)
                     out.append(result)
@@ -2899,6 +2899,8 @@ def mask_doc_code(doc):
                 important = bool(re.search(r"![ \t\n\r\f]*important$", val, flags=re.I))
                 val = re.sub(r"![ \t\n\r\f]*important$", "", val, flags=re.I).strip(" \t\n\r\f")
                 known_env = {"safe-area-inset-top", "safe-area-inset-right", "safe-area-inset-bottom", "safe-area-inset-left", "safe-area-max-inset-top", "safe-area-max-inset-right", "safe-area-max-inset-bottom", "safe-area-max-inset-left", "titlebar-area-x", "titlebar-area-y", "titlebar-area-width", "titlebar-area-height", "keyboard-inset-top", "keyboard-inset-right", "keyboard-inset-bottom", "keyboard-inset-left", "keyboard-inset-width", "keyboard-inset-height"}
+                if re.search(r"var\(\s*(?!--[\w-])|env\(\s*(?![-_a-zA-Z])", val, flags=re.I):
+                    continue
                 env = re.fullmatch(r"env\(\s*([\w-]+)\s*(?:,(.*))?\)", val, flags=re.S | re.I)
                 if env:
                     val = env.group(2).strip(" \t\n\r\f") if env.group(2) is not None and env.group(1) not in known_env else "initial"
@@ -2912,7 +2914,7 @@ def mask_doc_code(doc):
                     if visibility is None or important or not visibility[1]:
                         visibility = ("visible" if val in {"initial", "unset", "inherit"} else "revert" if val.startswith("revert") else val, important)
                     continue
-                valid = {"none", "block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid", "contents", "flow-root", "list-item", "table", "inline-table", "table-caption", "table-cell", "table-column", "table-column-group", "table-footer-group", "table-header-group", "table-row", "table-row-group", "ruby", "ruby-base", "ruby-text", "ruby-base-container", "ruby-text-container", "inline-list-item", "run-in", "math", "inherit", "initial", "unset", "revert", "revert-layer"}
+                valid = {"none", "block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid", "contents", "flow-root", "list-item", "table", "inline-table", "table-caption", "table-cell", "table-column", "table-column-group", "table-footer-group", "table-header-group", "table-row", "table-row-group", "ruby", "ruby-base", "ruby-text", "ruby-base-container", "ruby-text-container", "inline-list-item", "run-in", "-webkit-box", "-webkit-inline-box", "-moz-box", "-moz-inline-box", "-ms-flexbox", "-ms-inline-flexbox", "math", "inherit", "initial", "unset", "revert", "revert-layer"}
                 outside, inside = {"block", "inline", "run-in"}, {"flow", "flow-root", "table", "flex", "grid", "ruby"}
                 grammar = len(tokens) == 1 and tokens[0] in valid | {"flow"} or len(tokens) == 2 and (len(set(tokens) & outside) == 1 and len(set(tokens) & (inside | {"list-item"})) == 1 or set(tokens) <= {"flow", "flow-root", "list-item"} and "list-item" in tokens) or len(tokens) == 3 and len(set(tokens) & outside) == 1 and len(set(tokens) & {"flow", "flow-root"}) == 1 and "list-item" in tokens
                 if prop == "all":
@@ -2948,11 +2950,15 @@ def mask_doc_code(doc):
                 out.append(source[index:])
                 return "".join(out)
             tag = match.group(2).lower()
+            if not match.group(1) and tag in {"xmp", "plaintext"}:
+                close = re.search(r"</" + tag + r"\s*>", source[match.end():], flags=re.I)
+                end = match.end() + close.end() if close else len(source)
+                out.append(source[index:end]); index = end; continue
             if match.group(1) or tag in void or not non_rendered(tag, match.group(3)):
                 out.append(source[index:match.end()])
                 index = match.end()
                 continue
-            depth, end, scan, list_depth, button_depth, script_escape, seen_start = 1, len(source), match.end(), 0, 0, 0, 0
+            depth, end, scan, list_depth, button_depth, script_escape, seen_start, scope_depth = 1, len(source), match.end(), 0, 0, 0, 0, 0
             while True:
                 inner = tag_re.search(source, scan)
                 if not inner:
@@ -2994,7 +3000,7 @@ def mask_doc_code(doc):
                     for token in re.finditer(r"<!--|-->", source[scan:inner.start()]):
                         script_escape = 1 if token.group(0) == "<!--" and script_escape == 0 else 0 if token.group(0) == "-->" else script_escape
                 if tag == "script" and not inner.group(1) and name == "script" and script_escape == 1:
-                    script_escape = 2
+                    script_escape = 0 if "-->" in source[inner.start():inner.end()] else 2
                     scan = inner.end()
                     continue
                 if tag == "script" and inner.group(1) and name == "script" and script_escape == 2:
@@ -3003,13 +3009,15 @@ def mask_doc_code(doc):
                     continue
                 if tag == "script" and script_escape == 1 and "-->" in source[scan:inner.start()]:
                     script_escape = 0
-                if not inner.group(1) and (not button_depth) and ((tag == "p" and name in {"address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "center", "dialog", "dir", "header", "hgroup", "hr", "listing", "main", "menu", "nav", "ol", "p", "pre", "search", "section", "summary", "table", "ul", "xmp"}) or (tag == "li" and name == "li" and not list_depth) or (tag in {"dt", "dd"} and name in {"dt", "dd"}) or (tag in {"td", "th"} and name in {"td", "th", "tr"}) or (tag == "option" and name in {"option", "optgroup"}) or (tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and name in {"h1", "h2", "h3", "h4", "h5", "h6"} and not seen_start) or (tag == "tr" and name == "tr") or (tag in {"a", "button"} and name == tag)):
+                if not inner.group(1) and (not scope_depth and (tag != "p" or not button_depth)) and ((tag == "p" and name in {"address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "center", "dialog", "dir", "header", "hgroup", "hr", "listing", "main", "menu", "nav", "ol", "p", "pre", "search", "section", "summary", "table", "ul", "xmp"}) or (tag == "li" and name == "li" and not list_depth) or (tag in {"dt", "dd"} and name in {"dt", "dd"}) or (tag in {"td", "th"} and name in {"td", "th", "tr"}) or (tag == "option" and name in {"option", "optgroup"}) or (tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and name in {"h1", "h2", "h3", "h4", "h5", "h6"} and not seen_start) or (tag == "tr" and name == "tr") or (tag in {"a", "button"} and name == tag)):
                     end = inner.start()
                     break
                 if tag == "li" and name in {"ul", "ol"}:
                     list_depth = max(0, list_depth + (-1 if inner.group(1) else 1))
-                if name in {"applet", "button", "caption", "marquee", "object", "table", "td", "th", "template"}:
+                if name == "button":
                     button_depth = max(0, button_depth + (-1 if inner.group(1) else 1))
+                if name in {"applet", "caption", "marquee", "object", "table", "td", "th", "template"}:
+                    scope_depth = max(0, scope_depth + (-1 if inner.group(1) else 1))
                 if inner.group(1):
                     seen_start = max(0, seen_start - 1)
                 elif name not in void:
