@@ -2535,7 +2535,7 @@ impl ReferenceResolver {
         !Self::accessor_rebound(&normalized, member)
     }
 
-    /// File text with comments removed, unicode escapes decoded, whitespace and quotes dropped.
+    /// File text with unicode escapes decoded and whitespace and quotes dropped.
     /// @param content: file text.
     fn normalized(content: &str) -> String {
         let stripped = content.to_string();
@@ -2591,7 +2591,7 @@ impl ReferenceResolver {
     /// @param content: file text; @param member: member name.
     fn accessor_suspicious(content: &str, member: &str) -> bool {
         let compact: String = content.chars().filter(|c| !c.is_whitespace()).collect();
-        ["Reflect", "setPrototypeOf", "__proto__", "definePropert", "Object.assign", "eval(", "abstract", "@", "\\u", "\\x", "get[", "set[", "/*", "++", "--"]
+        ["Reflect", "setPrototypeOf", "__proto__", "definePropert", "Object.assign", "Object[", "prototype", "eval", "Function", "abstract", "@", "\\u", "\\x", "get[", "set[", "['", "[\"", "[`", "/*", "++", "--"]
             .iter()
             .any(|k| compact.contains(k))
             || (compact.contains("delete") && compact.contains(member))
@@ -2601,7 +2601,7 @@ impl ReferenceResolver {
     /// @param normalized: normalized file text; @param member: member name.
     fn accessor_rebound(normalized: &str, member: &str) -> bool {
         for op in ["**=", ">>>=", "<<=", ">>=", "??=", "||=", "&&=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "=", "++", "--"] {
-            for needle in [format!("{member}{op}")] {
+            for needle in [format!("{member}{op}"), format!("{member}){op}")] {
                 let mut rest = normalized;
                 while let Some(at) = rest.find(&needle) {
                     let after = &rest[at + needle.len()..];
