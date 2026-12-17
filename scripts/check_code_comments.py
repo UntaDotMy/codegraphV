@@ -5,6 +5,7 @@ import argparse
 import ast
 import bisect
 import fnmatch
+import html
 import io
 import json
 import re
@@ -2775,23 +2776,32 @@ def mask_doc_code(doc):
         """@param tag: element name. @param attrs: attribute text."""
         if tag in {"script", "style", "template", "title"}:
             return True
-        display = None
+        def css_unescape(value):
+            """@param value: CSS identifier text."""
+            return re.sub(r"\\(?:([0-9a-fA-F]{1,6})[ \t\n\r\f]?|(.))", lambda m: chr(int(m.group(1), 16)) if m.group(1) else m.group(2), value, flags=re.S)
+        hidden, display, seen = False, None, set()
         for attr in re.finditer(r"([A-Za-z_:][\w:.-]*)(?:\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'=<>`]+)))?", attrs):
             name = attr.group(1).lower()
+            if name in seen:
+                continue
+            seen.add(name)
             if name == "hidden":
-                return True
+                hidden = True
             if name == "style":
                 value = next((group for group in attr.groups()[1:] if group is not None), "")
+                value = re.sub(r"/\*.*?\*/|/\*.*", "", html.unescape(value), flags=re.S)
                 for declaration in value.split(";"):
                     prop, sep, val = declaration.partition(":")
-                    if sep and prop.strip().lower() == "display":
-                        val = val.strip().lower()
-                        important = val.endswith("!important")
-                        if important:
-                            val = val[:-10].strip()
-                        if display is None or important or not display[1]:
-                            display = (val, important)
-        return bool(display and display[0] == "none")
+                    if not sep or css_unescape(prop.strip()).lower() != "display":
+                        continue
+                    val = css_unescape(val.strip()).lower()
+                    important = bool(re.search(r"!\s*important$", val))
+                    val = re.sub(r"!\s*important$", "", val).strip()
+                    if val not in {"none", "block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid", "contents", "flow-root", "list-item", "table", "inline-table", "table-row", "table-cell", "run-in", "inherit", "initial", "unset", "revert", "revert-layer"} and "(" not in val:
+                        continue
+                    if display is None or important or not display[1]:
+                        display = (val, important)
+        return bool(display and display[0] == "none") or (hidden and display is None)
     def mask_non_rendered(source):
         """@param source: documentation text."""
         tag_re = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9-]*)((?:[^>\"']|\"[^\"]*\"|'[^']*')*)>", re.S)
