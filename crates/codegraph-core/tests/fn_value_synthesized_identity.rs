@@ -255,3 +255,16 @@ fn accessor_isolated_reflective_concat_forms_stay_unproven() {
     assert_eq!(refs.iter().filter(|e| e.contains("-> handler@")).count(), 4, "isolated registrations missing: {refs:?}");
     assert!(!refs.iter().any(|e| e.contains("identity=proven")), "isolated reflective form proven: {refs:?}");
 }
+
+#[test]
+fn accessor_override_field_and_alias_forms_stay_unproven() {
+    let fx = index(&[
+        ("a.ts", "export class A { get handler() { return () => 1; } register() { (this as any).on('h', this.handler); } } export class B extends A { handler() { return () => 2; } }\n"),
+        ("b.ts", "export class A { handler; get handler() { return () => 1; } register() { (this as any).on('h', this.handler); } }\n"),
+        ("c.ts", "export class A { get handler() { return () => 1; } register() { (this as any).on('h', this.handler); } swap() { (this as any).__defineGetter__('handler', () => () => 2); } }\n"),
+        ("d.ts", "export class A { get handler() { return () => 1; } register() { (this as any).on('h', this.handler); } swap() { const k = 'hand' + 'ler'; (this as any)[k] = () => 2; } }\n"),
+    ]);
+    let refs = fx.fn_ref_references();
+    assert_eq!(refs.iter().filter(|e| e.contains("-> handler@")).count(), 4, "isolated registrations missing: {refs:?}");
+    assert!(!refs.iter().any(|e| e.contains("identity=proven")), "override accessor form proven: {refs:?}");
+}

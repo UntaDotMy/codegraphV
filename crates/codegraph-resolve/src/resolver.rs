@@ -2529,7 +2529,7 @@ impl ReferenceResolver {
         let normalized = Self::normalized(&content);
         let getters = normalized.matches(&format!("get{member}(")).count();
         let setters = normalized.matches(&format!("set{member}(")).count();
-        if setters > 0 || getters > 1 || (is_getter && getters != 1) {
+        if setters > 0 || getters > 1 || (is_getter && (getters != 1 || normalized.matches(member).count() > 2)) {
             return false;
         }
         !Self::accessor_rebound(&normalized, member)
@@ -2591,7 +2591,7 @@ impl ReferenceResolver {
     /// @param content: file text; @param member: member name.
     fn accessor_suspicious(content: &str, member: &str) -> bool {
         let compact: String = content.chars().filter(|c| !c.is_whitespace()).collect();
-        ["Reflect", "setPrototypeOf", "__proto__", "definePropert", "Object.assign", "Object[", "prototype", "eval", "Function", "abstract", "@", "\\u", "\\x", "get[", "set[", "['", "[\"", "[`", "/*", "++", "--"]
+        ["Reflect", "setPrototypeOf", "__proto__", "definePropert", "Object.assign", "Object[", "prototype", "eval", "Function", ".constructor", "fromCharCode", "__define", "'+", "\"+", "abstract", "@", "\\u", "\\x", "get[", "set[", "['", "[\"", "[`", "/*", "++", "--"]
             .iter()
             .any(|k| compact.contains(k))
             || (compact.contains("delete") && compact.contains(member))
