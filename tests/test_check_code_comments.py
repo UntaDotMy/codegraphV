@@ -1385,7 +1385,7 @@ class CodeCommentGateTests(unittest.TestCase):
             ("sample.py", "def g(value):\n    \"\"\"```\n    @param value: v.\n    ```\"\"\"\n    pass\n"),
             ("lib.rs", "/// Example: ```\n/// @param value: v.\n/// ```\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// Example: ~~~\n/// @param value: v.\n/// ~~~\nfn g(value: u8) {}\n"),
-            ("lib.rs", "/// \\\`@param value: v.\\\`\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// \\\\`@param value: v.\\\\`\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// @param value: `.`\nfn g(value: u8) {}\n"),
         ):
             self.assertIn("C003", self.codes(self.scan(name, text)), text)
