@@ -1215,6 +1215,28 @@ class CodeCommentGateTests(unittest.TestCase):
         mixed = "/** x\ny */\n/// z\nfn g() {}\n"
         self.assertIn("C001", self.codes(self.scan("lib.rs", mixed, {3})))
 
+    def test_rust_cfg_attr_list_and_blank_doc_credit_regressions(self):
+        for text in (
+            "#[cfg_attr(test, allow(dead_code), doc = \"x\\ny\\nz\")]\nfn g() {}\n",
+            "#[cfg_attr(test, doc = \"x\\ny\", doc = \"z\")]\nfn g() {}\n",
+            "#[cfg_attr(test, doc = \"x\", doc = \"y\", doc = \"z\")]\nfn g() {}\n",
+            "#![cfg_attr(test, allow(dead_code), doc = \"x\\ny\\nz\")]\nfn g() {}\n",
+            "#[cfg_attr(test, cfg_attr(test, doc = \"x\\ny\\nz\"))]\nfn g() {}\n",
+        ):
+            self.assertIn("C001", self.codes(self.scan("lib.rs", text)), text)
+        for text in (
+            "#[cfg_attr(test, allow(dead_code), doc = \"@param value: v.\")]\nfn g(value: u8) {}\n",
+            "#[cfg_attr(test, cfg_attr(test, doc = \"@param value: v.\"))]\nfn g(value: u8) {}\n",
+            "#[cfg_attr(test, doc = \"@param a: x.\", doc = \"@param b: y.\")]\nfn g(a: u8, b: u8) {}\n",
+            "/// @param a: x.\n\n/// @param b: y.\nfn g(a: u8, b: u8) {}\n",
+            "/// @param a: x.\n\n#[doc = \"@param b: y.\"]\nfn g(a: u8, b: u8) {}\n",
+            "#[doc = \"@param a: x.\"]\n\n/// @param b: y.\nfn g(a: u8, b: u8) {}\n",
+            "/** @param a: x. */\n\n/// @param b: y.\nfn g(a: u8, b: u8) {}\n",
+            "#[doc = \"@param value: v.\"]\n\n#[allow(dead_code)]\n\nfn g(value: u8) {}\n",
+            "/// @param value: v.\n\nfn g(value: u8) {}\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
 
 if __name__ == "__main__":
     unittest.main()

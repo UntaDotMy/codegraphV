@@ -746,61 +746,33 @@ def rust_attribute_end(text, start):
     return len(text), bool(opener.group(1))
 
 
-def rust_doc_attribute(text, start, end, inner, path=None):
-    """@param text: Rust source. @param start: attribute start. @param end: attribute end. @param inner: inner attribute flag. @param path: source path."""
-    attribute = text[start:end]
-    skeleton_chars = list(rust_strip_comments(attribute))
-    index = 0
-    while index < len(skeleton_chars):
-        stop = rust_string_end("".join(skeleton_chars), index)
-        if stop:
-            for position in range(index, stop):
-                if skeleton_chars[position] != "\n":
-                    skeleton_chars[position] = " "
-            index = stop
-        else:
-            index += 1
-    skeleton = "".join(skeleton_chars)
-    opening = skeleton.find("[")
-    closing = skeleton.rfind("]")
-    if opening < 0 or closing <= opening:
-        return None
-    inside = skeleton[opening + 1:closing]
-    position = len(inside) - len(inside.lstrip())
-    doc_position = None
-    if re.match(r"doc(?![\w])\s*=", inside[position:]):
-        doc_position = position
-    elif re.match(r"cfg_attr(?![\w])\s*\(", inside[position:]):
-        paren = inside.find("(", position)
-        depth = 0
-        comma = None
-        for index in range(paren, len(inside)):
-            if inside[index] in "([{":
-                depth += 1
-            elif inside[index] in ")]}":
-                depth -= 1
-                if depth == 0:
-                    break
-            elif inside[index] == "," and depth == 1:
-                comma = index
-                break
-        if comma is not None:
-            rest = comma + 1
-            rest += len(inside[rest:]) - len(inside[rest:].lstrip())
-            if re.match(r"doc(?![\w])\s*=", inside[rest:]):
-                doc_position = rest
-    if doc_position is None:
-        return None
-    equals = inside.find("=", doc_position)
-    value = attribute[opening + 1 + equals + 1:closing]
-    value_skeleton = skeleton[opening + 1 + equals + 1:closing]
+def rust_top_level_ranges(skeleton, start, end):
+    """@param skeleton: masked attribute source. @param start: range start. @param end: range end."""
+    ranges = []
+    depth = 0
+    part = start
+    for index in range(start, end):
+        if skeleton[index] in "([{":
+            depth += 1
+        elif skeleton[index] in ")]}":
+            depth -= 1
+        elif skeleton[index] == "," and depth == 0:
+            ranges.append((part, index))
+            part = index + 1
+    ranges.append((part, end))
+    return ranges
+
+
+def rust_doc_value(attribute, skeleton, start, end, path=None):
+    """@param attribute: attribute source. @param skeleton: masked attribute source. @param start: value start. @param end: value end. @param path: source path."""
+    value = attribute[start:end]
+    value_skeleton = skeleton[start:end]
     if re.match(r"\s*include_str\s*!\s*\(", value_skeleton):
         strings = re.findall(r'"((?:[^"\\]|\\.)*)"', value, re.S)
         if path is None or not strings:
-            return "", 1
+            return ""
         target = path.parent / strings[0]
-        content = target.read_text(errors="ignore") if target.is_file() else ""
-        return content, content.count("\n") + 1
+        return target.read_text(errors="ignore") if target.is_file() else ""
     parts = []
     index = 0
     while index < len(value):
@@ -848,9 +820,66 @@ def rust_doc_attribute(text, start, end, inner, path=None):
                     cursor += 2
             parts.append("".join(decoded))
         index = stop
-    content = "".join(parts)
-    return content, content.count("\n") + 1
+    return "".join(parts)
 
+
+def rust_doc_list(attribute, skeleton, start, end, path=None):
+    """@param attribute: attribute source. @param skeleton: masked attribute source. @param start: list start. @param end: list end. @param path: source path."""
+    contents = []
+    for part_start, part_end in rust_top_level_ranges(skeleton, start, end):
+        position = part_start + len(skeleton[part_start:part_end]) - len(skeleton[part_start:part_end].lstrip())
+        if re.match(r"doc(?![\w])\s*=", skeleton[position:part_end]):
+            equals = skeleton.find("=", position, part_end)
+            contents.append(rust_doc_value(attribute, skeleton, equals + 1, part_end, path))
+        elif re.match(r"cfg_attr(?![\w])\s*\(", skeleton[position:part_end]):
+            paren = skeleton.find("(", position, part_end)
+            depth = 0
+            close = part_end
+            for index in range(paren, part_end):
+                if skeleton[index] in "([{":
+                    depth += 1
+                elif skeleton[index] in ")]}":
+                    depth -= 1
+                    if depth == 0:
+                        close = index
+                        break
+            for arg_start, arg_end in rust_top_level_ranges(skeleton, paren + 1, close)[1:]:
+                contents.extend(rust_doc_list(attribute, skeleton, arg_start, arg_end, path))
+    return contents
+
+
+def rust_doc_attribute(text, start, end, inner, path=None):
+    """@param text: Rust source. @param start: attribute start. @param end: attribute end. @param inner: inner attribute flag. @param path: source path."""
+    attribute = text[start:end]
+    skeleton_chars = list(rust_strip_comments(attribute))
+    index = 0
+    while index < len(skeleton_chars):
+        stop = rust_string_end("".join(skeleton_chars), index)
+        if stop:
+            for position in range(index, stop):
+                if skeleton_chars[position] != "\n":
+                    skeleton_chars[position] = " "
+            index = stop
+        else:
+            index += 1
+    skeleton = "".join(skeleton_chars)
+    opening = skeleton.find("[")
+    closing = skeleton.rfind("]")
+    if opening < 0 or closing <= opening:
+        return None
+    inside_start = opening + 1
+    position = inside_start + len(skeleton[inside_start:closing]) - len(skeleton[inside_start:closing].lstrip())
+    if re.match(r"doc(?![\w])\s*=", skeleton[position:closing]):
+        equals = skeleton.find("=", position, closing)
+        contents = [rust_doc_value(attribute, skeleton, equals + 1, closing, path)]
+    elif re.match(r"cfg_attr(?![\w])\s*\(", skeleton[position:closing]):
+        contents = rust_doc_list(attribute, skeleton, position, closing, path)
+    else:
+        return None
+    if not contents:
+        return None
+    content = "\n".join(contents)
+    return content, sum(part.count("\n") + 1 for part in contents)
 
 def rust_doc_tokens(text, path=None):
     """@param text: Rust source. @param path: source path."""
@@ -1312,18 +1341,32 @@ def preceding_doc(lines, start, suffix, column=None):
             if "@param" in content:
                 return content, (index + 1, index + 1)
     probe = start - 1
-    while probe >= 0 and (re.search(r"#\s*!?\s*\[", lines[probe]) or "@param" in lines[probe] or re.match(r"\s*(doc\s*=|=)", lines[probe]) or lines[probe].rstrip().endswith(('")]', '")]', ')]', '\"]')) or (probe < start - 1 and lines[probe].strip() and not re.search(r"[;{}]\s*$", mask_strings(lines[probe])))):
+    while probe >= 0 and (not lines[probe].strip() or re.search(r"#\s*!?\s*\[", lines[probe]) or "@param" in lines[probe] or re.match(r"\s*(doc\s*=|=)", lines[probe]) or lines[probe].rstrip().endswith(('")]', '")]', ')]', '\"]')) or (probe < start - 1 and lines[probe].strip() and not re.search(r"[;{}]\s*$", mask_strings(lines[probe])))):
+        if not lines[probe].strip():
+            probe -= 1
+            continue
         if re.match(r"\s*#\s*!\s*\[", lines[probe]):
             break
-        if re.search(r"#\s*\[\s*(?:cfg_attr\s*\([^()]*(?:\([^()]*\)[^()]*)*,\s*)?doc\s*(=|$)", lines[probe]) or re.match(r"\s*(doc\s*=|=)", lines[probe]):
+        candidate = "\n".join(lines[probe:start] + [lines[start][:column] if column is not None else lines[start]])
+        if suffix == ".rs" and any(kind == "outer_doc_attr" for kind, _start, _stop, _count, _content in rust_doc_tokens(candidate)) or re.match(r"\s*(doc\s*=|=)", lines[probe]):
             first = probe
-            while first > 0 and (re.match(r"\s*(#\s*!?\s*\[|///|/\*\*)", lines[first - 1]) or "@param" in lines[first - 1]):
+            while first > 0:
+                previous = lines[first - 1]
+                if not previous.strip():
+                    above = first - 2
+                    while above >= 0 and not lines[above].strip():
+                        above -= 1
+                    if above < 0 or not (re.match(r"\s*(#\s*!?\s*\[|///|/\*\*)", lines[above]) or "@param" in lines[above]):
+                        break
+                elif not (re.match(r"\s*(#\s*!?\s*\[|///|/\*\*)", previous) or "@param" in previous):
+                    break
                 first -= 1
             segment = "\n".join(lines[first:start] + [lines[start][:column] if column is not None else lines[start]])
-            if "@param" in segment:
-                content, unit_start, unit_end = rust_doc_segment(segment)
-                if "@param" in content:
-                    return content, (first + 1 + segment[:unit_start].count("\n"), first + 1 + segment[:max(unit_start, unit_end - 1)].count("\n"))
+            content, unit_start, unit_end = rust_doc_segment(segment)
+            if unit_start is not None:
+                return content, (first + 1 + segment[:unit_start].count("\n"), first + 1 + segment[:max(unit_start, unit_end - 1)].count("\n"))
+            if suffix == ".rs" and any(kind == "outer_doc_attr" for kind, _start, _stop, _count, _content in rust_doc_tokens(candidate)):
+                return "", None
         probe -= 1
     while index >= 0:
         probe = index
@@ -1343,9 +1386,13 @@ def preceding_doc(lines, start, suffix, column=None):
         index = probe - 1
     collected = []
     while index >= 0:
+        if not lines[index].strip():
+            index -= 1
+            continue
         comment = line_comment(lines[index], suffix)
         block = lines[index].strip()
         segment_content = doc_segment_content(lines[index]) if suffix == ".rs" and ("/*!" in lines[index] or "///" in lines[index] and lines[index].partition("///")[0].strip()) else ""
+        attr_content, attr_start, _attr_end = rust_doc_segment(lines[index]) if suffix == ".rs" else ("", None, None)
         if segment_content and "@param" in segment_content:
             collected.append((index + 1, segment_content))
             break
@@ -1359,10 +1406,10 @@ def preceding_doc(lines, start, suffix, column=None):
         elif block.endswith("*/") and "@param" in block:
             collected.append((index + 1, doc_segment_content(lines[index]) if suffix == ".rs" and lines[index].count("/*") > 1 else lines[index]))
             index -= 1
-        elif re.match(r"#\s*\[\s*(?:cfg_attr\s*\([^()]*(?:\([^()]*\)[^()]*)*,\s*)?doc\s*=", block):
-            collected.append((index + 1, "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', lines[index])) or lines[index]))
+        elif attr_start is not None and any(kind == "outer_doc_attr" for kind, _start, _stop, _count, _content in rust_doc_tokens(lines[index])):
+            collected.append((index + 1, attr_content))
             index -= 1
-        elif re.match(r"#\[|@\w+", block) and collected:
+        elif re.match(r"#\[|@\w+", block) and (block.startswith("@") or not mask_strings(lines[index])[rust_attributes_end(mask_strings(lines[index]), 0) or 0:].strip() and rust_attributes_end(mask_strings(lines[index]), 0)):
             index -= 1
         elif block.startswith(("*", "/*", "<#")) or block.endswith("*/"):
             tail = block.rsplit("*/", 1)[1].strip() if "*/" in block else ""
