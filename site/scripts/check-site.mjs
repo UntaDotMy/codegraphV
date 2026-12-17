@@ -117,9 +117,11 @@ for (const file of sources.filter((f) => /\.(astro|css)$/.test(f))) {
 	const text = read(file);
 	if (/border-radius:\s*999px/.test(text)) fail(`capsule radius 999px in ${file}`);
 	if (/\b(pill|badge|chip)\b/i.test(text)) fail(`pill/badge/chip naming in ${file}`);
+	if (/box-shadow:(?!\s*none\b)/.test(text)) fail(`decorative shadow in ${file}`);
+	if (/(?<!repeating-)linear-gradient|radial-gradient/.test(text)) fail(`gradient fill in ${file}`);
 }
 for (const m of tokensCss.matchAll(/--cgv-radius[\w-]*:\s*(\d+)px/g)) {
-	if (+m[1] > 8) fail(`radius token ${m[0]} exceeds 8px`);
+	if (+m[1] > 2) fail(`radius token ${m[0]} exceeds 2px ledger cap`);
 }
 console.log(failures ? `${failures} failure(s)` : 'check-site: all pass');
 process.exit(failures ? 1 : 0);

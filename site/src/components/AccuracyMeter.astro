@@ -1,15 +1,14 @@
 ---
 import { accuracy, facts } from '../lib/site-facts';
-import StatusNote from './StatusNote.astro';
 ---
 
 <section class="cgv-accuracy" aria-labelledby="accuracy-heading">
 	<div class="head">
 		<div>
-			<p class="kicker">Accuracy, in the open</p>
+			<p class="section-no">02 — Accuracy</p>
 			<h2 id="accuracy-heading">Measured, not marketed.</h2>
 		</div>
-		<StatusNote tone="warn">{`Gate ${facts.gate} ${facts.gateStatus}`}</StatusNote>
+		<p class="gate-state">{`Gate ${facts.gate} — ${facts.gateStatus}`}</p>
 	</div>
 	<ul>
 		{accuracy.map((metric) => (
@@ -31,11 +30,14 @@ import StatusNote from './StatusNote.astro';
 
 <style>
 	.cgv-accuracy {
-		padding: clamp(1.4rem, 4vw, 2.4rem);
-		border: 1px solid var(--cgv-line);
-		border-radius: var(--cgv-radius-lg);
-		background: var(--cgv-surface);
-		box-shadow: var(--cgv-shadow);
+		border-top: 2px solid var(--cgv-ink);
+		padding-top: 1.2rem;
+	}
+	.gate-state {
+		margin: 0;
+		font-family: var(--cgv-font-mono);
+		font-weight: 700;
+		color: var(--cgv-warn-text);
 	}
 	.head {
 		display: flex;
@@ -44,14 +46,14 @@ import StatusNote from './StatusNote.astro';
 		gap: 1rem;
 		flex-wrap: wrap;
 	}
-	.kicker {
+	.section-no {
 		margin: 0 0 0.4rem;
 		font-family: var(--cgv-font-mono);
 		font-size: 0.75rem;
 		font-weight: 700;
 		letter-spacing: 0.1em;
 		text-transform: uppercase;
-		color: var(--cgv-accent-text);
+		color: var(--cgv-muted);
 	}
 	h2 {
 		margin: 0;
@@ -83,9 +85,10 @@ import StatusNote from './StatusNote.astro';
 	}
 	.track {
 		position: relative;
-		height: 14px;
+		height: 10px;
 		border-radius: 2px;
-		background: var(--cgv-accent-soft);
+		background: var(--cgv-surface);
+		border: 1px solid var(--cgv-line);
 		overflow: visible;
 	}
 	.fill {

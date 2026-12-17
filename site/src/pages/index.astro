@@ -41,7 +41,7 @@ const stars = await getStarsLabel();
 		<a class="skip" href="#main">Skip to content</a>
 		<header class="nav">
 			<a class="wordmark" href={`${base}/`} aria-label="codegraphV home">
-				<LogoMark size={38} />
+				<LogoMark size={34} />
 				<span>codegraph<strong>V</strong></span>
 			</a>
 			<nav class="nav-links" aria-label="Main">
@@ -49,7 +49,7 @@ const stars = await getStarsLabel();
 				<a class="opt" href={`${base}/reference/languages/`}>Languages</a>
 				<a class="gh" href={facts.repo}>GitHub</a>
 				<a class="star" href={`${facts.repo}/stargazers`} aria-label={`${stars} GitHub stars`}>
-					<span aria-hidden="true">★</span>{stars}
+					<span aria-hidden="true">★</span> {stars}
 				</a>
 				<button class="theme-toggle" type="button" aria-label="Toggle colour theme"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></svg></button>
 			</nav>
@@ -57,30 +57,33 @@ const stars = await getStarsLabel();
 
 		<main id="main">
 			<section class="hero">
-				<div class="hero-copy">
-					<div class="status-notes">
-						<StatusNote>{facts.version}</StatusNote>
-						<StatusNote>{facts.platforms}</StatusNote>
-						<StatusNote tone="warn">{`Gate ${facts.gate} ${facts.gateStatus}`}</StatusNote>
-					</div>
-					<h1>Trace code.<br />Query the <span class="map">map</span>.</h1>
-					<p class="lede">One native Rust binary maps symbols and edges for coding agents.</p>
-					<div class="actions">
-						<a class="btn primary" href={`${base}/getting-started/quickstart/`}>Get started</a>
-						<a class="btn ghost" href={facts.releases}>Releases</a>
-						<a class="btn text" href={`${base}/getting-started/installation/`}>Windows install →</a>
-					</div>
+				<p class="fact-line">
+					<StatusNote>{facts.version}</StatusNote>
+					<span aria-hidden="true">·</span>
+					<StatusNote>{facts.platforms}</StatusNote>
+					<span aria-hidden="true">·</span>
+					<StatusNote tone="warn">{`Gate ${facts.gate} ${facts.gateStatus}`}</StatusNote>
+					<span aria-hidden="true">·</span>
+					<StatusNote>Native Rust binary, MCP server</StatusNote>
+				</p>
+				<h1>Trace code. Query the map.</h1>
+				<p class="lede">
+					One native Rust binary maps symbols and edges for coding agents.
+					No npm, JavaScript API, browser viewer or telemetry.
+				</p>
+				<GraphTrace />
+				<div class="install-row">
 					<InstallBar command={facts.installShell} label="macOS / Linux" />
-					<p class="fineprint">
-						Native binary from Releases. No npm, JavaScript API, browser viewer or telemetry.
-					</p>
-				</div>
-				<div class="hero-graph">
-					<GraphTrace />
+					<nav class="text-links" aria-label="Install and documentation">
+						<a href={`${base}/getting-started/quickstart/`}>Get started</a>
+						<a href={`${base}/getting-started/installation/`}>Windows install</a>
+						<a href={facts.releases}>Releases</a>
+					</nav>
 				</div>
 			</section>
 
 			<section class="features" aria-label="How it works">
+				<p class="section-no">01 — How it works</p>
 				<FeatureRow index="01" title="Parse" text="Tree-sitter symbols and edges, indexed locally in SQLite." />
 				<FeatureRow index="02" title="Query" text="Nine MCP tools answer callers, callees and impact questions." />
 				<FeatureRow index="03" title="Ship" text="One x64 native binary. No Node, npm or telemetry." />
@@ -92,7 +95,7 @@ const stars = await getStarsLabel();
 
 		<footer class="foot">
 			<a class="wordmark small" href={`${base}/`} aria-label="codegraphV home">
-				<LogoMark size={30} />
+				<LogoMark size={28} />
 				<span>codegraph<strong>V</strong></span>
 			</a>
 			<p>Independent Rust rewrite. Original CodeGraph credited in the repository.</p>
@@ -121,9 +124,7 @@ const stars = await getStarsLabel();
 			:global(body) {
 				margin: 0;
 				overflow-x: hidden;
-				background:
-					radial-gradient(circle, color-mix(in srgb, var(--cgv-line) 55%, transparent) 1.1px, transparent 1.2px) 0 0 / 26px 26px,
-					var(--cgv-bg);
+				background: var(--cgv-bg);
 			}
 			.skip {
 				position: absolute;
@@ -141,7 +142,7 @@ const stars = await getStarsLabel();
 			.nav,
 			main,
 			.foot {
-				max-width: 1240px;
+				max-width: 1180px;
 				margin-inline: auto;
 				padding-inline: clamp(1.1rem, 4vw, 2.5rem);
 			}
@@ -150,30 +151,33 @@ const stars = await getStarsLabel();
 				align-items: center;
 				justify-content: space-between;
 				gap: 1rem;
-				padding-block: 1rem;
+				padding-block: 0.9rem;
+				border-bottom: 2px solid var(--cgv-ink);
 			}
 			.wordmark {
 				display: inline-flex;
 				align-items: center;
-				gap: 0.65rem;
+				gap: 0.6rem;
 				min-height: 44px;
 				font-family: var(--cgv-font-display);
-				font-size: 1.35rem;
+				font-size: 1.3rem;
 				font-weight: 700;
 				letter-spacing: -0.02em;
 				color: var(--cgv-ink);
 				text-decoration: none;
 			}
 			.wordmark strong {
-				color: var(--cgv-copper-text);
+				color: var(--cgv-accent-text);
 			}
 			.wordmark.small {
-				font-size: 1.1rem;
+				font-size: 1.05rem;
 			}
 			.nav-links {
 				display: flex;
 				align-items: center;
-				gap: clamp(0.6rem, 2.5vw, 1.7rem);
+				gap: clamp(0.6rem, 2.5vw, 1.6rem);
+				font-family: var(--cgv-font-mono);
+				font-size: 0.9rem;
 			}
 			.nav-links a {
 				display: inline-flex;
@@ -183,18 +187,14 @@ const stars = await getStarsLabel();
 				font-weight: 600;
 				text-decoration: none;
 			}
-			.nav-links a:hover {
+			.nav-links a:hover,
+			.text-links a:hover,
+			.foot nav a:hover {
 				color: var(--cgv-accent-text);
 				text-decoration: underline;
 				text-underline-offset: 4px;
 			}
 			.nav-links .star {
-				gap: 0.35rem;
-				padding-inline: 0.8rem;
-				border: 1px solid var(--cgv-line);
-				border-radius: 2px;
-				background: var(--cgv-surface);
-				font-family: var(--cgv-font-mono);
 				font-variant-numeric: tabular-nums;
 			}
 			.theme-toggle {
@@ -205,97 +205,69 @@ const stars = await getStarsLabel();
 				height: 44px;
 				border: 1px solid var(--cgv-line);
 				border-radius: 2px;
-				background: var(--cgv-surface);
+				background: transparent;
 				color: var(--cgv-ink);
-				font-size: 1.15rem;
 				cursor: pointer;
 			}
 			.hero {
-				display: grid;
-				grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
-				gap: clamp(1.6rem, 4vw, 3.6rem);
-				align-items: center;
-				padding-block: clamp(2rem, 6vw, 4.6rem) clamp(2.4rem, 5vw, 4rem);
+				padding-block: clamp(1.6rem, 4vw, 2.8rem) clamp(2rem, 5vw, 3.2rem);
 			}
-			.hero-copy,
-			.hero-graph {
-				min-width: 0;
-			}
-			.status-notes {
+			.fact-line {
 				display: flex;
 				flex-wrap: wrap;
-				gap: 0.55rem;
-				margin-bottom: 1.4rem;
-			}
-			h1 {
+				gap: 0.35rem 0.7rem;
 				margin: 0 0 1.1rem;
-				font-size: clamp(2.9rem, 7.2vw, 5.4rem);
-				line-height: 0.98;
-				font-weight: 700;
-			}
-			.map {
-				color: var(--cgv-accent);
-				box-shadow: inset 0 -0.14em 0 var(--cgv-copper);
-			}
-			.lede {
-				margin: 0 0 1.7rem;
-				max-width: 30ch;
-				font-size: clamp(1.12rem, 2vw, 1.3rem);
-				line-height: 1.5;
 				color: var(--cgv-muted);
 			}
-			.actions {
-				display: flex;
-				align-items: center;
-				flex-wrap: wrap;
-				gap: 0.8rem;
-				margin-bottom: 1.1rem;
-			}
-			.btn {
-				display: inline-flex;
-				align-items: center;
-				justify-content: center;
-				min-height: 48px;
-				padding: 0.7rem 1.45rem;
-				border-radius: 2px;
+			h1 {
+				margin: 0 0 0.9rem;
+				font-size: clamp(2.6rem, 5.6vw, 4.2rem);
+				line-height: 1.02;
 				font-weight: 700;
-				text-decoration: none;
 			}
-			.btn.primary {
-				background: var(--cgv-accent);
-				color: var(--cgv-accent-ink);
-			}
-			.btn.primary:hover {
-				filter: brightness(1.08);
-			}
-			.btn.ghost {
-				border: 1.5px solid var(--cgv-ink);
-				color: var(--cgv-ink);
-				background: var(--cgv-surface);
-			}
-			.btn.ghost:hover {
-				border-color: var(--cgv-accent-text);
-				color: var(--cgv-accent-text);
-			}
-			.btn.text {
-				padding-inline: 0.4rem;
-				color: var(--cgv-accent-text);
-			}
-			.fineprint {
-				margin: 0.85rem 0 0;
-				font-family: var(--cgv-font-mono);
-				font-size: 0.8rem;
+			.lede {
+				margin: 0 0 1.8rem;
+				max-width: 62ch;
+				font-size: clamp(1.05rem, 1.8vw, 1.2rem);
 				line-height: 1.55;
 				color: var(--cgv-muted);
 			}
-			.hero-graph {
-				transform: translateY(1.6rem) rotate(0.6deg);
+			.install-row {
+				margin-top: 1.6rem;
+			}
+			.text-links {
+				display: flex;
+				flex-wrap: wrap;
+				gap: 0.4rem 1.8rem;
+				margin-top: 0.6rem;
+				font-family: var(--cgv-font-mono);
+				font-size: 0.9rem;
+			}
+			.text-links a {
+				display: inline-flex;
+				align-items: center;
+				min-height: 44px;
+				color: var(--cgv-accent-text);
+				font-weight: 700;
+				text-decoration: underline;
+				text-underline-offset: 4px;
 			}
 			.features {
-				margin-bottom: clamp(2rem, 5vw, 3.4rem);
+				margin-bottom: clamp(2.2rem, 5vw, 3.4rem);
+				border-top: 2px solid var(--cgv-ink);
+				padding-top: 1.2rem;
+			}
+			.section-no {
+				margin: 0 0 0.6rem;
+				font-family: var(--cgv-font-mono);
+				font-size: 0.78rem;
+				font-weight: 700;
+				letter-spacing: 0.1em;
+				text-transform: uppercase;
+				color: var(--cgv-muted);
 			}
 			.features :global(.cgv-feature:last-child) {
-				border-bottom: 1px dashed var(--cgv-line);
+				border-bottom: 1px solid var(--cgv-line);
 			}
 			.foot {
 				display: flex;
@@ -303,9 +275,9 @@ const stars = await getStarsLabel();
 				justify-content: space-between;
 				gap: 1.2rem;
 				flex-wrap: wrap;
-				padding-block: 2.2rem 2.6rem;
+				padding-block: 2rem 2.4rem;
 				margin-top: clamp(2.4rem, 5vw, 4rem);
-				border-top: 1px dashed var(--cgv-line);
+				border-top: 2px solid var(--cgv-ink);
 			}
 			.foot p {
 				margin: 0;
@@ -316,6 +288,8 @@ const stars = await getStarsLabel();
 				display: flex;
 				gap: 1.3rem;
 				flex-wrap: wrap;
+				font-family: var(--cgv-font-mono);
+				font-size: 0.9rem;
 			}
 			.foot nav a {
 				display: inline-flex;
@@ -325,42 +299,15 @@ const stars = await getStarsLabel();
 				font-weight: 600;
 				text-decoration: none;
 			}
-			.foot nav a:hover {
-				color: var(--cgv-accent-text);
-				text-decoration: underline;
-				text-underline-offset: 4px;
-			}
-			@media (prefers-reduced-motion: no-preference) {
-				.hero-copy > *,
-				.hero-graph {
-					animation: cgv-in 0.55s ease both;
-				}
-				.hero-graph {
-					animation-delay: 0.12s;
-				}
-				@keyframes cgv-in {
-					from {
-						opacity: 0;
-						translate: 0 10px;
-					}
-				}
-			}
 			@media (max-width: 560px) {
 				.nav-links .gh {
 					display: none;
 				}
 				.wordmark {
-					font-size: 1.15rem;
+					font-size: 1.12rem;
 				}
 			}
 			@media (max-width: 900px) {
-				.hero {
-					grid-template-columns: 1fr;
-					padding-top: 1.4rem;
-				}
-				.hero-graph {
-					transform: none;
-				}
 				.nav-links .opt,
 				.nav-links .star {
 					display: none;

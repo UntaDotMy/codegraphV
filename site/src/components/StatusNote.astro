@@ -10,35 +10,14 @@ const { tone = 'neutral' } = Astro.props;
 
 <style>
 	.cgv-status-note {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.45rem;
-		min-height: 32px;
-		padding: 0.3rem 0.8rem;
-		border: 1px solid var(--cgv-line);
-		border-radius: 2px;
-		background: var(--cgv-surface);
-		color: var(--cgv-ink);
 		font-family: var(--cgv-font-mono);
-		font-size: 0.8rem;
+		font-size: 0.85rem;
 		font-weight: 600;
+		color: var(--cgv-ink);
 		white-space: nowrap;
 	}
-	.cgv-status-note::before {
-		content: '';
-		width: 8px;
-		height: 8px;
-		border-radius: 2px;
-		transform: rotate(45deg);
-		background: var(--cgv-accent);
-		flex: none;
-	}
 	.cgv-status-note.warn {
-		border-color: var(--cgv-warn-text);
-		background: var(--cgv-warn-soft);
 		color: var(--cgv-warn-text);
+		font-weight: 700;
 	}
-	.cgv-status-note.warn::before {
-		background: var(--cgv-warn);
-	}
-</style>
+	</style>

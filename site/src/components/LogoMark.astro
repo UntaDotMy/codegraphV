@@ -14,7 +14,7 @@ const { size = 36 } = Astro.props;
 	role="img"
 	aria-label="codegraphV logo"
 >
-	<rect x="2" y="2" width="44" height="44" rx="4" class="plate" />
+	<rect x="2" y="2" width="44" height="44" rx="2" class="plate" />
 	<path d="M13 12 L24 34" class="trace trace-a" />
 	<path d="M35 12 L24 34" class="trace trace-b" />
 	<rect x="9.5" y="8.5" width="7" height="7" class="node-a" transform="rotate(45 13 12)" />
@@ -52,6 +52,6 @@ const { size = 36 } = Astro.props;
 		stroke-width: 2.4;
 	}
 	.via {
-		fill: var(--cgv-brand-copper);
+		fill: var(--cgv-brand-accent);
 	}
 </style>

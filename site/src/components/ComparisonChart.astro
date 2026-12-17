@@ -5,7 +5,7 @@ const pct = (value: number, max: number) => Math.max(2, (value / max) * 100);
 ---
 
 <section class="cgv-compare" aria-labelledby="compare-heading">
-	<p class="kicker">Comparison, labelled</p>
+	<p class="section-no">03 — Comparison</p>
 	<h2 id="compare-heading">Smaller discovery. Same honesty.</h2>
 	{
 		comparison.map((group) => (
@@ -52,21 +52,18 @@ const pct = (value: number, max: number) => Math.max(2, (value / max) * 100);
 
 <style>
 	.cgv-compare {
-		margin-top: clamp(2rem, 5vw, 3.4rem);
-		padding: clamp(1.4rem, 4vw, 2.4rem);
-		border: 1px solid var(--cgv-line);
-		border-radius: var(--cgv-radius-lg);
-		background: var(--cgv-surface);
-		box-shadow: var(--cgv-shadow);
+		margin-top: clamp(2.4rem, 5vw, 3.6rem);
+		border-top: 2px solid var(--cgv-ink);
+		padding-top: 1.2rem;
 	}
-	.kicker {
+	.section-no {
 		margin: 0 0 0.4rem;
 		font-family: var(--cgv-font-mono);
 		font-size: 0.75rem;
 		font-weight: 700;
 		letter-spacing: 0.1em;
 		text-transform: uppercase;
-		color: var(--cgv-accent-text);
+		color: var(--cgv-muted);
 	}
 	h2 {
 		margin: 0 0 1.6rem;
@@ -76,7 +73,7 @@ const pct = (value: number, max: number) => Math.max(2, (value / max) * 100);
 	.group + .group {
 		margin-top: 1.8rem;
 		padding-top: 1.4rem;
-		border-top: 1px dashed var(--cgv-line);
+		border-top: 1px solid var(--cgv-line);
 	}
 	h3 {
 		margin: 0 0 0.9rem;
@@ -110,7 +107,7 @@ const pct = (value: number, max: number) => Math.max(2, (value / max) * 100);
 	}
 	.track {
 		display: block;
-		height: 14px;
+		height: 10px;
 		border-radius: 2px;
 		background: var(--cgv-accent-soft);
 		overflow: hidden;
@@ -132,7 +129,7 @@ const pct = (value: number, max: number) => Math.max(2, (value / max) * 100);
 		background: repeating-linear-gradient(
 			45deg,
 			var(--cgv-accent) 0 6px,
-			var(--cgv-copper) 6px 12px
+			var(--cgv-ink) 6px 12px
 		);
 	}
 	.source {
