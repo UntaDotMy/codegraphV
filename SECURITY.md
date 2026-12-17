@@ -51,6 +51,6 @@ will be classified separately from a vulnerability in the released binary.
 - Release archives are checked against the release `SHA256SUMS` by the
   install scripts before the binary is activated.
 - Retrieval accuracy is below the project's 1.0 gate (latest measured
-  recall 0.7218, precision 0.8006, completeness 0.7632). Treat answers as
+  recall 0.7262, precision 0.7993, completeness 0.7632). Treat answers as
   navigation aids, not as proof that no other call site, edge or affected
   file exists, especially for security-sensitive review.

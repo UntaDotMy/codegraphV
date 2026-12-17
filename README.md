@@ -230,7 +230,7 @@ sessions without the check.
 ## Accuracy limitation
 
 Retrieval accuracy is **below the project's 1.0 gate**. The latest measured
-figures available for this audit are recall **0.7218**, precision **0.8006**
+figures available for this audit are recall **0.7262**, precision **0.7993**
 and completeness **0.7632**. codegraphV therefore does not claim perfect or
 1.0 accuracy: answers can miss relevant symbols or edges, and important
 conclusions should be checked against the source. The older benchmark tables

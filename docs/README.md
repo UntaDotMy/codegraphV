@@ -47,6 +47,6 @@ current release. In particular:
 - `viewer-launch-changelog.md` describes a browser viewer that the Rust
   release does not ship. There is no `codegraphV ui` command.
 - Benchmark and audit reports are dated measurements. Retrieval accuracy
-  remains below the project's 1.0 gate (latest measured recall 0.7218,
-  precision 0.8006, completeness 0.7632); no historical table in this
+  remains below the project's 1.0 gate (latest measured recall 0.7262,
+  precision 0.7993, completeness 0.7632); no historical table in this
   directory overrides that limitation.

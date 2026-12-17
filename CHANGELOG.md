@@ -80,7 +80,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   guessed from the name alone. Reindex to pick up the new edges on existing
   projects.
 - Documentation now states the current accuracy limitation plainly:
-  measured recall 0.7218, precision 0.8006 and completeness 0.7632, below
+  measured recall 0.7262, precision 0.7993 and completeness 0.7632, below
   the 1.0 gate. The site content, `BUNDLING.md` and `TELEMETRY.md` describe
   codegraphV (one Rust executable, x64 release archives, no telemetry)
   instead of the original project's npm, bundled-runtime and telemetry
