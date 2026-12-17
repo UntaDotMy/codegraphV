@@ -1004,6 +1004,11 @@ def rust_attributes_end(code, start):
         index = cursor + 1
 
 
+def genuine_doc_block(text):
+    """@param text: block comment text."""
+    return text.startswith("/**") and text[3:4] not in {"*", "/"}
+
+
 def preceding_doc(lines, start, suffix):
     """@param lines: source lines. @param start: declaration line. @param suffix: file suffix."""
     if 0 <= start < len(lines):
@@ -1059,10 +1064,10 @@ def preceding_doc(lines, start, suffix):
         comment = line_comment(lines[index], suffix)
         block = lines[index].strip()
         if comment and not lines[index][:comment[0]].strip():
-            collected.append((index + 1, lines[index]))
+            collected.append((index + 1, lines[index], False))
             index -= 1
         elif block.startswith("#[doc") or (block.startswith("#[cfg_attr") and "doc" in block):
-            collected.append((index + 1, "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', lines[index])) or lines[index]))
+            collected.append((index + 1, "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', lines[index])) or lines[index], False))
             index -= 1
         elif re.match(r"#\[|@\w+", block) and collected:
             index -= 1
@@ -1073,7 +1078,7 @@ def preceding_doc(lines, start, suffix):
             only_attributes = attributes_end is not None and attributes_end > 0 and not masked_tail[attributes_end:].strip() and not re.search(r"#\s*!\s*\[", masked_tail)
             if tail and not only_attributes and not (re.fullmatch(r"#\[.*\]", tail) or tail.startswith("#[") and masked_tail.count("[") > masked_tail.count("]")) and not tail.startswith("@"):
                 break
-            collected.append((index + 1, lines[index]))
+            collected.append((index + 1, lines[index], True))
             index -= 1
             if block.startswith(("/*", "<#")) and not (block.startswith("/*") and block.endswith("*/")):
                 break
@@ -1082,12 +1087,72 @@ def preceding_doc(lines, start, suffix):
     collected.reverse()
     if not collected:
         return "", None
-    return "\n".join(text for _, text in collected), (collected[0][0], collected[-1][0])
+    kept = []
+    depth = 0
+    keep_block = False
+    powershell = False
+    for _, text, is_block in collected:
+        if not is_block:
+            if depth == 0 or keep_block:
+                kept.append(text)
+            continue
+        pieces = []
+        position = 0
+        started = False
+        while position < len(text):
+            if depth == 0:
+                opener = text.find("/*", position)
+                help_opener = text.find("<#", position)
+                if help_opener >= 0 and (opener < 0 or help_opener < opener):
+                    if started:
+                        pieces.append(text[position:help_opener])
+                    started = True
+                    depth, keep_block, powershell, position = 1, True, True, help_opener + 2
+                    pieces.append("<#")
+                elif opener >= 0:
+                    if started:
+                        pieces.append(text[position:opener])
+                    started = True
+                    genuine = genuine_doc_block(text[opener:])
+                    depth, keep_block, powershell = 1, genuine or suffix == ".go", False
+                    if keep_block:
+                        pieces.append("/**" if genuine else "/*")
+                    position = opener + (3 if genuine else 2)
+                else:
+                    if started:
+                        pieces.append(text[position:])
+                    break
+            elif powershell:
+                closer = text.find("#>", position)
+                if closer < 0:
+                    pieces.append(text[position:])
+                    break
+                pieces.append(text[position:closer + 2])
+                depth, keep_block, powershell, position = 0, False, False, closer + 2
+            else:
+                nested = text.find("/*", position) if suffix == ".rs" else -1
+                closer = text.find("*/", position)
+                if closer < 0:
+                    if keep_block:
+                        pieces.append(text[position:])
+                    break
+                if 0 <= nested < closer:
+                    if keep_block:
+                        pieces.append(text[position:nested + 2])
+                    depth, position = depth + 1, nested + 2
+                else:
+                    if keep_block:
+                        pieces.append(text[position:closer + 2])
+                    depth, position = depth - 1, closer + 2
+                    if depth == 0:
+                        keep_block = False
+        kept.append("".join(pieces))
+    return "\n".join(kept), (collected[0][0], collected[-1][0])
 
 
 def same_line_block_doc(line, column):
     """@param line: source line. @param column: declaration column."""
-    candidates = [match for match in re.finditer(r"/\*.*?\*/", line[:column]) if match.group(0).startswith("/**") and "@param" in match.group(0)]
+    candidates = [match for match in re.finditer(r"/\*.*?\*/", line[:column]) if genuine_doc_block(match.group(0)) and "@param" in match.group(0)]
     for match in reversed(candidates):
         between = mask_strings(line[match.end():column])
         if ";" not in between and "}" not in between and not re.search(r"#\s*!\s*\[", between):

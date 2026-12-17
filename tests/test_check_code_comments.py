@@ -1155,6 +1155,37 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_plain_block_comment_earns_no_preceding_param_credit(self):
+        for text in (
+            "/* @param value: v. */\nfn g(value: u8) {}\n",
+            "/* TODO(#1): @param value: v. */\nfn g(value: u8) {}\n",
+            "/*! @param value: v. */\nfn g(value: u8) {}\n",
+            "/* @param value: v.\n*/\nfn g(value: u8) {}\n",
+            "/*! @param value: v.\n*/\nfn g(value: u8) {}\n",
+            "/*\n * @param value: v.\n */\nfn g(value: u8) {}\n",
+            "/*** @param value: v. */\nfn g(value: u8) {}\n",
+            "/*** @param value: v. */ fn g(value: u8) {}\n",
+            "/* /** @param value: v. */ */\nfn g(value: u8) {}\n",
+            "/* @param value: v. */ #[inline]\nfn g(value: u8) {}\n",
+            "/* @param value: v. */\n#[inline]\nfn g(value: u8) {}\n",
+            "/** @param a: x. */\n/* @param b: y. */\nfn g(a: u8, b: u8) {}\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        self.assertIn("C003", self.codes(self.scan("sample.js", "/* @param value - v. */\nfunction g(value) {}\n")))
+        for text in (
+            "/** @param value: v. */\nfn g(value: u8) {}\n",
+            "/** @param value: v.\n */\nfn g(value: u8) {}\n",
+            "/// @param value: v.\nfn g(value: u8) {}\n",
+            "#[doc = \"@param value: v.\"]\nfn g(value: u8) {}\n",
+            "/* TODO(#1): note. */\n/** @param value: v. */\nfn g(value: u8) {}\n",
+            "/** @param value: v. */\n/* TODO(#1): note. */\nfn g(value: u8) {}\n",
+            "/// @param value: v.\n/* @param other: x. */\nfn g(value: u8) {}\n",
+            "/** @param a: x. */\n/** @param b: y. */\nfn g(a: u8, b: u8) {}\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+        self.assertNotIn("C003", self.codes(self.scan("lib.rs", "/**\n * @param value: v.\n */\nfn g(value: u8) {}\n")))
+        self.assertEqual([], self.scan("sample.go", "package p\n/* @param value - v. */\nfunc G(value int) {}\n"))
+
 
 if __name__ == "__main__":
     unittest.main()

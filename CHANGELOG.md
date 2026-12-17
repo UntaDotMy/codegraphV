@@ -61,9 +61,10 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   nested multiline attributes and combining-mark identifiers, spaced
   doc attributes, nested concat, fake doc credit, NFC equivalence and
   inner-attribute doc credit, and legitimate same-line doc attributes
-  written inside a container after its opening brace. Plain and TODO
-  block comments no longer earn same-line `@param` credit; only genuine
-  `/** ... */` doc blocks do.
+  written inside a container after its opening brace. Plain, TODO,
+  inner `/*! ... */` and `/*** ... */` look-alike block comments no
+  longer earn same-line or preceding-line `@param` credit; only genuine
+  `/** ... */` doc blocks do, while Go block doc comments keep theirs.
 - The code comment checker now fails closed on unknown, double, trailing
   and Unicode suffixes, with the trailing suffix deciding the language so a
   stem cannot spoof another language. It full-scans rename, copy and mode
