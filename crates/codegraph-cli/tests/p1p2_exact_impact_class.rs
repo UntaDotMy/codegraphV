@@ -135,7 +135,7 @@ fn impact_exact_class_without_method_callers_asserts_nothing() {
 }
 
 #[test]
-fn impact_exact_class_duplicate_same_name_callers_assert_once() {
+fn impact_exact_class_same_name_callers_each_assert() {
     let (dir, home) = project(&[
         (
             "a.ts",
@@ -150,11 +150,12 @@ fn impact_exact_class_duplicate_same_name_callers_assert_once() {
     assert_fact_accounting(&text);
     assert_eq!(
         text.lines().filter(|l| l.starts_with("S boot ")).count(),
-        1,
-        "one representative S per name: {text}"
+        2,
+        "every distinct same-name definition asserts: {text}"
     );
-    assert!(text.contains("S boot function a.ts:4"), "first path representative: {text}");
-    assert!(text.contains("~also n=1"), "other definition counted: {text}");
+    assert!(text.contains("S boot function a.ts:4"), "{text}");
+    assert!(text.contains("S boot function b.ts:2"), "{text}");
+    assert!(!text.contains("~also"), "no representative suppression: {text}");
     assert_eq!(
         text.lines().filter(|l| *l == "E boot -calls-> start").count(),
         1,
@@ -202,4 +203,27 @@ fn impact_exact_method_target_still_asserts_internal_caller() {
     assert!(d1.contains("E restart -calls-> start"), "{text}");
     assert!(d1.contains("S boot function a.ts:5"), "{text}");
     assert!(d1.contains("E boot -calls-> start"), "{text}");
+}
+
+#[test]
+fn callers_exact_same_name_callers_each_assert() {
+    // Distinct same-name callers in different files are distinct
+    // facts: exact callers asserts each definition, not one
+    // representative per name.
+    let (dir, home) = project(&[
+        ("a.ts", "export function target() { return 1; }\nexport function boot() { return target(); }\n"),
+        ("b.ts", "import { target } from './a.js';\nexport function boot() { return target(); }\n"),
+        ("c.ts", "import { target } from './a.js';\nexport function boot() { return target(); }\n"),
+    ]);
+    let text = run(dir.path(), home.path(), &["callers", "target", "--exact"]);
+    assert_fact_accounting(&text);
+    for line in ["S boot function a.ts:2", "S boot function b.ts:2", "S boot function c.ts:2"] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+    assert!(!text.contains("~also"), "no representative suppression: {text}");
+    assert_eq!(
+        text.lines().filter(|l| *l == "E boot -calls-> target").count(),
+        1,
+        "name-pair edge asserted once: {text}"
+    );
 }

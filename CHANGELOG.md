@@ -41,6 +41,11 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Exact `callers`, `callees` and `impact` now assert every distinct
+  same-name definition that is call-linked, instead of one representative
+  per name with the rest counted under `~also`. Distinct definitions in
+  different files are distinct facts; only identical assertion lines are
+  deduplicated, and a same-name call edge (`run -> run`) is asserted.
 - Exact `callers`, `callees`, `impact` and `explore` now treat a function
   handed on as a value as registration context rather than dispatch: it is
   not asserted as a call, not listed as a call site and does not extend
