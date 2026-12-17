@@ -96,6 +96,18 @@ previous executable if activation fails.
 - **Options:** set `CODEGRAPHV_VERSION` (for example `v0.0.2`) to pin a version, or
   `CODEGRAPHV_INSTALL_DIR` to pick the folder.
 
+**Verify provenance manually.** Release archives and `SHA256SUMS` carry a GitHub artifact
+attestation (SLSA build provenance) created by the release workflow before publishing;
+`SHA256SUMS` alone proves integrity, not origin. With the GitHub CLI, verify a downloaded
+archive before installing it, pinning both the repository and the signer workflow:
+
+```sh
+gh attestation verify <file> -R UntaDotMy/codegraphV --signer-workflow UntaDotMy/codegraphV/.github/workflows/rust-release.yml
+```
+
+The installers do not yet verify attestations themselves — they check `SHA256SUMS` only —
+so until that enforcement lands, the manual command above is the provenance check.
+
 Then connect your agents and index a project:
 
 ```bash

@@ -22,6 +22,21 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- The Rust release workflow now pins `actions/attest-build-provenance`
+  to a full commit SHA (v4.2.2) instead of the mutable `@v4` tag, and
+  only the release job holds `contents: write`, `id-token: write` and
+  `attestations: write`; the test and build jobs are read-only
+  (previously the whole workflow held all three writes). The
+  workflow comment's verification example named the upstream
+  repository; it now names this repository and pins the signer
+  workflow, and the README documents the same manual
+  `gh attestation verify` check. The installers still check
+  `SHA256SUMS` only and do not yet verify attestations themselves.
+  Workflow and documentation change only; no program behaviour
+  change.
+
 ### Changed
 
 - The MCP `initialize` envelope no longer carries an inline `serverInfo`
