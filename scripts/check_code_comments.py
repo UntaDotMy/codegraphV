@@ -2782,7 +2782,9 @@ def mask_doc_code(doc):
         out, index = [], 0
         for match in re.finditer(r"<!--->|<!-->|<!--(.*?)--!?>|<!--(.*)|<!\[CDATA\[.*?>|<\?.*?>|<![^>]*>|</[^A-Za-z][^>]*>", source, flags=re.S):
             before = re.sub(r"\"[^\"]*\"|'[^']*'", " ", "".join(out) + source[index:match.start()]).lower()
-            if any((re.search(r"<" + raw + r"(?=[\s/>])[^>]*>(?!.*</" + raw + r"\s*>)", before, flags=re.S)) for raw in ("script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes", "plaintext")):
+            if match.group(0).lower().startswith("<![cdata[") and re.search(r"<(svg|math)(?=[\s/>])[^>]*>(?!.*</\1\s*>)", text[:match.start()], flags=re.I | re.S):
+                return match.group(0)
+            if any((re.search(r"<" + raw + r"(?=[\s/>])[^>]*>(?!.*</" + raw + r"(?:\s[^>]*)?/?>)", before, flags=re.S)) for raw in ("script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes", "plaintext")):
                 continue
             out.append(source[index:match.start()]); out.append(mask_comment_keep_raw(match)); index = match.end()
         out.append(source[index:])
@@ -2948,7 +2950,7 @@ def mask_doc_code(doc):
         return bool(css_vis and css_vis[0] in {"hidden", "collapse"}) or bool(display and display[0] == "none") or bool(visibility and visibility[0] == "hidden") or bool(until_found and visibility and visibility[0] == "revert") or (hidden and ((until_found and not (visibility and visibility[0] in {"visible", "auto", "initial"})) or (not until_found and (display is None or display[0].startswith("revert")))))
     def mask_non_rendered(source):
         """@param source: documentation text."""
-        tag_re = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9-]*)((?:[^>\"']|\"[^\"]*\"|'[^']*')*)>", re.S)
+        tag_re = re.compile(r"<(/?)([A-Za-z][^\s/>]*)((?:[^>\"']|\"[^\"]*\"|'[^']*')*)>", re.S)
         void = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
         raw = {"script", "style", "template", "title", "textarea", "xmp", "iframe", "noembed", "noframes", "plaintext"}
         out, index, stack = [], 0, []
@@ -2958,13 +2960,13 @@ def mask_doc_code(doc):
                 out.append(source[index:])
                 return "".join(out)
             tag = match.group(2).lower()
-            if not match.group(1) and tag in {"xmp", "plaintext", "textarea"} and not non_rendered(tag, match.group(3)):
-                close = re.search(r"</" + tag + r"(?:\s[^>]*)?/?>", source[match.end():], flags=re.I)
-                end = match.end() + close.end() if close else len(source)
-                out.append(source[index:end]); index = end; continue
             inherited = {}
             for _, props in stack:
                 inherited.update(props)
+            if not match.group(1) and tag in {"xmp", "plaintext", "textarea"} and not non_rendered(tag, match.group(3), inherited):
+                close = re.search(r"</" + tag + r"(?:\s[^>]*)?/?>", source[match.end():], flags=re.I)
+                end = match.end() + close.end() if close else len(source)
+                out.append(source[index:end]); index = end; continue
             if match.group(1):
                 for pos in range(len(stack) - 1, -1, -1):
                     if stack[pos][0] == tag:
@@ -2982,6 +2984,18 @@ def mask_doc_code(doc):
                             val = re.sub(r"!\s*important$", "", val.strip(), flags=re.I).strip()
                             if name not in props or imp or not props[name][1]:
                                 props[name] = (val, imp)
+                    for name in list(props):
+                        val, imp = props[name]
+                        if val.lower() in {"inherit", "unset"}:
+                            props[name] = inherited.get(name, ("initial", imp))
+                        else:
+                            for _ in range(8):
+                                # @param m: var match.
+                                sub = re.sub(r"var\(\s*(--[\w-]+)\s*(?:,([^)]*))?\)", lambda m: (props.get(m.group(1), inherited.get(m.group(1), ((m.group(2) or "initial").strip(), False)))[0]), val, flags=re.I)
+                                if sub == val:
+                                    break
+                                val = sub
+                            props[name] = (val, imp)
                     stack.append((tag, props))
                 out.append(source[index:match.end()])
                 index = match.end()
@@ -3044,6 +3058,8 @@ def mask_doc_code(doc):
                 if not inner.group(1) and (not scope_depth and (tag != "p" or not button_depth)) and ((tag == "p" and name in {"address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "center", "dialog", "dir", "header", "hgroup", "hr", "listing", "main", "menu", "nav", "ol", "p", "pre", "search", "section", "summary", "table", "ul", "xmp"}) or (tag == "li" and name == "li" and not list_depth) or (tag in {"dt", "dd"} and name in {"dt", "dd"}) or (tag in {"td", "th"} and name in {"td", "th", "tr"}) or (tag == "option" and name in {"option", "optgroup"}) or (tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and name in {"h1", "h2", "h3", "h4", "h5", "h6"} and not seen_start) or (tag == "tr" and name == "tr") or (tag in {"a", "button"} and name == tag)):
                     end = inner.start()
                     break
+                if tag == "li" and inner.group(1) and name in {"ul", "ol", "menu"} and not list_depth and depth == 1:
+                    end = inner.start(); break
                 if tag == "li" and name in {"ul", "ol", "menu"}:
                     if inner.group(1) and depth > 1:
                         depth -= 1
@@ -3069,7 +3085,15 @@ def mask_doc_code(doc):
                 elif tag not in {"script", "style", "title", "p", "li", "dt", "dd", "tr", "td", "th", "option", "h1", "h2", "h3", "h4", "h5", "h6", "a", "button", "form"}:
                     depth += 1
             out.append(source[index:match.start()])
-            out.append(re.sub(r"[^\n]", " ", source[match.start():end]))
+            segment = source[match.start():end]
+            if re.search(r"visibility\s*:\s*(hidden|collapse)", match.group(3), flags=re.I):
+                visible = re.search(r"<([A-Za-z][^\s/>]*)[^>]*style\s*=\s*(?:\"[^\"]*visibility\s*:\s*visible[^\"]*\"|'[^']*visibility\s*:\s*visible[^']*')", segment, flags=re.I)
+                if visible:
+                    close = re.search(r"</" + re.escape(visible.group(1)) + r"\s*>", segment[visible.end():], flags=re.I)
+                    vend = visible.end() + close.end() if close else len(segment)
+                    segment = re.sub(r"[^\n]", " ", segment[:visible.start()]) + segment[visible.start():vend] + re.sub(r"[^\n]", " ", segment[vend:])
+                    out.append(segment); index = end; continue
+            out.append(re.sub(r"[^\n]", " ", segment))
             index = end
     text = mask_non_rendered(text)
     text = re.sub(r"<(code|pre)\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>(.*?)</\1\s*>|<(code|pre)\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>(.*)", mask_html, text, flags=re.S | re.I)
