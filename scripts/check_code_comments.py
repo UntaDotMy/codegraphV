@@ -3004,7 +3004,7 @@ def mask_doc_code(doc):
                 close = re.search(r"</" + tag + r"(?:\s[^>]*)?/?>", source[match.end():], flags=re.I)
                 end = len(source) if tag == "plaintext" else match.end() + close.end() if close else len(source)
                 out.append(source[index:end]); index = end; continue
-            if not match.group(1) and not bool(re.search(r"(?:\s|\"|')/>$|^<[A-Za-z][^\s/>]*/>$", match.group(0))) and ((tag == "defs" and any(name == "svg" for name, _ in stack) and not (any(name == "foreignobject" for name, _ in stack) and max(pos for pos,(name,_) in enumerate(stack) if name=="svg") < max(pos for pos,(name,_) in enumerate(stack) if name=="foreignobject"))) or (tag == "annotation-xml" and any(name == "math" for name, _ in stack) and (not any(name in {"mtext", "annotation-xml"} for name, _ in stack) or max(pos for pos,(name,_) in enumerate(stack) if name=="math") > max(pos for pos,(name,_) in enumerate(stack) if name in {"mtext", "annotation-xml"})) and (lambda enc: not enc or html.unescape(enc.group(1).strip("\"'")).lower() not in {"text/html", "application/xhtml+xml"})(re.search(r"(?<![-\w])encoding\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.sub(r"[A-Za-z_:][\w:.-]*\s*=\s*(?:\"[^\"]*\"|'[^']*')", lambda m: m.group(0) if m.group(0).lower().startswith("encoding") else " ", match.group(3)), flags=re.I)))):
+            if not match.group(1) and not bool(re.search(r"(?:\s|\"|')/>$|^<[A-Za-z][^\s/>]*/>$", match.group(0))) and ((tag == "defs" and any(name == "svg" for name, _ in stack) and not (any(name == "foreignobject" for name, _ in stack) and max(pos for pos,(name,_) in enumerate(stack) if name=="svg") < max(pos for pos,(name,_) in enumerate(stack) if name=="foreignobject"))) or (tag == "annotation-xml" and any(name == "math" for name, _ in stack) and (not any(name in {"mtext", "mi", "mo", "mn", "ms", "annotation-xml"} for name, _ in stack) or max(pos for pos,(name,_) in enumerate(stack) if name=="math") > max(pos for pos,(name,_) in enumerate(stack) if name in {"mtext", "mi", "mo", "mn", "ms", "annotation-xml"})) and (lambda enc: not enc or html.unescape(enc.group(1).strip("\"'")).lower() not in {"text/html", "application/xhtml+xml"})(re.search(r"(?<![-\w])encoding\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.sub(r"[A-Za-z_:][\w:.-]*\s*=\s*(?:\"[^\"]*\"|'[^']*')", lambda m: m.group(0) if m.group(0).lower().startswith("encoding") else " ", match.group(3)), flags=re.I)))):
                 depth, scan, end, nested = 1, match.end(), len(source), []
                 while True:
                     inner = tag_re.search(source, scan)
@@ -3140,12 +3140,14 @@ def mask_doc_code(doc):
                 elif name not in void:
                     seen_start += 1
                 scan = inner.end()
-                if not inner.group(1) and name not in void:
+                if not inner.group(1) and name not in void and not inner.group(0).endswith("/>"):
                     inner_counts[name] = inner_counts.get(name, 0) + 1
                 if inner.group(1) and name != tag and not scope_depth and name in [n for n, _ in stack] and not inner_counts.get(name):
                     end = inner.start(); break
                 if inner.group(1) and inner_counts.get(name):
                     inner_counts[name] -= 1
+                if inner.group(1) and name in {"section", "article", "div", "span", "main", "header", "footer", "nav"}:
+                    inner_counts = {k: v for k, v in inner_counts.items() if k == name}
                 if name != tag or scope_depth:
                     continue
                 if inner.group(1):
