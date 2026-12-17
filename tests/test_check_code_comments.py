@@ -1148,6 +1148,23 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_rust_doc_second_unit_fake_inner_and_mixed_regressions(self):
+        for text in (
+            "#[doc = \"a\"]\nfn g() {}\n/** x\ny */\n#[doc = \"z\"]\nfn h() {}\n",
+            "#[foo(doc = \"@param value: v.\")]\n#[doc = \"x\"]\nfn g(value: u8) {}\n",
+            "#[allow(dead_code)] /*! @param value: v. */ fn g(value: u8) {}\n",
+            "/** @param a: x. */ fn x(a: u8) {}\n#[doc = \"@param b: y.\"] fn g(a: u8, b: u8) {}\n",
+        ):
+            self.assertTrue(self.scan("lib.rs", text), text)
+        for text in (
+            "/// x\n/// y\nstruct S { #[doc = \"z\"] f: u8 }\n",
+            "//! x\n//! y\n/// @param value: v.\nfn g(value: u8) {}\n",
+            "#[doc=\"@param a: x.\"] #[doc=\"@param b: y.\"] fn g(a: u8, b: u8) {}\n",
+            "mod m { #[doc\n= \"@param value: v.\"] pub fn g(value: u8) {} }\n",
+            "// @param _value: v.\nfn g(_value: u8) {}\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
 
 if __name__ == "__main__":
     unittest.main()
