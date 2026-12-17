@@ -1,8 +1,7 @@
 //! Exact surface v3 (0.0.17 accuracy): canonical kind taxonomy
 //! (class/struct/interface/trait/enum/type_alias -> type, component/route
-//! -> function), non-definition kinds as context in query, one
-//! representative S per name in relations/impact (non-test first, then
-//! path/line; other definitions counted as ~also), instantiates asserted
+//! -> function), non-definition kinds as context in query, every
+//! same-name definition asserted in relations/impact, instantiates asserted
 //! as calls, ~at restricted to call-site lines (never import/reference
 //! lines), and impact asserting every call edge inside the depth-2 set.
 use std::path::Path;
@@ -81,9 +80,9 @@ fn callers_exact_at_lines_are_call_sites_only() {
 }
 
 #[test]
-fn callers_exact_one_representative_per_name() {
-    // Two definitions named dup_caller both call target_fn; exact asserts
-    // one representative S (non-test, first path) and counts the rest.
+fn callers_exact_same_name_definitions_each_assert() {
+    // Three definitions named dup_caller call target_fn; exact asserts
+    // every distinct definition, including the test-path one.
     let (dir, home) = project(&[
         ("a.py", "def target_fn():\n    return 1\n\ndef dup_caller():\n    return target_fn()\n"),
         ("b.py", "from a import target_fn\n\ndef dup_caller():\n    return target_fn()\n"),
@@ -92,11 +91,13 @@ fn callers_exact_one_representative_per_name() {
     let text = run(dir.path(), home.path(), &["callers", "target_fn", "--exact"]);
     assert_eq!(
         text.lines().filter(|l| l.starts_with("S dup_caller ")).count(),
-        1,
-        "one representative S per name: {text}"
+        3,
+        "every same-name definition asserted: {text}"
     );
-    assert!(text.contains("S dup_caller function a.py:4"), "non-test first path rep: {text}");
-    assert!(text.contains("~also n="), "other definitions counted: {text}");
+    assert!(text.contains("S dup_caller function a.py:4"), "{text}");
+    assert!(text.contains("S dup_caller function b.py:3"), "{text}");
+    assert!(text.contains("S dup_caller function tests/test_a.py:3"), "{text}");
+    assert!(!text.contains("~also"), "no representative suppression: {text}");
     assert_eq!(
         text.lines().filter(|l| *l == "E dup_caller -calls-> target_fn").count(),
         1,
