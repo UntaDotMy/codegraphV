@@ -2689,7 +2689,7 @@ def mask_doc_code(doc):
     lines = doc.split("\n")
     markers = []
     for line in lines:
-        marker = re.match(r"\s*(?:///?|/\*\*?|\*|#)?[ \t]*(```+|~~~+)(.*)$", line)
+        marker = re.match(r"\s*(?:///?|/\*\*?|\*|#)?[ \t]*(?:>[ \t]*|[-+*][ \t]+|\d+[.)][ \t]+)*(```+|~~~+)(.*)$", line)
         if marker and marker.group(1)[0] == "`" and "`" in marker.group(2):
             marker = None
         markers.append(marker)
@@ -2705,7 +2705,7 @@ def mask_doc_code(doc):
             continue
         if inline_fence is not None:
             kept.append("")
-            if re.search(re.escape(inline_fence[0]) + "{" + str(len(inline_fence)) + ",}", line):
+            if marker and marker.group(1)[0] == inline_fence[0] and len(marker.group(1)) >= len(inline_fence) and not marker.group(2).strip():
                 inline_fence = None
             continue
         if marker:
@@ -2731,14 +2731,25 @@ def mask_doc_code(doc):
         char = text[index]
         if char == "`" or text.startswith("~~~", index):
             run = len(text[index:]) - len(text[index:].lstrip(char))
-            closing = text.find(char * run, index + run)
+            closing = -1
+            position = index + run
+            while position < len(text) and (run < 3 or text[position] != "\n"):
+                if text[position] != char:
+                    position += 1
+                    continue
+                end = position + len(text[position:]) - len(text[position:].lstrip(char))
+                if end - position == run:
+                    closing = position
+                    break
+                position = end
             if closing < 0:
                 out.append(text[index:index + run])
                 index += run
                 continue
             content = text[index + run:closing]
             blank = not any(item.isalnum() for item in content)
-            out.append(" " * (closing + run - index) if blank else "code".ljust(closing + run - index))
+            name_span = re.fullmatch(r"(?:r#)?[^\W\d_][\w]*|_|\$\d+", content.strip()) and re.search(r"@param[ \t]+$", "".join(out))
+            out.append(" " * run + content + " " * run if name_span else " " * (closing + run - index) if blank else "code".ljust(closing + run - index))
             index = closing + run
             continue
         out.append(char)

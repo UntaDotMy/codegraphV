@@ -34,7 +34,8 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   over an unproven function-value variant of the same pair, and default
   callees list function values under "References (not calls)".
 - The code comment checker no longer credits `@param` examples written
-  inside Markdown code spans or fenced code blocks in documentation, or
+  inside Markdown code spans or fenced code blocks in documentation,
+  including fences after prose mentions or in block quotes and lists, or
   an escaped `\@param`, while a real `@param` whose description mentions
   code keeps its credit.
 - Upgrade and rollback version probes now retry briefly when the executable

@@ -1395,6 +1395,15 @@ class CodeCommentGateTests(unittest.TestCase):
             ("lib.rs", "/// Use ~~~ to fence.\n/// ~~~\n/// @param value: v.\n/// ~~~\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// Use ``` to fence.\n/// Details follow.\n/// ```\n/// @param value: v.\n/// ```\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// Example: ```rust\n/// @param value: v.\n/// ```\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use ```` to nest.\n/// ````\n/// @param value: v.\n/// ````\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// ```\n/// example\n/// ```\n/// Or ``` inline.\n/// ```\n/// @param value: v.\n/// ```\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Example: ```\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Example: ~~~\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// > ```\n/// > @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// - ```rust ignore\n///   @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "#[doc = \"> ```\"]\n#[doc = \"> @param value: v.\"]\nfn g(value: u8) {}\n"),
+            ("lib.rs", "#[doc = \"- ```\"]\n#[doc = \"  @param value: v.\"]\nfn g(value: u8) {}\n"),
+            ("sample.js", "/** Use ``` to fence.\n * ```\n * @param value: v.\n * ```\n */\nfunction g(value) {}\n"),
         ):
             self.assertIn("C003", self.codes(self.scan(name, text)), text)
         for name, text in (
@@ -1408,10 +1417,15 @@ class CodeCommentGateTests(unittest.TestCase):
             ("lib.rs", "/// `code \\` @param value: v. `\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// Use ``` to fence.\n/// @param value: v.\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// Use ~~~ to fence.\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// @param `value`: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// `code`` @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// ``code``` @param value: v.\nfn g(value: u8) {}\n"),
         ):
             self.assertEqual([], self.scan(name, text), text)
         after_fence = "/// Use ``` to fence.\n/// ```\n/// example\n/// ```\n/// @param value: v.\nfn g(value: u8) {}\n"
         self.assertNotIn("C003", self.codes(self.scan("lib.rs", after_fence)), after_fence)
+        longer_close = "/// > ```\n/// > @param other: w.\n/// > ````\n/// @param value: v.\nfn g(value: u8) {}\n"
+        self.assertNotIn("C003", self.codes(self.scan("lib.rs", longer_close)), longer_close)
 
 if __name__ == "__main__":
     unittest.main()
