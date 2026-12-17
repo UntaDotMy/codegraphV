@@ -3,6 +3,7 @@ import '@fontsource-variable/space-grotesk';
 import '@fontsource-variable/jetbrains-mono';
 import '../styles/tokens.css';
 import AccuracyMeter from '../components/AccuracyMeter.astro';
+import ComparisonChart from '../components/ComparisonChart.astro';
 import FeatureRow from '../components/FeatureRow.astro';
 import GraphTrace from '../components/GraphTrace.astro';
 import InstallBar from '../components/InstallBar.astro';
@@ -86,6 +87,7 @@ const stars = await getStarsLabel();
 			</section>
 
 			<AccuracyMeter />
+			<ComparisonChart />
 		</main>
 
 		<footer class="foot">
