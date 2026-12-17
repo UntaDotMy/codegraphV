@@ -22,6 +22,23 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The MCP `initialize` envelope no longer carries an inline `serverInfo`
+  icon. The base64 SVG icon was optional in MCP and cost 386 o200k / 449
+  cl100k tokens in every session (measured 2026-12-16); `serverInfo` now
+  carries name, title and version only.
+- With no default project, every MCP tool still advertises `projectPath`,
+  but the injected property is now compact: untyped and outside
+  `required`, while each tool's primary argument stays required. The
+  no-index instructions state that every tool needs
+  `projectPath=<dir with .codegraphV/>` and keep the queue-full retry
+  guidance; a call without `projectPath` still answers with `projectPath`
+  guidance and the server still validates the value. Measured
+  2026-12-16, the no-root tools list fell from 545 to 491 o200k tokens
+  (508 to 454 cl100k). With a default project the advertised schema is
+  unchanged.
+
 ### Fixed
 
 - Exact `callers`, `callees`, `impact` and `explore` now treat a function
