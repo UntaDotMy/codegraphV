@@ -2992,7 +2992,9 @@ def mask_doc_code(doc):
                 inherited.update(props)
             names = [name for name, _ in stack]
             svg_defs = "svg" in names and "defs" in names and max(pos for pos, name in enumerate(names) if name == "svg") < max(pos for pos, name in enumerate(names) if name == "defs")
-            annotation_html = bool(re.search(r"<annotation-xml[^>]*encoding\s*=\s*(?:\"(?:text/html|application/xhtml\+xml|text&#47;html)\"|'(?:text/html|application/xhtml\+xml|text&#47;html)'|(?:text/html|application/xhtml\+xml))(?=[\s/>])[^>]*>(?!.*</annotation-xml\s*>)", html.unescape(source[:match.start()]), flags=re.I))
+            ann = list(re.finditer(r"<annotation-xml([^>]*)>", html.unescape(source[:match.start()]), flags=re.I))
+            enc = re.search(r"encoding\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", ann[-1].group(1), flags=re.I) if ann else None
+            annotation_html = bool(enc and enc.group(1).strip("\"'").lower() in {"text/html", "application/xhtml+xml"})
             integration = any(name in {"foreignobject", "mtext"} for name in names) or ("annotation-xml" in names and annotation_html)
             if not match.group(1) and tag in {"xmp", "plaintext", "textarea"} and ((any(name in {"svg", "math"} for name in names) and not integration) or svg_defs):
                 close = re.search(r"</" + tag + r"(?:\s[^>]*)?/?>", source[match.end():], flags=re.I)
@@ -3212,7 +3214,7 @@ def mask_doc_code(doc):
                             seq_custom[name] = (val.strip().strip(chr(34)+chr(39)), False)
                     if blocked:
                         continue
-                    depth, vend, scan_pos = 1, len(segment), child.end()
+                    depth, vend, scan_pos = 1, child.end() if child.group(2).lower() in void else len(segment), child.end()
                     while True:
                         inner = tag_re.search(segment, scan_pos)
                         if not inner:
