@@ -36,6 +36,10 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Numeric MCP tool properties (`limit`, `depth`, `maxFiles` and the like)
+  advertise as bare properties, like the compact `projectPath`, so adding
+  the typed `offset` (integer, minimum 0) keeps the tools list inside its
+  compact size budget; the server still parses and clamps numeric values.
 - The MCP `initialize` envelope no longer carries an inline `serverInfo`
   icon. The base64 SVG icon was optional in MCP and cost 386 o200k / 449
   cl100k tokens in every session (measured 2026-12-16); `serverInfo` now

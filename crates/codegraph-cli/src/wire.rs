@@ -25,6 +25,7 @@ fn optional_filters(out: &mut Value, args: &Value) {
         }
     }
 }
+/// @param cg: indexed graph; @param args: symbol, limit and offset arguments; @param incoming: caller direction when true.
 pub fn relations(cg: &CodeGraph, args: &Value, incoming: bool) -> Result<Value> {
     let rich = codegraph_mcp::render::relation_data(cg, args, incoming)?;
     let direction = if incoming { "callers" } else { "callees" };

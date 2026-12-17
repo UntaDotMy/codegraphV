@@ -19,7 +19,6 @@ fn project(dir: &std::path::Path) {
         format!("import {{ helper }} from './lib';\n{callers}"),
     )
     .unwrap();
-    // Alphabetically first, but a test row: it must sort after production rows.
     fs::write(
         dir.join("src/a.test.ts"),
         "import { helper } from './lib';\nexport function testCaller() { return helper(); }\n",
@@ -34,6 +33,15 @@ fn project(dir: &std::path::Path) {
         format!("{callees}export function hub() {{ {calls} }}\n"),
     )
     .unwrap();
+}
+
+/// @param text: search answer text.
+fn search_names(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| l.strip_prefix("**").and_then(|l| l.split("**").next()))
+        .filter(|n| n.starts_with("target"))
+        .map(str::to_string)
+        .collect()
 }
 
 /// @param data: relation data; @param key: direction key holding the rows.
@@ -51,7 +59,7 @@ fn offset_pages_past_the_hundred_row_cap() {
     let dir = tempfile::tempdir().unwrap();
     project(dir.path());
     let cg = CodeGraph::init_and_index(dir.path().to_str().unwrap(), None).unwrap();
-    let total = CALLERS + 1;
+    let total = CALLERS + 3;
 
     let first = render::relation_data(&cg, &json!({"symbol": "helper", "limit": 100}), true).unwrap();
     assert_eq!(first["total"], total);
@@ -83,9 +91,8 @@ fn offset_pages_past_the_hundred_row_cap() {
     let second_names = names(&second, "callers");
     assert_eq!(
         second_names,
-        ["caller100", "caller101", "caller102", "caller103", "caller104", "testCaller"]
+        ["caller100", "caller101", "caller102", "caller103", "caller104", "testCaller", "callers.ts", "a.test.ts"]
     );
-    // Per-definition rows page identically to the union rows.
     assert_eq!(names(&second["definitions"][0], "callers"), second_names);
     assert_eq!(second["definitions"][0]["nextOffset"], Value::Null);
     let text = render::relations(
@@ -97,8 +104,9 @@ fn offset_pages_past_the_hundred_row_cap() {
     .message();
     assert!(text.contains(&format!("Showing 101-{total} of {total}.")), "{text}");
     assert!(text.contains("- testCaller (function)"), "{text}");
+    assert!(text.contains("- callers.ts (file)"), "{text}");
+    assert!(text.contains("- a.test.ts (file)"), "{text}");
 
-    // Callees page the same way.
     let callees = render::relation_data(
         &cg,
         &json!({"symbol": "hub", "limit": 100, "offset": 100}),
@@ -136,7 +144,7 @@ fn an_offset_past_the_end_shows_an_empty_page_with_the_total() {
     let dir = tempfile::tempdir().unwrap();
     project(dir.path());
     let cg = CodeGraph::init_and_index(dir.path().to_str().unwrap(), None).unwrap();
-    let total = CALLERS + 1;
+    let total = CALLERS + 3;
     for offset in [total, 999] {
         let data = render::relation_data(
             &cg,
@@ -174,6 +182,7 @@ fn the_tool_schemas_advertise_a_non_negative_integer_offset() {
         let offset = &tool["inputSchema"]["properties"]["offset"];
         assert_eq!(offset["type"], "integer", "{name}");
         assert_eq!(offset["minimum"], 0, "{name}");
+        assert!(tool["inputSchema"]["properties"].get("limit").is_some(), "{name}");
     }
 }
 
@@ -190,14 +199,7 @@ fn search_offset_pages_past_the_hundred_row_cap() {
     let first = render::search(&cg, &json!({"query": "target", "kind": "function", "limit": 100})).unwrap();
     assert!(first.contains("**Search Results (100 found)**"), "{first}");
     assert!(first.contains("Showing 1-100; pass offset 100 for the next page."), "{first}");
-    let page_names = |text: &str| -> Vec<String> {
-        text.lines()
-            .filter_map(|l| l.strip_prefix("**").and_then(|l| l.split("**").next()))
-            .filter(|n| n.starts_with("target"))
-            .map(str::to_string)
-            .collect()
-    };
-    let first_names = page_names(&first);
+    let first_names = search_names(&first);
     assert_eq!(first_names.len(), 100);
 
     let second = render::search(
@@ -207,15 +209,13 @@ fn search_offset_pages_past_the_hundred_row_cap() {
     .unwrap();
     assert!(second.contains("**Search Results (5 found)**"), "{second}");
     assert!(second.contains("Showing 101-105."), "{second}");
-    let second_names = page_names(&second);
+    let second_names = search_names(&second);
     assert_eq!(second_names.len(), 5);
     assert!(
         second_names.iter().all(|n| !first_names.contains(n)),
         "pages are disjoint: {second_names:?}"
     );
 
-    // Offset 0 is the omitted-offset answer; a page past the end says so
-    // instead of claiming the query found nothing.
     let omitted = render::search(&cg, &json!({"query": "target", "kind": "function"})).unwrap();
     let zero = render::search(&cg, &json!({"query": "target", "kind": "function", "offset": 0})).unwrap();
     assert_eq!(omitted, zero);

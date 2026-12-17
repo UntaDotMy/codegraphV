@@ -21,6 +21,7 @@ pub fn lookup(cg: &CodeGraph, symbol: &str) -> Result<Vec<Node>> {
     let go = |file: &str| reader.package_of(file);
     Ok(lookup_symbol_nodes(cg.store().as_ref(), symbol, Some(&go))?.nodes)
 }
+/// @param cg: indexed graph; @param args: query, kind, limit and offset arguments.
 pub fn search(cg: &CodeGraph, args: &Value) -> Result<String> {
     let query = match required(args, "query") {
         Ok(s) => s,
@@ -32,7 +33,6 @@ pub fn search(cg: &CodeGraph, args: &Value) -> Result<String> {
         .map(|k| vec![k]);
     let limit = number(args, "limit", 10, 1, 100);
     let offset = number(args, "offset", 0, 0, usize::MAX);
-    // One sentinel row past the page says whether another page exists.
     let mut results = cg.search_nodes(
         query,
         &SearchOptions {

@@ -1580,6 +1580,7 @@ fn run() -> Result<()> {
     }
     Ok(())
 }
+/// @param s: symbol command arguments; @param callers: incoming direction when true.
 fn symbol_command(s: Symbol, callers: bool) -> Result<()> {
     ensure_fresh(&s.project)?;
     let cg = open_read_only(&s.project, true)?;
