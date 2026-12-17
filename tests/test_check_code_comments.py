@@ -1373,5 +1373,25 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertEqual([], self.scan("sample.js", "// @param value - v.\nfunction g(value) {}\n"))
         self.assertEqual([], self.scan("sample.ts", "// @param value - v.\nfunction g(value: number) {}\n"))
 
+    def test_param_in_doc_code_span_or_fence_earns_no_credit(self):
+        for name, text in (
+            ("lib.rs", "/// `@param value: v.`\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// ``@param value: v.``\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// \\@param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// ```\n/// @param value: v.\n/// ```\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// ~~~rust\n/// @param value: v.\n/// ~~~\nfn g(value: u8) {}\n"),
+            ("lib.rs", "#[doc = \"`@param value: v.`\"]\nfn g(value: u8) {}\n"),
+            ("sample.js", "/** `@param value: v.` */\nfunction g(value) {}\n"),
+            ("sample.py", "def g(value):\n    \"\"\"```\n    @param value: v.\n    ```\"\"\"\n    pass\n"),
+        ):
+            self.assertIn("C003", self.codes(self.scan(name, text)), text)
+        for name, text in (
+            ("lib.rs", "/// @param value: the `other` value.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// @param value: `other`\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// @param value: v. Example: `@param other: w.`\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// @param value: a \\` b.\nfn g(value: u8) {}\n"),
+        ):
+            self.assertEqual([], self.scan(name, text), text)
+
 if __name__ == "__main__":
     unittest.main()

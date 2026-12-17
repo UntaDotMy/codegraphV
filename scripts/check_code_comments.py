@@ -2684,8 +2684,33 @@ def find_functions(path, lines, code_lines=None):
     return functions
 
 
+def mask_doc_code(doc):
+    """@param doc: documentation comment text."""
+    kept = []
+    fence = None
+    for line in doc.split("\n"):
+        marker = re.match(r"\s*(?:///?|/\*\*?|\*|#)?[ \t]*(```+|~~~+)", line)
+        if fence is not None:
+            kept.append("")
+            if marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence):
+                fence = None
+            continue
+        if marker:
+            fence = marker.group(1)
+            kept.append("")
+            continue
+        kept.append(line)
+    text = "\n".join(kept)
+    text = text.replace("\\`", " ").replace("\\@param", " param")
+    def replace_span(match):
+        """@param match: inline code span match."""
+        return " " * len(match.group(0)) if match.group(2).lstrip().startswith("@param") else "code".ljust(len(match.group(0)))
+    return re.sub(r"(`+)((?:(?!\1).)*?)\1", replace_span, text, flags=re.S)
+
+
 def documented_params(doc):
     """@param doc: documentation comment text."""
+    doc = mask_doc_code(doc)
     name = r"\[?\*{0,2}(?:r#)?(\$?[_$]*[^\W\d_][\w\u0300-\u036f]*|\$?\d+|\$@|\$\*|_)(?:=[^\]\s]*)?\]?"
     found = []
     for pattern in (

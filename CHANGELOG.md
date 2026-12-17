@@ -33,6 +33,10 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   other references under a limit, edge deduplication keeps a direct call
   over an unproven function-value variant of the same pair, and default
   callees list function values under "References (not calls)".
+- The code comment checker no longer credits `@param` examples written
+  inside Markdown code spans or fenced code blocks in documentation, or
+  an escaped `\@param`, while a real `@param` whose description mentions
+  code keeps its credit.
 - The code comment checker now distinguishes inline Rust closures from
   stored closures across binding, container, field, return, tail and
   storing-call contexts, including typed closure parameters and channel
