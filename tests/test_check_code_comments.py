@@ -1416,6 +1416,16 @@ class CodeCommentGateTests(unittest.TestCase):
             ("sample.js", "/** Usage: ```js ignore\n * @param value: v.\n */\nfunction g(value) {}\n"),
             ("sample.py", "def g(value):\n    \"\"\"Usage: ```python ignore\n    @param value: v.\n    \"\"\"\n    pass\n"),
             ("lib.rs", "#[doc = \"Usage: ```rust ignore\"]\n#[doc = \"@param value: v.\"]\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use a fence like ```rust ignore\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use a fence like ```rust ignore\n/// @param value: v.\n/// ```\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use a fence like ~~~rust ignore\n/// @param value: v.\n/// ~~~\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use a fence like ``` rust ignore\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use a fence like ````rust ignore should_panic\n/// @param value: v.\n/// ````\nfn g(value: u8) {}\n"),
+            ("sample.js", "/** Use a fence like ```js ignore\n * @param value: v.\n */\nfunction g(value) {}\n"),
+            ("sample.js", "/** Use a fence like ~~~js ignore\n * @param value: v.\n * ~~~\n */\nfunction g(value) {}\n"),
+            ("sample.py", "def g(value):\n    \"\"\"Use a fence like ```python ignore\n    @param value: v.\n    \"\"\"\n    pass\n"),
+            ("sample.py", "def g(value):\n    \"\"\"Use a fence like ~~~python ignore\n    @param value: v.\n    ~~~\"\"\"\n    pass\n"),
+            ("lib.rs", "#[doc = \"Use a fence like ```rust ignore\"]\n#[doc = \"@param value: v.\"]\nfn g(value: u8) {}\n"),
         ):
             self.assertIn("C003", self.codes(self.scan(name, text)), text)
         for name, text in (
@@ -1437,12 +1447,16 @@ class CodeCommentGateTests(unittest.TestCase):
             ("lib.rs", "/// Use ``` or ````\n/// @param value: v.\nfn g(value: u8) {}\n"),
             ("sample.js", "/** @param `value$`: v. */\nfunction g(value$) {}\n"),
             ("sample.js", "/** @param `$`: v. */\nfunction g($) {}\n"),
+            ("lib.rs", "/// Mention ```rust in prose.\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// @param value: v. Mention ```rust ignore fences.\nfn g(value: u8) {}\n"),
         ):
             self.assertEqual([], self.scan(name, text), text)
         after_fence = "/// Use ``` to fence.\n/// ```\n/// example\n/// ```\n/// @param value: v.\nfn g(value: u8) {}\n"
         self.assertNotIn("C003", self.codes(self.scan("lib.rs", after_fence)), after_fence)
         longer_close = "/// > ```\n/// > @param other: w.\n/// > ````\n/// @param value: v.\nfn g(value: u8) {}\n"
         self.assertNotIn("C003", self.codes(self.scan("lib.rs", longer_close)), longer_close)
+        prose_fence_close = "/// Use a fence like ```rust ignore\n/// @param other: w.\n/// ```\n/// @param value: v.\nfn g(value: u8) {}\n"
+        self.assertNotIn("C003", self.codes(self.scan("lib.rs", prose_fence_close)), prose_fence_close)
 
 if __name__ == "__main__":
     unittest.main()
