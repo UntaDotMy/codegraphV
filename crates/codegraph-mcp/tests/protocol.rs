@@ -75,7 +75,7 @@ fn no_root_schema_keeps_project_path_compact_on_all_nine_tools() {
             definition["name"]
         );
     }
-    // Optional numeric/boolean/integer types are compacted away in
+    // Optional numeric/boolean types are compacted away in
     // no-root discovery; names, required and enum stay advertised.
     for definition in &definitions {
         let schema = &definition["inputSchema"];
@@ -83,10 +83,8 @@ fn no_root_schema_keeps_project_path_compact_on_all_nine_tools() {
         for (name, property) in schema["properties"].as_object().unwrap() {
             if required.iter().all(|v| v != name) {
                 assert!(
-                    !matches!(
-                        property["type"].as_str(),
-                        Some("number" | "boolean" | "integer")
-                    ),
+                    name == "line"
+                        || !matches!(property["type"].as_str(), Some("number" | "boolean")),
                     "{}: {name} keeps a compacted type",
                     definition["name"]
                 );
@@ -103,8 +101,8 @@ fn no_root_schema_keeps_project_path_compact_on_all_nine_tools() {
     );
     let compact = serde_json::to_string(&definitions).unwrap();
     assert!(
-        compact.len() <= 1672,
-        "no-root tools compact is {} bytes, over the 1672 budget",
+        compact.len() <= 1703,
+        "no-root tools compact is {} bytes, over the 1703 budget",
         compact.len()
     );
     let indexed = codegraph_mcp::tools::tool_definitions(false);

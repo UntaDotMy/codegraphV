@@ -1,5 +1,5 @@
 //! Retrieval presentation shared by the native CLI and MCP server.
-use crate::tools::{number, required, ToolResult};
+use crate::tools::{boolean, number, required, ToolResult};
 use codegraph_core::{
     utils::{validate_path_within_root, ValidateOptions, CONFIG_LEAF_LANGUAGES},
     CodeGraph,
@@ -552,10 +552,10 @@ pub fn node(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
                 out.push('\n');
             }
         }
-        if args["includeCode"].as_bool() == Some(true) && stale {
+        if boolean(args, "includeCode", false) && stale {
             out.push('\n');
             out.push_str(&stale_node_body(cg, n));
-        } else if args["includeCode"].as_bool() == Some(true) {
+        } else if boolean(args, "includeCode", false) {
             if let Some(code) = cg.get_code(&n.id)? {
                 out.push_str(&format!(
                     "\n```{}\n{}\n```\n",
@@ -741,7 +741,7 @@ pub fn file_view(cg: &CodeGraph, file: &str, args: &Value) -> Result<ToolResult>
             )
         }
     );
-    if args["symbolsOnly"] == true || CONFIG_LEAF_LANGUAGES.contains(&f.language.as_str()) {
+    if boolean(args, "symbolsOnly", false) || CONFIG_LEAF_LANGUAGES.contains(&f.language.as_str()) {
         if CONFIG_LEAF_LANGUAGES.contains(&f.language.as_str()) {
             out.push_str("**Keys (values withheld for safety)**\n");
         }
@@ -1772,7 +1772,7 @@ pub fn files(cg: &CodeGraph, args: &Value) -> Result<String> {
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     let format = args["format"].as_str().unwrap_or("tree");
-    let metadata = args["includeMetadata"].as_bool().unwrap_or(true);
+    let metadata = boolean(args, "includeMetadata", true);
     let max_depth = number(args, "maxDepth", usize::MAX, 1, usize::MAX);
     if format == "package" {
         use crate::owning_package::{group_files_by_package, package_group_title, package_listing_title};
@@ -1873,7 +1873,7 @@ pub fn context(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     let options = BuildContextOptions {
         format: Some(ContextFormat::Markdown),
         max_nodes: args.get("maxNodes").map(|_| crate::tools::number(args, "maxNodes", 20, 1, 200)),
-        include_code: Some(args.get("includeCode").and_then(Value::as_bool).unwrap_or(true)),
+        include_code: Some(boolean(args, "includeCode", true)),
         ..Default::default()
     };
     let text = match cg.build_context(&TaskInput::Text(task.to_owned()), &options)? {

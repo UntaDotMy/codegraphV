@@ -38,11 +38,12 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   2026-12-16, the no-root tools list fell from 545 to 491 o200k tokens
   (508 to 454 cl100k). With a default project the advertised schema is
   unchanged.
-- No-root MCP discovery is more compact: optional numeric, boolean and
-  integer property types are no longer advertised when there is no
-  default project, while tool names, required arguments and enums stay
-  and the handler still validates values. The compact no-root tools
-  list falls from 1,902 to 1,672 bytes; indexed discovery is unchanged.
+- No-root MCP discovery is more compact: optional numeric and boolean
+  property types are no longer advertised when there is no default
+  project, while tool names, required arguments, enums and the strict
+  `line`/`column` types stay and the handler still validates values,
+  including "true"/"false" boolean strings. The compact no-root tools
+  list falls from 1,902 to 1,703 bytes; indexed discovery is unchanged.
 
 ### Fixed
 

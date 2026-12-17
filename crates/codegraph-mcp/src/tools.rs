@@ -112,10 +112,8 @@ pub fn tool_definitions(require_project: bool) -> Vec<Value> {
                 .unwrap_or_default();
             if let Some(properties) = schema["properties"].as_object_mut() {
                 for (name, property) in properties {
-                    let compact_type = matches!(
-                        property["type"].as_str(),
-                        Some("number" | "boolean" | "integer")
-                    );
+                    let compact_type = name != "line"
+                        && matches!(property["type"].as_str(), Some("number" | "boolean"));
                     if compact_type && !required.contains(name) {
                         if let Some(property) = property.as_object_mut() {
                             property.remove("type");
@@ -488,6 +486,18 @@ pub fn number(args: &Value, name: &str, default: usize, min: usize, max: usize) 
         .map(|n| n as usize)
         .unwrap_or(default)
         .clamp(min, max)
+}
+/// @param args - tool arguments object.
+/// @param name - boolean argument name.
+/// @param default - value when absent or not a boolean string.
+/// @returns the boolean argument, accepting "true"/"false" strings.
+pub fn boolean(args: &Value, name: &str, default: bool) -> bool {
+    match args.get(name) {
+        Some(Value::Bool(value)) => *value,
+        Some(Value::String(value)) if value == "true" => true,
+        Some(Value::String(value)) if value == "false" => false,
+        _ => default,
+    }
 }
 /// The longest string argument a tool takes, a query included.
 pub const MAX_ARGUMENT_CHARS: usize = 10_000;
