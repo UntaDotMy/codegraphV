@@ -1087,7 +1087,7 @@ def preceding_doc(lines, start, suffix):
 
 def same_line_block_doc(line, column):
     """@param line: source line. @param column: declaration column."""
-    candidates = [match for match in re.finditer(r"/\*.*?\*/", line[:column]) if "@param" in match.group(0)]
+    candidates = [match for match in re.finditer(r"/\*.*?\*/", line[:column]) if match.group(0).startswith("/**") and "@param" in match.group(0)]
     for match in reversed(candidates):
         between = mask_strings(line[match.end():column])
         if ";" not in between and "}" not in between and not re.search(r"#\s*!\s*\[", between):

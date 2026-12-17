@@ -1138,6 +1138,23 @@ class CodeCommentGateTests(unittest.TestCase):
         findings = self.scan("lib.rs", "mod m { #[doc = \"@param value: v.\"] fn g(value: u8) {} fn h(value: u8) {} }\n")
         self.assertEqual(["h missing @param value"], [item.message for item in findings])
 
+    def test_rust_plain_block_comment_earns_no_same_line_param_credit(self):
+        for text in (
+            "mod m { /* TODO(#1): #[doc = \"@param value: v.\"] */ fn g(value: u8) {} }\n",
+            "mod m { /* #[doc = \"@param value: v.\"] */ fn g(value: u8) {} }\n",
+            "mod m { /* TODO(#1): @param value: v. */ fn g(value: u8) {} }\n",
+            "/* TODO(#1): @param value: v. */ fn g(value: u8) {}\n",
+            "mod m { /*! @param value: v. */ fn g(value: u8) {} }\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        for text in (
+            "mod m { /** @param value: v. */ fn g(value: u8) {} }\n",
+            "/** @param value: v. */ fn g(value: u8) {}\n",
+            "mod m { /** @param value: v. */ #[inline] fn g(value: u8) {} }\n",
+            "mod m { #[doc = \"@param value: v.\"] #[inline] fn g(value: u8) {} }\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
 
 if __name__ == "__main__":
     unittest.main()
