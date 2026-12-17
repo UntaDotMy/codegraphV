@@ -19,11 +19,13 @@ memo_map!(GetStateFileMemo, String, bool);
 memo_map!(SelectorNamesMemo, String, Rc<std::collections::HashSet<String>>);
 
 /// `foo.bar.baz(...)` — a member call through at least two dots that no earlier strategy resolved.
+/// An element segment counts as a hop (`list[].run()`, `h.items[].run()`).
 pub fn is_unresolved_js_member_call(r: &UnresolvedRef) -> bool {
     is_calls(r)
         && is_js_ts(r.language)
         && !re!(r"^(?:this|window)\.").is_match(&r.reference_name)
-        && re!(r"^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*){2,}$").is_match(&r.reference_name)
+        && (re!(r"^[A-Za-z_$][\w$]*(?:\[\])?(?:\.[A-Za-z_$][\w$]*(?:\[\])?){2,}$").is_match(&r.reference_name)
+            || re!(r"^[A-Za-z_$][\w$]*\[\]\.[A-Za-z_$][\w$]*$").is_match(&r.reference_name))
 }
 
 /// The smallest function/method line a reference sits inside (1 at file level).

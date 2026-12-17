@@ -25,6 +25,9 @@ use super::object_literal::{es_class_supertypes, es_inherited_method, resolve_ob
 use super::pending::*;
 use super::php::*;
 use super::python_attr::match_python_attr_call;
+use super::receiver_chain::{
+    match_cast_receiver_call, match_property_chain_call, match_ts_local_propagated_call,
+};
 use super::python_scope::{is_python_outside_module_receiver, python_fixture_return_type};
 use super::reach::{is_anonymous_member, is_lexically_reachable};
 use super::ruby::{ruby_constant_qn, ruby_instance_method_of, ruby_methods_of_kind_first, ruby_scope_at, RubyMethodKind};
@@ -747,6 +750,20 @@ fn js_file_assigns_member(file: &str, name: &str, ctx: &Ctx) -> bool {
 }
 
 pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
+    // Receiver type propagation (TS/Java): a cast receiver, or a
+    // property/getter/element chain (`this.h.alpha.run()`,
+    // `h.alpha.run()`), resolves on the propagated type or not at all —
+    // never by method-name guessing. Untyped chains fall through.
+    if is_calls(r) {
+        match match_cast_receiver_call(r, ctx) {
+            Tri::Undefined => {}
+            decided => return decided.value(),
+        }
+        match match_property_chain_call(r, ctx) {
+            Tri::Undefined => {}
+            decided => return decided.value(),
+        }
+    }
     if r.language == Language::Python && r.is_kind(EdgeKind::Calls) && re!(r"\]\.\w+$").is_match(&r.reference_name) {
         return match_python_element_call(r, ctx);
     }
@@ -1131,6 +1148,18 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
                     inferred_type = Some(n.clone())
                 }
                 _ => return None,
+            }
+        }
+        // A TS local set from a call result, a for-of element, or an
+        // array-callback element is typed by propagation
+        // (`const a = m.make(); a.run()`).
+        if inferred_type.is_none()
+            && dot
+            && re!(r"^[A-Za-z_$][\w$]*$").is_match(&object_or_class)
+        {
+            match match_ts_local_propagated_call(&object_or_class, &method_name, r, ctx) {
+                Tri::Undefined => {}
+                decided => return decided.value(),
             }
         }
         // A TS/JS receiver the calling function doesn't type is read by its binding in scope at

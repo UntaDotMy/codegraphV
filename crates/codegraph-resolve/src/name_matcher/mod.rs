@@ -149,6 +149,7 @@ pub mod dart_code;
 pub mod dart;
 pub mod dart_chain;
 pub mod new_receiver;
+pub mod receiver_chain;
 
 pub use gate::gate_language_match;
 pub use std_methods::is_std_method_name;
@@ -185,6 +186,10 @@ pub use python_scope::is_import_shadowed_by_python_binding;
 pub use reach::crosses_workspace_root;
 pub use js_store::{is_unresolved_js_member_call, match_js_store_binding_call};
 pub use object_literal::{match_object_path_call, resolve_object_literal_binding, this_scope_caller};
+pub use receiver_chain::{
+    match_cast_receiver_call, match_java_element_call, match_property_chain_call,
+    match_receiver_call_chain, match_ts_local_propagated_call,
+};
 
 #[cfg(test)]
 mod tests {

@@ -404,6 +404,17 @@ codegraphV migrate              move over from the original codegraph
 
 `codegraphV <command> --help` lists each command's options.
 
+`query`, `callers`, `callees`, `impact` and `explore` also accept `--exact`,
+which prints compact labelled facts instead of prose: a `!exact` header,
+`S` symbol and `E` edge assertions, `P[...]` path assertions, and
+`~`-prefixed context lines that assert nothing. In exact mode a function
+handed on as a value is registration context, not dispatch: it is never
+asserted as a call, never listed as a call site and never extends impact
+depth, and a synthesized hop without proven function-value identity stays
+context. Relation rows and same-name representatives order direct calls
+before proven function values before other references, before any limit
+applies.
+
 ## Getting useful answers from your agent
 
 Start with `codegraphV_explore` and name the symbols or files you need. For a call path,
@@ -459,6 +470,21 @@ cargo test --workspace --release
 The TypeScript engine stays in `src/` as the parity reference. `scripts/bench/lang_parity.py`
 diffs the two graphs on any repo, `scripts/bench/bench.py` reproduces the tables above, and
 `cargo xtask check-names` checks that no user-visible text still uses the original's names.
+
+## Changelog
+
+Release history lives in three places, all in this repository:
+
+- [`CHANGELOG.md`](CHANGELOG.md) — unreleased changes, plus the inherited upstream
+  history kept for provenance (see the note at the top of that file).
+- [`release-notes/`](release-notes/) — one file per codegraphV release,
+  [v0.0.1](release-notes/v0.0.1.md) through [v0.0.16](release-notes/v0.0.16.md).
+- [GitHub Releases](https://github.com/UntaDotMy/codegraphV/releases) — the published
+  release for each version, with its downloadable archives.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Code comments follow the [code comment, `@param` and documentation standard](docs/code-comment-standard.md): comment blocks of at most two lines, no summary `//` comments, `@param` for every named parameter, independent review, and documentation in the same change.
 
 ## License
 

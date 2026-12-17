@@ -1,8 +1,18 @@
 # Changelog
 
-All notable changes to CodeGraph are documented here. Each entry also ships as
-a [GitHub Release](https://github.com/colbymchenry/codegraph/releases) tagged
-`vX.Y.Z`, which is where most people will look.
+All notable changes to codegraphV are documented here. codegraphV is the Rust
+rewrite of CodeGraph by Colby McHenry (see the credit in
+[`README.md`](README.md)); this repository is
+[UntaDotMy/codegraphV](https://github.com/UntaDotMy/codegraphV). Each codegraphV
+release also ships as a
+[GitHub Release](https://github.com/UntaDotMy/codegraphV/releases) tagged
+`vX.Y.Z`, with per-version notes in [`release-notes/`](release-notes/)
+(v0.0.1 through v0.0.16 so far), which is where most people will look.
+
+The `[Unreleased]` section below collects changes for the next codegraphV
+release. The numbered entries after it (starting at `[1.6.2]`) are the
+inherited history of the original CodeGraph project, kept unchanged for
+provenance: those version numbers are upstream's, not codegraphV releases.
 
 Each release opens with a short **Highlights** list — the handful of things most
 users will notice — followed by the full notes.
@@ -11,6 +21,94 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+### Fixed
+
+- Exact `callers`, `callees`, `impact` and `explore` now treat a function
+  handed on as a value as registration context rather than dispatch: it is
+  not asserted as a call, not listed as a call site and does not extend
+  impact depth, and a synthesized hop whose function-value identity is not
+  proven stays context on every exact surface. Relation rows and same-name
+  representatives order direct calls before proven function values before
+  other references under a limit, edge deduplication keeps a direct call
+  over an unproven function-value variant of the same pair, and default
+  callees list function values under "References (not calls)".
+  Callback-channel, event-emitter and Go function-field synthesized edges
+  now carry function-value identity propagated only from the matching
+  registration reference; fallback resolution stays unproven, so exact
+  surfaces keep those hops as context until a proven-identity producer
+  lands.
+- The code comment checker no longer credits `@param` examples written
+  inside Markdown code spans or fenced code blocks in documentation,
+  including multi-token fence info strings after prose mentions, spaced
+  info strings naming a language outside the known list with a
+  recognised fence attribute, fences in block quotes and lists, or an
+  escaped `\@param`, while a real `@param` whose description mentions
+  code keeps its credit.
+- Upgrade and rollback version probes now retry briefly when the executable
+  is busy (`ETXTBSY`), instead of treating a transient freshly written binary
+  as broken.
+- The code comment checker now distinguishes inline Rust closures from
+  stored closures across binding, container, field, return, tail and
+  storing-call contexts, including typed closure parameters and channel
+  `try_send`, does not demand `@param` for unnamed function-pointer
+  parameters, and rescans the included Rust target subtree whose own or
+  ancestor `mod`, `include!`, path or controlling attribute declaration
+  changed, without rescanning sibling targets. Documentation above a
+  `mod`, `impl`, `trait`, `extern` or macro item no longer credits a
+  callable inside it, and braced const-generic associated-type arguments
+  keep legitimate documentation credit. The same rule now also covers
+  same-line block documentation before a container item, documentation
+  written inside a container after its opening brace, consecutive braced
+  const-generic associated-type arguments, and named functions inside
+  macro invocations, bare blocks and const blocks, including qualified
+  inner items, second items in a container, and braced associated-type
+  closure bindings, macro parenthesis and bracket bodies, Unicode and
+  underscore-prefixed names, attribute strings and comma separators,
+  raw and concatenated doc attributes, nested-bracket attributes and
+  bare unsafe, const, async and labelled blocks, attributes nested to
+  any bracket depth, including multiline attributes, raw-string doc
+  attributes with any hash count,
+  tuple-field attributes and Unicode macro metavariables, plain
+  multiline doc strings, field-position multiline attributes, two-line
+  doc-attribute credit and combining-mark metavariables, doc-string
+  escape and aggregation counting, raw-hash/cfg_attr/concat doc credit,
+  nested multiline attributes and combining-mark identifiers, spaced
+  doc attributes, nested concat, fake doc credit, NFC equivalence and
+  inner-attribute doc credit, trailing doc aggregation, mixed doc-unit
+  credit, inner doc comments and Unicode field parameters, per-unit
+  aggregation and strict doc-string credit extraction, second-unit
+  head aggregation and previous-item credit isolation, inner doc
+  units and mixed comment aggregation, inner/outer doc-unit separation,
+  trailing field doc aggregation, same-line previous-item isolation,
+  cfg_attr attribute-list doc parsing, blank-separated doc credit, and
+  legitimate same-line doc attributes written inside a container after
+  its opening brace. Plain, TODO, inner `/*! ... */` and `/*** ... */`
+  look-alike block comments no longer earn same-line or preceding-line
+  `@param` credit; only genuine `/** ... */` doc blocks do, while Go
+  block doc comments keep theirs. Plain `//`, `////` and inner `//!`
+  Rust line comments likewise earn no `@param` credit, including inside
+  a container, after the declaration, or quoted inside another comment
+  beside a doc attribute; only outer `///` doc comments and genuine doc
+  attributes do, while Go and JavaScript `// @param` comments keep
+  theirs.
+- The code comment checker now fails closed on unknown, double, trailing
+  and Unicode suffixes, with the trailing suffix deciding the language so a
+  stem cannot spoof another language. It full-scans rename, copy and mode
+  changes, including a source file renamed into an excluded root, parses
+  diffs statefully so embedded headers cannot spoof files or documentation
+  credit, requires substantive qualified documentation, and recursively
+  scans include, path, module and symlink targets.
+
+### Added
+
+- Code comment gate: new or changed comment blocks are limited to two
+  lines, summary `//` comments are prohibited, every named parameter
+  requires `@param`, and documentation is mandatory in the same change.
+  Checked on pull-request diffs by the `Code comment gate` workflow, which
+  is advisory at server level until a repository ruleset requires the
+  `code-comments` check; see `docs/code-comment-standard.md` and
+  `CONTRIBUTING.md`.
 
 ### Fixes
 

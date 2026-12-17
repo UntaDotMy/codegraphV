@@ -1226,6 +1226,13 @@ impl ReferenceResolver {
             let root = &r.reference_name[..r.reference_name.find('.').unwrap_or(r.reference_name.len())];
             let namespace = ctx.get_import_mappings(&r.file_path, r.language).iter().any(|m| m.is_namespace && m.local_name == root);
             if !namespace {
+                // Typed property/getter/element chain first
+                // (`h.alpha.run()`, `list[].run()`); an untyped chain
+                // keeps the object-literal reader.
+                match crate::name_matcher::match_property_chain_call(r, ctx) {
+                    Tri::Undefined => {}
+                    decided => return self.gate_language(decided.value(), r),
+                }
                 return self.gate_language(match_object_path_call(r, ctx), r);
             }
             let via_namespace = self.gate_language(resolve_via_import(r, ctx), r);

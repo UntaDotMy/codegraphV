@@ -172,9 +172,12 @@ pub fn synthesize_callback_edges(store: &Rc<Store>, ctx: &Rc<Ctx>) -> codegraph_
     Ok(merged.len() + go_impl.len() + go_method_contains.len())
 }
 
-/// The passes' edges in pass order, the first of each (source, target) pair kept. A Jest or Vitest
-/// manual mock answers only for test code (#2455): production code never links into a `__mocks__/`
-/// file, whatever pass paired them.
+/// @param edge: synthesized edge.
+fn proven_identity(edge: &Edge) -> bool {
+    edge.metadata.as_ref().and_then(|m| m.get("fnRefIdentity")).and_then(|v| v.as_str()) == Some("proven")
+}
+
+/// @param ctx: resolution context; @param results: pass edges in merge order.
 fn merge(ctx: &Ctx, results: Vec<Vec<Edge>>) -> Vec<Edge> {
     let mock_nodes: HashSet<String> = ctx
         .get_all_files()
@@ -183,16 +186,24 @@ fn merge(ctx: &Ctx, results: Vec<Vec<Edge>>) -> Vec<Edge> {
         .flat_map(|f| ctx.get_nodes_in_file(f).iter().map(|n| n.id.clone()).collect::<Vec<_>>())
         .collect();
     let from_test_code = |id: &str| ctx.node_by_id(id).is_none_or(|n| codegraph_search::is_test_path(&n.file_path));
+    let filtered: Vec<Vec<Edge>> = results.into_iter().map(|edges| edges.into_iter().filter(|e| mock_nodes.is_empty() || !mock_nodes.contains(&e.target) || from_test_code(&e.source)).collect()).collect();
+    merge_edges(filtered)
+}
+
+/// @param results: pass edges in merge order.
+fn merge_edges(results: Vec<Vec<Edge>>) -> Vec<Edge> {
     let mut merged: Vec<Edge> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
     for edges in results {
         for e in edges {
-            if !seen.insert(format!("{}>{}", e.source, e.target)) {
+            let key = format!("{}>{}", e.source, e.target);
+            if let Some(&had) = seen.get(&key) {
+                if proven_identity(&e) && !proven_identity(&merged[had]) {
+                    merged[had] = e;
+                }
                 continue;
             }
-            if !mock_nodes.is_empty() && mock_nodes.contains(&e.target) && !from_test_code(&e.source) {
-                continue;
-            }
+            seen.insert(key, merged.len());
             merged.push(e);
         }
     }
@@ -714,5 +725,33 @@ mod synth_thread_tests {
         assert_eq!(synth_threads(12, 20, 1_900_000), 2);
         assert_eq!(synth_threads(12, 20, 50_000_000), 2);
         assert_eq!(synth_threads(1, 20, 50_000_000), 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codegraph_types::EdgeKind;
+
+    /// @param identity: identity marker; @param via: registrar label; @param line: dispatch line.
+    fn edge(identity: &str, via: &str, line: u32) -> Edge {
+        Edge {
+            source: "dispatcher".to_string(),
+            target: "handler".to_string(),
+            kind: EdgeKind::Calls,
+            metadata: Some(serde_json::json!({"synthesizedBy": "callback", "fnRef": true, "fnRefIdentity": identity, "via": via, "registeredAt": format!("main.ts:{line}")}).as_object().unwrap().clone()),
+            line: Some(line),
+            column: None,
+            provenance: None,
+        }
+    }
+
+    #[test]
+    fn cross_pass_proven_edge_replaces_unproven_metadata() {
+        let merged = merge_edges(vec![vec![edge("unproven", "onA", 3)], vec![edge("proven", "onB", 7)]]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].line, Some(7));
+        assert_eq!(merged[0].metadata.as_ref().unwrap().get("via").and_then(|v| v.as_str()), Some("onB"));
+        assert!(proven_identity(&merged[0]));
     }
 }
