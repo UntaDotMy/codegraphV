@@ -103,6 +103,17 @@ pub fn receiver_link(receiver: &str) -> &str {
     }
 }
 
+/// Whether a JS/TS value only named like a class (`ky` beside `class Ky`) would wrongly reach its static method.
+/// @param receiver - the call receiver; @param method - the candidate method node.
+fn js_namesake_static(receiver: &str, method: &Node) -> bool {
+    is_js_family(method.language)
+        && method.is_static == Some(true)
+        && owner_of(&method.qualified_name).is_some_and(|owner| {
+            owner != receiver_link(receiver)
+                && owner.eq_ignore_ascii_case(receiver_link(receiver))
+        })
+}
+
 pub fn split_camel_case(s: &str) -> Vec<String> {
     let a = re!(r"([a-z])([A-Z])", "g").replace_all(s, |m| {
         Some(format!(
@@ -1901,6 +1912,11 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
                 }
             }
             if let Some(method) = method {
+                // Upstream 1.6.6 (#3429): a value only named like the class is an instance, and an
+                // instance cannot reach the class's static method.
+                if js_namesake_static(&object_or_class, &method) {
+                    continue;
+                }
                 if through_cpp_namespace() {
                     return None;
                 }
@@ -2060,6 +2076,11 @@ fn match_by_method_name(
     }
     if !is_test_path(&r.file_path) {
         target.retain(|m| !is_test_path(&m.file_path));
+    }
+    // Upstream 1.6.6 (#3429): the by-name guess likewise never lands on a static method of a
+    // class the receiver is only named like; an instance method of that name stays reachable.
+    if is_js_family(r.language) {
+        target.retain(|m| !js_namesake_static(object_or_class, m));
     }
     // Nor a Ruby test another suite's: its classes exist only in that suite's runs
     // (is_ruby_declaration_visible). The ones left are scored as they were with it among them,

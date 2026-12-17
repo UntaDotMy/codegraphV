@@ -41,6 +41,13 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- In TypeScript and JavaScript, a method call on a value that is only
+  named like a class, like `ky.create()` beside `class Ky`, no longer
+  links to that class's static method, which an instance cannot reach
+  (upstream 1.6.6). The class itself, a value holding the class, and an
+  instance method of the same name still link, so `callers` and
+  `impact` no longer list the value's call as a use of the static
+  method.
 - Exact `callers`, `callees`, `impact` and `explore` now treat a function
   handed on as a value as registration context rather than dispatch: it is
   not asserted as a call, not listed as a call site and does not extend
