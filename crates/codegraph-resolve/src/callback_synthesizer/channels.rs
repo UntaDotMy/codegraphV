@@ -75,7 +75,7 @@ pub fn field_channel_edges(ctx: &Ctx) -> Vec<Edge> {
         }
     });
 
-    let mut edges = Vec::new();
+    let mut edges: Vec<Edge> = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
     for reg in &registrars {
         let ch_dispatchers: Vec<&Site> =
