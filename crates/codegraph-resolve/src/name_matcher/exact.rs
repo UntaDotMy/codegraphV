@@ -299,7 +299,7 @@ pub fn match_by_exact_name(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> 
     if pool.len() > ambiguous_name_ceiling() {
         return None;
     }
-    let nearest = find_best_match(r, pool, ctx)?;
+    let (nearest, margin) = find_best_match_with_margin(r, pool, ctx)?;
     let best = cpp_function_overload(&nearest, pool, r, ctx);
     if ruby_hidden(&best) {
         return None;
@@ -329,9 +329,14 @@ pub fn match_by_exact_name(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> 
             };
             best.id != r.from_node_id && closest_copy(r, &weighed).is_some_and(|copy| copy.id == best.id)
         };
-        let confidence = if is_decisive_same_file_match(&best, r, &candidates, ctx) {
+        let decisive = is_decisive_same_file_match(&best, r, &candidates, ctx);
+        let closest = is_closest_copy();
+        if !decisive && !closest && is_ambiguous_name_guess(pool, margin, proximity) {
+            return None;
+        }
+        let confidence = if decisive {
             0.9
-        } else if is_closest_copy() {
+        } else if closest {
             0.8
         } else if proximity >= 30 {
             0.7
@@ -341,6 +346,19 @@ pub fn match_by_exact_name(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> 
         return Some(ResolvedRef::new(r, best.id.clone(), confidence, ResolvedBy::ExactMatch));
     }
     None
+}
+
+/// A guessed-by-name winner with no score or positional evidence over its namesakes.
+/// @param pool: weighed candidates; @param margin: winner score lead; @param proximity: winner path proximity.
+fn is_ambiguous_name_guess(pool: &[NodeRef], margin: f64, proximity: i64) -> bool {
+    let first = &pool[0];
+    let basename = |p: &str| p.rsplit('/').next().unwrap_or(p);
+    let overloads = pool.iter().all(|c| c.qualified_name == first.qualified_name && c.file_path == first.file_path);
+    let deep_copies = proximity >= 30
+        && pool.iter().all(|c| {
+            c.qualified_name == first.qualified_name && c.kind == first.kind && basename(&c.file_path) == basename(&first.file_path)
+        });
+    !overloads && !deep_copies && (margin == 0.0 || (proximity < 30 && margin <= 10.0))
 }
 
 /// isDecisiveSameFileMatch (name-matcher.ts, cde4cd74): `best` won because it is

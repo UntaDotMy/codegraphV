@@ -41,6 +41,14 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A bare name with several same-named declarations and no import, qualifier
+  or positional evidence no longer resolves to an arbitrary namesake: when
+  the best guessed-by-name candidate ties with another, or leads only by
+  the exported flag from a distant file, the reference stays unresolved
+  instead of asserting a low-confidence edge. Unique names, proven imports
+  and qualified names, decisive same-file definitions, overload sets, the
+  caller's own copy of a duplicated module and equidistant deep copies
+  keep resolving as before. Reindex to drop previously guessed edges.
 - Exact `callers`, `callees`, `impact` and `explore` now treat a function
   handed on as a value as registration context rather than dispatch: it is
   not asserted as a call, not listed as a call site and does not extend
