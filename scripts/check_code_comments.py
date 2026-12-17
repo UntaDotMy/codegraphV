@@ -2832,34 +2832,50 @@ def mask_doc_code(doc):
             for declaration in declarations(html.unescape(value)):
                 prop, sep, val = declaration.partition(":")
                 if sep:
-                    parsed.append((css_unescape(prop.strip(" \t\n\r\f")).lower(), val.strip(" \t\n\r\f")))
+                    name = css_unescape(prop.strip(" \t\n\r\f"))
+                    parsed.append((name if name.startswith("--") else name.lower(), val.strip(" \t\n\r\f")))
             for prop, val in parsed:
                 if prop.startswith("--"):
-                    custom[prop] = val
-            def resolve(val, depth=0):
-                """@param val: display value. @param depth: substitution depth."""
-                match = re.fullmatch(r"var\(\s*(--[\w-]+)\s*(?:,(.*))?\)", val, flags=re.S | re.I)
-                if not match or depth > 4:
-                    return val
-                if match.group(1) in custom:
-                    return resolve(custom[match.group(1)].strip(" \t\n\r\f"), depth + 1)
-                return resolve(match.group(2).strip(" \t\n\r\f"), depth + 1) if match.group(2) is not None else "initial"
+                    clean = css_unescape(val)
+                    imp = bool(re.search(r"![ \t\n\r\f]*important$", clean, flags=re.I))
+                    clean = re.sub(r"![ \t\n\r\f]*important$", "", clean, flags=re.I).strip(" \t\n\r\f")
+                    if prop not in custom or imp or not custom[prop][1]:
+                        custom[prop] = (clean, imp)
+            def resolve(val, seen=()):
+                """@param val: display value. @param seen: custom properties in use."""
+                def sub(match):
+                    """@param match: var() match."""
+                    name = css_unescape(match.group(1).strip(" \t\n\r\f"))
+                    if name in seen:
+                        return "\ue000"
+                    if name in custom:
+                        return resolve(custom[name][0], seen + (name,))
+                    return resolve(match.group(2), seen) if match.group(2) is not None else "initial"
+                return re.sub(r"var\(\s*(--(?:[^\s,()]+))\s*(?:,((?:[^()]|\([^()]*\))*)?)?\)", sub, val, flags=re.S | re.I)
             for prop, raw in parsed:
                 if prop not in {"display", "all"}:
                     continue
-                val = css_unescape(resolve(raw)).lower()
-                important = bool(re.search(r"![ \t\n\r\f]*important$", val))
-                val = re.sub(r"![ \t\n\r\f]*important$", "", val).strip(" \t\n\r\f")
+                val = css_unescape(raw)
+                important = bool(re.search(r"![ \t\n\r\f]*important$", val, flags=re.I))
+                val = re.sub(r"![ \t\n\r\f]*important$", "", val, flags=re.I).strip(" \t\n\r\f")
+                had_var = bool(re.search(r"var\(", val, flags=re.I))
+                val = css_unescape(resolve(val)).lower().strip(" \t\n\r\f")
                 tokens = val.split()
                 valid = {"none", "block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid", "contents", "flow-root", "list-item", "table", "inline-table", "table-caption", "table-cell", "table-column", "table-column-group", "table-footer-group", "table-header-group", "table-row", "table-row-group", "ruby", "ruby-base", "ruby-text", "run-in", "math", "inherit", "initial", "unset", "revert", "revert-layer"}
+                outside, inside = {"block", "inline", "run-in"}, {"flow", "flow-root", "table", "flex", "grid", "ruby"}
+                grammar = len(tokens) == 1 and tokens[0] in valid or len(tokens) == 2 and tokens[0] in outside and tokens[1] in inside | {"list-item"} or len(tokens) == 3 and tokens[0] in outside and tokens[1] in {"flow", "flow-root"} and tokens[2] == "list-item"
                 if prop == "all":
                     if val not in {"initial", "inherit", "unset", "revert", "revert-layer"}:
+                        if not had_var:
+                            continue
+                        val = "initial"
+                    else:
+                        val = "revert" if val.startswith("revert") else "initial"
+                elif not grammar:
+                    if had_var or re.fullmatch(r"env\(.*\)", val, flags=re.S):
+                        val = "initial"
+                    else:
                         continue
-                    val = "revert" if val.startswith("revert") else "initial"
-                elif not tokens or any(token not in valid | {"flow", "list-item"} for token in tokens) or (len(tokens) > 1 and "none" in tokens):
-                    if not re.fullmatch(r"(?:var|env)\(.*\)", val, flags=re.S):
-                        continue
-                    val = "initial"
                 if display is None or important or not display[1]:
                     display = (val, important)
         return bool(display and display[0] == "none") or (hidden and (display is None or display[0].startswith("revert")))
@@ -2879,7 +2895,7 @@ def mask_doc_code(doc):
                 out.append(source[index:match.end()])
                 index = match.end()
                 continue
-            depth, end, scan = 1, len(source), match.end()
+            depth, end, scan, list_depth = 1, len(source), match.end(), 0
             while True:
                 inner = tag_re.search(source, scan)
                 if not inner:
@@ -2901,6 +2917,11 @@ def mask_doc_code(doc):
                         elif name == "template":
                             nested += 1
                     continue
+                if not inner.group(1) and ((tag == "p" and name in {"address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "main", "menu", "nav", "ol", "p", "pre", "section", "table", "ul"}) or (tag == "li" and name == "li" and not list_depth) or (tag in {"dt", "dd"} and name in {"dt", "dd"}) or (tag in {"td", "th"} and name in {"td", "th", "tr"}) or (tag == "option" and name in {"option", "optgroup"})):
+                    end = inner.start()
+                    break
+                if tag == "li" and name in {"ul", "ol"}:
+                    list_depth = max(0, list_depth + (-1 if inner.group(1) else 1))
                 scan = inner.end()
                 if name != tag:
                     continue

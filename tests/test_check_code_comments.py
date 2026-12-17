@@ -1579,6 +1579,8 @@ class CodeCommentGateTests(unittest.TestCase):
             ("lib.rs", "/// <div hidden style=\"display:revert\">@param value: v.</div>\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// <div hidden><template></div></template>@param value: v.</div>\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// <div hidden><script>var s=\"</div>\";</script>@param value: v.</div>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <div hidden style=\"display:block block\">@param value: v.</div>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <span style=\"--X:none;display:var(--X) !important\">@param value: v.</span>\nfn g(value: u8) {}\n"),
             ("sample.js", "/** <div hidden>@param value: v.</div> */\nfunction g(value) {}\n"),
             ("sample.py", "def g(value):\n    \"\"\"<span style=\\\"display:none\\\">@param value: v.</span>\"\"\"\n    pass\n"),
         ):
@@ -1597,6 +1599,8 @@ class CodeCommentGateTests(unittest.TestCase):
             ("lib.rs", "/// <span style=\"display:no/**/ne\">@param value: v.</span>\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// <span style=\"display:none;display:inline flow-root\">@param value: v.</span>\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// <div hidden style=\"all:initial\">@param value: v.</div>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <div hidden style=\"--x:banana;display:var(--x)\">@param value: v.</div>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <p hidden><div>@param value: v.</div>\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// <template>x</template> @param value: v.\nfn g(value: u8) {}\n"),
         ):
             self.assertEqual([], self.scan(name, text), text)
