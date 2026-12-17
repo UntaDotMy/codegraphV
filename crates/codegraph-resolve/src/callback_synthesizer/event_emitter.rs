@@ -224,13 +224,12 @@ pub fn event_emitter_edges(ctx: &Ctx) -> Vec<Edge> {
                     continue;
                 }
                 if let Some(&had) = seen.get(&key) {
-                    if o.identity == "proven" {
+                    if o.identity == "proven" && edges[had].metadata.as_ref().and_then(|m| m.get("fnRefIdentity")).and_then(Value::as_str) != Some("proven") {
+                        edges[had].line = Some(e.site.line);
                         if let Some(metadata) = edges[had].metadata.as_mut() {
-                            if metadata.get("fnRefIdentity").and_then(Value::as_str) != Some("proven") {
-                                metadata.insert("fnRefIdentity".to_string(), o.identity.as_str().into());
-                                metadata.insert("event".to_string(), event.as_str().into());
-                                metadata.insert("registeredAt".to_string(), format!("{}:{}", o.site.file, o.site.line).into());
-                            }
+                            metadata.insert("fnRefIdentity".to_string(), o.identity.as_str().into());
+                            metadata.insert("event".to_string(), event.as_str().into());
+                            metadata.insert("registeredAt".to_string(), format!("{}:{}", o.site.file, o.site.line).into());
                         }
                     }
                     continue;

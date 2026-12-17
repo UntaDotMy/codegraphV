@@ -713,7 +713,8 @@ impl<'a> Synth<'a> {
             }
         }
         let reference = if refs.len() == 1 { self.ctx.node_by_id(&refs[0]) } else { None };
-        let ref_identity = if refs.len() == 1 && self.fn_refs(owner).iter().any(|e| e.target == refs[0] && e.line == Some(line) && e.metadata.as_ref().and_then(|m| m.get("refName")).and_then(|v| v.as_str()) == Some(name.as_str()) && e.metadata.as_ref().and_then(|m| m.get("fnRefIdentity")).and_then(|v| v.as_str()) == Some("proven")) { "proven" } else { "unproven" };
+        let matching: Vec<&Edge> = self.fn_refs(owner).iter().filter(|e| e.line == Some(line) && e.metadata.as_ref().and_then(|m| m.get("refName")).and_then(|v| v.as_str()) == Some(name.as_str())).collect();
+        let ref_identity = if matching.len() == 1 && matching[0].metadata.as_ref().and_then(|m| m.get("fnRefIdentity")).and_then(|v| v.as_str()) == Some("proven") { "proven" } else { "unproven" };
         let ref_fn = reference.filter(|r| r.kind == NodeKind::Function || r.kind == NodeKind::Method);
         let is_undefined = matches!(local, Lookup::Undefined);
         let Some(dot) = dot else {
@@ -798,7 +799,7 @@ impl<'a> Synth<'a> {
                 match list.iter().position(|v| v.target.id == value.target.id) {
                     None => list.push(value),
                     Some(had) => {
-                        if value.identity == "proven" && list[had].identity != "proven" || wiring_order(&value, &list[had]).is_lt() {
+                        if value.identity == "proven" && list[had].identity != "proven" || value.identity == list[had].identity && wiring_order(&value, &list[had]).is_lt() {
                             list[had] = value;
                         }
                     }
@@ -870,7 +871,7 @@ impl<'a> Synth<'a> {
         let mut by_target: IndexMap<String, FieldValue> = IndexMap::new();
         /// @param by_target: values by target id; @param v: candidate value.
         let add = |by_target: &mut IndexMap<String, FieldValue>, v: FieldValue| match by_target.get(&v.target.id) {
-            Some(had) if !(v.identity == "proven" && had.identity != "proven") && wiring_order(&v, had).is_ge() => {}
+            Some(had) if had.identity == "proven" && v.identity != "proven" || v.identity == had.identity && wiring_order(&v, had).is_ge() => {}
             _ => {
                 by_target.insert(v.target.id.clone(), v);
             }
@@ -881,7 +882,7 @@ impl<'a> Synth<'a> {
         }
         for (from, label) in self.copies.borrow().get(channel).into_iter().flatten() {
             for v in direct.get(from).into_iter().flatten() {
-                add(&mut by_target, FieldValue { via: Some(label.clone()), ..v.clone() });
+                add(&mut by_target, FieldValue { via: Some(label.clone()), identity: "unproven", ..v.clone() });
             }
         }
         let mut out: Vec<FieldValue> = by_target.into_values().collect();
@@ -1119,12 +1120,17 @@ pub fn go_func_field_edges(ctx: &Ctx) -> Vec<Edge> {
             }
             let key = format!("{}>{}", d.func.id, v.target.id);
             if let Some(&had) = seen.get(&key) {
-                if v.identity == "proven" {
+                if v.identity == "proven" && edges[had].metadata.as_ref().and_then(|m| m.get("fnRefIdentity")).and_then(|value| value.as_str()) != Some("proven") {
+                    edges[had].line = Some(d.line);
                     if let Some(metadata) = edges[had].metadata.as_mut() {
-                        if metadata.get("fnRefIdentity").and_then(|value| value.as_str()) != Some("proven") {
+                        {
                             metadata.insert("fnRefIdentity".to_string(), v.identity.into());
                             metadata.insert("field".to_string(), d.field.as_str().into());
                             metadata.insert("registeredAt".to_string(), v.site.as_str().into());
+                            match v.via.as_ref().filter(|via| !via.is_empty()) {
+                                Some(via) => { metadata.insert("via".to_string(), via.as_str().into()); }
+                                None => { metadata.remove("via"); }
+                            }
                         }
                     }
                 }

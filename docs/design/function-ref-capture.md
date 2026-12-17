@@ -52,7 +52,9 @@ callees. Exact explore ranks a `calls` hop before an `instantiates` hop
 before a `references` hop when several edges reach the same node. Default
 callees list a function value under "References (not calls)"; the "via
 callback registration" hop label is reserved for a proven function-value
-edge. No `calls` edge is synthesized for a function value by this contract,
+edge. No `calls` edge is synthesized for a function value by this
+registration contract; separate dispatch synthesis may still bridge a
+registered callback to its dispatcher,
 and no producer records proven identity yet: the consumer rules land first
 so later identity work cannot assert dispatch by accident. Callback-channel,
 event-emitter and Go function-field synthesis now carry the function-value

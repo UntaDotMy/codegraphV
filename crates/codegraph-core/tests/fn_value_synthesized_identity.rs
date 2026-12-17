@@ -93,3 +93,14 @@ fn go_func_field_fallback_identity_is_unproven() {
     assert!(edges.iter().any(|e| e.contains("dispatch@main.go -> helper@main.go fnRef=true identity=unproven")), "Go fallback identity missing: {edges:?}");
     assert!(!edges.iter().any(|e| e.contains("identity=proven")), "Go synthesis invented proven identity: {edges:?}");
 }
+
+#[test]
+fn go_func_field_copy_and_duplicate_wiring_stay_unproven() {
+    let fx = index(&[(
+        "main.go",
+        "package p\n\n         type Options struct { RefreshF func() }\n         type Handler struct { Run func() }\n\n         func helper() {}\n\n         func wire(opts Options) Handler { return Handler{Run: opts.RefreshF} }\n         func seed() Options { return Options{RefreshF: helper} }\n         func duplicate(a Handler, b Handler) { a.Run = helper; b.Run = helper }\n\n         func dispatch(h Handler) { h.Run() }\n",
+    )]);
+    let edges = fx.synthesized("go-func-field");
+    assert!(edges.iter().any(|e| e.contains("dispatch@main.go -> helper@main.go fnRef=true identity=unproven")), "Go copy identity missing: {edges:?}");
+    assert!(!edges.iter().any(|e| e.contains("identity=proven")), "Go copy or duplicate wiring invented proven identity: {edges:?}");
+}

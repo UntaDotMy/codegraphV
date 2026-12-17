@@ -129,6 +129,8 @@ pub fn field_channel_edges(ctx: &Ctx) -> Vec<Edge> {
                         if let Some(metadata) = edges[had].metadata.as_mut() {
                             if metadata.get("fnRefIdentity").and_then(Value::as_str) != Some("proven") {
                                 metadata.insert("fnRefIdentity".to_string(), identity.into());
+                                metadata.insert("via".to_string(), reg.node.name.as_str().into());
+                                metadata.insert("field".to_string(), reg.field.as_str().into());
                                 metadata.insert("registeredAt".to_string(), format!("{}:{}", caller.file_path, e_line).into());
                             }
                         }
