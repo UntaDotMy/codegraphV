@@ -2797,10 +2797,10 @@ def mask_doc_code(doc):
                     elif not tag.group(3):
                         stack.append(tag.group(2))
                 foreign = any(name in {"svg", "math"} for name in stack) and any(name in {"text", "mtext"} for name in stack[max(pos for pos, name in enumerate(stack) if name in {"svg", "math"}):]) if any(name in {"svg", "math"} for name in stack) else False
-                foreign = foreign and not any(name in {"foreignobject", "annotation-xml"} for name in stack[max(pos for pos, name in enumerate(stack) if name in {"svg", "math"}):]) and any(name in {"text", "mtext", "tspan", "textpath"} for name in stack)
+                foreign = foreign and not re.search(r"<mtext(?=[\s/>])[^>]*>\s*<[A-Za-z]", before) and not any(name in {"foreignobject", "annotation-xml"} for name in stack[max(pos for pos, name in enumerate(stack) if name in {"svg", "math"}):]) and any(name in {"text", "mtext", "tspan", "textpath"} for name in stack)
                 if foreign:
                     continue
-                end = match.end() if any(name in {"svg", "math"} for name in stack) else source.find(">", match.start()) + 1
+                end = match.end() if foreign or (any(name in {"svg", "math"} for name in stack) and not any(name in {"foreignobject", "annotation-xml"} for name in stack)) else source.find(">", match.start()) + 1
                 out.append(source[index:match.start()]); out.append(re.sub(r"[^\n]", " ", source[match.start():end])); index = end; continue
             if any((re.search(r"<" + raw + r"(?=[\s/>])[^>]*>(?!.*</" + raw + r"(?:\s[^>]*)?/?>)", before, flags=re.S)) for raw in ("script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes")):
                 continue
@@ -2983,7 +2983,11 @@ def mask_doc_code(doc):
             inherited = {}
             for _, props in stack:
                 inherited.update(props)
-            if not match.group(1) and tag in {"xmp", "plaintext", "textarea"} and not non_rendered(tag, match.group(3), inherited):
+            if not match.group(1) and tag in {"xmp", "plaintext", "textarea"} and any(name in {"svg", "math"} for name, _ in stack):
+                close = re.search(r"</" + tag + r"(?:\s[^>]*)?/?>", source[match.end():], flags=re.I)
+                end = match.end() + close.end() if close else len(source)
+                out.append(source[index:match.start()]); out.append(re.sub(r"[^\n]", " ", source[match.start():end])); index = end; continue
+            if not match.group(1) and tag in {"xmp", "plaintext", "textarea"} and not any(name in {"svg", "math"} for name, _ in stack) and not non_rendered(tag, match.group(3), inherited):
                 close = re.search(r"</" + tag + r"(?:\s[^>]*)?/?>", source[match.end():], flags=re.I)
                 end = match.end() + close.end() if close else len(source)
                 out.append(source[index:end]); index = end; continue
@@ -3001,7 +3005,10 @@ def mask_doc_code(doc):
                         css = re.sub(r"/\*.*?\*/", " ", html.unescape(next(g for g in style.groups() if g is not None)), flags=re.S)
                         for name, val in re.findall(r"(--[\w\\-]+)\s*:\s*([^;]+)", css):
                             # @param m: CSS escape match.
+                            # @param m: CSS escape match.
                             name = re.sub(r"\\([0-9a-fA-F]{1,6})[ \t]?", lambda m: chr(int(m.group(1), 16)), name)
+                            # @param m: CSS escape match.
+                            val = re.sub(r"\\([0-9a-fA-F]{1,6})[ \t]?", lambda m: chr(int(m.group(1), 16)), val)
                             imp = bool(re.search(r"!\s*important$", val.strip(), flags=re.I))
                             val = re.sub(r"!\s*important$", "", val.strip(), flags=re.I).strip()
                             if name not in props or imp or not props[name][1]:
@@ -3030,7 +3037,7 @@ def mask_doc_code(doc):
                 if not inner:
                     break
                 name = inner.group(2).lower()
-                if not inner.group(1) and name in raw and name != tag and tag not in {"script", "style", "title", "textarea"}:
+                if not inner.group(1) and name in raw and name != tag and tag not in {"script", "style", "title", "textarea", "iframe", "noembed", "noframes"}:
                     def skip_raw(raw_name, pos):
                         """@param raw_name: raw element name. @param pos: scan position."""
                         if raw_name == "plaintext":
@@ -3108,10 +3115,12 @@ def mask_doc_code(doc):
                     depth += 1
             out.append(source[index:match.start()])
             segment = source[match.start():end]
-            if re.search(r"visibility\s*:", html.unescape(match.group(3)), flags=re.I) and non_rendered(tag, match.group(3), inherited) and not non_rendered(tag, re.sub(r"visibility\s*:[^;'\"]*;?", "", html.unescape(match.group(3)), flags=re.I), inherited) and tag not in {"script", "style", "template", "title", "iframe", "noembed", "noframes"}:
+            if re.search(r"(?<!content-)visibility\s*:", re.sub(r"\\([0-9a-fA-F]{1,6})[ \t]?", lambda m: chr(int(m.group(1), 16)), html.unescape(match.group(3))), flags=re.I) and non_rendered(tag, match.group(3), inherited) and not non_rendered(tag, re.sub(r"(?<!content-)visibility\s*:[^;'\"]*;?", "", re.sub(r"\\([0-9a-fA-F]{1,6})[ \t]?", lambda m: chr(int(m.group(1), 16)), html.unescape(match.group(3))), flags=re.I), inherited) and tag not in {"script", "style", "template", "title", "iframe", "noembed", "noframes"}:
                 parts, pos = [], match.end() - match.start()
                 parent_custom = dict(inherited)
-                for name, val in re.findall(r"(--[\w-]+)\s*:\s*([^;]+)", html.unescape(match.group(3))):
+                for name, val in re.findall(r"(--[\w\\-]+)\s*:\s*([^;]+)", html.unescape(match.group(3))):
+                    # @param m: CSS escape match.
+                    name = re.sub(r"\\([0-9a-fA-F]{1,6})[ \t]?", lambda m: chr(int(m.group(1), 16)), name)
                     imp = bool(re.search(r"!\s*important$", val.strip().strip(chr(34)+chr(39)), flags=re.I))
                     val = re.sub(r"!\s*important$", "", val.strip().strip(chr(34)+chr(39)), flags=re.I).strip()
                     if name not in parent_custom or imp or not parent_custom[name][1]:
@@ -3142,8 +3151,10 @@ def mask_doc_code(doc):
                                 if name not in own or imp or not own[name][1]:
                                     own[name] = (val, imp)
                             vis = own.get(var.group(1), ((var.group(2) or "").strip().rstrip(")"), False))[0].lower()
-                            inner_var = re.match(r"var\(\s*(--[\w-]+)\s*(?:,\s*(.*))?\)$", vis)
-                            if inner_var:
+                            for _ in range(8):
+                                inner_var = re.match(r"var\(\s*(--[\w-]+)\s*(?:,\s*(.*))?\)$", vis)
+                                if not inner_var:
+                                    break
                                 vis = own.get(inner_var.group(1), ((inner_var.group(2) or "").strip().rstrip(")"), False))[0].lower()
                     if vis not in {"visible", "initial"}:
                         continue
