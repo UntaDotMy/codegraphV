@@ -676,6 +676,7 @@ impl Environment {
                 }
             }
         };
+        let codex_hooks = (id == "codex").then(|| (file.clone(), toml_hooks_state(brand, &before)));
         // `None` deletes the file: uninstall left nothing in it.
         let mut planned = vec![planned_file(file, existed, before, after)];
         planned.append(&mut extra);
@@ -853,9 +854,10 @@ impl Environment {
                 let existed = path.exists();
                 let hook_before = read(&path)?;
                 if on && !existed {
-                    match toml_hooks_state(brand, &before) {
+                    let (config_file, hooks_state) = codex_hooks.expect("codex hooks state");
+                    match hooks_state {
                         TomlHooks::Ours => {}
-                        TomlHooks::Others => notes.push(format!("The prompt hook was not added: {} declares this layer's hooks, and Codex warns when a hooks.json sits beside them. Add the entry there by hand (see `codegraphV install --print-config codex`), then review it in Codex with /hooks.", file.display())),
+                        TomlHooks::Others => notes.push(format!("The prompt hook was not added: {} declares this layer's hooks, and Codex warns when a hooks.json sits beside them. Add the entry there by hand (see `codegraphV install --print-config codex`), then review it in Codex with /hooks.", config_file.display())),
                         TomlHooks::None => {
                             let data = json!({"hooks": {"UserPromptSubmit": [{"hooks": [codex_hook_entry(&self.executable)]}]}});
                             planned.push(planned_file(path, existed, hook_before, Some(serde_json::to_string_pretty(&data)? + "\n")));
@@ -1320,12 +1322,12 @@ fn toml_hooks_state(brand: &Brand, text: &str) -> TomlHooks {
         if line.is_empty() || line.starts_with('#') { continue; }
         if line.starts_with('[') {
             table = line.trim_matches(['[', ']', ' ']).replace(['"', '\'', ' '], "");
-            if table.starts_with("hooks.") && table["hooks.".len()..] != "state" && !table["hooks.".len()..].starts_with("state.") { declared = true; }
+            if table.starts_with("hooks.") && &table["hooks.".len()..] != "state" && !table["hooks.".len()..].starts_with("state.") { declared = true; }
             continue;
         }
         let Some(key) = line.split('=').next().map(|k| k.trim().replace(['"', '\''], "")) else { continue };
         if table == "hooks" && key != "state" && !key.starts_with("state.") { declared = true; }
-        if table.is_empty() && (key == "hooks" || (key.starts_with("hooks.") && key["hooks.".len()..] != "state" && !key["hooks.".len()..].starts_with("state."))) { declared = true; }
+        if table.is_empty() && (key == "hooks" || (key.starts_with("hooks.") && &key["hooks.".len()..] != "state" && !key["hooks.".len()..].starts_with("state."))) { declared = true; }
     }
     if !declared { return TomlHooks::None; }
     let ours = brand.hook_forms.iter().any(|f| text.contains(f)) || text.lines().any(|l| l.contains(brand.binary) && l.contains("prompt-hook"));
