@@ -1,0 +1,106 @@
+//! Synthesized function-value dispatch carries identity only from a matching proven reference.
+//! Fallback synthesis remains unproven and cannot launder a handler or field value.
+use codegraph_core::CodeGraph;
+use std::fs;
+
+struct Fixture {
+    cg: CodeGraph,
+    _root: tempfile::TempDir,
+}
+
+/// @param files: fixture files.
+fn index(files: &[(&str, &str)]) -> Fixture {
+    let root = tempfile::tempdir().unwrap();
+    for (relative, content) in files {
+        let path = root.path().join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+    let cg = CodeGraph::init_and_index(root.path().to_str().unwrap(), None).unwrap();
+    Fixture { cg, _root: root }
+}
+
+impl Fixture {
+    /// @param synthesized_by: synthesis mechanism.
+    fn synthesized(&self, synthesized_by: &str) -> Vec<String> {
+        let nodes = self.cg.store().get_all_nodes().unwrap();
+        let mut out = Vec::new();
+        for node in &nodes {
+            for edge in self.cg.get_outgoing_edges(&node.id).unwrap() {
+                let Some(metadata) = edge.metadata.as_ref() else { continue };
+                if metadata.get("synthesizedBy").and_then(|v| v.as_str()) != Some(synthesized_by) {
+                    continue;
+                }
+                let Some(target) = self.cg.get_node(&edge.target).unwrap() else { continue };
+                let fn_ref = metadata.get("fnRef").and_then(|v| v.as_bool()) == Some(true);
+                let identity = metadata.get("fnRefIdentity").and_then(|v| v.as_str()).unwrap_or("");
+                out.push(format!("{}@{} -> {}@{} fnRef={} identity={}", node.name, node.file_path, target.name, target.file_path, fn_ref, identity));
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+}
+
+#[test]
+fn event_emitter_fallback_identity_is_unproven() {
+    let fx = index(&[
+        ("a.ts", "export function helper() { return 1; }\n"),
+        (
+            "main.ts",
+            "import { helper } from './a';\n\
+             export class Bus {\n\
+               register() { (this as any).on('ready', helper); (this as any).on('inline', function inline_handler() { return 2; }); }\n\
+               fire() { (this as any).emit('ready'); (this as any).emit('inline'); }\n\
+             }\n",
+        ),
+    ]);
+    let edges = fx.synthesized("event-emitter");
+    assert!(edges.iter().any(|e| e.contains("fire@main.ts -> helper@a.ts fnRef=true identity=unproven")), "event fallback identity missing: {edges:?}");
+    assert!(edges.iter().any(|e| e.contains("inline_handler@main.ts fnRef=true identity=unproven")), "inline handler identity laundered: {edges:?}");
+    assert!(!edges.iter().any(|e| e.contains("identity=proven")), "event synthesis invented proven identity: {edges:?}");
+}
+
+#[test]
+fn callback_channel_fallback_identity_is_unproven() {
+    let fx = index(&[(
+        "main.ts",
+        "export function helper() { return 1; }\n\
+         export class Scene {\n\
+           handlers: Array<() => number> = [];\n\
+           onUpdate(cb: () => number) { this.handlers.push(cb); }\n\
+           trigger() { this.handlers.forEach(cb => cb()); }\n\
+         }\n\
+         export function register(scene: Scene) { scene.onUpdate(helper); }\n",
+    )]);
+    let edges = fx.synthesized("callback");
+    assert!(edges.iter().any(|e| e.contains("trigger@main.ts -> helper@main.ts fnRef=true identity=unproven")), "callback fallback identity missing: {edges:?}");
+    assert!(!edges.iter().any(|e| e.contains("identity=proven")), "callback synthesis invented proven identity: {edges:?}");
+}
+
+#[test]
+fn go_func_field_fallback_identity_is_unproven() {
+    let fx = index(&[(
+        "main.go",
+        "package p\n\n\
+         type Handler struct { Run func() }\n\n\
+         func helper() {}\n\n\
+         func wire() Handler { return Handler{Run: helper} }\n\n\
+         func dispatch(h Handler) { h.Run() }\n",
+    )]);
+    let edges = fx.synthesized("go-func-field");
+    assert!(edges.iter().any(|e| e.contains("dispatch@main.go -> helper@main.go fnRef=true identity=unproven")), "Go fallback identity missing: {edges:?}");
+    assert!(!edges.iter().any(|e| e.contains("identity=proven")), "Go synthesis invented proven identity: {edges:?}");
+}
+
+#[test]
+fn go_func_field_copy_and_duplicate_wiring_stay_unproven() {
+    let fx = index(&[(
+        "main.go",
+        "package p\n\n         type Options struct { RefreshF func() }\n         type Handler struct { Run func() }\n\n         func helper() {}\n\n         func wire(opts Options) Handler { return Handler{Run: opts.RefreshF} }\n         func seed() Options { return Options{RefreshF: helper} }\n         func duplicate(a Handler, b Handler) { a.Run = helper; b.Run = helper }\n\n         func dispatch(h Handler) { h.Run() }\n",
+    )]);
+    let edges = fx.synthesized("go-func-field");
+    assert!(edges.iter().any(|e| e.contains("dispatch@main.go -> helper@main.go fnRef=true identity=unproven")), "Go copy identity missing: {edges:?}");
+    assert!(!edges.iter().any(|e| e.contains("identity=proven")), "Go copy or duplicate wiring invented proven identity: {edges:?}");
+}

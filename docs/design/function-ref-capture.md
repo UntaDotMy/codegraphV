@@ -52,9 +52,16 @@ callees. Exact explore ranks a `calls` hop before an `instantiates` hop
 before a `references` hop when several edges reach the same node. Default
 callees list a function value under "References (not calls)"; the "via
 callback registration" hop label is reserved for a proven function-value
-edge. No `calls` edge is synthesized for a function value by this contract,
+edge. No `calls` edge is synthesized for a function value by this
+registration contract; separate dispatch synthesis may still bridge a
+registered callback to its dispatcher,
 and no producer records proven identity yet: the consumer rules land first
-so later identity work cannot assert dispatch by accident.
+so later identity work cannot assert dispatch by accident. Callback-channel,
+event-emitter and Go function-field synthesis now carry the function-value
+marker and propagate identity only from the matching registration reference;
+inline, fallback, copied-name and otherwise unmatched handler or field
+resolution is recorded as unproven, and deduplication upgrades an unproven
+synthesized edge only when a later matching registration is proven.
 
 Exact output grammar: a `!exact <class> n=<facts>` header (with
 `truncated=<k>` when facts were cut), `S <name> <kind> <path>:<line>`

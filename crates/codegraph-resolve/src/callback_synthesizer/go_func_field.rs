@@ -68,6 +68,7 @@ struct FieldValue {
     test: bool,
     /// The field it was copied from, for a value that came through another field.
     via: Option<String>,
+    identity: &'static str,
 }
 
 /// Source with comments and literal contents blanked, plus its line starts.
@@ -92,7 +93,7 @@ enum Resolved {
 
 /// What a value put in a field is.
 enum ValueOutcome {
-    Fn(NodeRef),
+    Fn(NodeRef, &'static str),
     Copy { holder: Rc<GoStructType>, field: String },
 }
 
@@ -676,8 +677,7 @@ impl<'a> Synth<'a> {
         }
     }
 
-    /// What a value put in a field is: a function or method, another func field's values, or
-    /// nothing known.
+    /// @param owner: enclosing node; @param func: enclosing function; @param f: masked file; @param value: written value; @param at: byte offset; @param line: value line.
     fn value_of(&self, owner: &NodeRef, func: Option<&NodeRef>, f: &MaskedFile, value: &str, at: usize, line: u32) -> Option<ValueOutcome> {
         let mut v = js_trim(value).to_string();
         // A conversion to a func type is the value it converts: `HandlerFunc(h.serve)`.
@@ -713,6 +713,9 @@ impl<'a> Synth<'a> {
             }
         }
         let reference = if refs.len() == 1 { self.ctx.node_by_id(&refs[0]) } else { None };
+        let owner_refs = self.fn_refs(owner);
+        let matching: Vec<&Edge> = owner_refs.iter().filter(|e| e.line == Some(line) && e.metadata.as_ref().and_then(|m| m.get("refName")).and_then(|v| v.as_str()) == Some(name.as_str())).collect();
+        let ref_identity = if matching.len() == 1 && matching[0].metadata.as_ref().and_then(|m| m.get("fnRefIdentity")).and_then(|v| v.as_str()) == Some("proven") { "proven" } else { "unproven" };
         let ref_fn = reference.filter(|r| r.kind == NodeKind::Function || r.kind == NodeKind::Method);
         let is_undefined = matches!(local, Lookup::Undefined);
         let Some(dot) = dot else {
@@ -722,7 +725,7 @@ impl<'a> Synth<'a> {
                 return None;
             }
             if let Some(r) = ref_fn {
-                return if r.kind == NodeKind::Function { Some(ValueOutcome::Fn(r)) } else { None };
+                return if r.kind == NodeKind::Function { Some(ValueOutcome::Fn(r, ref_identity)) } else { None };
             }
             if !refs.is_empty() {
                 return None;
@@ -730,7 +733,7 @@ impl<'a> Synth<'a> {
             // Extraction keeps a bare function value only when its file declares or imports it.
             let owner_dir = pkg_dir(&owner.file_path);
             let fns: Vec<NodeRef> = self.nodes_named(&name).iter().filter(|n| n.kind == NodeKind::Function && pkg_dir(&n.file_path) == owner_dir).cloned().collect();
-            return if fns.len() == 1 { Some(ValueOutcome::Fn(fns[0].clone())) } else { None };
+            return if fns.len() == 1 { Some(ValueOutcome::Fn(fns[0].clone(), "unproven")) } else { None };
         };
         let _ = dot;
         let t = match &local {
@@ -740,7 +743,7 @@ impl<'a> Synth<'a> {
         match &t {
             Some(Resolved::Interface(node)) => {
                 if let Some(m) = self.method_of(node, member) {
-                    return Some(ValueOutcome::Fn(m));
+                    return Some(ValueOutcome::Fn(m, "unproven"));
                 }
             }
             Some(Resolved::Struct(s)) => {
@@ -750,13 +753,13 @@ impl<'a> Synth<'a> {
                 }
                 let m = if ref_fn.is_some() { None } else { self.method_of(&s.node, member) };
                 if let Some(m) = m {
-                    return Some(ValueOutcome::Fn(m));
+                    return Some(ValueOutcome::Fn(m, "unproven"));
                 }
             }
             None => {}
         }
         if let Some(r) = ref_fn {
-            return Some(ValueOutcome::Fn(r));
+            return Some(ValueOutcome::Fn(r, ref_identity));
         }
         if !is_undefined || !refs.is_empty() {
             return None;
@@ -765,13 +768,13 @@ impl<'a> Synth<'a> {
         let dir = self.import_dir(base, &owner.file_path)?;
         let fns: Vec<NodeRef> = self.nodes_named(member).iter().filter(|n| n.kind == NodeKind::Function && pkg_dir(&n.file_path) == dir).cloned().collect();
         if fns.len() == 1 {
-            Some(ValueOutcome::Fn(fns[0].clone()))
+            Some(ValueOutcome::Fn(fns[0].clone(), "unproven"))
         } else {
             None
         }
     }
 
-    /// Note what a value put in `into`'s field `field` is.
+    /// @param into: receiving struct type; @param field: field name; @param outcome: resolved value; @param file: wiring file; @param line: wiring line.
     fn record(&self, into: &GoStructType, field: &str, outcome: Option<ValueOutcome>, file: &str, line: u32) {
         let Some(outcome) = outcome else { return };
         let channel = format!("{}\0{}", into.key, field);
@@ -790,14 +793,14 @@ impl<'a> Synth<'a> {
                     list.push((from, label));
                 }
             }
-            ValueOutcome::Fn(target) => {
-                let value = FieldValue { target, site: format!("{file}:{line}"), test: file.ends_with("_test.go"), via: None };
+            ValueOutcome::Fn(target, identity) => {
+                let value = FieldValue { target, site: format!("{file}:{line}"), test: file.ends_with("_test.go"), via: None, identity };
                 let mut direct = self.direct.borrow_mut();
                 let list = direct.entry(channel).or_default();
                 match list.iter().position(|v| v.target.id == value.target.id) {
                     None => list.push(value),
                     Some(had) => {
-                        if wiring_order(&value, &list[had]).is_lt() {
+                        if value.identity == "proven" && list[had].identity != "proven" || value.identity == list[had].identity && wiring_order(&value, &list[had]).is_lt() {
                             list[had] = value;
                         }
                     }
@@ -861,13 +864,15 @@ impl<'a> Synth<'a> {
         }
     }
 
+    /// @param channel: field channel key; @param memo: values cache.
     fn values_of(&self, channel: &str, memo: &mut HashMap<String, Rc<Vec<FieldValue>>>) -> Rc<Vec<FieldValue>> {
         if let Some(out) = memo.get(channel) {
             return out.clone();
         }
         let mut by_target: IndexMap<String, FieldValue> = IndexMap::new();
+        /// @param by_target: values by target id; @param v: candidate value.
         let add = |by_target: &mut IndexMap<String, FieldValue>, v: FieldValue| match by_target.get(&v.target.id) {
-            Some(had) if wiring_order(&v, had).is_ge() => {}
+            Some(had) if had.identity == "proven" && v.identity != "proven" || v.identity == had.identity && wiring_order(&v, had).is_ge() => {}
             _ => {
                 by_target.insert(v.target.id.clone(), v);
             }
@@ -878,7 +883,7 @@ impl<'a> Synth<'a> {
         }
         for (from, label) in self.copies.borrow().get(channel).into_iter().flatten() {
             for v in direct.get(from).into_iter().flatten() {
-                add(&mut by_target, FieldValue { via: Some(label.clone()), ..v.clone() });
+                add(&mut by_target, FieldValue { via: Some(label.clone()), identity: "unproven", ..v.clone() });
             }
         }
         let mut out: Vec<FieldValue> = by_target.into_values().collect();
@@ -895,8 +900,7 @@ fn named_type_re() -> std::sync::Arc<Re> {
     Re::cached(&format!(r"^[*&\s]*({IDENT})(?:\s*\.\s*({IDENT}))?\s*(?:\[[\s\S]*\])?\s*$"), "")
 }
 
-/// Edges from each Go function that calls through a func-typed struct field to the functions the
-/// field is given.
+/// @param ctx: resolution context.
 pub fn go_func_field_edges(ctx: &Ctx) -> Vec<Edge> {
     let synth = Synth {
         ctx,
@@ -1102,7 +1106,7 @@ pub fn go_func_field_edges(ctx: &Ctx) -> Vec<Edge> {
     // Edges.
     let mut values_memo: HashMap<String, Rc<Vec<FieldValue>>> = HashMap::new();
     let mut edges: Vec<Edge> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
     for d in &dispatches {
         let test_call = d.func.file_path.ends_with("_test.go");
         for v in synth.values_of(&d.channel, &mut values_memo).iter() {
@@ -1115,10 +1119,26 @@ pub fn go_func_field_edges(ctx: &Ctx) -> Vec<Edge> {
             if test_call && v.test && pkg_dir(site_file) != pkg_dir(&d.func.file_path) {
                 continue;
             }
-            if !seen.insert(format!("{}>{}", d.func.id, v.target.id)) {
+            let key = format!("{}>{}", d.func.id, v.target.id);
+            if let Some(&had) = seen.get(&key) {
+                if v.identity == "proven" && edges[had].metadata.as_ref().and_then(|m| m.get("fnRefIdentity")).and_then(|value| value.as_str()) != Some("proven") {
+                    edges[had].line = Some(d.line);
+                    if let Some(metadata) = edges[had].metadata.as_mut() {
+                        {
+                            metadata.insert("fnRefIdentity".to_string(), v.identity.into());
+                            metadata.insert("field".to_string(), d.field.as_str().into());
+                            metadata.insert("registeredAt".to_string(), v.site.as_str().into());
+                            match v.via.as_ref().filter(|via| !via.is_empty()) {
+                                Some(via) => { metadata.insert("via".to_string(), via.as_str().into()); }
+                                None => { metadata.remove("via"); }
+                            }
+                        }
+                    }
+                }
                 continue;
             }
-            let mut md = meta! { "synthesizedBy" => "go-func-field", "field" => d.field.as_str() };
+            seen.insert(key, edges.len());
+            let mut md = meta! { "synthesizedBy" => "go-func-field", "field" => d.field.as_str(), "fnRef" => true, "fnRefIdentity" => v.identity };
             if let Some(via) = v.via.as_ref().filter(|s| !s.is_empty()) {
                 md.insert("via".to_string(), via.as_str().into());
             }
