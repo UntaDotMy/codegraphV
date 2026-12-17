@@ -967,6 +967,10 @@ def preceding_doc(lines, start, suffix):
             probe -= 1
         if 0 <= probe < index:
             index = probe - 1
+    if index >= 0 and "///" in lines[index]:
+        head, _, tail = lines[index].partition("///")
+        if head.rstrip().endswith("{") and "@param" in tail:
+            return lines[index][len(head):], (index + 1, index + 1)
     collected = []
     while index >= 0:
         comment = line_comment(lines[index], suffix)
@@ -980,6 +984,8 @@ def preceding_doc(lines, start, suffix):
             collected.append((index + 1, lines[index]))
             index -= 1
         elif block.startswith(("*", "/*", "<#")) or block.endswith("*/"):
+            if "*/" in block and block.rsplit("*/", 1)[1].strip() and not block.rsplit("*/", 1)[1].strip().startswith(("#[", "@")):
+                break
             collected.append((index + 1, lines[index]))
             index -= 1
             if block.startswith(("/*", "<#")) and not (block.startswith("/*") and block.endswith("*/")):
@@ -997,7 +1003,7 @@ def same_line_block_doc(line, column):
     candidates = [match for match in re.finditer(r"/\*.*?\*/", line[:column]) if "@param" in match.group(0)]
     for match in reversed(candidates):
         between = mask_strings(line[match.end():column])
-        if ";" not in between and "}" not in between:
+        if ";" not in between and "}" not in between and not re.search(r"\{\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:fn\s+(?:r#)?[A-Za-z_]\w*|type\s+[A-Za-z_]\w*|let\s|const\s+[A-Za-z_]\w*|static\s+[A-Za-z_]\w*|mod\s+[A-Za-z_]\w*|impl\b|trait\s+[A-Za-z_]\w*|struct\s+[A-Za-z_]\w*|enum\s+[A-Za-z_]\w*|union\s+[A-Za-z_]\w*|macro_rules!)", between):
             return match.group(0)
     return ""
 
@@ -1432,7 +1438,7 @@ def rust_doc_applies(code, doc_end, pos):
                 braced_generic = segment.count("<") > segment.count(">") and bool(re.match(r">+\s*(?:=|,|>|;|where\b)", following))
                 continuation = condition_operator or braced_generic or (header_generic and bool(re.match(r">+\s*(?:\{|\(|;|=|where\b|,\s*(?:const\s+[A-Za-z_]\w*\s*:|'[A-Za-z_]\w*|[A-Za-z_]\w*\s*(?::|=)))", following)))
             elif following[:1] == ",":
-                braced_generic = segment.count("<") > segment.count(">") and bool(re.match(r",\s*(?:const\s+[A-Za-z_]\w*\s*:|'[A-Za-z_]\w*|[A-Za-z_]\w*\s*(?::|=|,|>))", following))
+                braced_generic = segment.count("<") > segment.count(">") and bool(re.match(r",\s*(?:\{|const\s+[A-Za-z_]\w*\s*:|'[A-Za-z_]\w*|[A-Za-z_]\w*\s*(?::|=|,|>))", following))
                 continuation = braced_generic or (header_generic and bool(re.match(r",\s*(?:const\s+[A-Za-z_]\w*\s*:|'[A-Za-z_]\w*|(?!(?:let|fn|struct|enum|trait|impl|mod)\b)[A-Za-z_]\w*\s*(?::|=|,|>))", following)))
             elif following[:1] in ".+-*/%&|^<>=!?:[(" or re.match(r"(?:as|await)\b", following):
                 condition_operator = bool(re.match(r"(?:&&|\|\||==|!=|<=|>=|<<|>>|<|>|\.|\+|-|\*|/|%|&|\||\^|\?|\[|\(|as\b|await\b)", following)) and (bool(re.search(r"\b(?:if|while|for)\b.*\bmatch\b", segment, re.S)) or bool(re.search(r"(?:\b(?:if|while|for|unsafe|loop)|!|==|!=|<=|>=|&&|\|\|)\s*$", segment)))
@@ -1461,6 +1467,10 @@ def rust_closure_doc(lines, string_code, code, offsets, pos, names):
         end_line = bisect.bisect_right(offsets, match.end() - 1)
         candidates.append((match.end(), match.start(), match.group(0), (start_line, end_line, match.start())))
     string_lines = string_code.splitlines()
+    for line_index, string_line in enumerate(string_lines):
+        marker = string_line.find("///")
+        if marker > 0 and string_line[:marker].rstrip().endswith("{") and "@param" in string_line[marker:] and offsets[line_index] + len(lines[line_index]) <= pos:
+            candidates.append((offsets[line_index] + len(lines[line_index]), offsets[line_index] + marker, lines[line_index][marker:], (line_index + 1, line_index + 1, offsets[line_index] + marker)))
     index = 0
     while index < len(lines):
         if not re.match(r"\s*///(?!/)", string_lines[index]):
@@ -1833,7 +1843,7 @@ def find_functions(path, lines, code_lines=None):
             return doc, doc_range
         if re.search(r"\b(?:fn|type|struct|enum|union|trait|impl|mod|const|static|extern|macro_rules!)\b[^;{}]*(?:;|\})", code_lines[index][:start_column]):
             return "", None
-        if re.search(r"\b(?:mod\s+(?:r#)?[A-Za-z_]\w*|impl\b[^;{}]*|trait\s+(?:r#)?[A-Za-z_]\w*[^;{}]*|extern(?:\s+\"[^\"]*\")?\s*|macro_rules!\s+(?:r#)?[A-Za-z_]\w*|fn\s+(?:r#)?[A-Za-z_]\w*\s*\([^)]*\))\s*\{", code_lines[index][:start_column]):
+        if re.search(r"(?:\b(?:mod\s+(?:r#)?[A-Za-z_]\w*|impl\b[^;{}]*|trait\s+(?:r#)?[A-Za-z_]\w*[^;{}]*|extern(?:\s+\"[^\"]*\")?\s*|macro_rules!\s+(?:r#)?[A-Za-z_]\w*|fn\s+(?:r#)?[A-Za-z_]\w*\s*\([^)]*\)|unsafe|loop|else)|[A-Za-z_]\w*!|=|^\s*)\s*\{", code_lines[index][:start_column]):
             return "", None
         if index in claimed_doc_lines and claimed_doc_lines[index] < start_column:
             return "", None
