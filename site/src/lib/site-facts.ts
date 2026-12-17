@@ -6,7 +6,7 @@ export const facts = {
 	gateStatus: 'FAIL',
 	exactPass: '872/1170',
 	/* Mirrors --cgv-brand-plate; meta theme-color cannot read CSS variables. */
-	brandThemeColor: '#0e242b',
+	brandThemeColor: '#10201f',
 	repo: 'https://github.com/UntaDotMy/codegraphV',
 	releases: 'https://github.com/UntaDotMy/codegraphV/releases',
 	installShell:

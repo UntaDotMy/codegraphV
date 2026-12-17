@@ -22,6 +22,9 @@ const stars = await getStarsLabel();
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<link rel="icon" href={`${base}/favicon.svg`} type="image/svg+xml" />
+		<link rel="icon" href={`${base}/favicon-16.svg`} type="image/svg+xml" sizes="16x16" />
+		<link rel="apple-touch-icon" href={`${base}/app-icon.svg`} />
+		<link rel="manifest" href={`${base}/site.webmanifest`} />
 		<title>codegraphV — Trace code. Query the map.</title>
 		<meta
 			name="description"
@@ -167,7 +170,7 @@ const stars = await getStarsLabel();
 				text-decoration: none;
 			}
 			.wordmark strong {
-				color: var(--cgv-accent-text);
+				color: var(--cgv-copper-text);
 			}
 			.wordmark.small {
 				font-size: 1.05rem;

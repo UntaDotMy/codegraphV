@@ -26,6 +26,14 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Approved codegraphV logo: V-trace mark with two edges, three nodes and a
+  copper diamond node, in `assets/logo/` (mark, dark, mono, lockup,
+  favicon and app-icon variants; usage in `assets/logo/README.md`). The
+  README header uses the light/dark lockup, and the documentation site
+  uses the same mark in its header and footer, the new favicon and
+  app icon, a web app manifest, and brand tokens matching the logo
+  palette. GitHub Pages remains disabled and deploy stays manual-only.
+
 - Site ledger redesign: paper, ink and one teal accent with rust reserved
   for the failed accuracy gate; full-width headline, trace sheet pairing
   this site's own import graph with its edge ledger, one primary install

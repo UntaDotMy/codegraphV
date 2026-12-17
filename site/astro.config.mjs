@@ -13,6 +13,10 @@ export default defineConfig({
 			description:
 				'Trace code, query the map: one native Rust binary maps symbols and edges for coding agents.',
 			favicon: '/favicon.svg',
+			head: [
+				{ tag: 'link', attrs: { rel: 'manifest', href: '/codegraphV/site.webmanifest' } },
+				{ tag: 'link', attrs: { rel: 'apple-touch-icon', href: '/codegraphV/app-icon.svg' } },
+			],
 			social: [
 				{
 					icon: 'github',
@@ -34,7 +38,7 @@ export default defineConfig({
 				styleOverrides: {
 					borderRadius: '14px',
 					borderColor: '#21414a',
-					codeBackground: '#0e242b',
+					codeBackground: '#10201f',
 					codeFontFamily: "'JetBrains Mono Variable', ui-monospace, monospace",
 				},
 			},

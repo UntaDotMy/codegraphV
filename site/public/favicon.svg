@@ -1,8 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
-  <rect x="2" y="2" width="44" height="44" rx="12" fill="#0e242b"/>
-  <path d="M13 12 L24 34" stroke="#2dd4bf" stroke-width="3.4" stroke-linecap="round"/>
-  <path d="M35 12 L24 34" stroke="#e6f2ef" stroke-width="3.4" stroke-linecap="round"/>
-  <rect x="9.5" y="8.5" width="7" height="7" fill="#0e242b" stroke="#2dd4bf" stroke-width="2.4" transform="rotate(45 13 12)"/>
-  <rect x="31.5" y="8.5" width="7" height="7" fill="#0e242b" stroke="#e6f2ef" stroke-width="2.4" transform="rotate(45 35 12)"/>
-  <circle cx="24" cy="34" r="4" fill="#e08a5a"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img"><title>codegraphV favicon</title><rect width="64" height="64" fill="#10201F"/><path d="M16 14 L32 48 L48 14" fill="none" stroke="#2EC4B6" stroke-width="7" stroke-linejoin="miter"/><path d="M32 48 L48 14" fill="none" stroke="#C96F2E" stroke-width="7"/><rect x="10" y="8" width="12" height="12" fill="#E7F2EC"/><rect x="42" y="8" width="12" height="12" fill="#E7F2EC"/><rect x="26" y="44" width="12" height="12" transform="rotate(45 32 50)" fill="#C96F2E"/></svg>

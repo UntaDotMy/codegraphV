@@ -10,16 +10,16 @@ const { size = 36 } = Astro.props;
 	class="cgv-logo"
 	width={size}
 	height={size}
-	viewBox="0 0 48 48"
+	viewBox="0 0 64 64"
 	role="img"
 	aria-label="codegraphV logo"
 >
-	<rect x="2" y="2" width="44" height="44" rx="2" class="plate" />
-	<path d="M13 12 L24 34" class="trace trace-a" />
-	<path d="M35 12 L24 34" class="trace trace-b" />
-	<rect x="9.5" y="8.5" width="7" height="7" class="node-a" transform="rotate(45 13 12)" />
-	<rect x="31.5" y="8.5" width="7" height="7" class="node-b" transform="rotate(45 35 12)" />
-	<circle cx="24" cy="34" r="4" class="via" />
+	<rect width="64" height="64" class="plate" />
+	<path d="M16 14 L32 48 L48 14" class="trace trace-a" />
+	<path d="M32 48 L48 14" class="trace trace-b" />
+	<rect x="10" y="8" width="12" height="12" class="node" />
+	<rect x="42" y="8" width="12" height="12" class="node" />
+	<rect x="26" y="44" width="12" height="12" transform="rotate(45 32 50)" class="via" />
 </svg>
 
 <style>
@@ -32,26 +32,19 @@ const { size = 36 } = Astro.props;
 	}
 	.trace {
 		fill: none;
-		stroke-width: 3.4;
-		stroke-linecap: round;
+		stroke-width: 7;
+		stroke-linejoin: miter;
 	}
 	.trace-a {
 		stroke: var(--cgv-brand-accent);
 	}
 	.trace-b {
-		stroke: var(--cgv-brand-ink);
+		stroke: var(--cgv-brand-copper);
 	}
-	.node-a {
-		fill: var(--cgv-brand-plate);
-		stroke: var(--cgv-brand-accent);
-		stroke-width: 2.4;
-	}
-	.node-b {
-		fill: var(--cgv-brand-plate);
-		stroke: var(--cgv-brand-ink);
-		stroke-width: 2.4;
+	.node {
+		fill: var(--cgv-brand-ink);
 	}
 	.via {
-		fill: var(--cgv-brand-accent);
+		fill: var(--cgv-brand-copper);
 	}
 </style>

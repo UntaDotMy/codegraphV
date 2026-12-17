@@ -75,9 +75,11 @@ for (const file of sources) {
 	if (file === 'src/styles/tokens.css') continue;
 	for (const m of read(file).matchAll(/#[0-9a-fA-F]{6}\b/g)) {
 		const hex = m[0].toLowerCase();
-		// Written brand exceptions: static favicon, Expressive Code config and
-		// meta theme-color cannot read CSS variables; values must match tokens.
-		const allowed = (file === 'public/favicon.svg' && brandValues.has(hex))
+		/* Static brand assets, Expressive Code config and meta theme-color
+		   cannot read CSS variables; their values must match brand tokens. */
+		const brandAssets = ['public/favicon.svg', 'public/favicon-16.svg',
+			'public/app-icon.svg', 'public/site.webmanifest'];
+		const allowed = (brandAssets.includes(file) && brandValues.has(hex))
 			|| (file === 'astro.config.mjs' && (hex === dark['--cgv-line'] || hex === brand['--cgv-brand-plate']))
 			|| (file === 'src/lib/site-facts.ts' && hex === brand['--cgv-brand-plate']);
 		if (!allowed) fail(`hex literal ${hex} outside tokens.css in ${file}`);
@@ -126,6 +128,15 @@ for (const file of sources.filter((f) => /\.(astro|css)$/.test(f))) {
 }
 for (const m of tokensCss.matchAll(/--cgv-radius[\w-]*:\s*(\d+)px/g)) {
 	if (+m[1] > 2) fail(`radius token ${m[0]} exceeds 2px ledger cap`);
+}
+const logoMark = read('src/components/LogoMark.astro');
+for (const needle of ['viewBox="0 0 64 64"', 'M16 14 L32 48 L48 14',
+	'M32 48 L48 14', 'rotate(45 32 50)', '--cgv-brand-copper']) {
+	if (!logoMark.includes(needle)) fail(`LogoMark missing approved geometry ${needle}`);
+}
+for (const file of ['public/favicon.svg', 'public/favicon-16.svg',
+	'public/app-icon.svg', 'public/site.webmanifest']) {
+	if (!sources.includes(file)) fail(`missing brand asset ${file}`);
 }
 console.log(failures ? `${failures} failure(s)` : 'check-site: all pass');
 process.exit(failures ? 1 : 0);

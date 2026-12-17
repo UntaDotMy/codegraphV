@@ -9,12 +9,12 @@
 	--cgv-radius-lg: 2px;
 	--cgv-radius-sm: 2px;
 	/* Fixed brand plate: logo, install bar and favicon share these values. */
-	--cgv-brand-plate: #0e242b;
-	--cgv-brand-accent: #2dd4bf;
+	--cgv-brand-plate: #10201f;
+	--cgv-brand-accent: #2ec4b6;
 	--cgv-brand-accent-hover: #7deddc;
-	--cgv-brand-ink: #e6f2ef;
-	--cgv-brand-copper: #e08a5a;
-	--cgv-brand-on-accent: #08181c;
+	--cgv-brand-ink: #e7f2ec;
+	--cgv-brand-copper: #c96f2e;
+	--cgv-brand-on-accent: #10201f;
 }
 
 :root,

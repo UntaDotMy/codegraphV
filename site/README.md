@@ -18,8 +18,13 @@ Retrieval accuracy is below the project's 1.0 gate (FAIL; latest measured
 recall 0.7262, precision 0.7993, completeness 0.7632, exact pass
 872/1170). No page here claims perfect or 1.0 accuracy.
 
-Identity: the V-trace forge theme lives in `src/styles/tokens.css`, facts
-and metrics in `src/lib/site-facts.ts`, and shared components in
+Identity: the approved V-trace logo (two edges, three nodes, copper
+diamond node) is canonical in `../assets/logo/`; `public/` carries only
+the favicon, 16px favicon and app-icon copies a static site must serve
+from its own root, plus `site.webmanifest`. The header and footer mark
+is the same geometry drawn from brand tokens in `src/styles/tokens.css`,
+whose brand palette matches the logo. Facts and
+metrics live in `src/lib/site-facts.ts`, and shared components in
 `src/components/` (LogoMark, StatusNote, InstallBar, GraphTrace,
 AccuracyMeter, AccuracyFacts, ComparisonChart, FeatureRow). Docs pages
 render accuracy
@@ -31,7 +36,7 @@ gaps and its edge ledger (including the index.astro to site-facts.ts
 edge shown in the SVG, ledger and aria-label), and hex literals:
 components use tokens, with
 written brand exceptions only where CSS variables cannot be read
-(static `public/favicon.svg`, Expressive Code colours in
+(static brand assets in `public/`, Expressive Code colours in
 `astro.config.mjs`, and the meta theme-color mirror in site-facts),
 each checked against the token values. Fonts are Space Grotesk and
 JetBrains Mono via Fontsource (OFL-1.1), with system fallbacks.
