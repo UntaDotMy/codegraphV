@@ -107,10 +107,11 @@ fn question_tokens(query: &str) -> Vec<String> {
             }
         }
         let token: String = chars[from..i].iter().collect();
-        match token.rsplit(|c| c == '.' || c == ':').next() {
+        let last = token.rsplit(['.', ':']).next().map(str::to_owned);
+        match last {
             Some(last) if last != token && !last.is_empty() => {
                 tokens.push(token);
-                tokens.push(last.to_string());
+                tokens.push(last);
             }
             _ => tokens.push(token),
         }

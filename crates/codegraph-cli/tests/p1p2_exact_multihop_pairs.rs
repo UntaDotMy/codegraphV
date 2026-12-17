@@ -1,10 +1,9 @@
 //! Per-pair exact explore paths: every relevant named pair asserts its
-//! own best path under a small deterministic cap, weaker tiers and
-//! longer alternatives do not flood the answer, and wide traversal
-//! keeps proven context edges in the asserted path.
+//! own best path under a small deterministic cap.
 use std::path::Path;
 use std::process::{Command, Output};
 
+/// @param root: project directory; @param home: isolated home directory.
 fn binary(root: &Path, home: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_codegraphV"));
     command
@@ -23,12 +22,15 @@ fn binary(root: &Path, home: &Path) -> Command {
     }
     command
 }
+/// @param output: finished command output.
 fn out(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
+/// @param output: finished command output.
 fn err(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
+/// @param files: name and body pairs to write.
 fn project(files: &[(&str, &str)]) -> (tempfile::TempDir, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
@@ -42,6 +44,7 @@ fn project(files: &[(&str, &str)]) -> (tempfile::TempDir, tempfile::TempDir) {
     assert!(init.status.success(), "{} {}", out(&init), err(&init));
     (dir, home)
 }
+/// @param dir: project directory; @param home: isolated home directory; @param query: explore question.
 fn explore(dir: &Path, home: &Path, query: &str) -> String {
     let result = binary(dir, home)
         .args(["explore", query, "--exact"])

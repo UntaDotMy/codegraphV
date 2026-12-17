@@ -373,6 +373,7 @@ impl ToolHandler {
         text.push_str(&result.message());
         ToolResult { not_found: result.not_found, ..ToolResult::text(text) }
     }
+    /// @param cg: indexed graph; @param name: tool name; @param args: tool arguments.
     fn dispatch(
         &mut self,
         cg: &CodeGraph,
