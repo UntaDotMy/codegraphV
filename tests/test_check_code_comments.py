@@ -1186,6 +1186,64 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertNotIn("C003", self.codes(self.scan("lib.rs", "/**\n * @param value: v.\n */\nfn g(value: u8) {}\n")))
         self.assertEqual([], self.scan("sample.go", "package p\n/* @param value - v. */\nfunc G(value int) {}\n"))
 
+    def test_rust_plain_and_inner_line_comments_earn_no_param_credit(self):
+        for text in (
+            "// @param value: v.\nfn g(value: u8) {}\n",
+            "//// @param value: v.\nfn g(value: u8) {}\n",
+            "///// @param value: v.\nfn g(value: u8) {}\n",
+            "//! @param value: v.\nfn g(value: u8) {}\n",
+            "////@param value: v.\nfn g(value: u8) {}\n",
+            "//!@param value: v.\nfn g(value: u8) {}\n",
+            "// @param value: v.\n#[inline]\nfn g(value: u8) {}\n",
+            "//! @param value: v.\n#[inline]\nfn g(value: u8) {}\n",
+            "mod m {\n// @param value: v.\nfn g(value: u8) {}\n}\n",
+            "mod m { //// @param value: v.\nfn g(value: u8) {}\n}\n",
+            "mod m { // @param value: v.\nfn g(value: u8) {}\n}\n",
+            "mod m { //! @param value: v.\nfn g(value: u8) {}\n}\n",
+            "/// @param a: x.\n// @param b: y.\nfn g(a: u8, b: u8) {}\n",
+            "// @param a: x.\n/// @param b: y.\nfn g(a: u8, b: u8) {}\n",
+            "/// @param a: x.\n//! @param b: y.\nfn g(a: u8, b: u8) {}\n",
+            "// @param value: v.\ntype H = fn(value: u8);\n",
+            "//! @param value: v.\ntype H = fn(value: u8);\n",
+            "fn g(value: u8) {} // @param value: v.\n",
+            "fn g(value: u8) {} //! @param value: v.\n",
+            "// #[doc = \"@param value: v.\"]\nfn g(value: u8) {}\n",
+            "//! #[doc = \"@param value: v.\"]\nfn g(value: u8) {}\n",
+            "fn g(value: u8) {} // #[doc = \"@param value: v.\"]\n",
+            "/* #[doc = \"@param value: v.\"] */ fn g(value: u8) {}\n",
+            "/*! #[doc = \"@param value: v.\"] */ fn g(value: u8) {}\n",
+            "#[doc = \"hello\"]\n// \"@param value: v.\"\nfn g(value: u8) {}\n",
+            "#[doc = \"hello\"]\n//! \"@param value: v.\"\nfn g(value: u8) {}\n",
+            "#[doc = \"hello\"]\n/* \"@param value: v.\" */\nfn g(value: u8) {}\n",
+            "#[doc = \"hello\"]\n/*! \"@param value: v.\" */\nfn g(value: u8) {}\n",
+            "#[doc = \"hello\"] // \"@param value: v.\"\nfn g(value: u8) {}\n",
+            "#[doc = \"hello\"] /* \"@param value: v.\" */\nfn g(value: u8) {}\n",
+            "#![doc = \"@param value: v.\"]\nfn g(value: u8) {}\n",
+            "mod m { #![doc = \"@param value: v.\"] fn g(value: u8) {} }\n",
+            "mod m { //// @param value: v.\nlet f = |value: u8| value;\n}\n",
+            "//! #[doc = \"@param value: v.\"]\nlet f = |value: u8| value;\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        self.assertIn("C002", self.codes(self.scan("lib.rs", "// @param value: v.\nfn g(value: u8) {}\n")))
+        self.assertNotIn("C002", self.codes(self.scan("lib.rs", "//! @param value: v.\nfn g(value: u8) {}\n")))
+        for text in (
+            "/// @param value: v.\nfn g(value: u8) {}\n",
+            "///@param value: v.\nfn g(value: u8) {}\n",
+            "  /// @param value: v.\n  fn g(value: u8) {}\n",
+            "mod m { /// @param value: v.\nfn g(value: u8) {} }\n",
+            "/// @param value: v.\n// TODO(#1): note.\nfn g(value: u8) {}\n",
+            "// TODO(#1): note.\n/// @param value: v.\nfn g(value: u8) {}\n",
+            "/** @param value: v. */\nfn g(value: u8) {}\n",
+            "#[doc = \"@param value: v.\"]\nfn g(value: u8) {}\n",
+            "#[doc = \"/* @param value: v. */\"]\nfn g(value: u8) {}\n",
+            "#[doc = \"hello\"]\n/// @param value: v.\nfn g(value: u8) {}\n",
+            "mod m { /// @param value: v.\nlet f = |value: u8| value;\n}\n",
+            "/// @param value: v.\nlet f = |value: u8| value;\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+        self.assertEqual([], self.scan("sample.go", "package p\n// @param value - v.\nfunc G(value int) {}\n"))
+        self.assertEqual([], self.scan("sample.js", "// @param value - v.\nfunction g(value) {}\n"))
+        self.assertEqual([], self.scan("sample.ts", "// @param value - v.\nfunction g(value: number) {}\n"))
 
 if __name__ == "__main__":
     unittest.main()

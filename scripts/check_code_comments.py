@@ -483,6 +483,13 @@ def mask_line_comments(lines, suffix):
     return masked
 
 
+def mask_comments(lines, suffix):
+    """@param lines: source lines. @param suffix: lowercase file suffix."""
+    guide = mask_multiline(lines, suffix)
+    code = mask_line_comments(mask_block_comments(guide, suffix), suffix)
+    return ["".join(" " if shown != " " and hidden == " " else char for char, shown, hidden in zip(line, shown_line, hidden_line)) for line, shown_line, hidden_line in zip(lines, guide, code)]
+
+
 def line_comment(line, suffix):
     """@param line: source line. @param suffix: lowercase file suffix."""
     masked = mask_strings(line, suffix)
@@ -656,6 +663,8 @@ def check_line_comments(path, lines, changed):
         if allowed and content.startswith("safety:"):
             following = "\n".join(lines[number:number + 4])
             allowed = "unsafe" in following
+        if suffix == ".rs" and re.match(r"@(param|returns?|throws|exception)\b", content) and not (comment[3].startswith("/") and not comment[3].startswith("//")):
+            allowed = False
         if not allowed:
             findings.append(Finding(str(path), number, "C002", "summary or explanatory plain comment is prohibited"))
     return findings
@@ -1012,8 +1021,11 @@ def genuine_doc_block(text):
 def preceding_doc(lines, start, suffix):
     """@param lines: source lines. @param start: declaration line. @param suffix: file suffix."""
     if 0 <= start < len(lines):
-        same = re.search(r"#\s*\[\s*(?:cfg_attr\s*\(.*?,\s*)?doc\s*=\s*(?:concat\s*!\s*\((.*?)\)|r#*\"(.*?)\"#*|\"((?:[^\"\\]|\\.)*)\")\s*\)?\s*\]", lines[start])
-        if same:
+        masked_same = mask_comments([lines[start]], suffix)[0]
+        guide_same = mask_multiline([lines[start]], suffix)[0]
+        for same in re.finditer(r"#\s*\[\s*(?:cfg_attr\s*\(.*?,\s*)?doc\s*=\s*(?:concat\s*!\s*\((.*?)\)|r#*\"(.*?)\"#*|\"((?:[^\"\\]|\\.)*)\")\s*\)?\s*\]", lines[start]):
+            if masked_same[same.start()] == " " or guide_same[same.start()] == " ":
+                continue
             body = same.group(1) or same.group(2) or same.group(3) or ""
             parts = re.findall(r'"((?:[^"\\]|\\.)*)"', body)
             content = "".join(parts) if parts else body
@@ -1032,14 +1044,14 @@ def preceding_doc(lines, start, suffix):
             index = probe if "/*" in lines[probe][:lines[probe].find("#[")] else probe - 1
     if index >= 0 and "///" in lines[index]:
         head, _, tail = lines[index].partition("///")
-        if head.rstrip().endswith(("{", "}", ";", ",", "(", "[")) and "@param" in tail:
+        if head.rstrip().endswith(("{", "}", ";", ",", "(", "[")) and not tail.startswith("/") and "@param" in tail:
             return lines[index][len(head):], (index + 1, index + 1)
     probe = start - 1
     while probe >= 0 and (re.match(r"\s*#\s*!?\s*\[", lines[probe]) or "@param" in lines[probe] or (probe < start - 1 and lines[probe].strip() and not re.search(r"[;{}]\s*$", mask_strings(lines[probe])))):
         if re.match(r"\s*#\s*!\s*\[", lines[probe]):
             break
         if re.match(r"\s*#\s*\[\s*(?:cfg_attr\s*\(.*)?doc\s*=", lines[probe]):
-            segment = "\n".join(lines[probe:start])
+            segment = "\n".join(mask_comments(lines[probe:start], suffix))
             if "@param" in segment:
                 parts = re.findall(r'r#*"(.*?)"#*|r"(.*?)"|"((?:[^"\\]|\\.)*)"', segment, re.S)
                 content = "".join(next(part for part in groups if part) for groups in parts if any(groups))
@@ -1064,10 +1076,12 @@ def preceding_doc(lines, start, suffix):
         comment = line_comment(lines[index], suffix)
         block = lines[index].strip()
         if comment and not lines[index][:comment[0]].strip():
-            collected.append((index + 1, lines[index], False))
+            if suffix != ".rs" or (comment[2] == "doc" and comment[3].startswith("/")):
+                collected.append((index + 1, lines[index], False))
             index -= 1
         elif block.startswith("#[doc") or (block.startswith("#[cfg_attr") and "doc" in block):
-            collected.append((index + 1, "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', lines[index])) or lines[index], False))
+            masked_line = mask_comments([lines[index]], suffix)[0]
+            collected.append((index + 1, "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', masked_line)) or masked_line, False))
             index -= 1
         elif re.match(r"#\[|@\w+", block) and collected:
             index -= 1
@@ -1647,7 +1661,7 @@ def rust_closure_doc(lines, string_code, code, offsets, pos, names):
     string_lines = string_code.splitlines()
     for line_index, string_line in enumerate(string_lines):
         marker = string_line.find("///")
-        if marker > 0 and string_line[:marker].rstrip().endswith(("{", "}", ";", ",", "(", "[")) and "@param" in string_line[marker:] and offsets[line_index] + len(lines[line_index]) <= pos:
+        if marker > 0 and string_line[marker + 3:marker + 4] != "/" and string_line[:marker].rstrip().endswith(("{", "}", ";", ",", "(", "[")) and "@param" in string_line[marker:] and offsets[line_index] + len(lines[line_index]) <= pos:
             candidates.append((offsets[line_index] + len(lines[line_index]), offsets[line_index] + marker, lines[line_index][marker:], (line_index + 1, line_index + 1, offsets[line_index] + marker)))
     index = 0
     while index < len(lines):
@@ -1664,9 +1678,10 @@ def rust_closure_doc(lines, string_code, code, offsets, pos, names):
             candidates.append((stop, start, doc, (index + 1, end + 1, start)))
         index = end + 1
     joined_lines = "\n".join(lines)
+    masked_joined = "\n".join(mask_comments(lines, ".rs"))
     for match in re.finditer(r"#\[\s*(?:cfg_attr\([^)]*,\s*)?doc\s*=\s*(?:concat!\s*\((.*?)\)|r#*\"(.*?)\"#*|\"((?:[^\"\\]|\\.)*)\")\s*\)?\s*\]", joined_lines[:pos], re.S):
         body = match.group(1) or match.group(2) or match.group(3) or ""
-        if "@param" not in body:
+        if "@param" not in body or masked_joined[match.start()] == " " or string_code[match.start()] == " ":
             continue
         parts = re.findall(r'"((?:[^"\\]|\\.)*)"', body, re.S)
         doc = "".join(parts) if parts else body

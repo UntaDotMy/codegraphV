@@ -65,6 +65,11 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   inner `/*! ... */` and `/*** ... */` look-alike block comments no
   longer earn same-line or preceding-line `@param` credit; only genuine
   `/** ... */` doc blocks do, while Go block doc comments keep theirs.
+  Plain `//`, `////` and inner `//!` Rust line comments likewise earn no
+  `@param` credit, including inside a container, after the declaration, or
+  quoted inside another comment beside a doc attribute; only outer `///`
+  doc comments and genuine doc attributes do, while Go and JavaScript
+  `// @param` comments keep theirs.
 - The code comment checker now fails closed on unknown, double, trailing
   and Unicode suffixes, with the trailing suffix deciding the language so a
   stem cannot spoof another language. It full-scans rename, copy and mode
