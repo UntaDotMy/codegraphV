@@ -423,8 +423,6 @@ impl ExtractionOrchestrator {
             .join("|");
         if let Some((k, matcher)) = self.scoped_matcher.borrow().as_ref() {
             if *k == key {
-                // The rules are kept; which folders are linked worktrees is read
-                // again, so one made or removed since is judged as it is now.
                 matcher.recheck_linked_worktrees();
                 return Rc::clone(matcher);
             }
