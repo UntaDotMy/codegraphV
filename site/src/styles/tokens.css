@@ -134,7 +134,7 @@ body {
 	}
 }
 
-/* Docs chrome: rounded search, pill sidebar state, teal code surfaces. */
+/* Docs chrome: square search, square sidebar state, teal code surfaces. */
 header.header {
 	border-bottom: 1px solid var(--cgv-line);
 	background: var(--cgv-bg);
@@ -144,7 +144,7 @@ header.header {
 }
 button[data-open-modal] {
 	border: 1px solid var(--cgv-line);
-	border-radius: 999px;
+	border-radius: 2px;
 	background: var(--cgv-surface);
 	min-height: 44px;
 }
@@ -165,7 +165,7 @@ button[data-open-modal] {
 }
 .sidebar-content a {
 	color: var(--cgv-muted);
-	border-radius: 999px;
+	border-radius: 2px;
 	padding-block: 0.45rem;
 }
 .sidebar-content a:hover {
@@ -180,7 +180,7 @@ button[data-open-modal] {
 }
 starlight-toc a {
 	color: var(--cgv-muted);
-	border-radius: 999px;
+	border-radius: 2px;
 }
 starlight-toc a[aria-current='true'] {
 	color: var(--cgv-accent-text);

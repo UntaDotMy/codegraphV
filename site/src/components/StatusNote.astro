@@ -6,17 +6,17 @@ interface Props {
 const { tone = 'neutral' } = Astro.props;
 ---
 
-<span class:list={['cgv-chip', tone]}><slot /></span>
+<span class:list={['cgv-status-note', tone]}><slot /></span>
 
 <style>
-	.cgv-chip {
+	.cgv-status-note {
 		display: inline-flex;
 		align-items: center;
 		gap: 0.45rem;
 		min-height: 32px;
 		padding: 0.3rem 0.8rem;
 		border: 1px solid var(--cgv-line);
-		border-radius: 999px;
+		border-radius: 2px;
 		background: var(--cgv-surface);
 		color: var(--cgv-ink);
 		font-family: var(--cgv-font-mono);
@@ -24,7 +24,7 @@ const { tone = 'neutral' } = Astro.props;
 		font-weight: 600;
 		white-space: nowrap;
 	}
-	.cgv-chip::before {
+	.cgv-status-note::before {
 		content: '';
 		width: 8px;
 		height: 8px;
@@ -33,12 +33,12 @@ const { tone = 'neutral' } = Astro.props;
 		background: var(--cgv-accent);
 		flex: none;
 	}
-	.cgv-chip.warn {
+	.cgv-status-note.warn {
 		border-color: var(--cgv-warn-text);
 		background: var(--cgv-warn-soft);
 		color: var(--cgv-warn-text);
 	}
-	.cgv-chip.warn::before {
+	.cgv-status-note.warn::before {
 		background: var(--cgv-warn);
 	}
 </style>

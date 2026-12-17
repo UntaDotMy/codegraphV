@@ -8,7 +8,7 @@ import FeatureRow from '../components/FeatureRow.astro';
 import GraphTrace from '../components/GraphTrace.astro';
 import InstallBar from '../components/InstallBar.astro';
 import LogoMark from '../components/LogoMark.astro';
-import StatusChip from '../components/StatusChip.astro';
+import StatusNote from '../components/StatusNote.astro';
 import { getStarsLabel } from '../lib/github';
 import { facts } from '../lib/site-facts';
 
@@ -58,10 +58,10 @@ const stars = await getStarsLabel();
 		<main id="main">
 			<section class="hero">
 				<div class="hero-copy">
-					<div class="chips">
-						<StatusChip>{facts.version}</StatusChip>
-						<StatusChip>{facts.platforms}</StatusChip>
-						<StatusChip tone="warn">{`Gate ${facts.gate} ${facts.gateStatus}`}</StatusChip>
+					<div class="status-notes">
+						<StatusNote>{facts.version}</StatusNote>
+						<StatusNote>{facts.platforms}</StatusNote>
+						<StatusNote tone="warn">{`Gate ${facts.gate} ${facts.gateStatus}`}</StatusNote>
 					</div>
 					<h1>Trace code.<br />Query the <span class="map">map</span>.</h1>
 					<p class="lede">One native Rust binary maps symbols and edges for coding agents.</p>
@@ -192,7 +192,7 @@ const stars = await getStarsLabel();
 				gap: 0.35rem;
 				padding-inline: 0.8rem;
 				border: 1px solid var(--cgv-line);
-				border-radius: 999px;
+				border-radius: 2px;
 				background: var(--cgv-surface);
 				font-family: var(--cgv-font-mono);
 				font-variant-numeric: tabular-nums;
@@ -204,7 +204,7 @@ const stars = await getStarsLabel();
 				width: 44px;
 				height: 44px;
 				border: 1px solid var(--cgv-line);
-				border-radius: 999px;
+				border-radius: 2px;
 				background: var(--cgv-surface);
 				color: var(--cgv-ink);
 				font-size: 1.15rem;
@@ -221,7 +221,7 @@ const stars = await getStarsLabel();
 			.hero-graph {
 				min-width: 0;
 			}
-			.chips {
+			.status-notes {
 				display: flex;
 				flex-wrap: wrap;
 				gap: 0.55rem;
@@ -257,7 +257,7 @@ const stars = await getStarsLabel();
 				justify-content: center;
 				min-height: 48px;
 				padding: 0.7rem 1.45rem;
-				border-radius: 999px;
+				border-radius: 2px;
 				font-weight: 700;
 				text-decoration: none;
 			}

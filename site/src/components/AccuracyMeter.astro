@@ -1,6 +1,6 @@
 ---
 import { accuracy, facts } from '../lib/site-facts';
-import StatusChip from './StatusChip.astro';
+import StatusNote from './StatusNote.astro';
 ---
 
 <section class="cgv-accuracy" aria-labelledby="accuracy-heading">
@@ -9,7 +9,7 @@ import StatusChip from './StatusChip.astro';
 			<p class="kicker">Accuracy, in the open</p>
 			<h2 id="accuracy-heading">Measured, not marketed.</h2>
 		</div>
-		<StatusChip tone="warn">{`Gate ${facts.gate} ${facts.gateStatus}`}</StatusChip>
+		<StatusNote tone="warn">{`Gate ${facts.gate} ${facts.gateStatus}`}</StatusNote>
 	</div>
 	<ul>
 		{accuracy.map((metric) => (
@@ -84,14 +84,14 @@ import StatusChip from './StatusChip.astro';
 	.track {
 		position: relative;
 		height: 14px;
-		border-radius: 999px;
+		border-radius: 2px;
 		background: var(--cgv-accent-soft);
 		overflow: visible;
 	}
 	.fill {
 		display: block;
 		height: 100%;
-		border-radius: 999px;
+		border-radius: 2px;
 		background: linear-gradient(90deg, var(--cgv-accent), var(--cgv-copper));
 	}
 	.gate-mark {
