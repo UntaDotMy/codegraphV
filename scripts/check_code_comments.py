@@ -613,7 +613,7 @@ def check_line_comments(path, lines, changed):
             probe = number
             while probe < len(lines) and comments[probe] and not lines[probe][:comments[probe][0]].strip():
                 probe += 1
-            while probe < len(lines) and re.match(r"\s*(#\[|@\w+)", lines[probe]):
+            while probe < len(lines) and re.match(r"\s*(#\[|@\w+)", lines[probe]) and mask_strings(lines[probe]).rstrip().endswith("]"):
                 depth = lines[probe].count("(") - lines[probe].count(")")
                 probe += 1
                 while depth > 0 and probe < len(lines):
@@ -737,8 +737,8 @@ def check_block_comments(path, lines, changed, original=None):
     if canonical_suffix(path) == ".rs":
         joined = "\n".join(original or lines)
         for match in re.finditer(r'#\[(?:cfg_attr\([^]]*,\s*)?doc\s*=\s*(?:concat!\s*\((.*?)\)|r#"(.*?)"#|include_str!\s*\(\s*"([^"]+)"\s*\))', joined, re.S):
-            if match.group(3) or match.group(4):
-                name = match.group(3) or "".join(re.findall(r'"([^"]*)"', match.group(4)))
+            if match.group(3):
+                name = match.group(3)
                 target = (path.parent / name)
                 content = target.read_text(errors="ignore") if target.is_file() else ""
                 embedded = content.count("\n")
@@ -969,7 +969,7 @@ def preceding_doc(lines, start, suffix):
             index = probe - 1
     if index >= 0 and "///" in lines[index]:
         head, _, tail = lines[index].partition("///")
-        if head.rstrip().endswith(("{", "}", ";", ",")) and "@param" in tail:
+        if head.rstrip().endswith(("{", "}", ";", ",", "(", "[")) and "@param" in tail:
             return lines[index][len(head):], (index + 1, index + 1)
     collected = []
     while index >= 0:
@@ -985,7 +985,7 @@ def preceding_doc(lines, start, suffix):
             index -= 1
         elif block.startswith(("*", "/*", "<#")) or block.endswith("*/"):
             tail = block.rsplit("*/", 1)[1].strip() if "*/" in block else ""
-            if tail and not re.fullmatch(r"(?:#\[[^\]]*\]\s*)+", mask_strings(tail)) and not tail.startswith("@"):
+            if tail and not re.fullmatch(r"(?:#\[(?:[^\[\]]|\[[^\]]*\])*\]\s*)+", mask_strings(tail)) and not tail.startswith("@"):
                 break
             collected.append((index + 1, lines[index]))
             index -= 1
@@ -1004,7 +1004,7 @@ def same_line_block_doc(line, column):
     candidates = [match for match in re.finditer(r"/\*.*?\*/", line[:column]) if "@param" in match.group(0)]
     for match in reversed(candidates):
         between = mask_strings(line[match.end():column])
-        if ";" not in between and "}" not in between and not re.search(r"(?:\{|[^\W\d_]\w*!\s*[\{\[\(])\s*(?:#\[[^\]]*\]\s*)*(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|default|extern(?:\s+\"[^\"]*\")?)\s+)*(?:fn\s+(?:r#)?[^\W\d]\w*|type\s+[^\W\d_]\w*|let\s|const\s+[^\W\d_]\w*|static\s+[^\W\d_]\w*|mod\s+[^\W\d_]\w*|impl\b|trait\s+[^\W\d_]\w*|struct\s+[^\W\d_]\w*|enum\s+[^\W\d_]\w*|union\s+[^\W\d_]\w*|macro_rules!)", between):
+        if ";" not in between and "}" not in between and not re.search(r"(?:\{|[^\W\d]\w*!\s*[\{\[\(])\s*(?:#\[(?:[^\[\]]|\[[^\]]*\])*\]\s*)*(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|default|extern(?:\s+\"[^\"]*\")?)\s+)*(?:fn\s+(?:r#)?[^\W\d]\w*|type\s+[^\W\d]\w*|let\s|const\s+[^\W\d]\w*|static\s+[^\W\d]\w*|mod\s+[^\W\d]\w*|impl\b|trait\s+[^\W\d]\w*|struct\s+[^\W\d]\w*|enum\s+[^\W\d]\w*|union\s+[^\W\d]\w*|macro_rules!)", between):
             return match.group(0)
     return ""
 
@@ -1194,7 +1194,7 @@ def rust_match_stored(code, opener, end):
 
 def rust_item_match(segment):
     """@param segment: masked Rust declaration segment."""
-    patterns = (("fn", r"\bfn\s+(?:r#)?[^\W\d]\w*\b"), ("impl", r"\bimpl\b"), ("trait", r"\btrait\s+(?:r#)?[^\W\d_]\w*\b"), ("mod", r"\bmod\s+(?:r#)?[^\W\d_]\w*\s*$"), ("const", r"\b(?:const|static)\s+(?:mut\s+)?(?!fn\b)(?:r#)?[^\W\d_]\w*\b"), ("type", r"\b(?:struct|enum|union)\s+(?:r#)?[^\W\d_]\w*\b"), ("alias", r"\btype\s+(?:r#)?[^\W\d_]\w*\b"), ("extern", r"\bextern\s*$"), ("macro", r"\bmacro_rules!\s+(?:r#)?[^\W\d_]\w*\b"))
+    patterns = (("fn", r"\bfn\s+(?:r#)?[^\W\d]\w*\b"), ("impl", r"\bimpl\b"), ("trait", r"\btrait\s+(?:r#)?[^\W\d]\w*\b"), ("mod", r"\bmod\s+(?:r#)?[^\W\d]\w*\s*$"), ("const", r"\b(?:const|static)\s+(?:mut\s+)?(?!fn\b)(?:r#)?[^\W\d]\w*\b"), ("type", r"\b(?:struct|enum|union)\s+(?:r#)?[^\W\d]\w*\b"), ("alias", r"\btype\s+(?:r#)?[^\W\d]\w*\b"), ("extern", r"\bextern\s*$"), ("macro", r"\bmacro_rules!\s+(?:r#)?[^\W\d]\w*\b"))
     candidates = []
     for order, (kind, pattern) in enumerate(patterns):
         item = re.search(pattern, segment)
@@ -1379,7 +1379,7 @@ def rust_doc_applies(code, doc_end, pos):
     generic_assignment_bracket = angle_depth > 0 and brace_depth == 0 and bool(re.search(r"=\s*\[$", prefix.rstrip()))
     if generic_let or (bool(re.match(r"(?:\||move\b|async\b)", code[pos:])) and generic_assignment and not re.search(r">\s*=\s*(?:move|async)?\s*$", prefix.rstrip())):
         return False
-    if re.match(r"\s*(?:#\[[^\]]*\]\s*)*(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|extern|default)\s+)*(?:type|struct|enum|union|trait|impl|fn|let|static|const)\b", prefix) and (generic_let or (bool(re.match(r"(?:\||move\b|async\b)", code[pos:])) and ((generic_assignment and not re.search(r">\s*=\s*(?:move|async)?\s*$", prefix.rstrip())) or generic_assignment_bracket or re.search(r"(?:,|>)\s*(?:[A-Za-z_]\w*\s*)?=\s*\[$", prefix.rstrip())))):
+    if re.match(r"\s*(?:#\[(?:[^\[\]]|\[[^\]]*\])*\]\s*)*(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|extern|default)\s+)*(?:type|struct|enum|union|trait|impl|fn|let|static|const)\b", prefix) and (generic_let or (bool(re.match(r"(?:\||move\b|async\b)", code[pos:])) and ((generic_assignment and not re.search(r">\s*=\s*(?:move|async)?\s*$", prefix.rstrip())) or generic_assignment_bracket or re.search(r"(?:,|>)\s*(?:[A-Za-z_]\w*\s*)?=\s*\[$", prefix.rstrip())))):
         return False
     stack = []
     pairs = {")": "(", "]": "[", "}": "{"}
@@ -1394,7 +1394,7 @@ def rust_doc_applies(code, doc_end, pos):
                 kind = "function"
             elif item and item[0] in {"mod", "impl", "trait", "extern", "macro"}:
                 kind = "container"
-            elif re.search(r"(?:^|[\s=(:,])(?:r#)?[^\W\d_]\w*!\s*$", code[segment_start:index]) or (char == "{" and not code[segment_start:index].strip()):
+            elif re.search(r"(?:^|[\s=(:,])(?:r#)?[^\W\d]\w*!\s*$", code[segment_start:index]) or (char == "{" and re.fullmatch(r"\s*(?:unsafe|const|async(?:\s+move)?|'[^\W\d]\w*\s*:)?\s*", code[segment_start:index])):
                 kind = "container"
             elif item:
                 kind = "item"
@@ -1472,7 +1472,7 @@ def rust_closure_doc(lines, string_code, code, offsets, pos, names):
     string_lines = string_code.splitlines()
     for line_index, string_line in enumerate(string_lines):
         marker = string_line.find("///")
-        if marker > 0 and string_line[:marker].rstrip().endswith(("{", "}", ";", ",")) and "@param" in string_line[marker:] and offsets[line_index] + len(lines[line_index]) <= pos:
+        if marker > 0 and string_line[:marker].rstrip().endswith(("{", "}", ";", ",", "(", "[")) and "@param" in string_line[marker:] and offsets[line_index] + len(lines[line_index]) <= pos:
             candidates.append((offsets[line_index] + len(lines[line_index]), offsets[line_index] + marker, lines[line_index][marker:], (line_index + 1, line_index + 1, offsets[line_index] + marker)))
     index = 0
     while index < len(lines):
@@ -1488,7 +1488,7 @@ def rust_closure_doc(lines, string_code, code, offsets, pos, names):
         if "@param" in doc and stop <= pos:
             candidates.append((stop, start, doc, (index + 1, end + 1, start)))
         index = end + 1
-    valid = [(doc_end, start, doc, doc_range) for doc_end, start, doc, doc_range in sorted(candidates, reverse=True) if rust_doc_applies(code, doc_end, pos)]
+    valid = [(doc_end, start, doc, doc_range) for doc_end, start, doc, doc_range in sorted(candidates, reverse=True) if rust_doc_applies(code, doc_end, pos) and not (doc_range and len(doc_range) > 2 and string_code[doc_range[2]:doc_range[2] + 3] == "///" and string_code[string_code.rfind("\n", 0, doc_range[2]) + 1:doc_range[2]].strip() and string_code[:doc_range[2]].rstrip().endswith(("{", "}", ";", ",", "(", "[")) and re.search(r"[,;]", re.sub(r"\[[^\]]*\]|\([^)]*\)", "", code[doc_end:pos])))]
     complete = [item for item in valid if set(names) <= set(documented_params(item[2]))]
     if complete:
         # @param item: valid documentation candidate.
@@ -1505,7 +1505,7 @@ def declaration_patterns(suffix):
             re.compile(r"\btype\s+([A-Za-z_]\w*)\s*(?:<[^;{}]*>)?\s*=\s*(?:unsafe\s+)?(?:extern\s+(?:[A-Za-z_]\w*\s+)?)?fn\s*\("),
             re.compile(r"(?:\b(?:let|static|const)\s+(?:mut\s+)?|\b)([A-Za-z_]\w*)\s*(?::[^=;]+)?=\s*(?:Box::new\s*\(\s*)?(?:move\s*)?(?:\||$)"),
             re.compile(r"\blet\s+\([^)]*\)\s*=\s*\(?(closure)(?=\|)"),
-            re.compile(r"\bmacro(?:_rules!)?\s+([A-Za-z_]\w*)"),
+            re.compile(r"\bmacro(?:_rules!)?\s+([^\W\d]\w*)"),
         ]
     if suffix == ".py":
         return [re.compile(r"^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(")]
@@ -1844,9 +1844,9 @@ def find_functions(path, lines, code_lines=None):
         """@param index: declaration line. @param start_column: declaration column. @param doc: documentation text. @param doc_range: documentation range."""
         if suffix != ".rs" or not doc:
             return doc, doc_range
-        if re.search(r"\b(?:fn|type|struct|enum|union|trait|impl|mod|const|static|extern|macro_rules!)\b[^;{}]*(?:;|\})", code_lines[index][:start_column]):
+        if re.search(r"\b(?:fn|type|struct|enum|union|trait|impl|mod|const|static|extern|use|macro_rules!)\b[^;{}]*(?:;|\})", code_lines[index][:start_column]):
             return "", None
-        if re.search(r"(?:\b(?:mod\s+(?:r#)?[^\W\d_]\w*|impl\b[^;{}]*|trait\s+(?:r#)?[^\W\d_]\w*[^;{}]*|extern(?:\s+\"[^\"]*\")?\s*|macro_rules!\s+(?:r#)?[^\W\d_]\w*|fn\s+(?:r#)?[^\W\d]\w*\s*\([^)]*\)|unsafe|loop|else|if\b[^;{}]*|match\b[^;{}]*|while\b[^;{}]*|for\b[^;{}]*)|[^\W\d_]\w*!|=|=>|^\s*)\s*(?:\{|\(|\[)", code_lines[index][:start_column]):
+        if re.search(r"(?:\b(?:mod\s+(?:r#)?[^\W\d]\w*|impl\b[^;{}]*|trait\s+(?:r#)?[^\W\d]\w*[^;{}]*|extern(?:\s+\"[^\"]*\")?\s*|macro_rules!\s+(?:r#)?[^\W\d]\w*|fn\s+(?:r#)?[^\W\d]\w*\s*\([^)]*\)|unsafe|loop|else|const|async(?:\s+move)?|if\b[^;{}]*|match\b[^;{}]*|while\b[^;{}]*|for\b[^;{}]*)|[^\W\d]\w*!|=|=>|'[^\W\d]\w*\s*:|^\s*)\s*(?:\{|\(|\[)", code_lines[index][:start_column]):
             return "", None
         if index in claimed_doc_lines and claimed_doc_lines[index] < start_column:
             return "", None

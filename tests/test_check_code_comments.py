@@ -992,6 +992,24 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_rust_doc_attr_crash_underscore_nested_and_bare_block_regressions(self):
+        for text in (
+            "/// @param value: v.\nmod _m { fn g(value: u8) {} }\n",
+            "/** @param value: v. */ mod m { #[foo([1, 2])] fn g(value: u8) {} }\n",
+            "struct S { a: u8, /// @param value: v.\nb: u8, f: fn(value: u8) }\n",
+            "fn run() {\n/// @param value: v.\nunsafe { let f = |value: u8| value; }\n}\n",
+            "fn run() {\n/// @param value: v.\nconst { fn g(value: u8) {} }\n}\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        for text in (
+            "#[doc = r#\"x\"#]\nfn g() {}\n",
+            "#[doc = concat!(\"x\", \"y\")]\nfn g() {}\n",
+            "/** @param value: v. */ #[foo([1, 2])]\nfn g(value: u8) {}\n",
+            "struct S(/// @param value: v.\nfn(value: u8));\n",
+            "struct S { a: u8, /// @param value: v.\n#[allow(dead_code)] f: fn(value: u8) }\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
 
 if __name__ == "__main__":
     unittest.main()
