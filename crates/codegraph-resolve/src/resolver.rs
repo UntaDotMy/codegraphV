@@ -2501,7 +2501,30 @@ impl ReferenceResolver {
                 target = c.clone();
             }
         }
-        Some(ResolvedRef::new(r, target.id.clone(), 0.95, ResolvedBy::FunctionRef))
+        let mut hit = ResolvedRef::new(r, target.id.clone(), 0.95, ResolvedBy::FunctionRef);
+        // Unique same-file `this.member` is proven: nothing shadows `this` or competes.
+        // Accessors, duplicates and inherited members stay unproven.
+        if candidates.len() == 1 && !Self::is_accessor_member(ctx, &target) {
+            let mut metadata = Metadata::new();
+            metadata.insert("fnRefIdentity".to_string(), Value::String("proven".to_string()));
+            hit.metadata = Some(metadata);
+        }
+        Some(hit)
+    }
+
+    /// Whether a member declaration is a `get`/`set` accessor, from its head tokens.
+    /// @param ctx: resolution context; @param target: candidate member node.
+    fn is_accessor_member(ctx: &Ctx, target: &NodeRef) -> bool {
+        let Some(content) = ctx.read_file(&target.file_path) else { return false };
+        let head: String = content
+            .split('\n')
+            .skip((target.start_line as usize).saturating_sub(1))
+            .take(3)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let head = head.split('(').next().unwrap_or_default();
+        let tokens: Vec<&str> = head.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).filter(|t| !t.is_empty()).collect();
+        tokens.windows(2).any(|pair| matches!(pair[0], "get" | "set") && pair[1] == target.name)
     }
 
     // -- Gates ---------------------------------------------------------------------

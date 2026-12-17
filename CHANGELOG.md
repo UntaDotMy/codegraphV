@@ -36,8 +36,12 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Callback-channel, event-emitter and Go function-field synthesized edges
   now carry function-value identity propagated only from the matching
   registration reference; fallback resolution stays unproven, so exact
-  surfaces keep those hops as context until a proven-identity producer
-  lands.
+  surfaces keep those hops as context. A unique same-file `this.member`
+  registration now records proven identity, so a synthesized dispatch hop
+  matched to that registration is asserted in exact mode; accessor reads,
+  duplicate definitions and inherited members stay unproven, and
+  registration itself is still never asserted as a call. Reindex to pick
+  up proven identity on existing projects.
 - The code comment checker no longer credits `@param` examples written
   inside Markdown code spans or fenced code blocks in documentation,
   including multi-token fence info strings after prose mentions, spaced
