@@ -3005,14 +3005,18 @@ def mask_doc_code(doc):
                 end = len(source) if tag == "plaintext" else match.end() + close.end() if close else len(source)
                 out.append(source[index:end]); index = end; continue
             if not match.group(1) and not bool(re.search(r"(?:\s|\"|')/>$|^<[A-Za-z][^\s/>]*/>$", match.group(0))) and ((tag == "defs" and any(name == "svg" for name, _ in stack) and not any(name == "foreignobject" for name, _ in stack)) or (tag == "annotation-xml" and any(name == "math" for name, _ in stack) and (lambda enc: not enc or html.unescape(enc.group(1).strip("\"'")).lower() not in {"text/html", "application/xhtml+xml"})(re.search(r"(?<![-\w])encoding\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.sub(r"[A-Za-z_:][\w:.-]*\s*=\s*(?:\"[^\"]*\"|'[^']*')", lambda m: m.group(0) if m.group(0).lower().startswith("encoding") else " ", match.group(3)), flags=re.I)))):
-                depth, scan, end = 1, match.end(), len(source)
+                depth, scan, end, nested = 1, match.end(), len(source), []
                 while True:
                     inner = tag_re.search(source, scan)
                     if not inner:
                         break
                     scan = inner.end()
-                    if inner.group(1) and (inner.group(2).lower() in {"svg", "math"} or (tag == "defs" and inner.group(2).lower() in {"div", "span", "p"})):
+                    if inner.group(1) and inner.group(2).lower() in {"svg", "math", "div", "span", "p", "section", "article", "main", "a", "button", "li", "h1", "form", "label"} and depth == 1 and not any(name in {"foreignobject", "mtext"} for name in nested):
                         end = inner.start(); break
+                    if not inner.group(1):
+                        nested.append(inner.group(2).lower())
+                    elif inner.group(2).lower() in nested:
+                        nested.remove(inner.group(2).lower())
                     if inner.group(2).lower() == tag and (inner.group(1) or not bool(re.search(r"(?:\s|\"|')/>$|^<[A-Za-z][^\s/>]*/>$", inner.group(0)))):
                         depth += -1 if inner.group(1) else 1
                         if not depth:
@@ -3056,7 +3060,7 @@ def mask_doc_code(doc):
                 out.append(source[index:match.end()])
                 index = match.end()
                 continue
-            depth, end, scan, list_depth, button_depth, script_escape, seen_start, scope_depth = 1, len(source), match.end(), 0, 0, 0, 0, 0
+            depth, end, scan, list_depth, button_depth, script_escape, seen_start, scope_depth = 1, len(source), match.end(), 0, 0, 0, 0, []
             if tag == "plaintext":
                 out.append(source[index:match.start()]); out.append(re.sub(r"[^\n]", " ", source[match.start():])); return "".join(out)
             while True:
@@ -3124,8 +3128,13 @@ def mask_doc_code(doc):
                     depth += 1
                 if name == "button":
                     button_depth = max(0, button_depth + (-1 if inner.group(1) else 1))
-                if name in {"applet", "caption", "marquee", "object", "table", "td", "th", "template", "svg", "math", "annotation-xml"}:
-                    scope_depth = max(0, scope_depth + (-1 if inner.group(1) else 1))
+                if name in {"applet", "caption", "marquee", "object", "table", "td", "th", "template", "svg", "math", "annotation-xml"} and name != tag:
+                    if inner.group(1):
+                        for pos in range(len(scope_depth) - 1, -1, -1):
+                            if scope_depth[pos] == name:
+                                del scope_depth[pos:]; break
+                    else:
+                        scope_depth.append(name)
                 if inner.group(1):
                     seen_start = max(0, seen_start - 1)
                 elif name not in void:
