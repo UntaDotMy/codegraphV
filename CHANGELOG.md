@@ -41,6 +41,19 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- TypeScript receiver propagation now reads a function-typed property
+  member (`make: () => Shape` on an interface or type alias, inherited
+  included) and a plain type alias (`type Api = Maker`), so a local set
+  from such a call, and a chain through it, resolves on the member's
+  declared return type instead of dropping the hop. Members that say no
+  one type — overloads with different returns, generic members,
+  accessors, and statics called on an instance — abstain rather than
+  pick a return. A local holding a proven outside value (a library
+  import's call result, a DOM value reached in one or more steps, or a
+  factory returning a type no project file declares) now calls no
+  project method guessed by name; a window value, an own `document`
+  parameter and a dependency-injection lookup handed a project class
+  keep the previous reading. Reindex to pick up the corrected edges.
 - Exact `callers`, `callees`, `impact` and `explore` now treat a function
   handed on as a value as registration context rather than dispatch: it is
   not asserted as a call, not listed as a call site and does not extend

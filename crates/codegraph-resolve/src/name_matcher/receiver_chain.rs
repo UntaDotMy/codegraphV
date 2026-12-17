@@ -24,6 +24,8 @@ use super::infer::{
 use super::java_receiver::{
     java_receiver_declared_type, java_type_name, java_type_ref, resolve_on_java_type, JavaDeclared,
 };
+use super::js_imports::is_out_of_repo_binding;
+use super::js_scope::is_locally_bound_js_name;
 use super::js_store::enclosing_scope_start_line;
 use super::members::declared_supertypes;
 use super::method::resolve_method_on_type;
@@ -32,6 +34,7 @@ use super::same_language_family;
 use super::ts_fields::ts_known_type_call;
 use super::util::lines_of;
 use crate::ctx::Ctx;
+use crate::js_builtins::{JS_ARRAY_METHODS, JS_BUILT_INS, TS_PRIMITIVE_TYPES};
 use crate::types::{NodeRef, ResolvedBy, ResolvedRef, Tri, UnresolvedRef};
 use codegraph_jsre::{escape_regex, re, Re};
 use codegraph_types::{Language, Node, NodeKind};
@@ -208,6 +211,111 @@ fn member_type_text(node: &Node) -> Option<String> {
         return Some(first.to_string());
     }
     None
+}
+
+/// Return type of a function-typed member (`make: () => Shape`,
+/// `() => Shape make`); generic or function returns abstain.
+/// @param node: member declaration being read.
+fn callable_member_return(node: &Node) -> Option<String> {
+    if node.is_static == Some(true) {
+        return None;
+    }
+    let sig = node.signature.as_deref()?.trim().trim_end_matches(';').trim();
+    if sig.starts_with("get ") || sig.starts_with("set ") {
+        return None;
+    }
+    let mut text = sig;
+    if let Some(rest) = text.strip_prefix(&node.name) {
+        let rest = rest.trim_start_matches(['?', '!']).trim();
+        if let Some(ty) = rest.strip_prefix(':') {
+            text = ty.trim();
+        }
+    }
+    if let Some(rest) = text.strip_suffix(&node.name) {
+        let rest = rest.trim();
+        if rest.contains("=>") {
+            text = rest;
+        }
+    }
+    if !text.starts_with('(') {
+        return None;
+    }
+    let mut depth = 0i32;
+    let mut close = None;
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(i + 1);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let rest = text[close?..].trim();
+    let ret = rest.strip_prefix("=>")?.trim();
+    if ret.is_empty() || ret.starts_with('(') || ret.starts_with('<') {
+        return None;
+    }
+    Some(ret.to_string())
+}
+
+/// Expand a plain type alias (`type Api = Maker`) to the type it names.
+/// @param typed: receiver type; @param r: reference; @param ctx: graph context.
+fn expand_alias(typed: &Typed, r: &UnresolvedRef, ctx: &Ctx) -> Typed {
+    let mut current = typed.clone();
+    for _ in 0..4 {
+        let aliases: Vec<NodeRef> = ctx
+            .get_nodes_by_name(&current.ty)
+            .iter()
+            .filter(|n| {
+                n.kind == NodeKind::TypeAlias && same_language_family(n.language, r.language)
+            })
+            .cloned()
+            .collect();
+        let pinned: Vec<&NodeRef> = aliases
+            .iter()
+            .filter(|n| n.file_path == current.file)
+            .collect();
+        let alias = if pinned.len() == 1 {
+            pinned[0].clone()
+        } else if pinned.is_empty() && aliases.len() == 1 {
+            aliases[0].clone()
+        } else {
+            break;
+        };
+        let lines = lines_of(ctx, &alias.file_path);
+        let from = (alias.start_line as usize).saturating_sub(1);
+        let to = (alias.end_line as usize).min(lines.len());
+        if from >= to {
+            break;
+        }
+        let joined = lines[from..to].join(" ");
+        let pat = Re::cached(
+            &format!(
+                r"\btype\s+{}\s*(?:<[^=]*>)?\s*=\s*([A-Za-z_$][\w$.]*(?:\s*<[^;=]*>)?)\s*;?\s*$",
+                escape_regex(&alias.name)
+            ),
+            "",
+        );
+        let Some(rhs) = pat.captures(joined.trim()).and_then(|m| m.text(1).map(str::to_string))
+        else {
+            break;
+        };
+        let head = rhs.split(['.', '<']).next().unwrap_or("");
+        if head == current.ty || head.is_empty() {
+            break;
+        }
+        let mut probe = r.clone();
+        probe.file_path = alias.file_path.clone();
+        let file = ts_imported_type_file(head, &probe, ctx).unwrap_or_else(|| alias.file_path.clone());
+        let Some(next) = Typed::new(rhs.trim(), &file) else { break };
+        current = next;
+    }
+    current
 }
 
 fn is_type_kind(kind: NodeKind) -> bool {
@@ -399,7 +507,7 @@ fn variable_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<Typed> {
         }
     }
     if is_ts_family(r.language) {
-        if let Some(t) = ts_local_propagated_type(name, r, ctx) {
+        if let Tri::Value(t) = ts_local_propagated_type(name, r, ctx) {
             return Some(t);
         }
     }
@@ -491,7 +599,15 @@ fn element_typed(typed: &Typed) -> Option<Typed> {
 /// written generic arguments. One argument is unambiguous; for a
 /// two-argument container `get` produces the value (second) argument.
 fn substitute_type_parameter(ret: &str, receiver: &Typed, inner_method: &str) -> Option<Typed> {
-    if !re!(r"^(?:[A-Z]|T[A-Z][a-z]+)$").is_match(ret.trim()) {
+    // Only a container accessor hands out its element type parameter;
+    // any other member returning `T` says no one type (upstream 5c902e3e).
+    let container = matches!(inner_method, "get" | "at" | "item" | "first" | "last")
+        || matches!(
+            receiver.ty.as_str(),
+            "Array" | "ReadonlyArray" | "List" | "Collection" | "Set" | "Iterable"
+                | "Iterator" | "Stream" | "Map" | "ReadonlyMap" | "HashMap"
+        );
+    if !container || !re!(r"^(?:[A-Z]|T[A-Z][a-z]+)$").is_match(ret.trim()) {
         return None;
     }
     let args = generic_args(&receiver.raw);
@@ -501,6 +617,78 @@ fn substitute_type_parameter(ret: &str, receiver: &Typed, inner_method: &str) ->
         _ => None,
     }?;
     Typed::new(&chosen, &receiver.file)
+}
+
+/// Return type of a function-typed property member, own or inherited.
+/// @param receiver: receiver type; @param inner: member name; @param r: reference; @param ctx: graph context; @param depth: supertype depth.
+fn callable_property_result(
+    receiver: &Typed,
+    inner: &str,
+    r: &UnresolvedRef,
+    ctx: &Ctx,
+    depth: u32,
+) -> Option<Typed> {
+    if depth > 4 {
+        return None;
+    }
+    let mut found: Vec<Typed> = Vec::new();
+    for node in ctx.get_nodes_by_name(inner).iter() {
+        if !matches!(node.kind, NodeKind::Property | NodeKind::Field)
+            || !same_language_family(node.language, r.language)
+        {
+            continue;
+        }
+        let owner = node
+            .qualified_name
+            .rsplit_once("::")
+            .map(|(head, _)| head.rsplit("::").next().unwrap_or(head));
+        if owner != Some(receiver.ty.as_str()) {
+            continue;
+        }
+        if let Some(text) = callable_member_return(node) {
+            if let Some(t) = Typed::new(&text, &node.file_path) {
+                if !found
+                    .iter()
+                    .any(|f| f.ty == t.ty && f.raw == t.raw && f.file == t.file)
+                {
+                    found.push(t);
+                }
+            }
+        }
+    }
+    if found.len() > 1 {
+        for pin in [&receiver.file, &r.file_path] {
+            let pinned: Vec<Typed> = found.iter().filter(|t| &t.file == pin).cloned().collect();
+            if pinned.len() == 1 {
+                return pinned.into_iter().next();
+            }
+            if pinned.len() > 1 {
+                return None;
+            }
+        }
+        let tys: Vec<&str> = found.iter().map(|t| t.ty.as_str()).collect();
+        if tys.iter().all(|t| *t == tys[0]) {
+            return found.into_iter().next();
+        }
+        return None;
+    }
+    if let Some(t) = found.into_iter().next() {
+        return Some(t);
+    }
+    for decl in type_decls(receiver, r, ctx) {
+        for sup in declared_supertypes(&decl, ctx).iter() {
+            if let Some(sup_typed) = Typed::new(sup, &decl.file_path) {
+                let sup_typed = expand_alias(&sup_typed, r, ctx);
+                if sup_typed.ty != receiver.ty {
+                    if let Some(t) = callable_property_result(&sup_typed, inner, r, ctx, depth + 1)
+                    {
+                        return Some(t);
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 /// The type an inner call `receiver_expr.inner()` produces, from the
@@ -540,6 +728,16 @@ fn call_result_type(receiver_expr: &str, inner: &str, r: &UnresolvedRef, ctx: &C
     } else {
         expr_type(receiver_expr, r, ctx)?
     };
+    let receiver = if is_ts_family(r.language) {
+        expand_alias(&receiver, r, ctx)
+    } else {
+        receiver
+    };
+    // A static member is only called on the type itself, not an instance.
+    let static_receiver = receiver_expr
+        .split('.')
+        .next()
+        .is_some_and(|head| head == receiver.ty);
     // The inner method on the receiver's type (own or inherited),
     // pinned to the file the receiver type was written in so a
     // same-named type elsewhere cannot claim the hop.
@@ -555,7 +753,36 @@ fn call_result_type(receiver_expr: &str, inner: &str, r: &UnresolvedRef, ctx: &C
     )
     .and_then(|hit| ctx.node_by_id(&hit.target_node_id));
     if let Some(node) = inner_node {
-        let text = member_type_text(&node)?;
+        // Overloads, generic members, accessors and instance-called
+        // statics say no one return type: abstain, never pick one.
+        let owner = node
+            .qualified_name
+            .rsplit_once("::")
+            .map(|(head, _)| head.rsplit("::").next().unwrap_or(head));
+        let overload_returns: std::collections::HashSet<String> = ctx
+            .get_nodes_by_name(inner)
+            .iter()
+            .filter(|n| {
+                n.kind == NodeKind::Method
+                    && same_language_family(n.language, r.language)
+                    && n.file_path == node.file_path
+                    && n.qualified_name
+                        .rsplit_once("::")
+                        .map(|(head, _)| head.rsplit("::").next().unwrap_or(head))
+                        == owner
+            })
+            .filter_map(|n| callable_member_return(n).or_else(|| member_type_text(n)))
+            .collect();
+        let sig = node.signature.as_deref().unwrap_or_default().trim();
+        if overload_returns.len() > 1
+            || node.type_parameters.as_ref().is_some_and(|t| !t.is_empty())
+            || sig.starts_with("get ")
+            || sig.starts_with("set ")
+            || (node.is_static == Some(true) && !static_receiver)
+        {
+            return None;
+        }
+        let text = callable_member_return(&node).or_else(|| member_type_text(&node))?;
         if let Some(t) = substitute_type_parameter(&text, &receiver, inner) {
             return Some(t);
         }
@@ -564,6 +791,13 @@ fn call_result_type(receiver_expr: &str, inner: &str, r: &UnresolvedRef, ctx: &C
             return Some(receiver);
         }
         return Typed::new(&text, &node.file_path);
+    }
+    // A function-typed property member (`make: () => Shape` on an
+    // interface or type alias) is callable; its return types the local.
+    if is_ts_family(r.language) {
+        if let Some(t) = callable_property_result(&receiver, inner, r, ctx, 0) {
+            return Some(t);
+        }
     }
     // No project method: a container accessor hands out its element.
     // `values()`/`keys()` hand out a sequence of elements, not an
@@ -598,6 +832,29 @@ fn call_expr_type(expr: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<Typed> {
     call_result_type(receiver_expr, inner_method, r, ctx)
 }
 
+/// Whether a type name is declared in the project.
+/// @param name: type name; @param r: reference; @param ctx: graph context.
+fn declared_project_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    ctx.get_nodes_by_name(name)
+        .iter()
+        .any(|n| is_type_kind(n.kind) && same_language_family(n.language, r.language))
+}
+
+/// Whether a written type's generic arguments name a project type.
+/// @param raw: written type; @param r: reference; @param ctx: graph context.
+fn generic_arg_is_project_type(raw: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    generic_args(raw).iter().any(|arg| {
+        let head = arg
+            .trim()
+            .trim_end_matches("[]")
+            .split(['.', '<'])
+            .next()
+            .unwrap_or("")
+            .trim();
+        declared_project_type(head, r, ctx)
+    })
+}
+
 /// Resolve `method` on a propagated type, validated against it.
 /// `Tri::Null` when the type is known and provably lacks the method (or
 /// is a library type), so callers do not fall through to name guessing.
@@ -618,6 +875,21 @@ fn resolve_on_typed(typed: &Typed, method: &str, r: &UnresolvedRef, ctx: &Ctx) -
         };
     }
     if is_ts_family(r.language) {
+        let expanded = expand_alias(typed, r, ctx);
+        let typed = &expanded;
+        // An array value has no element method; a type no project file
+        // declares is an outside value, not a namesake guess.
+        if typed.raw.trim().ends_with("[]") && !JS_ARRAY_METHODS.contains(method) {
+            return Tri::Null;
+        }
+        if type_decls(typed, r, ctx).is_empty()
+            && re!(r"^[A-Z]").is_match(&typed.ty)
+            && !JS_BUILT_INS.contains(typed.ty.as_str())
+            && !TS_PRIMITIVE_TYPES.contains(typed.ty.as_str())
+            && !generic_arg_is_project_type(&typed.raw, r, ctx)
+        {
+            return Tri::Null;
+        }
         let file = ts_imported_type_file(&typed.ty, r, ctx)
             .unwrap_or_else(|| typed.file.clone());
         match ts_known_type_call(&typed.ty, &file, method, r, r, ctx, 0.9) {
@@ -830,7 +1102,48 @@ impl Drop for PropagatingGuard {
     }
 }
 
-fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<Typed> {
+/// Whether a call's result is proven outside the project (library/DOM).
+/// @param recv: receiver expression; @param inner: called name; @param line: binding line; @param r: reference; @param ctx: graph context.
+fn outside_call(recv: &str, inner: &str, line: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    // A DI lookup handed a project class may return that class.
+    if let Some(m) = re!(r"\.(?:get|resolve|scope)\s*\(\s*([A-Z][\w$]*)").captures(line) {
+        if m.text(1).is_some_and(|name| declared_project_type(name, r, ctx)) {
+            return false;
+        }
+    }
+    if recv.is_empty() {
+        return is_out_of_repo_binding(inner, r, ctx);
+    }
+    let head = recv.split('.').next().unwrap_or("");
+    if head == "document" && !is_locally_bound_js_name(head, &r.file_path, ctx) {
+        return true;
+    }
+    let mappings = ctx.get_import_mappings(&r.file_path, r.language);
+    if let Some(binding) = mappings.iter().find(|m| m.local_name == head) {
+        if (binding.is_namespace
+            || ctx.is_out_of_repo_import(&binding.source, &r.file_path, r.language))
+            && !is_locally_bound_js_name(head, &r.file_path, ctx)
+        {
+            return true;
+        }
+    }
+    if !recv.contains('.') {
+        if matches!(ts_local_propagated_type(recv, r, ctx), Tri::Null) {
+            return true;
+        }
+        if let Some(typed) = variable_type(recv, r, ctx) {
+            let typed = expand_alias(&typed, r, ctx);
+            return type_decls(&typed, r, ctx).is_empty()
+                && re!(r"^[A-Z]").is_match(&typed.ty)
+                && !JS_BUILT_INS.contains(typed.ty.as_str())
+                && !TS_PRIMITIVE_TYPES.contains(typed.ty.as_str())
+                && !generic_arg_is_project_type(&typed.raw, r, ctx);
+        }
+    }
+    false
+}
+
+fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Typed> {
     let key = (r.file_path.clone(), name.to_string());
     let entered = PROPAGATING.with(|stack| {
         let mut stack = stack.borrow_mut();
@@ -842,12 +1155,12 @@ fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<
         }
     });
     if !entered {
-        return None;
+        return Tri::Undefined;
     }
     let _guard = PropagatingGuard;
     let lines = lines_of(ctx, &r.file_path);
     if lines.is_empty() {
-        return None;
+        return Tri::Undefined;
     }
     let call_idx = (r.line as usize).saturating_sub(1).min(lines.len() - 1);
     // A local's declaration sits near its use; cap the scan so a long
@@ -933,11 +1246,11 @@ fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<
                             None => ("", iterable),
                         };
                         if let Some(t) = call_result_type(recv, inner, r, ctx) {
-                            return element_typed(&t).or(Some(t));
+                            return Tri::Value(element_typed(&t).unwrap_or(t));
                         }
                     } else if let Some(t) = expr_type(iterable, r, ctx) {
                         if let Some(elem) = element_typed(&t) {
-                            return Some(elem);
+                            return Tri::Value(elem);
                         }
                     }
                 }
@@ -946,7 +1259,7 @@ fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<
                 if body_reaches {
                     if let Some(t) = expr_type(m.text(1).unwrap_or(""), r, ctx) {
                         if let Some(elem) = element_typed(&t) {
-                            return Some(elem);
+                            return Tri::Value(elem);
                         }
                     }
                 }
@@ -964,25 +1277,42 @@ fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<
                             // not hand out its element.
                             if awaited {
                                 if let Some(elem) = promise_element(&t) {
-                                    return Some(elem);
+                                    return Tri::Value(elem);
                                 }
                             }
-                            return Some(t);
+                            return Tri::Value(t);
                         }
                     }
                     // The nearest binding is a call whose result type
-                    // is unknown: older bindings do not apply.
+                    // is unknown: older bindings do not apply. A proven
+                    // outside result abstains instead of guessing.
                     if idx != call_idx {
-                        return None;
+                        if outside_call(recv, inner, line, r, ctx) {
+                            return Tri::Null;
+                        }
+                        return Tri::Undefined;
                     }
                 }
             } else if decl_depth <= call_depth && idx != call_idx && rebind.is_match(line) {
-                return None;
+                // A multi-line chain rooted outside (`const c = document`
+                // then `.createElement(...)`) is an outside value too.
+                if let Some(m) = Re::cached(
+                    &format!(r"(?<![\w$.]){var}\b\s*=\s*([A-Za-z_$][\w$]*)\s*\.?\s*$"),
+                    "",
+                )
+                .captures(line.trim())
+                {
+                    let head = m.text(1).unwrap_or("");
+                    if outside_call(head, "", line, r, ctx) {
+                        return Tri::Null;
+                    }
+                }
+                return Tri::Undefined;
             }
         }
         i -= 1;
     }
-    None
+    Tri::Undefined
 }
 
 /// `Promise<Alpha>` → `Alpha`, for an awaited local only.
@@ -1006,7 +1336,9 @@ pub fn match_ts_local_propagated_call(
         return Tri::Undefined;
     }
     match ts_local_propagated_type(receiver, r, ctx) {
-        Some(typed) => resolve_on_typed(&typed, method, r, ctx),
-        None => Tri::Undefined,
+        Tri::Value(typed) => resolve_on_typed(&typed, method, r, ctx),
+        // A proven outside value (library/DOM) calls no project method.
+        Tri::Null => Tri::Null,
+        Tri::Undefined => Tri::Undefined,
     }
 }
