@@ -54,7 +54,9 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   bare unsafe, const, async and labelled blocks, attributes nested to
   any bracket depth, including multiline attributes, raw-string doc
   attributes with any hash count,
-  tuple-field attributes and Unicode macro metavariables.
+  tuple-field attributes and Unicode macro metavariables, plain
+  multiline doc strings, field-position multiline attributes, two-line
+  doc-attribute credit and combining-mark metavariables.
 - The code comment checker now fails closed on unknown, double, trailing
   and Unicode suffixes, with the trailing suffix deciding the language so a
   stem cannot spoof another language. It full-scans rename, copy and mode

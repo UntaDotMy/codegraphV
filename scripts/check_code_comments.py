@@ -618,6 +618,8 @@ def check_line_comments(path, lines, changed):
                 probe += 1
                 while depth > 0 and probe < len(lines):
                     depth += mask_strings(lines[probe]).count("[") - mask_strings(lines[probe]).count("]")
+                    if depth <= 0 and re.search(r"\]\s*\S", mask_strings(lines[probe])):
+                        break
                     probe += 1
                 if depth < 0:
                     probe -= 1
@@ -739,13 +741,15 @@ def check_block_comments(path, lines, changed, original=None):
                 findings.append(Finding(str(path), start, "C002", "summary or explanatory block comment is prohibited"))
     if canonical_suffix(path) == ".rs":
         joined = "\n".join(original or lines)
-        for match in re.finditer(r'#\[(?:cfg_attr\(.*,\s*)?doc\s*=\s*(?:concat!\s*\((?P<concat>.*?)\)|r(?P<hashes>#*)"(?P<raw>.*?)"(?P=hashes)|include_str!\s*\(\s*"(?P<include>[^"]+)"\s*\))', joined, re.S):
+        for match in re.finditer(r'#\[(?:cfg_attr\(.*,\s*)?doc\s*=\s*(?:concat!\s*\((?P<concat>.*?)\)|r(?P<hashes>#*)"(?P<raw>.*?)"(?P=hashes)|include_str!\s*\(\s*"(?P<include>[^"]+)"\s*\)|"(?P<plain>(?:[^"\\]|\\.)*)")', joined, re.S):
             if match.group("include"):
                 target = (path.parent / match.group("include"))
                 content = target.read_text(errors="ignore") if target.is_file() else ""
                 embedded = content.count("\n")
             elif match.group("raw") is not None:
                 embedded = match.group("raw").count("\n")
+            elif match.group("plain") is not None:
+                embedded = match.group("plain").count("\n") + match.group("plain").count("\\n")
             else:
                 embedded = (match.group("concat") or "").count("\n") + (match.group("concat") or "").count("\\n") + (match.group("concat") or "").count("\\u{a}") + (match.group("concat") or "").count("\\x0a") + (match.group("concat") or "").lower().count("\\u{000a}")
             start = joined.count("\n", 0, match.start()) + 1
@@ -996,6 +1000,15 @@ def preceding_doc(lines, start, suffix):
         head, _, tail = lines[index].partition("///")
         if head.rstrip().endswith(("{", "}", ";", ",", "(", "[")) and "@param" in tail:
             return lines[index][len(head):], (index + 1, index + 1)
+    if start >= 2 and lines[start - 1].rstrip().endswith('"]'):
+        probe = start - 1
+        while probe >= 0 and "#[doc" not in lines[probe] and "doc =" not in lines[probe]:
+            probe -= 1
+        if 0 <= probe < start - 1:
+            joined_doc = "\n".join(lines[probe:start])
+            content = joined_doc[joined_doc.find('"') + 1:joined_doc.rfind('"')]
+            if "@param" in content:
+                return content, (probe + 1, start)
     collected = []
     while index >= 0:
         comment = line_comment(lines[index], suffix)
@@ -1922,7 +1935,7 @@ def find_functions(path, lines, code_lines=None):
                 continue
             if suffix == ".rs" and re.match(r"macro(?:_rules!)?\s", code[match.start():]):
                 body = "\n".join(code_lines[index:index + 10000])
-                params = sorted(set("$" + name for name in re.findall(r"\$([^\W\d]\w*)\s*:", body)))
+                params = sorted(set("$" + name for name in re.findall(r"\$([^\W\d][\w\u0300-\u036f]*)\s*:", body)))
                 doc, doc_range = claim_doc(index, match.start(), *preceding_doc(lines, index, suffix))
                 functions.append((match.group(1), index + 1, index + 1, params, doc, doc_range, rust_offsets[index] + match.start()))
                 continue
@@ -2164,7 +2177,7 @@ def find_functions(path, lines, code_lines=None):
 
 def documented_params(doc):
     """@param doc: documentation comment text."""
-    name = r"\[?\*{0,2}(?:r#)?(\$?[_$]*[^\W\d_]\w*|\$?\d+|\$@|\$\*|_)(?:=[^\]\s]*)?\]?"
+    name = r"\[?\*{0,2}(?:r#)?(\$?[_$]*[^\W\d_][\w\u0300-\u036f]*|\$?\d+|\$@|\$\*|_)(?:=[^\]\s]*)?\]?"
     found = []
     for pattern in (
         r"@param[ \t]+(?:\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}[ \t]*)?" + name + r"[ \t]*[-:\u2014][ \t]*(?=\S*[^\W_])\S",

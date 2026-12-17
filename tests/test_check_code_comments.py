@@ -1032,6 +1032,15 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_rust_doc_plain_multiline_field_attr_and_combining_metavar_regressions(self):
+        self.assertIn("C001", self.codes(self.scan("lib.rs", "#[doc = \"x\ny\nz\"]\nfn g() {}\n")))
+        self.assertIn("C003", self.codes(self.scan("lib.rs", "macro_rules! m { ($e\u0301:expr) => {} }\n")))
+        for text in (
+            "struct S(u8, /// @param value: v.\n#[foo(\n1)] fn(value: u8));\n",
+            "#[doc = r\"@param a: x.\n@param b: y.\"]\nfn g(a: u8, b: u8) {}\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
 
 if __name__ == "__main__":
     unittest.main()
