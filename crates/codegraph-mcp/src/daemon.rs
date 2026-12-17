@@ -53,11 +53,13 @@ fn endpoint_trusted(path: &Path) -> bool {
     meta.file_type().is_file() && meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o077 == 0
 }
 /// Whether the endpoint file may be trusted as this user's daemon record.
-/// @param path endpoint file inspected before its port or token is used.
+/// @param _path endpoint file inspected before its port or token is used.
 #[cfg(not(unix))]
 fn endpoint_trusted(_path: &Path) -> bool {
     true
 }
+/// The trusted daemon record for a project, when one is published.
+/// @param root project root whose endpoint record is read.
 fn read_endpoint(root: &str) -> Option<Endpoint> {
     let path = endpoint_path(root);
     if !endpoint_trusted(&path) {
@@ -89,7 +91,6 @@ fn auth_proof(token: &str, label: &str, nonce: &str) -> String {
     hmac_sha256(token.as_bytes(), format!("{label}:{nonce}").as_bytes())
 }
 /// A fresh 256-bit challenge or nonce, as lowercase hex.
-/// @param none randomness comes from the operating system.
 fn random_hex() -> io::Result<String> {
     let mut random = [0u8; 32];
     getrandom::fill(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
@@ -106,6 +107,8 @@ fn proof_matches(expected: &str, given: &str) -> bool {
     expected.len() == given.len()
         && expected.bytes().zip(given.bytes()).fold(0u8, |diff, (a, b)| diff | (a ^ b)) == 0
 }
+/// Connect only after the daemon proves it holds the token (upstream 1.6.4).
+/// @param endpoint trusted record naming the daemon port and token.
 fn connect(endpoint: &Endpoint) -> io::Result<TcpStream> {
     let mut stream = TcpStream::connect_timeout(
         &SocketAddr::from(([127, 0, 0, 1], endpoint.port)),
@@ -113,9 +116,6 @@ fn connect(endpoint: &Endpoint) -> io::Result<TcpStream> {
     )?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-    // The daemon proves it holds the token before this client sends anything
-    // worth reading: a planted endpoint or a squatter on a stale port gets a
-    // random challenge only, never the token or a query (upstream 1.6.4).
     let challenge = random_hex()?;
     writeln!(
         stream,
@@ -147,7 +147,6 @@ fn connect(endpoint: &Endpoint) -> io::Result<TcpStream> {
     Ok(stream)
 }
 /// The one refusal every failed daemon identity proof ends in.
-/// @param none the failure carries no detail a squatter could learn from.
 fn auth_failed() -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, "Native daemon authentication failed")
 }
@@ -294,6 +293,7 @@ fn spawn_daemon(root: &str, executable: &Path) -> io::Result<Child> {
 /// an older version holds the project outside a provable rollback state; it predates hand-offs
 /// and keeps its lock, so the caller serves in-process. In a rollback state the older daemon is
 /// the previous binary a rollback restored, and this proxy hands its session back to it.
+/// @param root project root; @param executable daemon binary to start when needed.
 fn open_daemon(root: &str, executable: &Path) -> Result<Option<TcpStream>> {
     let own = env!("CARGO_PKG_VERSION");
     let install_dir = executable.parent();
@@ -303,8 +303,6 @@ fn open_daemon(root: &str, executable: &Path) -> Result<Option<TcpStream>> {
     let opened = loop {
         let endpoint_file = endpoint_path(root);
         if endpoint_file.exists() && !endpoint_trusted(&endpoint_file) {
-            // Another user's record, a link, or a loose-mode file: this daemon
-            // cannot prove it runs as this user, so serve in-process instead.
             break None;
         }
         if let Some(endpoint) = read_endpoint(root) {
@@ -493,6 +491,8 @@ fn control_response(
     }
 }
 
+/// Serve a project as its background daemon until stopped or idle.
+/// @param root project root; @param stop shutdown flag; @param idle_timeout idle limit.
 pub fn run(root: &str, stop: &AtomicBool, idle_timeout: Duration) -> Result<()> {
     let root = codegraph_types::paths::real_path(Path::new(root))?
         .to_string_lossy()
@@ -616,8 +616,6 @@ pub fn run(root: &str, stop: &AtomicBool, idle_timeout: Duration) -> Result<()> 
                         install_dir.as_deref(),
                     )
                 });
-                // A current client proves token possession by challenge; the
-                // plain token stays accepted for a rollback proxy only.
                 let valid = version_ok
                     && auth_value.as_ref().is_some_and(|v| {
                         if v["token"] == token {
@@ -885,7 +883,6 @@ mod control_tests {
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
             sent.send(line).unwrap();
-            // The old impersonation: answer "ok" to whatever arrived.
             let _ = writeln!(stream, "ok");
         });
         let endpoint = Endpoint {

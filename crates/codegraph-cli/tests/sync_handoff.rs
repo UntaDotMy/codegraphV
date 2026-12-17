@@ -74,11 +74,28 @@ fn write_endpoint(root: &Path, port: u16, token: &str) {
         "projectPath": root.to_string_lossy(),
         "version": env!("CARGO_PKG_VERSION"),
     });
-    std::fs::write(
-        root.join(".codegraphV/native-daemon.json"),
-        endpoint.to_string(),
-    )
-    .unwrap();
+    let path = root.join(".codegraphV/native-daemon.json");
+    std::fs::write(&path, endpoint.to_string()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+/// HMAC-SHA256 proof a peer holds the daemon token, as the daemon computes it.
+/// @param token shared secret; @param label direction; @param nonce peer challenge.
+fn auth_proof(token: &str, label: &str, nonce: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut block = [0u8; 64];
+    block[..token.len()].copy_from_slice(token.as_bytes());
+    let mut inner = Sha256::new();
+    inner.update(block.map(|byte| byte ^ 0x36));
+    inner.update(format!("{label}:{nonce}").as_bytes());
+    let mut outer = Sha256::new();
+    outer.update(block.map(|byte| byte ^ 0x5c));
+    outer.update(inner.finalize());
+    outer.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// A stand-in daemon: accepts one client, checks its token, reads one request and answers it
@@ -94,13 +111,27 @@ fn fake_daemon(
     let (seen, asked) = channel();
     std::thread::spawn(move || {
         let (mut reader, mut writer) = loop {
-            let (stream, _) = listener.accept().unwrap();
+            let (mut stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut auth = String::new();
             if reader.read_line(&mut auth).is_err() {
                 continue;
             }
-            let ours = serde_json::from_str::<Value>(&auth).is_ok_and(|a| a["token"] == token);
+            let challenge = serde_json::from_str::<Value>(&auth)
+                .ok()
+                .and_then(|a| a["challenge"].as_str().map(str::to_owned));
+            let Some(challenge) = challenge else { continue };
+            let nonce = "ab".repeat(32);
+            let proof = auth_proof(&token, "server", &challenge);
+            if writeln!(stream, "{}", json!({"nonce": nonce, "proof": proof})).is_err() {
+                continue;
+            }
+            let mut reply = String::new();
+            if reader.read_line(&mut reply).is_err() {
+                continue;
+            }
+            let ours = serde_json::from_str::<Value>(&reply)
+                .is_ok_and(|r| r["proof"] == auth_proof(&token, "client", &nonce));
             if ours {
                 break (reader, stream);
             }
