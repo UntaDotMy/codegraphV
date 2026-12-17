@@ -1109,6 +1109,35 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_rust_doc_attribute_same_line_container_regressions(self):
+        for text in (
+            "mod m { #[doc = \"@param value: v.\"] fn g(value: u8) {} }\n",
+            "impl S { #[doc = \"@param value: v.\"] fn g(value: u8) {} }\n",
+            "trait T { #[doc = \"@param value: v.\"] fn g(value: u8); }\n",
+            "mod a { mod b { #[doc = \"@param value: v.\"] fn g(value: u8) {} } }\n",
+            "mod m { #[doc = \"@param value: v.\"] pub fn g(value: u8) {} }\n",
+            "mod m { #[cfg_attr(test, doc = \"@param value: v.\")] fn g(value: u8) {} }\n",
+            "mod m { #[doc = concat!(\"@param value: \", \"v.\")] fn g(value: u8) {} }\n",
+            "mod m { # [ doc = \"@param value: v.\" ] fn g(value: u8) {} }\n",
+            "mod m { #[allow(dead_code)] #[doc = \"@param value: v.\"] fn g(value: u8) {} }\n",
+            "mod m { #[doc = \"@param value: v.\"] #[inline] fn g(value: u8) {} }\n",
+            "mod m { #![allow(dead_code)] #[doc = \"@param value: v.\"] fn g(value: u8) {} }\n",
+            "mod m { fn a() {} #[doc = \"@param value: v.\"] fn g(value: u8) {} }\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+        for text in (
+            "mod m { #[doc = \"hello\"] fn g(value: u8) {} }\n",
+            "#[doc = \"@param value: v.\"] mod m { fn g(value: u8) {} }\n",
+            "/** @param value: v. */ mod m { #![allow(dead_code)] fn g(value: u8) {} }\n",
+            "mod m { #[doc = \"@param value: v.\"] #![allow(dead_code)] fn g(value: u8) {} }\n",
+            "mod m { #[foo(doc = \"@param value: v.\")] fn g(value: u8) {} }\n",
+            "mod m { fn g(value: u8) {} #[doc = \"@param value: v.\"] }\n",
+            "mod m { #![doc = \"@param value: v.\"] fn g(value: u8) {} }\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        findings = self.scan("lib.rs", "mod m { #[doc = \"@param value: v.\"] fn g(value: u8) {} fn h(value: u8) {} }\n")
+        self.assertEqual(["h missing @param value"], [item.message for item in findings])
+
 
 if __name__ == "__main__":
     unittest.main()

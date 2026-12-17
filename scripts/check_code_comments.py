@@ -1968,6 +1968,23 @@ def find_functions(path, lines, code_lines=None):
             return doc, doc_range
         if re.fullmatch(r"[\s#\[\](),0-9]*", code_lines[index][:start_column]):
             return doc, doc_range
+        if doc_range == (index + 1, index + 1) and not (index in claimed_doc_lines and claimed_doc_lines[index] < start_column):
+            prefix = code_lines[index][:start_column]
+            masked_doc = re.search(r"#\s*\[\s*(?:cfg_attr\s*\(.*?,\s*)?doc\s*=", prefix)
+            raw_doc = re.search(r"#\s*\[\s*(?:cfg_attr\s*\(.*?,\s*)?doc\s*=\s*(?:concat\s*!\s*\((.*?)\)|r#*\"(.*?)\"#*|\"((?:[^\"\\]|\\.)*)\")\s*\)?\s*\]", lines[index])
+            attribute_end = None
+            if masked_doc:
+                depth = 0
+                for position in range(prefix.find("[", masked_doc.start()), len(prefix)):
+                    depth += (prefix[position] == "[") - (prefix[position] == "]")
+                    if depth == 0:
+                        attribute_end = position + 1
+                        break
+            if masked_doc and raw_doc and masked_doc.start() == raw_doc.start() and attribute_end is not None and not re.search(r"#\s*!\s*\[", prefix[attribute_end:]):
+                tail_end = rust_attributes_end(prefix, attribute_end)
+                if tail_end is not None and re.fullmatch(r"\s*(?:(?:pub\s*(?:\([^)]*\))?|async|unsafe|const|default|extern)\s+)*", prefix[tail_end:]):
+                    claimed_doc_lines[index] = min(start_column, claimed_doc_lines.get(index, start_column))
+                    return doc, doc_range
         if re.search(r"\b(?:fn|type|struct|enum|union|trait|impl|mod|const|static|extern|use|macro_rules!)\b[^;{}]*(?:;|\})", code_lines[index][:start_column]):
             return "", None
         if re.search(r"(?:\b(?:mod\s+(?:r#)?[^\W\d]\w*|impl\b[^;{}]*|trait\s+(?:r#)?[^\W\d]\w*[^;{}]*|extern(?:\s+\"[^\"]*\")?\s*|macro_rules!\s+(?:r#)?[^\W\d]\w*|fn\s+(?:r#)?[^\W\d]\w*\s*\([^)]*\)|unsafe|loop|else|const|async(?:\s+move)?|if\b[^;{}]*|match\b[^;{}]*|while\b[^;{}]*|for\b[^;{}]*)|[^\W\d]\w*!|=|=>|'[^\W\d]\w*\s*:|^\s*)\s*(?:\{|\(|\[)", code_lines[index][:start_column]):
