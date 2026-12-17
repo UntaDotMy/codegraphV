@@ -210,7 +210,7 @@ fn leaves_the_words_where_they_are_javascripts_own_and_in_text() {
     assert_eq!(named(&cg, "src/keep.js", "constant", "options").signature.as_deref(), Some("= { class: 'a', for: 'b', default: helper('d') }"));
 }
 
-// Preact, Solid and Vue JSX all write `class=` and `for=`; no component or call may be lost.
+/// Preact, Solid and Vue JSX all write `class=` and `for=`; no component or call may be lost.
 const FRAMEWORKS: &[(&str, &str)] = &[
     ("package.json", r#"{"name":"app","dependencies":{"preact":"^10.0.0","solid-js":"^1.9.0","vue":"^3.5.0"}}"#),
     ("src/helper.js", "export function helper(label) { return String(label).trim(); }\n"),
