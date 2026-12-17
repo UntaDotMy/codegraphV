@@ -44,18 +44,16 @@ fn endpoint_path(root: &str) -> PathBuf {
     Path::new(&directory::get_code_graph_dir(root)).join("native-daemon.json")
 }
 /// Whether the endpoint file may be trusted as this user's daemon record.
-/// @param path endpoint file inspected before its port or token is used.
-#[cfg(unix)]
-fn endpoint_trusted(path: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
-    // SAFETY: geteuid has no preconditions and only reads process state.
-    meta.file_type().is_file() && meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o077 == 0
-}
-/// Whether the endpoint file may be trusted as this user's daemon record.
 /// @param _path endpoint file inspected before its port or token is used.
-#[cfg(not(unix))]
 fn endpoint_trusted(_path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(meta) = std::fs::symlink_metadata(_path) else { return false };
+        // SAFETY: geteuid has no preconditions and only reads process state.
+        meta.file_type().is_file() && meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o077 == 0
+    }
+    #[cfg(not(unix))]
     true
 }
 /// The trusted daemon record for a project, when one is published.
