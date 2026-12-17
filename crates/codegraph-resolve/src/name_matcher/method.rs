@@ -116,8 +116,6 @@ fn js_namesake_static(receiver: &str, method: &Node, ctx: &Ctx) -> bool {
     if owner != link && owner.eq_ignore_ascii_case(link) {
         return true;
     }
-    // A value named like a subclass is still an instance: it cannot reach a static method the
-    // subclass inherits from the method's owner either.
     let mut chars = link.chars();
     let capitalized = match chars.next() {
         Some(first) if first.is_ascii_lowercase() => {
@@ -790,6 +788,8 @@ fn js_file_assigns_member(file: &str, name: &str, ctx: &Ctx) -> bool {
     members.contains(name)
 }
 
+/// Resolve a method call reference to its method node, or `None` when no link is proven.
+/// @param r the unresolved reference; @param ctx resolution context.
 pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     // Receiver type propagation (TS/Java): a cast receiver, or a
     // property/getter/element chain (`this.h.alpha.run()`,
@@ -1942,8 +1942,6 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
                 }
             }
             if let Some(method) = method {
-                // Upstream 1.6.6 (#3429): a value only named like the class is an instance, and an
-                // instance cannot reach the class's static method.
                 if js_namesake_static(&object_or_class, &method, ctx) {
                     continue;
                 }
@@ -2037,6 +2035,7 @@ fn is_foreign_receiver_self_loop(candidate: &Node, receiver: &str, r: &Unresolve
 }
 
 /// The last strategy: the method's name alone, narrowed by reach and by the receiver's words.
+/// @param r the unresolved reference; @param ctx resolution context; @param object_or_class receiver text; @param method_name called name; @param colon whether the call used `::`; @param through_cpp_namespace whether the receiver is a C++ namespace; @param csharp_builtin_receiver whether the receiver is a C# builtin; @param python_def_receiver whether the receiver is a Python `def`.
 fn match_by_method_name(
     r: &UnresolvedRef,
     ctx: &Ctx,
@@ -2107,8 +2106,6 @@ fn match_by_method_name(
     if !is_test_path(&r.file_path) {
         target.retain(|m| !is_test_path(&m.file_path));
     }
-    // Upstream 1.6.6 (#3429): the by-name guess likewise never lands on a static method of a
-    // class the receiver is only named like; an instance method of that name stays reachable.
     if is_js_family(r.language) {
         target.retain(|m| !js_namesake_static(object_or_class, m, ctx));
     }
