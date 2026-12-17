@@ -2702,19 +2702,39 @@ def mask_doc_code(doc):
             if marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence) and not marker.group(2).strip():
                 fence = None
             continue
-        if marker and any(other and other.group(1)[0] == marker.group(1)[0] and len(other.group(1)) >= len(marker.group(1)) and not other.group(2).strip() for other in markers[index + 1:]):
+        if marker and marker.group(1) not in "\n".join(kept):
             fence = marker.group(1)
             kept.append("")
             continue
         kept.append(line)
-    text = "\n".join(kept).replace("\\\\", "\x00")
-    text = text.replace("\\`", " ").replace("\\@param", " param").replace("\x00", "\\\\")
-    def replace_span(match):
-        """@param match: inline code span match."""
-        blank = match.group(2).lstrip().startswith("@param") or not any(char.isalnum() for char in match.group(2))
-        return " " * len(match.group(0)) if blank else "code".ljust(len(match.group(0)))
-    text = re.sub(r"(`+)((?:(?!\1).)*?)\1", replace_span, text, flags=re.S)
-    return re.sub(r"(~~~+)((?:(?!\1).)*?)\1", replace_span, text, flags=re.S)
+    text = "\n".join(kept)
+    out = []
+    index = 0
+    while index < len(text):
+        if text.startswith("\\\\", index):
+            out.append("\\\\")
+            index += 2
+            continue
+        if text.startswith("\\`", index) or text.startswith("\\@param", index):
+            out.append(" ")
+            index += 2
+            continue
+        char = text[index]
+        if char == "`" or text.startswith("~~~", index):
+            run = len(text[index:]) - len(text[index:].lstrip(char))
+            closing = text.find(char * run, index + run)
+            if closing < 0:
+                out.append(text[index:index + run])
+                index += run
+                continue
+            content = text[index + run:closing]
+            blank = not any(item.isalnum() for item in content)
+            out.append(" " * (closing + run - index) if blank else "code".ljust(closing + run - index))
+            index = closing + run
+            continue
+        out.append(char)
+        index += 1
+    return "".join(out)
 
 
 def documented_params(doc):
