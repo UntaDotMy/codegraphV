@@ -445,14 +445,8 @@ const LINKED_WORKTREE_RECHECK: Duration = Duration::from_millis(1000);
 /// Folders a probe remembers before it starts over, whatever the time.
 const LINKED_WORKTREE_MEMO_ENTRIES: usize = 50_000;
 
-/// Linked worktrees below the root, for matchers judging one path at a time:
-/// the watcher and a scoped sync. A full scan needs none of this — git never
-/// lists a nested worktree's files, and the walk meets its `.git` on the way
-/// down — but a lone path has no such context, so each folder above it is
-/// asked (one stat of a usually-absent `.git`). A folder seen clear is not
-/// re-asked until the memo ages out; a worktree is never remembered, so its
-/// files are in scope again at the next event once it stops being one. The
-/// root is never asked about: running inside a worktree indexes it.
+/// Linked worktrees below the root for single-path matchers (watcher, scoped sync);
+/// clear folders are memoized briefly, a worktree never is, and the root is exempt.
 struct LinkedWorktreeProbe {
     root_dir: PathBuf,
     /// Root-relative folders seen clear since `since`, and when that began.
@@ -1353,11 +1347,8 @@ fn scan_directory_walk<'a>(root_dir: &'a Path, on_progress: Option<ScanProgress<
                     return Ok(());
                 }
             };
-            // A linked worktree below the root is a second view of a repo, not
-            // more code: git listing skips one, and this walk indexed it again
-            // beside its repo in a plain folder of repos. Its `.git` file is
-            // among the entries just read, so other folders cost nothing. The
-            // root is indexed whatever it is.
+            // Skip a linked worktree below the root: a second view of a repo, not
+            // more code. The root itself is indexed whatever it is.
             if !dir_rel.is_empty()
                 && entries.iter().any(|e| e.file_name() == ".git" && !e.file_type().is_ok_and(|t| t.is_dir()))
                 && git_file_names_worktree(&dir.join(".git"))
