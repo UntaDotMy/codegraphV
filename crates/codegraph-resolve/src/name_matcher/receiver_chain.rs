@@ -213,8 +213,7 @@ fn member_type_text(node: &Node) -> Option<String> {
     None
 }
 
-/// Return type of a function-typed member (`make: () => Shape`,
-/// `() => Shape make`); generic or function returns abstain.
+/// Return type of a function-typed member; generic/function returns abstain.
 /// @param node: member declaration being read.
 fn callable_member_return(node: &Node) -> Option<String> {
     if node.is_static == Some(true) {

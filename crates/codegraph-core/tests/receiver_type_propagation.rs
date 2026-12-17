@@ -412,11 +412,8 @@ fn java_generic_field_element_chain() {
     c.finish();
 }
 
-/// Function-typed property members and plain aliases type a local by
-/// the member's return (upstream 5c902e3e); members that say no one
-/// type abstain. Outside library/DOM locals call no project method
-/// (upstream 8184f026, 6fcc19ba), while a value the project may have
-/// had a hand in keeps the previous reading.
+/// Function-typed property and alias locals type by the member return
+/// (upstream 5c902e3e); outside library/DOM locals abstain (8184f026, 6fcc19ba).
 #[test]
 fn ts_function_typed_property_alias_and_outside_locals() {
     let fx = index(&[
