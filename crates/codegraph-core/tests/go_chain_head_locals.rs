@@ -1,10 +1,5 @@
-//! Upstream 50587b1f and 66d42a56 (their #3447 and #3455): a Go local given a chain that starts
-//! with `new(T)` or a struct literal has the type the chain returns, not the type its head writes.
-//! `sub := new(Route).Host("x").Subrouter()` is a `*Router`, so `sub.Path` reaches `Router`'s
-//! `Path`; the same holds when gofmt breaks the chain after its `.`s. A local given the head alone
-//! (`x := new(T)`, `x := &T{…}`) keeps the written type.
-//! Ported from `__tests__/go-chain-head-locals.test.ts` and `__tests__/go-broken-chain-locals.test.ts`
-//! (one engine here).
+//! Upstream 50587b1f and 66d42a56 (#3447, #3455): a Go local given a chain from `new(T)` or a literal
+//! has the chain's return type, broken chains included; the head alone keeps its written type.
 use codegraph_core::CodeGraph;
 use codegraph_types::{EdgeKind, NodeKind};
 use std::fs;
@@ -26,7 +21,7 @@ fn graph() -> (tempfile::TempDir, CodeGraph) {
     (dir, cg)
 }
 
-/// The `Path` methods the function `name` calls, as their qualified names.
+/// The `Path` methods a function calls, as qualified names. @param cg: indexed graph; @param name: function name.
 fn path_calls(cg: &CodeGraph, name: &str) -> Vec<String> {
     let f = cg
         .get_all_nodes()
@@ -47,7 +42,7 @@ fn path_calls(cg: &CodeGraph, name: &str) -> Vec<String> {
     out
 }
 
-/// Every function whose `Path` calls differ, reported together.
+/// Every function whose `Path` calls differ, reported together. @param cg: indexed graph; @param cases: expected calls by function.
 fn check(cg: &CodeGraph, cases: &[(&str, &[&str])]) {
     let misses: Vec<String> = cases
         .iter()

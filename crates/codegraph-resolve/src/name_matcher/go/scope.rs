@@ -191,6 +191,7 @@ fn add(decls: &mut HashMap<String, Vec<Rc<GoDecl>>>, name: &str, decl: GoDecl) {
     decls.entry(name.to_string()).or_default().push(Rc::new(decl));
 }
 
+/// The Go scope index read from one file's source. @param code: file source text.
 pub fn read_go_scopes(code: String) -> GoScopeIndex {
     let b = code.as_bytes();
     let mut line_starts = vec![0usize];
@@ -261,8 +262,6 @@ pub fn read_go_scopes(code: String) -> GoScopeIndex {
                     .captures(rhs)
                     .and_then(|c| Some((c.text(1)?.to_string(), c.get(0)?.end())))
             });
-        // A selector after the head makes it a chain: the local takes the type
-        // the chain returns, including a selector at a line's end.
         let literal = written.and_then(|(name, len)| {
             let mut after = i + 2 + len;
             if at_byte(b, after - 1) == b'{' {

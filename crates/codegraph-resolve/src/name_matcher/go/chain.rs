@@ -805,7 +805,8 @@ fn go_result_text(signature: &str, result: usize) -> Option<String> {
     Some(text)
 }
 
-/// The type of an expression written as text: `&T{…}`, `*p`, `make(T, n)`, `T(x)`, a chain.
+/// The type of an expression written as text. @param expr: expression text; @param at: source offset; @param file_path: defining file; @param index: Go scope index, when present.
+/// @param ctx: resolution context; @param depth: recursion depth; @param result: result index for multi-value calls.
 #[allow(clippy::too_many_arguments)]
 pub fn go_expr_type(expr: &str, at: usize, file_path: &str, index: Option<&GoScopeIndex>, ctx: &Ctx, depth: u32, result: usize) -> GoTyped {
     let s = js_trim(expr);
@@ -839,8 +840,6 @@ pub fn go_expr_type(expr: &str, at: usize, file_path: &str, index: Option<&GoSco
             other => other,
         };
     }
-    // `make(T, …)`, `new(T)`, `append(s, …)`; a chain from one (`new(T).M()`)
-    // is read with the chains below.
     if let Some(builtin) = re!(r"^(make|new|append)\s*\(").captures(s).filter(|c| {
         let open = c.get(0).map_or(0, |m| m.end()) - 1;
         go_closing_bracket(s, open) == Some(s.len() - 1)
@@ -903,7 +902,6 @@ fn go_value_is_call(local: &GoDecl, index: &GoScopeIndex) -> bool {
     if re!(r"\.\s*\([^()]*(?:\([^()]*\)[^()]*)*\)\s*$").is_match(value) {
         return false;
     }
-    // A builtin's call that is the whole value; a chain from one is a call.
     if let Some(builtin) = re!(r"^\s*(?:new|make|append)\s*\(").find(value) {
         if go_closing_bracket(value, builtin.end() - 1) == Some(value.trim_end().len() - 1) {
             return false;
