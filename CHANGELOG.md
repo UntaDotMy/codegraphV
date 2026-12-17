@@ -26,6 +26,11 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Site anti-slop pass: rectangular status notes instead of capsule
+  labels, radius tokens capped at 8px, hero trace drawn from this site's
+  own import graph with the query and result stated, copy feedback
+  announced to screen readers, and 44px docs navigation targets.
+
 - Site comparison illustration for MCP discovery bytes, discovery token
   estimates and GT accuracy against the 1.0 gate, each stage labelled by
   version and measurement date; unmerged slice figures are marked as such.

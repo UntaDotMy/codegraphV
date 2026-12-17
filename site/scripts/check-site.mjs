@@ -1,4 +1,4 @@
-/** Gate checks: contrast pairs, token literals, accuracy single source, chip gaps. */
+/** Gate checks: contrast pairs, token literals, accuracy single source, node gaps, radius gate. */
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
@@ -101,17 +101,25 @@ for (const file of sources) {
 }
 
 const trace = read('src/components/GraphTrace.astro');
-const chips = [...trace.matchAll(/<rect x="(\d+)" y="(\d+)" width="(\d+)" height="36"/g)]
+const nodes = [...trace.matchAll(/<rect x="(\d+)" y="(\d+)" width="(\d+)" height="36"/g)]
 	.map((m) => ({ x: +m[1], y: +m[2], w: +m[3], h: 36 }));
-for (let i = 0; i < chips.length; i++) {
-	for (let j = i + 1; j < chips.length; j++) {
-		const a = chips[i]; const b = chips[j];
+for (let i = 0; i < nodes.length; i++) {
+	for (let j = i + 1; j < nodes.length; j++) {
+		const a = nodes[i]; const b = nodes[j];
 		const dx = Math.max(0, Math.max(a.x - (b.x + b.w), b.x - (a.x + a.w)));
 		const dy = Math.max(0, Math.max(a.y - (b.y + b.h), b.y - (a.y + a.h)));
 		const gap = Math.hypot(dx, dy);
-		if (gap < 8) fail(`GraphTrace chip gap ${gap.toFixed(1)} < 8 between chips ${i} and ${j}`);
+		if (gap < 8) fail(`GraphTrace node gap ${gap.toFixed(1)} < 8 between nodes ${i} and ${j}`);
 	}
 }
-console.log(`GraphTrace chips: ${chips.length}, all pair gaps >= 8 checked`);
+console.log(`GraphTrace nodes: ${nodes.length}, all pair gaps >= 8 checked`);
+for (const file of sources.filter((f) => /\.(astro|css)$/.test(f))) {
+	const text = read(file);
+	if (/border-radius:\s*999px/.test(text)) fail(`capsule radius 999px in ${file}`);
+	if (/\b(pill|badge|chip)\b/i.test(text)) fail(`pill/badge/chip naming in ${file}`);
+}
+for (const m of tokensCss.matchAll(/--cgv-radius[\w-]*:\s*(\d+)px/g)) {
+	if (+m[1] > 8) fail(`radius token ${m[0]} exceeds 8px`);
+}
 console.log(failures ? `${failures} failure(s)` : 'check-site: all pass');
 process.exit(failures ? 1 : 0);

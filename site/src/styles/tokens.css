@@ -5,9 +5,9 @@
 	--cgv-font-mono: 'JetBrains Mono Variable', ui-monospace, 'SF Mono', Menlo, monospace;
 	--sl-font: var(--cgv-font-body);
 	--sl-font-mono: var(--cgv-font-mono);
-	--cgv-radius: 16px;
-	--cgv-radius-lg: 18px;
-	--cgv-radius-sm: 14px;
+	--cgv-radius: 6px;
+	--cgv-radius-lg: 8px;
+	--cgv-radius-sm: 4px;
 	/* Fixed brand plate: logo, install bar and favicon share these values. */
 	--cgv-brand-plate: #0e242b;
 	--cgv-brand-accent: #2dd4bf;
@@ -164,9 +164,17 @@ button[data-open-modal] {
 	color: var(--cgv-muted);
 }
 .sidebar-content a {
+	display: flex;
+	align-items: center;
+	min-height: 44px;
 	color: var(--cgv-muted);
 	border-radius: 2px;
 	padding-block: 0.45rem;
+}
+.sidebar-content details > summary {
+	display: flex;
+	align-items: center;
+	min-height: 44px;
 }
 .sidebar-content a:hover {
 	background: var(--cgv-accent-soft);
@@ -179,6 +187,9 @@ button[data-open-modal] {
 	font-weight: 700;
 }
 starlight-toc a {
+	display: flex;
+	align-items: center;
+	min-height: 44px;
 	color: var(--cgv-muted);
 	border-radius: 2px;
 }
