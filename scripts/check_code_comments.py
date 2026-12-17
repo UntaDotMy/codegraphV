@@ -2780,10 +2780,18 @@ def mask_doc_code(doc):
     def mask_comments(source):
         """@param source: documentation text."""
         out, index = [], 0
-        for match in re.finditer(r"<!--->|<!-->|<!--(.*?)--!?>|<!--(.*)|<!\[CDATA\[.*?>|<\?.*?>|<![^>]*>|</[^A-Za-z][^>]*>", source, flags=re.S):
+        for match in re.finditer(r"<!--->|<!-->|<!--(.*?)--!?>|<!--(.*)|<!\[CDATA\[.*?\]\]>|<!\[CDATA\[.*?>|<\?.*?>|<![^>]*>|</[^A-Za-z][^>]*>", source, flags=re.S):
+            if match.start() < index:
+                continue
             before = re.sub(r"\"[^\"]*\"|'[^']*'", " ", "".join(out) + source[index:match.start()]).lower()
-            if match.group(0).lower().startswith("<![cdata[") and re.search(r"<(svg|math)(?=[\s/>])[^>]*>(?!.*</\1\s*>)", text[:match.start()], flags=re.I | re.S):
-                return match.group(0)
+            if re.search(r"<plaintext(?=[\s/>])", before):
+                continue
+            if match.group(0).startswith("<![CDATA["):
+                foreign = re.search(r"<(svg|math)(?=[\s/>])[^>]*>(?!.*</\1\s*>)", before, flags=re.S) and not re.search(r"<(foreignobject|annotation-xml)(?=[\s/>])[^>]*>(?!.*</\1\s*>)", before, flags=re.S)
+                if foreign:
+                    continue
+                end = source.find(">", match.start()) + 1
+                out.append(source[index:match.start()]); out.append(re.sub(r"[^\n]", " ", source[match.start():end])); index = end; continue
             if any((re.search(r"<" + raw + r"(?=[\s/>])[^>]*>(?!.*</" + raw + r"(?:\s[^>]*)?/?>)", before, flags=re.S)) for raw in ("script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes", "plaintext")):
                 continue
             out.append(source[index:match.start()]); out.append(mask_comment_keep_raw(match)); index = match.end()
@@ -2835,7 +2843,7 @@ def mask_doc_code(doc):
                 index += 1
             out.append("".join(buf))
             return out
-        hidden, display, seen, custom, until_found, visibility, css_vis = False, None, set(), dict(inherited or {}), False, None, None
+        hidden, display, seen, custom, until_found, visibility, css_vis = False, None, set(), {name: (val, False) for name, (val, _) in (inherited or {}).items()}, False, None, None
         for attr in re.finditer(r"([A-Za-z_:][\w:.-]*)(?:\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'=<>`]+)))?", attrs):
             name = attr.group(1).lower()
             if name in seen:
@@ -2905,7 +2913,7 @@ def mask_doc_code(doc):
                 important = bool(re.search(r"![ \t\n\r\f]*important$", val, flags=re.I))
                 val = re.sub(r"![ \t\n\r\f]*important$", "", val, flags=re.I).strip(" \t\n\r\f")
                 known_env = {"safe-area-inset-top", "safe-area-inset-right", "safe-area-inset-bottom", "safe-area-inset-left", "safe-area-max-inset-top", "safe-area-max-inset-right", "safe-area-max-inset-bottom", "safe-area-max-inset-left", "titlebar-area-x", "titlebar-area-y", "titlebar-area-width", "titlebar-area-height", "keyboard-inset-top", "keyboard-inset-right", "keyboard-inset-bottom", "keyboard-inset-left", "keyboard-inset-width", "keyboard-inset-height"}
-                if re.search(r"var\(\s*(?!--[\w-])|env\(\s*(?![-_a-zA-Z])", val, flags=re.I):
+                if re.search(r"var\((?!\s*--[\w-])|env\(\s*(?![-_a-zA-Z])", val, flags=re.I):
                     continue
                 env = re.fullmatch(r"env\(\s*([\w-]+)\s*(?:,(.*))?\)", val, flags=re.S | re.I)
                 if env:
@@ -3086,13 +3094,46 @@ def mask_doc_code(doc):
                     depth += 1
             out.append(source[index:match.start()])
             segment = source[match.start():end]
-            if re.search(r"visibility\s*:\s*(hidden|collapse)", match.group(3), flags=re.I):
-                visible = re.search(r"<([A-Za-z][^\s/>]*)[^>]*style\s*=\s*(?:\"[^\"]*visibility\s*:\s*visible[^\"]*\"|'[^']*visibility\s*:\s*visible[^']*')", segment, flags=re.I)
-                if visible:
-                    close = re.search(r"</" + re.escape(visible.group(1)) + r"\s*>", segment[visible.end():], flags=re.I)
-                    vend = visible.end() + close.end() if close else len(segment)
-                    segment = re.sub(r"[^\n]", " ", segment[:visible.start()]) + segment[visible.start():vend] + re.sub(r"[^\n]", " ", segment[vend:])
-                    out.append(segment); index = end; continue
+            if re.search(r"visibility\s*:", match.group(3), flags=re.I) and non_rendered(tag, match.group(3), inherited):
+                parts, pos = [], match.end() - match.start()
+                parent_custom = dict(inherited)
+                for name, val in re.findall(r"(--[\w-]+)\s*:\s*([^;]+)", match.group(3)):
+                    parent_custom[name] = (val.strip().strip(chr(34)+chr(39)), False)
+                found = False
+                for child in tag_re.finditer(segment, pos):
+                    if child.start() < pos or child.group(1):
+                        continue
+                    style = re.search(r"(?:^|\s)style\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))", child.group(3), flags=re.I)
+                    if not style:
+                        continue
+                    css = next(g for g in style.groups() if g is not None)
+                    vis = None
+                    for decl in css.split(";"):
+                        if ":" in decl and decl.split(":", 1)[0].strip().lower() == "visibility":
+                            vis = decl.split(":", 1)[1].strip().lower()
+                    if vis:
+                        var = re.fullmatch(r"var\(\s*(--[\w-]+)\s*(?:,\s*([^)]*))?\)", vis)
+                        if var:
+                            own = dict(parent_custom)
+                            for name, val in re.findall(r"(--[\w-]+)\s*:\s*([^;]+)", css):
+                                own[name] = (val.strip(), False)
+                            vis = own.get(var.group(1), ((var.group(2) or "").strip(), False))[0].lower()
+                    if vis not in {"visible", "initial"}:
+                        continue
+                    depth, vend = 1, len(segment)
+                    for inner in tag_re.finditer(segment, child.end()):
+                        if inner.group(2).lower() != child.group(2).lower():
+                            continue
+                        depth += -1 if inner.group(1) else 1
+                        if not depth:
+                            vend = inner.end(); break
+                    parts.append(re.sub(r"[^\n]", " ", segment[pos:child.start()]))
+                    child_segment = segment[child.start():vend]
+                    parts.append(re.sub(r"[^\n]", " ", child_segment) if non_rendered(child.group(2).lower(), child.group(3), parent_custom) else mask_non_rendered(child_segment))
+                    pos, found = vend, True
+                if found:
+                    parts.append(re.sub(r"[^\n]", " ", segment[pos:]))
+                    out.append(re.sub(r"[^\n]", " ", segment[:match.end() - match.start()]) + "".join(parts)); index = end; continue
             out.append(re.sub(r"[^\n]", " ", segment))
             index = end
     text = mask_non_rendered(text)
