@@ -3004,14 +3004,14 @@ def mask_doc_code(doc):
                 close = re.search(r"</" + tag + r"(?:\s[^>]*)?/?>", source[match.end():], flags=re.I)
                 end = len(source) if tag == "plaintext" else match.end() + close.end() if close else len(source)
                 out.append(source[index:end]); index = end; continue
-            if not match.group(1) and not match.group(0).endswith("/>") and ((tag == "defs" and any(name == "svg" for name, _ in stack) and not any(name == "foreignobject" for name, _ in stack)) or (tag == "annotation-xml" and any(name == "math" for name, _ in stack) and (lambda enc: not enc or html.unescape(enc.group(1).strip("\"'")).lower() not in {"text/html", "application/xhtml+xml"})(re.search(r"(?<![-\w])encoding\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", match.group(3), flags=re.I)))):
+            if not match.group(1) and not bool(re.search(r"(?:\s|\"|')/>$|^[A-Za-z][^\s/>]*/>$", match.group(0))) and ((tag == "defs" and any(name == "svg" for name, _ in stack) and not any(name == "foreignobject" for name, _ in stack)) or (tag == "annotation-xml" and any(name == "math" for name, _ in stack) and (lambda enc: not enc or html.unescape(enc.group(1).strip("\"'")).lower() not in {"text/html", "application/xhtml+xml"})(re.search(r"(?<![-\w])encoding\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.sub(r"[A-Za-z_:][\w:.-]*\s*=\s*(?:\"[^\"]*\"|'[^']*')", lambda m: m.group(0) if m.group(0).lower().startswith("encoding") else " ", match.group(3)), flags=re.I)))):
                 depth, scan, end = 1, match.end(), len(source)
                 while True:
                     inner = tag_re.search(source, scan)
                     if not inner:
                         break
                     scan = inner.end()
-                    if inner.group(2).lower() == tag and (inner.group(1) or not inner.group(0).endswith("/>")):
+                    if inner.group(2).lower() == tag and (inner.group(1) or not bool(re.search(r"(?:\s|\"|')/>$|^[A-Za-z][^\s/>]*/>$", inner.group(0)))):
                         depth += -1 if inner.group(1) else 1
                         if not depth:
                             end = inner.end(); break
@@ -3020,8 +3020,8 @@ def mask_doc_code(doc):
                 for pos in range(len(stack) - 1, -1, -1):
                     if stack[pos][0] == tag:
                         del stack[pos:]; break
-            if match.group(1) or tag in void or (match.group(0).endswith("/>") and any(name in {"svg", "math"} for name, _ in stack)) or not non_rendered(tag, match.group(3), inherited):
-                if not match.group(1) and tag not in void and not match.group(0).endswith("/>"):
+            if match.group(1) or tag in void or (bool(re.search(r"(?:\s|\"|')/>$|^[A-Za-z][^\s/>]*/>$", match.group(0))) and any(name in {"svg", "math"} for name, _ in stack)) or not non_rendered(tag, match.group(3), inherited):
+                if not match.group(1) and tag not in void and not bool(re.search(r"(?:\s|\"|')/>$|^[A-Za-z][^\s/>]*/>$", match.group(0))):
                     if stack and ((tag == "li" and stack[-1][0] == "li") or (tag in {"dt", "dd"} and stack[-1][0] in {"dt", "dd"}) or (tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and stack[-1][0] in {"h1", "h2", "h3", "h4", "h5", "h6"}) or stack[-1][0] == "p"):
                         stack.pop()
                     style = re.search(r"(?:^|\s)style\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))", match.group(3), flags=re.I)
@@ -3166,7 +3166,7 @@ def mask_doc_code(doc):
                             for pos2 in range(len(open_mids) - 1, -1, -1):
                                 if open_mids[pos2].group(2).lower() == mid.group(2).lower():
                                     del open_mids[pos2:]; break
-                        elif mid.group(0).endswith("/>"):
+                        elif bool(re.search(r"(?:\s|\"|')/>$|^[A-Za-z][^\s/>]*/>$", mid.group(0))):
                             pass
                         else:
                             if open_mids and ((open_mids[-1].group(2).lower() == "p" and mid.group(2).lower() in {"div", "p", "section", "article", "ul", "ol", "table", "form", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6"}) or (open_mids[-1].group(2).lower() == "li" and mid.group(2).lower() == "li") or (open_mids[-1].group(2).lower() in {"dt", "dd"} and mid.group(2).lower() in {"dt", "dd"}) or (open_mids[-1].group(2).lower() in {"h1", "h2", "h3", "h4", "h5", "h6"} and mid.group(2).lower() in {"h1", "h2", "h3", "h4", "h5", "h6"}) or (open_mids[-1].group(2).lower() in {"td", "th"} and mid.group(2).lower() in {"td", "th", "tr"}) or (open_mids[-1].group(2).lower() in {"a", "button"} and mid.group(2).lower() == open_mids[-1].group(2).lower())):
@@ -3210,13 +3210,13 @@ def mask_doc_code(doc):
                         continue
                     blocked, seq_custom = False, dict(base_custom)
                     for mid in open_mids:
-                        if (mid.group(2).lower() in {"svg", "math"} and not (any(name in {"mtext", "foreignobject"} for name in [m.group(2).lower() for m in open_mids]) or ("annotation-xml" in [m.group(2).lower() for m in open_mids] and "math" in [m.group(2).lower() for m in open_mids]))) or mid.group(2).lower() in {"iframe", "template", "plaintext", "script", "style", "title", "textarea", "xmp"} or (mid.group(2).lower() == "defs" and any(m.group(2).lower() == "svg" for m in open_mids) and not any(m.group(2).lower() == "foreignobject" for m in open_mids)) or (mid.group(2).lower() == "annotation-xml" and not re.search(r"(?:^|\s)encoding\s*=\s*(?:\"(?:text/html|application/xhtml\+xml)\"|'(?:text/html|application/xhtml\+xml)'|(?:text/html|application/xhtml\+xml))(?=[\s/>]|$)", re.sub(r"\w[\w:.-]*\s*=\s*(?:\"[^\"]*\"|'[^']*')", lambda m: m.group(0) if m.group(0).lower().startswith("encoding") else " ", mid.group(3)), flags=re.I)) or (non_rendered(mid.group(2).lower(), mid.group(3), seq_custom) and not (re.search(r"(?<!content-)visibility\s*:\s*(hidden|collapse)", mid.group(3), flags=re.I) and not non_rendered(mid.group(2).lower(), re.sub(r"(?<!content-)visibility\s*:[^;'\"]*;?", "", mid.group(3), flags=re.I), seq_custom))):
+                        if (mid.group(2).lower() in {"svg", "math"} and not (any(name in {"mtext", "foreignobject"} for name in [m.group(2).lower() for m in open_mids]) or ("annotation-xml" in [m.group(2).lower() for m in open_mids] and "math" in [m.group(2).lower() for m in open_mids]))) or mid.group(2).lower() in {"iframe", "template", "plaintext", "script", "style", "title", "textarea", "xmp"} or (mid.group(2).lower() == "defs" and any(m.group(2).lower() == "svg" for m in open_mids) and not any(m.group(2).lower() == "foreignobject" for m in open_mids)) or (mid.group(2).lower() == "annotation-xml" and not re.search(r"(?:^|\s)encoding\s*=\s*(?:\"(?:text/html|application/xhtml\+xml)\"|'(?:text/html|application/xhtml\+xml)'|(?:text/html|application/xhtml\+xml))(?=[\s/>]|$)", re.sub(r"\w[\w:.-]*\s*=\s*(?:\"[^\"]*\"|'[^']*')", lambda m: m.group(0) if m.group(0).lower().startswith("encoding") else " ", html.unescape(mid.group(3))), flags=re.I)) or (non_rendered(mid.group(2).lower(), mid.group(3), seq_custom) and not (re.search(r"(?<!content-)visibility\s*:\s*(hidden|collapse)", mid.group(3), flags=re.I) and not non_rendered(mid.group(2).lower(), re.sub(r"(?<!content-)visibility\s*:[^;'\"]*;?", "", mid.group(3), flags=re.I), seq_custom))):
                             blocked = True; break
                         for name, val in re.findall(r"(--[\w-]+)\s*:\s*([^;]+)", html.unescape(mid.group(3))):
                             seq_custom[name] = (val.strip().strip(chr(34)+chr(39)), False)
                     if blocked:
                         continue
-                    depth, vend, scan_pos = 1, child.end() if child.group(2).lower() in void or child.group(0).endswith("/>") else len(segment), child.end()
+                    depth, vend, scan_pos = 1, child.end() if child.group(2).lower() in void or bool(re.search(r"(?:\s|\"|')/>$|^[A-Za-z][^\s/>]*/>$", child.group(0))) else len(segment), child.end()
                     while True:
                         inner = tag_re.search(segment, scan_pos)
                         if not inner:
