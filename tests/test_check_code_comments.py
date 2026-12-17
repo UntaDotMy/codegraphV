@@ -1109,6 +1109,134 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_rust_doc_aggregation_mixed_credit_and_inner_doc_regressions(self):
+        for text in (
+            "#[doc = \"x\ny\"]\n/// z\nfn g() {}\n",
+            "/** x\ny */\n#[doc = \"z\"]\nfn g() {}\n",
+            "#[cfg_attr(test, foo(doc = \"@param value: v.\"))]\nfn g(value: u8) {}\n",
+            "//! @param value: v.\nfn g(value: u8) {}\n",
+            "/*! @param value: v. */ fn g(value: u8) {}\n",
+        ):
+            self.assertTrue(self.scan("lib.rs", text), text)
+        for text in (
+            "#[doc = concat!(\n\"@param value: v.\"\n)]\nfn g(value: u8) {}\n",
+            "#[doc = \"@param a: x.\"]\n#[doc = \"@param b: y.\"]\nfn g(a: u8, b: u8) {}\n",
+            "/// @param a: x.\n#[doc = \"@param b: y.\"]\nfn g(a: u8, b: u8) {}\n",
+            "mod m { #[doc = \"@param value: v.\"] fn g(value: u8) {} }\n",
+            "#[cfg_attr(test,\ndoc = \"@param value: v.\")]\nfn g(value: u8) {}\n",
+            "#[doc = concat!(\"@param val\",\n\"ue: v.\")]\nfn g(value: u8) {}\n",
+            "/** @param value: v. */ #[foo(\n\"]\",\n[[1]])]\nfn g(value: u8) {}\n",
+            "/** @param a: x.\n@param b: y. */ fn g(a: u8, b: u8) {}\n",
+            "struct S { /// @param \u00e9: v.\nf: fn(\u00e9: u8) }\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
+    def test_rust_doc_unit_aggregation_and_strict_credit_regressions(self):
+        for text in (
+            "#[doc = \"x\ny\"]\n/// z\nfn g() {}\n#[doc = \"a\"]\nfn h() {}\n",
+            "#[cfg_attr(test, foo(a, doc = \"@param value: v.\"))]\nfn g(value: u8) {}\n",
+            "#[foo(\"@param value: v.\")]\n#[doc = \"x\"]\nfn g(value: u8) {}\n",
+            "/*! @param value: v. */\nfn g(value: u8) {}\n",
+        ):
+            self.assertTrue(self.scan("lib.rs", text), text)
+        for text in (
+            "struct S { #[doc = \"x\ny\"] f: u8 }\n/// @param value: v.\nfn g(value: u8) {}\n",
+            "/** @param a: x. */\n#[doc = \"@param b: y.\"]\nfn g(a: u8, b: u8) {}\n",
+            "mod m { #[doc = \"@param value: v.\"] pub fn g(value: u8) {} }\n",
+            "#[doc = \"@param val\\\n    ue: v.\"]\nfn g(value: u8) {}\n",
+            "#[doc\n= \"@param value: v.\"]\nfn g(value: u8) {}\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
+    def test_rust_doc_second_unit_fake_inner_and_mixed_regressions(self):
+        for text in (
+            "#[doc = \"a\"]\nfn g() {}\n/** x\ny */\n#[doc = \"z\"]\nfn h() {}\n",
+            "#[foo(doc = \"@param value: v.\")]\n#[doc = \"x\"]\nfn g(value: u8) {}\n",
+            "#[allow(dead_code)] /*! @param value: v. */ fn g(value: u8) {}\n",
+            "/** @param a: x. */ fn x(a: u8) {}\n#[doc = \"@param b: y.\"] fn g(a: u8, b: u8) {}\n",
+        ):
+            self.assertTrue(self.scan("lib.rs", text), text)
+        for text in (
+            "/// x\n/// y\nstruct S { #[doc = \"z\"] f: u8 }\n",
+            "//! x\n//! y\n/// @param value: v.\nfn g(value: u8) {}\n",
+            "#[doc=\"@param a: x.\"] #[doc=\"@param b: y.\"] fn g(a: u8, b: u8) {}\n",
+            "mod m { #[doc\n= \"@param value: v.\"] pub fn g(value: u8) {} }\n",
+            "/// @param _value: v.\nfn g(_value: u8) {}\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
+    def test_rust_doc_inner_unit_and_previous_item_regressions(self):
+        for text in (
+            "/// @param a: x.\nfn x(a: u8) {}\n#[doc = \"@param b: y.\"] fn g(a: u8, b: u8) {}\n",
+            "#[cfg_attr(test, foo(doc = \"@param value: v.\"))]\n#[doc = \"x\"]\nfn g(value: u8) {}\n",
+            "//! x\n//! y\n//! z\nfn g() {}\n",
+            "/// x\n/** y\nz */\nfn g() {}\n",
+        ):
+            self.assertTrue(self.scan("lib.rs", text), text)
+        for text in (
+            "#![doc = \"x\"]\n/// y\n/// z\nfn g() {}\n",
+            "struct S { f: u8, /// z\ng: u8 }\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
+    def test_rust_doc_inner_outer_unit_and_previous_item_regressions(self):
+        for text in (
+            "/// @param a: x.\nfn x(a: u8) {} #[doc = \"@param b: y.\"] fn g(a: u8, b: u8) {}\n",
+            "/** @param a: x. */ fn x(a: u8) {}\n#[doc = \"@param b: y.\"]\nfn g(\na: u8,\nb: u8) {}\n",
+            "#[cfg_attr(test,\nfoo(doc = \"@param value: v.\"))]\n#[doc = \"x\"]\nfn g(value: u8) {}\n",
+            "#![cfg_attr(test, doc = \"x\")]\n#![cfg_attr(test, doc = \"y\")]\n#![cfg_attr(test, doc = \"z\")]\nfn g() {}\n",
+            "#![doc = \"x\"]\n//! y\n//! z\nfn g() {}\n",
+            "//! x\n\n//! y\n//! z\nfn g() {}\n",
+            "/** x\ny */\n/// z\nfn g() {}\n",
+            "/// x\n\n/** y\nz */\nfn g() {}\n",
+            "struct S { f: u8, /// x\n/// y\n/// z\ng: u8 }\n",
+            "//! x\n/*! y */\n#![doc = \"z\"]\nfn g() {}\n",
+            "fn g(value: u8) {} #[doc = \"@param value: v.\"]\n",
+        ):
+            self.assertTrue(self.scan("lib.rs", text), text)
+        for text in (
+            "/*! x */\n/// y\n/// z\nfn g() {}\n",
+            "mod m { /*! x */ /// @param value: v.\npub fn g(value: u8) {} }\n",
+            "#![doc = \"x\"]\n#[doc = \"y\\nz\"]\nfn g() {}\n",
+            "mod m { /*! x */ /** @param value: v. */ pub fn g(value: u8) {} }\n",
+            "#[cfg_attr(test, foo(doc = \"x\"))]\n/// y\n/// z\nfn g() {}\n",
+            "/// x\n/*! y */\n/// z\nfn g() {}\n",
+            "struct S { f: u8, /// x\n/// y\ng: u8 }\n",
+            "mod m { //! x\n//! y\n/// @param value: v.\npub fn g(value: u8) {} }\n",
+            "/** x\ny */\nfn g() {}\n",
+            "/// x\n/** y */\nfn g() {}\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+        field = "struct S { f: u8, /// x\n/// y\n/// z\ng: u8 }\n"
+        self.assertIn("C001", self.codes(self.scan("lib.rs", field, {2})))
+        self.assertEqual([], self.scan("lib.rs", field, {4}))
+        inner = "#![cfg_attr(test, doc = \"x\")]\n#![cfg_attr(test, doc = \"y\")]\n#![cfg_attr(test, doc = \"z\")]\nfn g() {}\n"
+        self.assertIn("C001", self.codes(self.scan("lib.rs", inner, {2})))
+        mixed = "/** x\ny */\n/// z\nfn g() {}\n"
+        self.assertIn("C001", self.codes(self.scan("lib.rs", mixed, {3})))
+
+    def test_rust_cfg_attr_list_and_blank_doc_credit_regressions(self):
+        for text in (
+            "#[cfg_attr(test, allow(dead_code), doc = \"x\\ny\\nz\")]\nfn g() {}\n",
+            "#[cfg_attr(test, doc = \"x\\ny\", doc = \"z\")]\nfn g() {}\n",
+            "#[cfg_attr(test, doc = \"x\", doc = \"y\", doc = \"z\")]\nfn g() {}\n",
+            "#![cfg_attr(test, allow(dead_code), doc = \"x\\ny\\nz\")]\nfn g() {}\n",
+            "#[cfg_attr(test, cfg_attr(test, doc = \"x\\ny\\nz\"))]\nfn g() {}\n",
+        ):
+            self.assertIn("C001", self.codes(self.scan("lib.rs", text)), text)
+        for text in (
+            "#[cfg_attr(test, allow(dead_code), doc = \"@param value: v.\")]\nfn g(value: u8) {}\n",
+            "#[cfg_attr(test, cfg_attr(test, doc = \"@param value: v.\"))]\nfn g(value: u8) {}\n",
+            "#[cfg_attr(test, doc = \"@param a: x.\", doc = \"@param b: y.\")]\nfn g(a: u8, b: u8) {}\n",
+            "/// @param a: x.\n\n/// @param b: y.\nfn g(a: u8, b: u8) {}\n",
+            "/// @param a: x.\n\n#[doc = \"@param b: y.\"]\nfn g(a: u8, b: u8) {}\n",
+            "#[doc = \"@param a: x.\"]\n\n/// @param b: y.\nfn g(a: u8, b: u8) {}\n",
+            "/** @param a: x. */\n\n/// @param b: y.\nfn g(a: u8, b: u8) {}\n",
+            "#[doc = \"@param value: v.\"]\n\n#[allow(dead_code)]\n\nfn g(value: u8) {}\n",
+            "/// @param value: v.\n\nfn g(value: u8) {}\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
     def test_rust_doc_attribute_same_line_container_regressions(self):
         for text in (
             "mod m { #[doc = \"@param value: v.\"] fn g(value: u8) {} }\n",
