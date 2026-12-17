@@ -113,6 +113,10 @@ for (let i = 0; i < nodes.length; i++) {
 	}
 }
 console.log(`GraphTrace nodes: ${nodes.length}, all pair gaps >= 8 checked`);
+for (const needle of ["['index.astro', 'site-facts.ts']", 'M320 78 L320 258',
+	'InstallBar and site-facts.ts', 'Edges shown']) {
+	if (!trace.includes(needle)) fail(`GraphTrace missing ${needle}`);
+}
 for (const file of sources.filter((f) => /\.(astro|css)$/.test(f))) {
 	const text = read(file);
 	if (/border-radius:\s*999px/.test(text)) fail(`capsule radius 999px in ${file}`);

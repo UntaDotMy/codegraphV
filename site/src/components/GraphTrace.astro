@@ -5,6 +5,7 @@ const edges = [
 	['index.astro', 'ComparisonChart.astro'],
 	['index.astro', 'GraphTrace.astro'],
 	['index.astro', 'InstallBar.astro'],
+	['index.astro', 'site-facts.ts'],
 	['AccuracyMeter.astro', 'site-facts.ts'],
 	['ComparisonChart.astro', 'site-facts.ts'],
 ] as const;
@@ -12,20 +13,21 @@ const edges = [
 
 <figure class="cgv-trace">
 	<figcaption class="sheet-head">
-		<span><span class="qa-label">Query</span> Who imports site-facts.ts?</span>
+		<span><span class="qa-label">Query</span> Who imports site-facts.ts, among the files shown?</span>
 		<span><span class="qa-label">Result</span> AccuracyMeter, ComparisonChart and index.astro</span>
 	</figcaption>
 	<div class="sheet-body">
 		<svg
 			viewBox="0 24 640 396"
 			role="img"
-			aria-label="Import graph of this site: index.astro imports AccuracyMeter, ComparisonChart, GraphTrace and InstallBar. AccuracyMeter and ComparisonChart import site-facts.ts, which holds the accuracy and comparison figures."
+			aria-label="Selected import graph of this site: index.astro imports AccuracyMeter, ComparisonChart, GraphTrace, InstallBar and site-facts.ts. AccuracyMeter and ComparisonChart also import site-facts.ts, which holds the accuracy and comparison figures."
 		>
 			<g class="edges">
 				<path d="M288 78 L160 150" />
 				<path d="M352 78 L480 150" />
 				<path d="M160 186 L272 258" />
 				<path d="M480 186 L368 258" />
+				<path d="M320 78 L320 258" />
 				<path d="M272 60 L120 366" />
 				<path d="M368 60 L520 366" />
 			</g>
@@ -39,7 +41,7 @@ const edges = [
 			</g>
 		</svg>
 		<table class="edge-ledger">
-			<caption>Edges, as indexed</caption>
+			<caption>Edges shown</caption>
 			<thead><tr><th scope="col">From</th><th scope="col">Imports</th></tr></thead>
 			<tbody>
 				{edges.map(([from, to]) => (

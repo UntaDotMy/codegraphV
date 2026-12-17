@@ -20,12 +20,16 @@ recall 0.7262, precision 0.7993, completeness 0.7632, exact pass
 
 Identity: the V-trace forge theme lives in `src/styles/tokens.css`, facts
 and metrics in `src/lib/site-facts.ts`, and shared components in
-`src/components/` (LogoMark, StatusChip, InstallBar, GraphTrace,
-AccuracyMeter, AccuracyFacts, FeatureRow). Docs pages render accuracy
+`src/components/` (LogoMark, StatusNote, InstallBar, GraphTrace,
+AccuracyMeter, AccuracyFacts, ComparisonChart, FeatureRow). Docs pages
+render accuracy
 through AccuracyFacts from site-facts; this README cannot import it, so
 `npm run check` verifies its numbers still equal that single source.
-The same checker verifies small-text contrast pairs (WCAG 4.5:1),
-GraphTrace chip gaps, and hex literals: components use tokens, with
+The same checker verifies small-text contrast pairs (WCAG 4.5:1;
+measured minimum 5.10:1 in light and 6.09:1 in dark), GraphTrace node
+gaps and its edge ledger (including the index.astro to site-facts.ts
+edge shown in the SVG, ledger and aria-label), and hex literals:
+components use tokens, with
 written brand exceptions only where CSS variables cannot be read
 (static `public/favicon.svg`, Expressive Code colours in
 `astro.config.mjs`, and the meta theme-color mirror in site-facts),
