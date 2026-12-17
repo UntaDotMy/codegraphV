@@ -1,0 +1,186 @@
+---
+import { comparison } from '../lib/site-facts';
+
+const pct = (value: number, max: number) => Math.max(2, (value / max) * 100);
+---
+
+<section class="cgv-compare" aria-labelledby="compare-heading">
+	<p class="kicker">Comparison, labelled</p>
+	<h2 id="compare-heading">Smaller discovery. Same honesty.</h2>
+	{
+		comparison.map((group) => (
+			<div class="group">
+				<h3>{group.title}</h3>
+				<ul>
+					{group.rows.map((row) => (
+						<li>
+							<span class="label">{row.label}</span>
+							<span
+								class="track"
+								role="img"
+								aria-label={`${group.title}: ${row.label} ${row.display}`}
+							>
+								<span
+									class:list={['fill', row.tone]}
+									style={`width:${pct(row.value, group.max)}%`}
+								/>
+							</span>
+							<span class="value">{row.display}</span>
+						</li>
+					))}
+				</ul>
+				<p class="source">{group.source}</p>
+			</div>
+		))
+	}
+	<table>
+		<caption>Comparison values in text</caption>
+		<thead>
+			<tr><th scope="col">Measure</th><th scope="col">Stage</th><th scope="col">Value</th></tr>
+		</thead>
+		<tbody>
+			{
+				comparison.flatMap((group) =>
+					group.rows.map((row) => (
+						<tr>
+							<td>{group.title}</td>
+							<td>{row.label}</td>
+							<td>{row.display}</td>
+						</tr>
+					)),
+				)
+			}
+		</tbody>
+	</table>
+</section>
+
+<style>
+	.cgv-compare {
+		margin-top: clamp(2rem, 5vw, 3.4rem);
+		padding: clamp(1.4rem, 4vw, 2.4rem);
+		border: 1px solid var(--cgv-line);
+		border-radius: var(--cgv-radius-lg);
+		background: var(--cgv-surface);
+		box-shadow: var(--cgv-shadow);
+	}
+	.kicker {
+		margin: 0 0 0.4rem;
+		font-family: var(--cgv-font-mono);
+		font-size: 0.75rem;
+		font-weight: 700;
+		letter-spacing: 0.1em;
+		text-transform: uppercase;
+		color: var(--cgv-accent);
+	}
+	h2 {
+		margin: 0 0 1.6rem;
+		font-size: clamp(1.7rem, 4vw, 2.4rem);
+		line-height: 1.05;
+	}
+	.group + .group {
+		margin-top: 1.8rem;
+		padding-top: 1.4rem;
+		border-top: 1px dashed var(--cgv-line);
+	}
+	h3 {
+		margin: 0 0 0.9rem;
+		font-family: var(--cgv-font-mono);
+		font-size: 0.85rem;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+	}
+	ul {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: grid;
+		gap: 0.8rem;
+	}
+	li {
+		display: grid;
+		grid-template-columns: 10.5rem 1fr 6.5rem;
+		align-items: center;
+		gap: 1rem;
+	}
+	.label,
+	.value {
+		font-family: var(--cgv-font-mono);
+		font-size: 0.85rem;
+		font-weight: 700;
+	}
+	.value {
+		text-align: right;
+		font-variant-numeric: tabular-nums;
+	}
+	.track {
+		display: block;
+		height: 14px;
+		border-radius: 999px;
+		background: var(--cgv-accent-soft);
+		overflow: hidden;
+	}
+	.fill {
+		display: block;
+		height: 100%;
+		border-radius: 999px;
+		background: var(--cgv-accent);
+	}
+	.fill.old {
+		background: repeating-linear-gradient(
+			45deg,
+			var(--cgv-warn) 0 6px,
+			var(--cgv-warn-soft) 6px 12px
+		);
+	}
+	.fill.estimate {
+		background: linear-gradient(90deg, var(--cgv-accent), var(--cgv-copper));
+	}
+	.source {
+		margin: 0.7rem 0 0;
+		font-size: 0.85rem;
+		line-height: 1.55;
+		color: var(--cgv-muted);
+	}
+	table {
+		width: 100%;
+		margin-top: 1.8rem;
+		border-collapse: collapse;
+		font-size: 0.88rem;
+	}
+	caption {
+		text-align: left;
+		font-family: var(--cgv-font-mono);
+		font-weight: 700;
+		padding-bottom: 0.5rem;
+	}
+	th,
+	td {
+		padding: 0.5rem 0.6rem;
+		border-top: 1px solid var(--cgv-line);
+		text-align: left;
+	}
+	@media (prefers-reduced-motion: no-preference) {
+		.fill {
+			animation: cgv-grow 0.7s ease both;
+			transform-origin: left;
+		}
+		@keyframes cgv-grow {
+			from {
+				transform: scaleX(0);
+			}
+		}
+	}
+	@media (max-width: 560px) {
+		li {
+			grid-template-columns: 7.2rem 1fr 5rem;
+			gap: 0.6rem;
+		}
+		.label,
+		.value {
+			font-size: 0.75rem;
+		}
+		table {
+			font-size: 0.78rem;
+		}
+	}
+</style>

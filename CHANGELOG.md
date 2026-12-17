@@ -26,6 +26,11 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Site comparison illustration for MCP discovery bytes, discovery token
+  estimates and GT accuracy against the 1.0 gate, each stage labelled by
+  version and measurement date; unmerged slice figures are marked as such.
+  GitHub Pages remains disabled and deploy stays manual-only.
+
 - Documentation-site identity corrected to codegraphV
   (untadotmy.github.io/codegraphV, UntaDotMy/codegraphV links and star
   count, native install command instead of the upstream npm package).
