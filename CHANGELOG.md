@@ -40,9 +40,11 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   lands.
 - The code comment checker no longer credits `@param` examples written
   inside Markdown code spans or fenced code blocks in documentation,
-  including multi-token fence info strings after prose mentions, fences
-  in block quotes and lists, or an escaped `\@param`, while a real
-  `@param` whose description mentions code keeps its credit.
+  including multi-token fence info strings after prose mentions, spaced
+  info strings naming a language outside the known list with a
+  recognised fence attribute, fences in block quotes and lists, or an
+  escaped `\@param`, while a real `@param` whose description mentions
+  code keeps its credit.
 - Upgrade and rollback version probes now retry briefly when the executable
   is busy (`ETXTBSY`), instead of treating a transient freshly written binary
   as broken.

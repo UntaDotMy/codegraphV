@@ -2720,7 +2720,8 @@ def mask_doc_code(doc):
             token = r"(?=[^\s]*[A-Za-z0-9])[^\s`~!?]*[^\s`~!?.]"
             info = re.fullmatch(r"\s*(?:" + token + r"[ \t]+)*" + token + r"\s*(?:\*/)?\s*", rest)
             lang = re.match(r"\s+(?:rust|rs|javascript|js|typescript|ts|jsx|tsx|python3?|py|java|c\+\+|c#|cpp|cs|go|golang|sh|bash|zsh|shell|jsonc?|toml|ya?ml|xml|html|css|scss|sql|markdown|md|text|txt|diff|ruby|rb|php|swift|kotlin|kt|scala|haskell|hs|lua|perl|pl|dart|elixir|erlang|clojure|clj|julia|jl|groovy|gradle|dockerfile|makefile|cmake|ini|cfg|conf|env|regex|graphql|proto(?:buf)?|wasm|wat|asm|mermaid|plantuml|dot|console|terminal|powershell|ps1|r)(?=[\s,]|$)", rest, re.I)
-            if not rest.strip() or (info and (not rest[:1].isspace() or lang)) or re.search(r"(?::|—|–|\s-)\s*$", line[:intro.start()]):
+            attr = re.search(r"(?:^|[\s,])(?:ignore|should[-_]panic(?:\([^)]*\))?|no[-_]run|compile[-_]fail|allow[-_]fail|does[-_]not[-_]compile|editable|linenums|edition\d{4})(?=[\s,]|$)", rest, re.I) and not re.match(r"\s+(?:to|for|in|on|as|an?|the|with|and|or|when|if|is|are|be|by|at|from|into)[\s,]", rest, re.I)
+            if not rest.strip() or (info and (not rest[:1].isspace() or lang or attr)) or re.search(r"(?::|—|–|\s-)\s*$", line[:intro.start()]):
                 kept[-1] = line[:intro.start()]
                 inline_fence = intro.group(0)
     text = "\n".join(kept)
