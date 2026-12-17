@@ -2713,9 +2713,13 @@ def mask_doc_code(doc):
             kept.append("")
             continue
         kept.append(line)
-        intro = re.search(r"(```+|~~~+)[^\s`~]*\s*$", line)
-        if intro and line.count(intro.group(1)) % 2:
-            inline_fence = intro.group(1)
+        runs = list(re.finditer(r"```+|~~~+", line))
+        if len(runs) == 1:
+            intro = runs[0]
+            rest = line[intro.end():]
+            if not rest.strip() or re.fullmatch(r"[^\s`~]+\s*(?:\*/)?\s*", rest) or re.search(r"\bexample\s*:\s*$", line[:intro.start()], re.I):
+                kept[-1] = line[:intro.start()]
+                inline_fence = intro.group(0)
     text = "\n".join(kept)
     out = []
     index = 0
@@ -2748,7 +2752,7 @@ def mask_doc_code(doc):
                 continue
             content = text[index + run:closing]
             blank = not any(item.isalnum() for item in content)
-            name_span = re.fullmatch(r"(?:r#)?[^\W\d_][\w]*|_|\$\d+", content.strip()) and re.search(r"@param[ \t]+$", "".join(out))
+            name_span = re.fullmatch(r"\[?\*{0,2}(?:r#)?(?:\$?[_$]*[^\W\d_][\w\u0300-\u036f]*|\$?\d+|\$@|\$\*|_)(?:=[^\]\s]*)?\*?\]?", content.strip()) and re.search(r"@param[ \t]+$", "".join(out))
             out.append(" " * run + content + " " * run if name_span else " " * (closing + run - index) if blank else "code".ljust(closing + run - index))
             index = closing + run
             continue
