@@ -7,7 +7,8 @@ use codegraph_types::{Language, NodeKind};
 const CPP: &str = "template <class T, int N> struct Block { T values[N]; };\nstruct Counter { int increment(); };\nint prepare() { Block<int, 2> b{1, 2}; return b.values[1]; }\nint Counter::increment() { return 1; }\nint poll(Counter* c) { return c->increment(); }\n";
 const OBJC: &str = "#import <Foundation/Foundation.h>\n@interface Greeter : NSObject\n- (NSString *)greet:(NSString *)name;\n@end\n@implementation Greeter\n- (NSString *)greet:(NSString *)name { return name; }\n@end\n";
 
-/// Symbols as "kind qualified-name language", in file order.
+/// Symbols as "kind qualified-name language", in file order. @param file path. @param source text.
+/// @param language grammar to read with.
 fn symbols(file: &str, source: &str, language: Language) -> Vec<String> {
     let result = extract_source(file, source, language).unwrap();
     let mut nodes: Vec<_> =
