@@ -2771,7 +2771,58 @@ def mask_doc_code(doc):
         """@param match: HTML comment match."""
         return re.sub(r"[^\n]", " ", match.group(0))
     text = re.sub(r"<!--(.*?)-->|<!--(.*)", mask_comment, text, flags=re.S)
-    text = re.sub(r"<(code|pre|script|style|template|title)\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>(.*?)</\1\s*>|<(code|pre|script|style|template|title)\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>(.*)", mask_html, text, flags=re.S | re.I)
+    def non_rendered(tag, attrs):
+        """@param tag: element name. @param attrs: attribute text."""
+        if tag in {"script", "style", "template", "title"}:
+            return True
+        display = None
+        for attr in re.finditer(r"([A-Za-z_:][\w:.-]*)(?:\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'=<>`]+)))?", attrs):
+            name = attr.group(1).lower()
+            if name == "hidden":
+                return True
+            if name == "style":
+                value = next((group for group in attr.groups()[1:] if group is not None), "")
+                for declaration in value.split(";"):
+                    prop, sep, val = declaration.partition(":")
+                    if sep and prop.strip().lower() == "display":
+                        val = val.strip().lower()
+                        important = val.endswith("!important")
+                        if important:
+                            val = val[:-10].strip()
+                        if display is None or important or not display[1]:
+                            display = (val, important)
+        return bool(display and display[0] == "none")
+    def mask_non_rendered(source):
+        """@param source: documentation text."""
+        tag_re = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9-]*)((?:[^>\"']|\"[^\"]*\"|'[^']*')*)>", re.S)
+        void = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
+        out, index = [], 0
+        while True:
+            match = tag_re.search(source, index)
+            if not match:
+                out.append(source[index:])
+                return "".join(out)
+            tag = match.group(2).lower()
+            if match.group(1) or tag in void or not non_rendered(tag, match.group(3)):
+                out.append(source[index:match.end()])
+                index = match.end()
+                continue
+            depth, end = 1, len(source)
+            for inner in tag_re.finditer(source, match.end()):
+                if inner.group(2).lower() != tag:
+                    continue
+                if inner.group(1):
+                    depth -= 1
+                    if not depth:
+                        end = inner.end()
+                        break
+                elif tag not in {"script", "style", "title"}:
+                    depth += 1
+            out.append(source[index:match.start()])
+            out.append(re.sub(r"[^\n]", " ", source[match.start():end]))
+            index = end
+    text = mask_non_rendered(text)
+    text = re.sub(r"<(code|pre)\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>(.*?)</\1\s*>|<(code|pre)\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>(.*)", mask_html, text, flags=re.S | re.I)
     text = re.sub(r"</?[A-Za-z][A-Za-z0-9-]*(?:[^>\"']|\"[^\"]*\"|'[^']*')*>", mask_comment, text)
     out = []
     index = 0
