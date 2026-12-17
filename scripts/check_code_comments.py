@@ -2771,7 +2771,13 @@ def mask_doc_code(doc):
     def mask_comment(match):
         """@param match: HTML comment match."""
         return re.sub(r"[^\n]", " ", match.group(0))
-    text = re.sub(r"<!--(.*?)-->|<!--(.*)", mask_comment, text, flags=re.S)
+    def mask_comment_keep_raw(match):
+        """@param match: HTML comment match."""
+        def keep(match):
+            """@param match: comment character match."""
+            return match.group(0) if match.group(0).startswith("<") else " "
+        return re.sub(r"</(?:script|style|template|title|textarea)\s*>|[^\n]", keep, match.group(0), flags=re.I)
+    text = re.sub(r"<!--(.*?)-->|<!--(.*)", mask_comment_keep_raw, text, flags=re.S)
     def non_rendered(tag, attrs):
         """@param tag: element name. @param attrs: attribute text."""
         if tag in {"script", "style", "template", "title"}:
@@ -2817,7 +2823,7 @@ def mask_doc_code(doc):
                 index += 1
             out.append("".join(buf))
             return out
-        hidden, display, seen, custom = False, None, set(), {}
+        hidden, display, seen, custom, until_found, visibility = False, None, set(), {}, False, None
         for attr in re.finditer(r"([A-Za-z_:][\w:.-]*)(?:\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'=<>`]+)))?", attrs):
             name = attr.group(1).lower()
             if name in seen:
@@ -2825,6 +2831,8 @@ def mask_doc_code(doc):
             seen.add(name)
             if name == "hidden":
                 hidden = True
+                val = next((group for group in attr.groups()[1:] if group is not None), "")
+                until_found = html.unescape(val).strip(" \t\n\r\f").lower() == "until-found"
             if name != "style":
                 continue
             value = next((group for group in attr.groups()[1:] if group is not None), "")
@@ -2846,14 +2854,17 @@ def mask_doc_code(doc):
                 def sub(match):
                     """@param match: var() match."""
                     name = css_unescape(match.group(1).strip(" \t\n\r\f"))
-                    if name in seen:
-                        return "\ue000"
+                    if name in seen or custom.get(name, ("",))[0].lower() == "initial":
+                        return resolve(match.group(2), seen) if match.group(2) is not None else "\ue000"
                     if name in custom:
-                        return resolve(custom[name][0], seen + (name,))
+                        result = resolve(custom[name][0], seen + (name,))
+                        if "\ue000" in result:
+                            return resolve(match.group(2), seen) if match.group(2) is not None else "\ue000"
+                        return result
                     return resolve(match.group(2), seen) if match.group(2) is not None else "initial"
                 return re.sub(r"var\(\s*(--(?:[^\s,()]+))\s*(?:,((?:[^()]|\([^()]*\))*)?)?\)", sub, val, flags=re.S | re.I)
             for prop, raw in parsed:
-                if prop not in {"display", "all"}:
+                if prop not in {"display", "all", "content-visibility"}:
                     continue
                 val = css_unescape(raw)
                 important = bool(re.search(r"![ \t\n\r\f]*important$", val, flags=re.I))
@@ -2861,9 +2872,13 @@ def mask_doc_code(doc):
                 had_var = bool(re.search(r"var\(", val, flags=re.I))
                 val = css_unescape(resolve(val)).lower().strip(" \t\n\r\f")
                 tokens = val.split()
+                if prop == "content-visibility" and val in {"visible", "hidden", "auto"}:
+                    if visibility is None or important or not visibility[1]:
+                        visibility = (val, important)
+                    continue
                 valid = {"none", "block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid", "contents", "flow-root", "list-item", "table", "inline-table", "table-caption", "table-cell", "table-column", "table-column-group", "table-footer-group", "table-header-group", "table-row", "table-row-group", "ruby", "ruby-base", "ruby-text", "run-in", "math", "inherit", "initial", "unset", "revert", "revert-layer"}
                 outside, inside = {"block", "inline", "run-in"}, {"flow", "flow-root", "table", "flex", "grid", "ruby"}
-                grammar = len(tokens) == 1 and tokens[0] in valid or len(tokens) == 2 and tokens[0] in outside and tokens[1] in inside | {"list-item"} or len(tokens) == 3 and tokens[0] in outside and tokens[1] in {"flow", "flow-root"} and tokens[2] == "list-item"
+                grammar = len(tokens) == 1 and tokens[0] in valid | {"flow"} or len(tokens) == 2 and (len(set(tokens) & outside) == 1 and len(set(tokens) & inside) == 1 or set(tokens) <= {"flow", "flow-root", "list-item"} and "list-item" in tokens) or len(tokens) == 3 and len(set(tokens) & outside) == 1 and len(set(tokens) & {"flow", "flow-root"}) == 1 and "list-item" in tokens
                 if prop == "all":
                     if val not in {"initial", "inherit", "unset", "revert", "revert-layer"}:
                         if not had_var:
@@ -2876,9 +2891,13 @@ def mask_doc_code(doc):
                         val = "initial"
                     else:
                         continue
+                if prop == "content-visibility":
+                    if val in {"visible", "hidden", "auto"} and (visibility is None or important or not visibility[1]):
+                        visibility = (val, important)
+                    continue
                 if display is None or important or not display[1]:
                     display = (val, important)
-        return bool(display and display[0] == "none") or (hidden and (display is None or display[0].startswith("revert")))
+        return bool(display and display[0] == "none") or bool(visibility and visibility[0] == "hidden") or (hidden and ((until_found and not (visibility and visibility[0] in {"visible", "auto"})) or (not until_found and (display is None or display[0].startswith("revert")))))
     def mask_non_rendered(source):
         """@param source: documentation text."""
         tag_re = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9-]*)((?:[^>\"']|\"[^\"]*\"|'[^']*')*)>", re.S)
@@ -2901,7 +2920,7 @@ def mask_doc_code(doc):
                 if not inner:
                     break
                 name = inner.group(2).lower()
-                if not inner.group(1) and name in raw and name != tag:
+                if not inner.group(1) and name in raw and name != tag and tag not in raw:
                     nested, scan = 1, inner.end()
                     while True:
                         close = tag_re.search(source, scan)
@@ -2917,7 +2936,7 @@ def mask_doc_code(doc):
                         elif name == "template":
                             nested += 1
                     continue
-                if not inner.group(1) and ((tag == "p" and name in {"address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "main", "menu", "nav", "ol", "p", "pre", "section", "table", "ul"}) or (tag == "li" and name == "li" and not list_depth) or (tag in {"dt", "dd"} and name in {"dt", "dd"}) or (tag in {"td", "th"} and name in {"td", "th", "tr"}) or (tag == "option" and name in {"option", "optgroup"})):
+                if not inner.group(1) and ((tag == "p" and name in {"address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "center", "dialog", "dir", "header", "hgroup", "hr", "listing", "main", "menu", "nav", "ol", "p", "pre", "search", "section", "summary", "table", "ul", "xmp"}) or (tag == "li" and name == "li" and not list_depth) or (tag in {"dt", "dd"} and name in {"dt", "dd"}) or (tag in {"td", "th"} and name in {"td", "th", "tr"}) or (tag == "option" and name in {"option", "optgroup"}) or (tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and name in {"h1", "h2", "h3", "h4", "h5", "h6"}) or (tag == "tr" and name == "tr") or (tag in {"a", "button"} and name == tag)):
                     end = inner.start()
                     break
                 if tag == "li" and name in {"ul", "ol"}:
