@@ -29,10 +29,14 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   only the release job holds `contents: write`, `id-token: write` and
   `attestations: write`; the test and build jobs are read-only
   (previously the whole workflow held all three writes). The
-  workflow comment's verification example named the upstream
-  repository; it now names this repository and pins the signer
-  workflow, and the README documents the same manual
-  `gh attestation verify` check. The installers still check
+  README documents the manual `gh attestation verify` check,
+  pinning this repository and the signer workflow; a verification
+  example that named the upstream repository was removed from the
+  workflow. Attestation upload is retried three times with pauses
+  (Sigstore's transparency log can fail an upload with a 500 for a
+  while; 2026-12-11: three release attempts lost to it), and the
+  last try fails the job, so a release never ships without its
+  attestation. The installers still check
   `SHA256SUMS` only and do not yet verify attestations themselves.
   Workflow and documentation change only; no program behaviour
   change.
