@@ -2696,6 +2696,8 @@ def mask_doc_code(doc):
     contents = []
     for line in lines:
         marked = re.match(r"\s*(?:///?|/\*\*?|\*|#)(?: (?![ \t])| (?=[ \t]))?(.*)$", line)
+        if re.fullmatch(r"(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})", line.strip()):
+            marked = None
         text = marked.group(1) if marked else line
         while re.match(r" {0,3}> ?", text):
             text = re.sub(r" {0,3}> ?", "", text, count=1)
@@ -2714,11 +2716,13 @@ def mask_doc_code(doc):
             kept.append("")
             if marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence) and not marker.group(2).strip():
                 fence = None
+                previous_blank = True
             continue
         if inline_fence is not None:
             kept.append("")
             if marker and marker.group(1)[0] == inline_fence[0] and len(marker.group(1)) >= len(inline_fence) and not marker.group(2).strip():
                 inline_fence = None
+                previous_blank = True
             continue
         if not contents[index][0].strip():
             kept.append(line)
@@ -2737,15 +2741,16 @@ def mask_doc_code(doc):
             kept.append("")
             continue
         kept.append(line)
-        if re.match(r"(?:#{1,6}(?:\s|$)|=+\s*$|-+\s*$)", contents[index][0].strip()):
+        thematic = re.sub(r"(?:[-+*][ \t]+|\d+[.)][ \t]+)", "", contents[index][0].strip(), count=1)
+        if re.match(r"(?:#{1,6}(?:\s|$)|=+\s*$|-+\s*$)", contents[index][0].strip()) or (indent < 4 and (re.match(r"(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})$", contents[index][0].strip()) or re.match(r"(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})$", thematic))):
             previous_blank = True
         runs = list(re.finditer(r"```+|~~~+", line))
         if len(runs) == 1:
             intro = runs[0]
             rest = line[intro.end():]
-            if rest.rstrip().endswith(".") and re.search(r"(?:\)|ignore|should[-_]panic(?:\([^)]*\))?|no[-_]run|compile[-_]fail|allow[-_]fail|does[-_]not[-_]compile|editable|linenums|edition\d{4}|rust|rs|javascript|js|typescript|ts|python3?|py|java|cpp|go|sh|bash|json|toml|ya?ml|html|css|sql|markdown|md|text|txt|zig|nim|crystal|gleam)\.$", rest.rstrip(), re.I):
-                rest = rest.rstrip()[:-1]
-            token = r"(?:=|(?=[^\s]*[A-Za-z0-9])[^\s`~!?]*[^\s`~!?.])"
+            if rest.rstrip().endswith((".", "…")) and re.search(r"(?:\)|ignore|should[-_]panic(?:\([^)]*\))?|no[-_]run|compile[-_]fail|allow[-_]fail|does[-_]not[-_]compile|editable|linenums|edition\d{4}|rust|rs|javascript|js|typescript|ts|python3?|py|java|cpp|go|sh|bash|json|toml|ya?ml|html|css|sql|markdown|md|text|txt|zig|nim|crystal|gleam)(?:[ \t]*[.…])+$", rest.rstrip(), re.I):
+                rest = re.sub(r"(?:[ \t]*[.…])+$", "", rest.rstrip()).rstrip()
+            token = r"(?:=|(?=[^\s]*[A-Za-z0-9])[^\s`~!?]*[^\s`~!?.…])"
             info = re.fullmatch(r"\s*(?:" + token + r"[ \t]+)*" + token + r"\s*(?:\*/)?\s*", rest)
             lang = re.match(r"\s+(?:rust|rs|javascript|js|typescript|ts|jsx|tsx|python3?|py|java|c\+\+|c#|cpp|cs|go|golang|sh|bash|zsh|shell|jsonc?|toml|ya?ml|xml|html|css|scss|sql|markdown|md|text|txt|diff|ruby|rb|php|swift|kotlin|kt|scala|haskell|hs|lua|perl|pl|dart|elixir|erlang|clojure|clj|julia|jl|groovy|gradle|dockerfile|makefile|cmake|ini|cfg|conf|env|regex|graphql|proto(?:buf)?|wasm|wat|asm|mermaid|plantuml|dot|console|terminal|powershell|ps1|zig|nim|crystal|gleam|r)(?=[\s,]|$)", rest, re.I)
             attr = re.search(r"(?:^|[\s,])(?:ignore|should[-_]panic(?:\([^)]*\))?|no[-_]run|compile[-_]fail|allow[-_]fail|does[-_]not[-_]compile|editable|linenums|edition\d{4})(?=[\s,]|$)", rest, re.I) and not re.match(r"\s+(?:to|for|in|on|as|an?|the|with|and|or|when|if|is|are|be|by|at|from|into)[\s,]", rest, re.I)

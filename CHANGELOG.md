@@ -64,10 +64,11 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   including multi-token fence info strings after prose mentions, spaced
   info strings naming a language outside the known list with a
   recognised fence attribute (including `should_panic(expected = "x")`
-  with spaced or attached info), fences in block quotes and lists,
-  indented code blocks, HTML `<code>`/`<pre>` elements and HTML
-  comments, or an escaped `\@param`, while a real `@param` whose
-  description mentions code keeps its credit.
+  with spaced or attached info, optionally ending in an ellipsis),
+  fences in block quotes and lists, indented code blocks (including
+  after thematic breaks and closing fences), HTML `<code>`/`<pre>`
+  elements and HTML comments, or an escaped `\@param`, while a real
+  `@param` whose description mentions code keeps its credit.
 - Upgrade and rollback version probes now retry briefly when the executable
   is busy (`ETXTBSY`), instead of treating a transient freshly written binary
   as broken.
