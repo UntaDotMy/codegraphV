@@ -33,7 +33,11 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   changed, without rescanning sibling targets. Documentation above a
   `mod`, `impl`, `trait`, `extern` or macro item no longer credits a
   callable inside it, and braced const-generic associated-type arguments
-  keep legitimate documentation credit.
+  keep legitimate documentation credit. The same rule now also covers
+  same-line block documentation before a container item, documentation
+  written inside a container after its opening brace, consecutive braced
+  const-generic associated-type arguments, and named functions inside
+  macro invocations, bare blocks and const blocks.
 - The code comment checker now fails closed on unknown, double, trailing
   and Unicode suffixes, with the trailing suffix deciding the language so a
   stem cannot spoof another language. It full-scans rename, copy and mode
