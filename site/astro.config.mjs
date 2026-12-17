@@ -11,17 +11,8 @@ export default defineConfig({
 		starlight({
 			title: 'codegraphV',
 			description:
-				'A local-first code-intelligence tool that turns any codebase into a queryable knowledge graph for AI coding agents.',
+				'Trace code, query the map: one native Rust binary maps symbols and edges for coding agents.',
 			favicon: '/favicon.svg',
-			head: [
-				{
-					// Default to the light / paper theme on first visit; the toggle still
-					// lets a visitor switch to (and persist) the dark / ink theme.
-					tag: 'script',
-					content:
-						"if(!localStorage.getItem('starlight-theme')){try{localStorage.setItem('starlight-theme','light')}catch(e){}document.documentElement.dataset.theme='light';document.documentElement.style.colorScheme='light'}",
-				},
-			],
 			social: [
 				{
 					icon: 'github',
@@ -30,24 +21,21 @@ export default defineConfig({
 				},
 			],
 			customCss: [
-				'@fontsource-variable/archivo',
-				'@fontsource/ibm-plex-mono/400.css',
-				'@fontsource/ibm-plex-mono/500.css',
-				'@fontsource/ibm-plex-mono/600.css',
-				'./src/styles/theme.css',
+				'@fontsource-variable/space-grotesk',
+				'@fontsource-variable/jetbrains-mono',
+				'./src/styles/tokens.css',
 			],
 			components: {
-				// Wordmark in the docs header.
 				SiteTitle: './src/components/SiteTitle.astro',
-				// Default GitHub icon + a live star-count pill (matches the landing nav).
 				SocialIcons: './src/components/SocialIcons.astro',
 			},
 			expressiveCode: {
-				themes: ['github-light', 'github-dark'],
+				themes: ['github-dark'],
 				styleOverrides: {
-					borderRadius: '0px',
-					borderColor: '#cdcabf',
-					codeFontFamily: "'IBM Plex Mono', ui-monospace, monospace",
+					borderRadius: '14px',
+					borderColor: '#21414a',
+					codeBackground: '#0e242b',
+					codeFontFamily: "'JetBrains Mono Variable', ui-monospace, monospace",
 				},
 			},
 			sidebar: [

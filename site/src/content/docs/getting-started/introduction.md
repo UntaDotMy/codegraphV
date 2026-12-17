@@ -3,13 +3,13 @@ title: Introduction
 description: What codegraphV is, and how it helps AI coding agents answer structural questions.
 ---
 
-codegraphV is a **local-first code-intelligence tool** and a full rewrite in
-Rust of the original CodeGraph project. It parses a codebase with
-[tree-sitter](https://tree-sitter.github.io/), stores symbols, edges and
-files in a local SQLite database in `.codegraphV/`, and exposes the result
-as a queryable knowledge graph over the Model Context Protocol (MCP) and a
-CLI. There is no npm package, no JavaScript library API and no browser
-viewer in a codegraphV release.
+codegraphV is an independent Rust rewrite of the original CodeGraph
+project. One native executable parses a codebase with
+[tree-sitter](https://tree-sitter.github.io/), stores symbols and edges in
+a local SQLite index under `.codegraphV/`, and answers structural
+questions over the Model Context Protocol (MCP) and a CLI. A release
+ships no npm package, no JavaScript library API, no browser viewer and
+no telemetry.
 
 Current release: **v0.0.16** (14 December 2026). Release archives are x64
 only: Windows x64, macOS x64 (Intel) and Linux x64. Apple Silicon and Linux
@@ -23,9 +23,10 @@ between symbols.
 
 ## Accuracy limitation
 
-Retrieval accuracy is **below the project's 1.0 gate**: latest measured
-recall **0.7262**, precision **0.7993** and completeness **0.7632**.
-codegraphV does not claim perfect or 1.0 accuracy; answers can miss
+Retrieval accuracy is **below the project's 1.0 gate (FAIL)**: latest
+measured recall **0.7262**, precision **0.7993**, completeness
+**0.7632**, exact pass **872/1170**. codegraphV does not claim perfect
+or 1.0 accuracy; answers can miss
 relevant symbols or edges, and important conclusions should be checked
 against the source.
 

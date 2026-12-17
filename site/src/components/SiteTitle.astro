@@ -1,24 +1,30 @@
 ---
-// Starlight 0.39 exposes route data on Astro.locals.starlightRoute (not props).
-// Link the wordmark to the landing page at the site root.
-const { siteTitle } = Astro.locals.starlightRoute;
+import LogoMark from './LogoMark.astro';
+
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 ---
 
-<a href={`${base}/`} class="cg-site-title" translate="no">{siteTitle}</a>
+<a href={`${base}/`} class="cgv-site-title" translate="no" aria-label="codegraphV home">
+	<LogoMark size={34} />
+	<span>codegraph<strong>V</strong></span>
+</a>
 
 <style>
-	.cg-site-title {
-		font-family: var(--sl-font);
-		font-weight: 800;
-		font-size: 1.25rem;
-		letter-spacing: -0.025em;
+	.cgv-site-title {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.6rem;
+		min-height: 44px;
+		font-family: var(--cgv-font-display);
+		font-weight: 700;
+		font-size: 1.22rem;
+		letter-spacing: -0.02em;
 		line-height: 1;
-		color: var(--cg-ink);
+		color: var(--cgv-ink);
 		text-decoration: none;
 		white-space: nowrap;
 	}
-	.cg-site-title:hover {
-		color: var(--cg-ink);
+	.cgv-site-title strong {
+		color: var(--cgv-copper);
 	}
 </style>

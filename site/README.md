@@ -14,6 +14,12 @@ changes never triggers a deploy. To publish, enable Pages deliberately
 (Settings > Pages > Source: GitHub Actions), run the deploy workflow, and
 only then link the site as the published codegraphV documentation.
 
-Retrieval accuracy is below the project's 1.0 gate (latest measured recall
-0.7262, precision 0.7993, completeness 0.7632). No page here claims perfect
-or 1.0 accuracy.
+Retrieval accuracy is below the project's 1.0 gate (FAIL; latest measured
+recall 0.7262, precision 0.7993, completeness 0.7632, exact pass
+872/1170). No page here claims perfect or 1.0 accuracy.
+
+Identity: the V-trace forge theme lives in `src/styles/tokens.css`, facts
+and metrics in `src/lib/site-facts.ts`, and shared components in
+`src/components/` (LogoMark, StatusChip, InstallBar, GraphTrace,
+AccuracyMeter, FeatureRow). Fonts are Space Grotesk and JetBrains Mono
+via Fontsource (OFL-1.1), with system fallbacks.

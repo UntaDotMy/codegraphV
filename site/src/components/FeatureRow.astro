@@ -1,0 +1,50 @@
+---
+/** @param index: row number; @param title: short heading; @param text: one-line detail. */
+interface Props {
+	index: string;
+	title: string;
+	text: string;
+}
+const { index, title, text } = Astro.props;
+---
+
+<article class="cgv-feature">
+	<span class="index">{index}</span>
+	<h3>{title}</h3>
+	<p>{text}</p>
+</article>
+
+<style>
+	.cgv-feature {
+		display: grid;
+		grid-template-columns: 3.4rem minmax(7rem, 0.55fr) 1fr;
+		align-items: baseline;
+		gap: 1.2rem;
+		padding: 1.35rem 0.4rem;
+		border-top: 1px dashed var(--cgv-line);
+	}
+	.index {
+		font-family: var(--cgv-font-mono);
+		font-size: 1rem;
+		font-weight: 700;
+		color: var(--cgv-copper);
+	}
+	h3 {
+		margin: 0;
+		font-size: 1.35rem;
+	}
+	p {
+		margin: 0;
+		color: var(--cgv-muted);
+		font-size: 1.02rem;
+		line-height: 1.55;
+	}
+	@media (max-width: 640px) {
+		.cgv-feature {
+			grid-template-columns: 2.6rem 1fr;
+		}
+		p {
+			grid-column: 2;
+		}
+	}
+</style>
