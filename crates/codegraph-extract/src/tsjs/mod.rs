@@ -265,11 +265,8 @@ pub fn extract(file_path: &str, source: &str, language: &str) -> Result<EmitOut,
     extract_with_text(file_path, source, source, language)
 }
 
-/// [`extract`] parsing `source` and reading every text it stores from `as_written`, the file as
-/// written. A preParse that renames at the same length (a reserved word as a JSX name, see
-/// `preparse/jsx_reserved.rs`) gives the grammar names it reads, and nothing it renamed reaches
-/// the graph: the two texts differ only inside the renamed names, so every node's byte range
-/// means the same in both.
+/// [`extract`] parsing `source` while stored text is read from `as_written`, the same-length file text.
+/// @param file_path: path stored on nodes; @param source: text parsed; @param as_written: text stored; @param language: language id.
 pub fn extract_with_text(file_path: &str, source: &str, as_written: &str, language: &str) -> Result<EmitOut, String> {
     if source.len() != as_written.len() {
         return Err(format!("{file_path}: the parsed text and the text as written differ in length"));

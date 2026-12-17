@@ -479,6 +479,7 @@ impl<'t> Walker<'t> {
 
     // --- extractClass ------------------------------------------------------------
 
+    /// @param node: class declaration or expression node.
     pub(super) fn extract_class(&mut self, node: Node<'t>) {
         let resolved_body = body_of(node); // skipBodilessClass unset for TS/JS
         let name = self.extract_name(node);
@@ -583,6 +584,7 @@ impl<'t> Walker<'t> {
 
     // --- extractInterface / extractEnum / members -----------------------------------
 
+    /// @param node: interface declaration node.
     pub(super) fn extract_interface(&mut self, node: Node<'t>) {
         let name = self.extract_name(node);
         let extra = Extra {
@@ -1517,8 +1519,7 @@ impl<'t> Walker<'t> {
 
     // --- extractTypeAlias + members (#359, #634) -------------------------------------
 
-    /// Returns skipChildren (always false on the TS path — the alias value is
-    /// still traversed by the dispatcher).
+    /// Returns skipChildren, always false on the TS path. @param node: type alias declaration node.
     pub(super) fn extract_type_alias(&mut self, node: Node<'t>) -> bool {
         let name = self.extract_name(node);
         if name == "<anonymous>" {
