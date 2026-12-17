@@ -24,6 +24,13 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Exact `callers`, `callees`, `impact` and `explore` now treat a function
+  handed on as a value as registration context rather than dispatch: it is
+  not asserted as a call, not listed as a call site and does not extend
+  impact depth, and a synthesized hop whose function-value identity is not
+  proven stays context on every exact surface. Direct callers and callees
+  are ordered before registration rows under a limit, and default callees
+  list function values under "References (not calls)".
 - The code comment checker now distinguishes inline Rust closures from
   stored closures across binding, container, field, return, tail and
   storing-call contexts, including typed closure parameters and channel

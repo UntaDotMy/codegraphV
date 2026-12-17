@@ -28,8 +28,25 @@ capture (tree-sitter.ts walkers, table-driven per language: src/extraction/funct
 ```
 
 `getCallers`/`getCallees`/`getImpactRadius` already traverse `references`, so
-registration sites surface with no graph-layer changes. The MCP callers/callees
-lists label them "via callback registration".
+registration sites surface with no graph-layer changes.
+
+**Exact and render contract.** A function handed on as a value is registration
+context, not dispatch. Exact `callers`, `callees`, `impact` and `explore`
+assert only a direct call or instantiation, or a synthesized dispatch whose
+function-value identity is recorded as proven, as `calls`. A `references`
+function-value edge stays `~other` context even when its identity is proven,
+is never emitted as a `~at` call site, and never extends exact impact depth.
+A synthesized `calls` edge carrying a function-value marker without proven
+identity likewise stays context on every exact surface instead of becoming
+an asserted call, and narrow exact explore does not follow it as a call
+path. Relation rows and representative definitions order direct calls
+first, proven function values second and other references last, before any
+limit applies, so registration rows cannot displace direct callers or
+callees. Default callees list a function value under "References (not
+calls)"; the "via callback registration" hop label is reserved for a proven
+function-value edge. No `calls` edge is synthesized for a function value by
+this contract, and no producer records proven identity yet: the consumer
+rules land first so later identity work cannot assert dispatch by accident.
 
 Capture fires from three walkers (a node is only ever visited by one):
 `visitNode` (file/class scope), `visitForCallsAndStructure` (function bodies),

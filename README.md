@@ -404,6 +404,14 @@ codegraphV migrate              move over from the original codegraph
 
 `codegraphV <command> --help` lists each command's options.
 
+`query`, `callers`, `callees`, `impact` and `explore` also accept `--exact`,
+which prints compact labelled facts (`!exact` header, `S`/`E` lines, `~`
+context) instead of prose. In exact mode a function handed on as a value is
+registration context, not dispatch: it is never asserted as a call, never
+listed as a call site and never extends impact depth, and a synthesized hop
+without proven function-value identity stays context. Direct callers and
+callees are ordered before registration rows under a limit.
+
 ## Getting useful answers from your agent
 
 Start with `codegraphV_explore` and name the symbols or files you need. For a call path,
