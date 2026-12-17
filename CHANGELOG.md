@@ -56,7 +56,9 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   attributes with any hash count,
   tuple-field attributes and Unicode macro metavariables, plain
   multiline doc strings, field-position multiline attributes, two-line
-  doc-attribute credit and combining-mark metavariables.
+  doc-attribute credit and combining-mark metavariables, doc-string
+  escape and aggregation counting, raw-hash/cfg_attr/concat doc credit,
+  nested multiline attributes and combining-mark identifiers.
 - The code comment checker now fails closed on unknown, double, trailing
   and Unicode suffixes, with the trailing suffix deciding the language so a
   stem cannot spoof another language. It full-scans rename, copy and mode

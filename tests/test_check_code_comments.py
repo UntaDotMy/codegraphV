@@ -1041,6 +1041,30 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_rust_doc_escape_aggregation_credit_and_combining_regressions(self):
+        for text in (
+            "#[doc = \"x\\x0ay\\x0az\"]\nfn g() {}\n",
+            "#[doc = \"x\\u{A}y\\u{A}z\"]\nfn g() {}\n",
+            "#[doc = \"x\ny\"]\n#[doc = \"z\"]\nfn g() {}\n",
+            "/// x\n#[doc = \"y\nz\"]\nfn g() {}\n",
+            "#![doc = \"x\ny\nz\"]\nfn g() {}\n",
+            "fn e\u0301(value: u8) {}\n",
+            "macro_rules! m { ($e\u20d0:expr) => {} }\n",
+            "/// @param value: v.\nmod m\u0301 { fn g(value: u8) {} }\n",
+        ):
+            self.assertTrue(self.scan("lib.rs", text), text)
+        for text in (
+            "#[doc = r#\"@param a: x.\n@param b: y.\"#]\nfn g(a: u8, b: u8) {}\n",
+            "#[cfg_attr(test, doc = \"@param a: x.\n@param b: y.\")]\nfn g(a: u8, b: u8) {}\n",
+            "#[doc = \"@param a: x.\n@param b: y.\"]\n#[allow(dead_code)]\nfn g(a: u8, b: u8) {}\n",
+            "#[doc = concat!(\"@param a: x. \",\n\"@param b: y.\")]\nfn g(a: u8, b: u8) {}\n",
+            "struct S {\n#[doc = \"@param value: v.\"]\nf: fn(value: u8) }\n",
+            "/// @param value: v.\n#[foo([[1],\n[2]])]\nfn g(value: u8) {}\n",
+            "struct S(u8, /// @param value: v.\n#[foo([[1],\n[2]])] fn(value: u8));\n",
+            "/// @param e\u0301: v.\nfn g(e\u0301: u8) {}\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
 
 if __name__ == "__main__":
     unittest.main()
