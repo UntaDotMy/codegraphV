@@ -2,14 +2,14 @@
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 
-// Project page on GitHub Pages: https://colbymchenry.github.io/codegraph/
-// `site` + `base` make every internal link resolve under the /codegraph/ prefix.
+// Project page on GitHub Pages: https://untadotmy.github.io/codegraphV/
+// `site` + `base` make every internal link resolve under the /codegraphV/ prefix.
 export default defineConfig({
-	site: 'https://colbymchenry.github.io',
-	base: '/codegraph',
+	site: 'https://untadotmy.github.io',
+	base: '/codegraphV',
 	integrations: [
 		starlight({
-			title: 'codegraph',
+			title: 'codegraphV',
 			description:
 				'A local-first code-intelligence tool that turns any codebase into a queryable knowledge graph for AI coding agents.',
 			favicon: '/favicon.svg',
@@ -26,7 +26,7 @@ export default defineConfig({
 				{
 					icon: 'github',
 					label: 'GitHub',
-					href: 'https://github.com/colbymchenry/codegraph',
+					href: 'https://github.com/UntaDotMy/codegraphV',
 				},
 			],
 			customCss: [

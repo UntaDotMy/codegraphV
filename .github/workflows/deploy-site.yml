@@ -1,11 +1,9 @@
 name: Deploy site to GitHub Pages
 
+# Manual only: GitHub Pages is not enabled for this repository yet.
+# Enable Pages (Settings > Pages > Source: GitHub Actions) deliberately,
+# then restore the push trigger on site/** if automatic deploys are wanted.
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'site/**'
-      - '.github/workflows/deploy-site.yml'
   workflow_dispatch:
 
 # Allow GITHUB_TOKEN to deploy to Pages and verify the deployment origin.

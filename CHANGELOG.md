@@ -26,6 +26,12 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Documentation-site identity corrected to codegraphV
+  (untadotmy.github.io/codegraphV, UntaDotMy/codegraphV links and star
+  count, native install command instead of the upstream npm package).
+  GitHub Pages is not enabled yet and the site deploy workflow is
+  manual-only, so merging site changes never triggers a deploy.
+
 - CLI `--exact` surface for `query`, `callers`, `callees`, `impact` and
   `explore`: a `!exact` header with compact labelled `S` symbol and `E` edge
   assertions, `P[...]` path assertions and `~`-prefixed context lines that

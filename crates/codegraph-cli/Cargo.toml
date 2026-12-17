@@ -1,6 +1,6 @@
 [package]
 name = "codegraph-cli"
-description = "The native codegraph command-line executable"
+description = "The native codegraphV command-line executable"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

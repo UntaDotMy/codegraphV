@@ -1,6 +1,6 @@
 [package]
 name = "codegraph-graph"
-description = "Read-only graph traversal and query derivations for CodeGraph"
+description = "Read-only graph traversal and query derivations for codegraphV"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

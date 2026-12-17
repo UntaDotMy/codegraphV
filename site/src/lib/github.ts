@@ -18,10 +18,10 @@ async function fetchStars(fallback: string): Promise<string> {
 	try {
 		const controller = new AbortController();
 		const timeout = setTimeout(() => controller.abort(), 3000);
-		const res = await fetch('https://api.github.com/repos/colbymchenry/codegraph', {
+		const res = await fetch('https://api.github.com/repos/UntaDotMy/codegraphV', {
 			headers: {
 				Accept: 'application/vnd.github+json',
-				'User-Agent': 'codegraph-site',
+				'User-Agent': 'codegraphV-site',
 			},
 			signal: controller.signal,
 		});
@@ -36,7 +36,7 @@ async function fetchStars(fallback: string): Promise<string> {
 
 let cached: Promise<string> | null = null;
 
-export function getStarsLabel(fallback = '22k'): Promise<string> {
+export function getStarsLabel(fallback = '0'): Promise<string> {
 	cached ??= fetchStars(fallback);
 	return cached;
 }

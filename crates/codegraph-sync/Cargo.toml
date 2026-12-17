@@ -1,6 +1,6 @@
 [package]
 name = "codegraph-sync"
-description = "Native file watching, git sync hooks and worktree awareness for CodeGraph"
+description = "Native file watching, git sync hooks and worktree awareness for codegraphV"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
