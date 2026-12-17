@@ -1109,6 +1109,28 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_rust_doc_aggregation_mixed_credit_and_inner_doc_regressions(self):
+        for text in (
+            "#[doc = \"x\ny\"]\n/// z\nfn g() {}\n",
+            "/** x\ny */\n#[doc = \"z\"]\nfn g() {}\n",
+            "#[cfg_attr(test, foo(doc = \"@param value: v.\"))]\nfn g(value: u8) {}\n",
+            "//! @param value: v.\nfn g(value: u8) {}\n",
+            "/*! @param value: v. */ fn g(value: u8) {}\n",
+        ):
+            self.assertTrue(self.scan("lib.rs", text), text)
+        for text in (
+            "#[doc = concat!(\n\"@param value: v.\"\n)]\nfn g(value: u8) {}\n",
+            "#[doc = \"@param a: x.\"]\n#[doc = \"@param b: y.\"]\nfn g(a: u8, b: u8) {}\n",
+            "/// @param a: x.\n#[doc = \"@param b: y.\"]\nfn g(a: u8, b: u8) {}\n",
+            "mod m { #[doc = \"@param value: v.\"] fn g(value: u8) {} }\n",
+            "#[cfg_attr(test,\ndoc = \"@param value: v.\")]\nfn g(value: u8) {}\n",
+            "#[doc = concat!(\"@param val\",\n\"ue: v.\")]\nfn g(value: u8) {}\n",
+            "/** @param value: v. */ #[foo(\n\"]\",\n[[1]])]\nfn g(value: u8) {}\n",
+            "/** @param a: x.\n@param b: y. */ fn g(a: u8, b: u8) {}\n",
+            "struct S { /// @param \u00e9: v.\nf: fn(\u00e9: u8) }\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
 
 if __name__ == "__main__":
     unittest.main()

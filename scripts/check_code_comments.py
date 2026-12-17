@@ -73,7 +73,7 @@ DIRECTIVE_PATTERNS = tuple(re.compile(pattern) for pattern in (
     r"copyright\s+(\(c\)\s*)?\d{4}([-\u2013,]\s*\d{4})?\s+(?:[\w&'()-]+[ ]?){0,2}(inc|ltd|llc|foundation|team|project|contributors|gmbh|s\.a\.|b\.v\.)\.?$",
     r"licensed under (the )?(mit|isc|unlicense|zlib|apache(?: license)?(?:,? version [\d.]+)?|bsd(?: [\d]-clause)?|gnu (?:lesser |affero )?general public license(?: v?[\d.]+)?|mozilla public license(?: [\d.]+)?|eclipse public license(?: [\d.]+)?|boost software license(?: [\d.]+)?)( license| licence)?\.?$",
     r"all rights reserved\.?$",
-    r"@(param|throws|exception)\s+(\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}\s*)?\[?\*{0,2}\$?([a-z_]\w*|\d+|@|\*)(=[^\]]*)?\]?(?=[\s\-:=]|$)",
+    r"@(param|throws|exception)\s+(\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}\s*)?\[?\*{0,2}\$?([^\W\d_]\w*|\d+|@|\*)(=[^\]]*)?\]?(?=[\s\-:=]|$)",
     r"@returns?\b",
     r"safety:\s*\S", r"go:generate\b.*$", r"go:embed\s+[\w./*?-]*[./*][\w./*?-]*(?:\s+[\w./*?-]*[./*][\w./*?-]*)*$", r"go:linkname\s+\w+(?:\s+[\w./]+)?$", r"go:(build|noinline|nosplit|uintptrescapes|systemstack|nowritebarrier|yeswritebarrier)$", r"go:build\b.*$", r"export\s+\w+$", r"line\s+[\w./-]+:\d+(?::\d+)?$",
     r"nolint(?::[a-z0-9_,-]+)?(?:\s+//\s+\S.*)?$", r"eslint-(disable|enable)(?:-next-line|-line)?(?:\s+[a-z0-9@/_-]+(?:\s*,\s*[a-z0-9@/_-]+)*)?(?:\s+--\s+\S.*)?$",
@@ -759,22 +759,36 @@ def check_block_comments(path, lines, changed, original=None):
             elif match.group("raw") is not None:
                 embedded = match.group("raw").count("\n")
             else:
-                body = match.group("plain") if match.group("plain") is not None else (match.group("concat") or "")
-                body = re.sub(r'r(#*)"(.*?)"\1', raw_body, body, flags=re.S)
-                body = body.replace("\\\\", " ")
-                embedded = body.count("\n") + len(re.findall(r"\\(?:n|x0[aA]|u\{(?:0|_)*[aA]\})", body))
+                if match.group("plain") is not None:
+                    body = re.sub(r"\\\n\s*", "", match.group("plain")).replace("\\\\", " ")
+                    embedded = body.count("\n") + len(re.findall(r"\\(?:n|x0[aA]|u\{(?:0|_)*[aA]\})", body))
+                else:
+                    embedded = 0
+                    for part in re.finditer(r'r(#*)"(.*?)"\1|"((?:[^"\\]|\\.)*)"', match.group("concat") or "", re.S):
+                        if part.group(2) is not None:
+                            embedded += part.group(2).count("\n")
+                        else:
+                            text = re.sub(r"\\\n\s*", "", part.group(3)).replace("\\\\", " ")
+                            embedded += text.count("\n") + len(re.findall(r"\\(?:n|x0[aA]|u\{(?:0|_)*[aA]\})", text))
             start = joined.count("\n", 0, match.start()) + 1
             between = joined[previous_end:match.start()] if previous_end is not None else ""
             adjacent = previous_end is not None and not re.sub(r"[#!\s\])]", "", strip_balanced(re.sub(r"/\*.*?\*/|//[/!][^\n]*", "", between, flags=re.S)))
             if not adjacent:
                 boundary = max(joined.rfind("}", 0, match.start()), joined.rfind(";", 0, match.start()))
                 head = joined[boundary + 1:match.start()] if previous_end is None else joined[previous_end:match.start()]
-                group_lines = len(re.findall(r"(?m)^\s*//[/!]", head)) + len(re.findall(r"/\*\*?[^*]*\*/", head))
+                group_lines = len(re.findall(r"(?m)^\s*//[/!]", head)) + sum(block.count("\n") + 1 for block in re.findall(r"/\*\*?.*?\*/", head, re.S))
                 group_start = start
             group_lines += embedded + 1
             if group_lines > 2 and intersects(group_start, start, changed):
                 findings.append(Finding(str(path), group_start, "C001", "comment block exceeds two lines"))
             previous_end = match.end()
+        if doc_matches and previous_end is not None:
+            tail = joined[previous_end:]
+            item = re.search(r"\b(fn|struct|enum|union|trait|impl|mod|type|const|static)\b", tail)
+            tail = tail[:item.start()] if item else tail
+            trailing = len(re.findall(r"(?m)^\s*//[/!]", tail)) + sum(block.count("\n") + 1 for block in re.findall(r"/\*\*?.*?\*/", tail, re.S))
+            if trailing and group_lines + trailing > 2 and intersects(group_start, group_start, changed):
+                findings.append(Finding(str(path), group_start, "C001", "comment block exceeds two lines"))
     if canonical_suffix(path) == ".ps1":
         for match in re.finditer(r"<#.*?#>", text, re.S):
             start = text.count("\n", 0, match.start()) + 1
@@ -1014,6 +1028,9 @@ def preceding_doc(lines, start, suffix):
             content = "".join(parts) if parts else body
             if "@param" in content:
                 return content, (start + 1, start + 1)
+    if 0 <= start < len(lines) and "*/" in lines[start] and "@param" in lines[start].split("*/")[0] and not lines[start].lstrip().startswith("/*!") and "#![" not in lines[start].split("fn")[0]:
+        head = lines[start - 1] if start > 0 and "/*" in lines[start - 1] else ""
+        return "\n".join(part for part in (head, lines[start].split("fn")[0]) if part), (start, start + 1)
     index = start - 1
     while index >= 0 and re.match(r"\s*(#\s*\[|@\w+|\[)", lines[index]) and ("]" not in lines[index] or lines[index].rstrip().endswith("]")):
         if lines[index].strip().startswith("#[doc") or "doc =" in lines[index] or "doc=" in lines[index]:
@@ -1030,20 +1047,25 @@ def preceding_doc(lines, start, suffix):
         if head.rstrip().endswith(("{", "}", ";", ",", "(", "[")) and "@param" in tail:
             return lines[index][len(head):], (index + 1, index + 1)
     probe = start - 1
-    while probe >= 0 and (re.match(r"\s*#\s*!?\s*\[", lines[probe]) or "@param" in lines[probe] or (probe < start - 1 and lines[probe].strip() and not re.search(r"[;{}]\s*$", mask_strings(lines[probe])))):
+    while probe >= 0 and (re.match(r"\s*#\s*!?\s*\[", lines[probe]) or "@param" in lines[probe] or re.match(r"\s*doc\s*=", lines[probe]) or lines[probe].rstrip().endswith(('")]', '")]', ')]')) or (probe < start - 1 and lines[probe].strip() and not re.search(r"[;{}]\s*$", mask_strings(lines[probe])))):
         if re.match(r"\s*#\s*!\s*\[", lines[probe]):
             break
-        if re.match(r"\s*#\s*\[\s*(?:cfg_attr\s*\(.*)?doc\s*=", lines[probe]):
-            segment = "\n".join(lines[probe:start])
+        if re.match(r"\s*#\s*\[\s*(?:cfg_attr\s*\(.*?,\s*)?doc\s*=", lines[probe]) or re.match(r"\s*doc\s*=", lines[probe]):
+            first = probe
+            while first > 0 and (re.match(r"\s*(#\s*!?\s*\[|///)", lines[first - 1]) or "@param" in lines[first - 1]):
+                first -= 1
+            segment = "\n".join(lines[first:start])
             if "@param" in segment:
                 parts = re.findall(r'r#*"(.*?)"#*|r"(.*?)"|"((?:[^"\\]|\\.)*)"', segment, re.S)
                 content = "".join(next(part for part in groups if part) for groups in parts if any(groups))
+                comments = "\n".join(line for line in lines[first:start] if "///" in line)
+                content = "\n".join(part for part in (comments, content) if part)
                 if "@param" in content:
-                    return content, (probe + 1, start)
+                    return content, (first + 1, start)
         probe -= 1
     while index >= 0:
         probe = index
-        while probe >= 0 and not re.match(r"\s*#\s*!?\s*\[", lines[probe]):
+        while probe >= 0 and not re.search(r"#\s*!?\s*\[", lines[probe]):
             probe -= 1
         if probe < 0 or probe == index and re.match(r"\s*#\s*!\s*\[", lines[probe]):
             break
@@ -1053,15 +1075,20 @@ def preceding_doc(lines, start, suffix):
             segment = segment[:segment.rfind("]") + 1]
         if depth > 0 or probe == index and "#[doc" in lines[probe] or "{" in segment or re.search(r"\b(mod|impl|trait|struct|enum|union|extern|macro_rules)\b", segment):
             break
+        if "#![" not in lines[probe] and "/*" in lines[probe].split("#[")[0] and "@param" in lines[probe]:
+            index = probe
+            break
         index = probe - 1
     collected = []
     while index >= 0:
         comment = line_comment(lines[index], suffix)
         block = lines[index].strip()
-        if comment and not lines[index][:comment[0]].strip():
+        if comment and lines[index].lstrip().startswith("//!"):
+            break
+        elif comment and not lines[index][:comment[0]].strip():
             collected.append((index + 1, lines[index]))
             index -= 1
-        elif block.startswith("#[doc") or (block.startswith("#[cfg_attr") and "doc" in block):
+        elif re.match(r"#\s*\[\s*(?:cfg_attr\s*\(.*?,\s*)?doc\s*=", block):
             collected.append((index + 1, "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', lines[index])) or lines[index]))
             index -= 1
         elif re.match(r"#\[|@\w+", block) and collected:
@@ -1087,7 +1114,7 @@ def preceding_doc(lines, start, suffix):
 
 def same_line_block_doc(line, column):
     """@param line: source line. @param column: declaration column."""
-    candidates = [match for match in re.finditer(r"/\*.*?\*/", line[:column]) if "@param" in match.group(0)]
+    candidates = [match for match in re.finditer(r"/\*.*?\*/", line[:column]) if "@param" in match.group(0) and not match.group(0).startswith("/*!")]
     for match in reversed(candidates):
         between = mask_strings(line[match.end():column])
         if ";" not in between and "}" not in between and not re.search(r"#\s*!\s*\[", between):
@@ -1125,7 +1152,7 @@ def rust_named_pointer_params(params):
     """@param params: raw function-pointer parameter list."""
     names = []
     for part in split_top_level(params):
-        match = re.match(r"\s*(?:mut\s+)?(?:r#)?([A-Za-z_]\w*)\s*:(?!:)", part)
+        match = re.match(r"\s*(?:mut\s+)?(?:r#)?([^\W\d]\w*)\s*:(?!:)", part)
         if match and match.group(1) != "_":
             names.append(match.group(1))
     return names
@@ -1571,7 +1598,7 @@ def rust_closure_doc(lines, string_code, code, offsets, pos, names):
     """@param lines: source lines. @param string_code: string-masked Rust source. @param code: masked Rust source. @param offsets: line offsets. @param pos: callable offset. @param names: callable parameter names."""
     candidates = []
     for match in re.finditer(r"/\*.*?\*/", string_code[:pos], re.S):
-        if "@param" not in match.group(0):
+        if "@param" not in match.group(0) or match.group(0).startswith("/*!"):
             continue
         line_start = string_code.rfind("\n", 0, match.start()) + 1
         if "//" in string_code[line_start:match.start()]:
@@ -1966,7 +1993,7 @@ def find_functions(path, lines, code_lines=None):
         """@param index: declaration line. @param start_column: declaration column. @param doc: documentation text. @param doc_range: documentation range."""
         if suffix != ".rs" or not doc:
             return doc, doc_range
-        if re.fullmatch(r"[\s#\[\](),0-9]*", code_lines[index][:start_column]):
+        if re.fullmatch(r"[\s#\[\](),0-9]*", code_lines[index][:start_column]) or re.search(r"#\s*\[\s*(?:cfg_attr\s*\(.*?,\s*)?doc\b[^\]]*\]\s*$", code_lines[index][:start_column]) or code_lines[index][:start_column].rstrip().endswith("*/"):
             return doc, doc_range
         if re.search(r"\b(?:fn|type|struct|enum|union|trait|impl|mod|const|static|extern|use|macro_rules!)\b[^;{}]*(?:;|\})", code_lines[index][:start_column]):
             return "", None
