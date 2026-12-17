@@ -32,6 +32,10 @@
         },
         "limit": {
           "type": "number"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "required": [
@@ -52,6 +56,10 @@
         },
         "limit": {
           "type": "number"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "required": [

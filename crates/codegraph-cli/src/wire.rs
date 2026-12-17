@@ -51,7 +51,7 @@ pub fn relations(cg: &CodeGraph, args: &Value, incoming: bool) -> Result<Value> 
             .collect();
         let roots: HashSet<_> = overloads.iter().filter_map(|n| n["id"].as_str()).collect();
         let related = if incoming { "target" } else { "source" };
-        let mut out = json!({"definition":definition(&def["definition"]),"roots":overloads.iter().map(|n|&n["id"]).collect::<Vec<_>>(),"edges":edges.iter().filter(|e|e[related].as_str().is_some_and(|id|roots.contains(id))&&e[endpoint].as_str().is_some_and(|id|shown.contains(id))).collect::<Vec<_>>(),"total":def["total"],"limit":rich["limit"],"truncated":def["truncated"]});
+        let mut out = json!({"definition":definition(&def["definition"]),"roots":overloads.iter().map(|n|&n["id"]).collect::<Vec<_>>(),"edges":edges.iter().filter(|e|e[related].as_str().is_some_and(|id|roots.contains(id))&&e[endpoint].as_str().is_some_and(|id|shown.contains(id))).collect::<Vec<_>>(),"total":def["total"],"limit":rich["limit"],"offset":def["offset"],"nextOffset":def["nextOffset"],"truncated":def["truncated"]});
         let rows = def[direction].as_array().filter(|a| !a.is_empty()).cloned().unwrap_or_else(|| nodes.clone());
         out[direction] = json!(rows
             .iter()
@@ -65,7 +65,7 @@ pub fn relations(cg: &CodeGraph, args: &Value, incoming: bool) -> Result<Value> 
             .collect::<Vec<_>>());
         defs.push(out);
     }
-    let mut out = json!({"symbol":rich["symbol"],"targets":targets,"ambiguous":rich["ambiguous"],"aggregation":rich["aggregation"],"filteredOut":rich["filteredOut"],"definitions":defs,"total":rich["total"],"limit":rich["limit"],"truncated":rich["truncated"]});
+    let mut out = json!({"symbol":rich["symbol"],"targets":targets,"ambiguous":rich["ambiguous"],"aggregation":rich["aggregation"],"filteredOut":rich["filteredOut"],"definitions":defs,"total":rich["total"],"limit":rich["limit"],"offset":rich["offset"],"nextOffset":rich["nextOffset"],"truncated":rich["truncated"]});
     out[direction] = json!(rich[direction]
         .as_array()
         .unwrap()

@@ -105,12 +105,22 @@ fn hop(edge: &Edge) -> String {
             }
         })
 }
-/// @param cg: indexed graph; @param args: symbol and limit arguments; @param callers: incoming direction when true.
+/// @param items: ordered rows; @param offset: rows to skip; @param limit: page size.
+fn page<T>(items: Vec<T>, offset: usize, limit: usize) -> Vec<T> {
+    items.into_iter().skip(offset).take(limit).collect()
+}
+/// @param total: full row count; @param offset: rows skipped; @param shown: rows on this page.
+fn next_offset(total: usize, offset: usize, shown: usize) -> Option<usize> {
+    let next = offset.saturating_add(shown);
+    (next < total).then_some(next)
+}
+/// @param cg: indexed graph; @param args: symbol, limit and offset arguments; @param callers: incoming direction when true.
 pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Value> {
     let symbol = args["symbol"].as_str().unwrap_or("");
     let matches = lookup(cg, symbol)?;
     let grouped = group_definitions(&matches, args["file"].as_str());
     let limit = number(args, "limit", 20, 1, 100);
+    let offset = number(args, "offset", 0, 0, usize::MAX);
     let direction = if callers { "callers" } else { "callees" };
     let mut union = IndexMap::<String, Node>::new();
     let mut union_rank = HashMap::<String, u8>::new();
@@ -153,8 +163,8 @@ pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Valu
             let rank = |edges: &[Edge]| {
                 edges.iter().map(edge_priority).min().unwrap_or(2).min(2)
             };
-            (rank(&a.1), &a.0.file_path, a.0.start_line, &a.0.name, &a.0.id)
-                .cmp(&(rank(&b.1), &b.0.file_path, b.0.start_line, &b.0.name, &b.0.id))
+            (rank(&a.1), codegraph_search::query_utils::is_test_path(&a.0.file_path), &a.0.file_path, a.0.start_line, &a.0.name, &a.0.id)
+                .cmp(&(rank(&b.1), codegraph_search::query_utils::is_test_path(&b.0.file_path), &b.0.file_path, b.0.start_line, &b.0.name, &b.0.id))
         });
         let mut references = Vec::new();
         let mut rows = Vec::new();
@@ -179,19 +189,20 @@ pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Valu
             rows.push(value);
         }
         let total = per_definition.len();
-        let mut definition = json!({"definition":group[0],"overloads":group,"references":references.into_iter().take(limit).collect::<Vec<_>>(),"total":total,"truncated":total>limit});
-        definition[direction] = json!(rows.into_iter().take(limit).collect::<Vec<_>>());
+        let rows = page(rows, offset, limit);
+        let mut definition = json!({"definition":group[0],"overloads":group,"references":page(references, offset, limit),"total":total,"offset":offset,"nextOffset":next_offset(total, offset, rows.len()),"truncated":next_offset(total, offset, rows.len()).is_some()});
+        definition[direction] = json!(rows);
         definitions.push(definition);
     }
     let mut union_nodes: Vec<&Node> = union.values().collect();
     union_nodes.sort_by(|a, b| {
         /// @param n: union row node.
         let rank = |n: &Node| union_rank.get(&n.id).copied().unwrap_or(2).min(2);
-        (rank(a), &a.file_path, a.start_line, &a.name, &a.id)
-            .cmp(&(rank(b), &b.file_path, b.start_line, &b.name, &b.id))
+        (rank(a), codegraph_search::query_utils::is_test_path(&a.file_path), &a.file_path, a.start_line, &a.name, &a.id)
+            .cmp(&(rank(b), codegraph_search::query_utils::is_test_path(&b.file_path), &b.file_path, b.start_line, &b.name, &b.id))
     });
     let mut out_rows = Vec::new();
-    for node in union_nodes.into_iter().take(limit) {
+    for node in page(union_nodes, offset, limit) {
         let mut value = serde_json::to_value(node)?;
         let (mut lines, recursive) = sites.get(&node.id).cloned().unwrap_or_default();
         lines.sort_unstable();
@@ -200,7 +211,7 @@ pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Valu
         value["recursive"] = json!(recursive);
         out_rows.push(value);
     }
-    let mut result = json!({"symbol":symbol,"targets":grouped.groups.iter().map(|g|&g[0]).collect::<Vec<_>>(),"ambiguous":grouped.groups.len()>1,"aggregation":if grouped.groups.len()>1{"union"}else{"definition"},"filteredOut":grouped.filtered_out,"definitions":definitions,"edges":edges.values().collect::<Vec<_>>(),"total":union.len(),"limit":limit,"truncated":union.len()>limit || truncated});
+    let mut result = json!({"symbol":symbol,"targets":grouped.groups.iter().map(|g|&g[0]).collect::<Vec<_>>(),"ambiguous":grouped.groups.len()>1,"aggregation":if grouped.groups.len()>1{"union"}else{"definition"},"filteredOut":grouped.filtered_out,"definitions":definitions,"edges":edges.values().collect::<Vec<_>>(),"total":union.len(),"limit":limit,"offset":offset,"nextOffset":next_offset(union.len(), offset, out_rows.len()),"truncated":next_offset(union.len(), offset, out_rows.len()).is_some() || truncated});
     result[direction] = json!(out_rows);
     Ok(result)
 }
@@ -254,7 +265,7 @@ pub fn drift_notice(cg: &CodeGraph, data: &Value) -> Option<String> {
     })
 }
 
-/// @param cg: indexed graph; @param args: symbol, file and limit arguments; @param callers: incoming direction when true.
+/// @param cg: indexed graph; @param args: symbol, file, limit and offset arguments; @param callers: incoming direction when true.
 pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResult> {
     if let Err(e) = required(args, "symbol") {
         return Ok(ToolResult::text(e.message()));
@@ -317,11 +328,17 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
             let recursive = if row["recursive"] == true { " — calls itself" } else { "" };
             out.push_str(&format!("- {name} ({kind}) - {where_}{recursive}\n"));
         }
-        if definition["total"] == 0 {
+        let total = definition["total"].as_u64().unwrap_or_default() as usize;
+        let offset = definition["offset"].as_u64().unwrap_or_default() as usize;
+        let shown = definition[rows_key].as_array().map_or(0, |a| a.len());
+        if total == 0 {
             out.push_str("No recorded relationships.\n");
-        }
-        if definition["truncated"] == true {
-            out.push_str("More relationships available; increase limit.\n");
+        } else if shown == 0 {
+            out.push_str(&format!("Showing 0 of {total}; offset {offset} is past the end.\n"));
+        } else if let Some(next) = definition["nextOffset"].as_u64() {
+            out.push_str(&format!("Showing {}-{} of {total}; pass offset {next} for the next page.\n", offset + 1, offset + shown));
+        } else if offset > 0 {
+            out.push_str(&format!("Showing {}-{} of {total}.\n", offset + 1, offset + shown));
         }
         out.push('\n');
     }

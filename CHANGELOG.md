@@ -22,6 +22,15 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Caller and callee results paginate past the 100-row limit cap: the MCP
+  `codegraphV_callers`/`codegraphV_callees` tools and the `callers`/`callees`
+  CLI commands accept `offset`/`--offset` (default 0), text answers name the
+  exact next offset (`Showing 1-100 of 106; pass offset 100 for the next
+  page.`), JSON answers carry `offset` and `nextOffset`, and non-test rows
+  sort before test rows within each relation rank.
+
 ### Changed
 
 - The MCP `initialize` envelope no longer carries an inline `serverInfo`

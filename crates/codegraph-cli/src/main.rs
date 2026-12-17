@@ -64,6 +64,10 @@ struct Symbol {
     /// answer is not silently capped).
     #[arg(short, long)]
     limit: Option<usize>,
+    /// Relationships to skip before the page (default 0); pair with
+    /// --limit to page past the 100-row cap.
+    #[arg(long)]
+    offset: Option<usize>,
     #[arg(short, long, conflicts_with = "exact")]
     json: bool,
     /// Compact labelled exact facts (!exact header, S/E lines, ~ context).
@@ -1576,7 +1580,7 @@ fn symbol_command(s: Symbol, callers: bool) -> Result<()> {
     // An exact answer must not silently cap at the human-surface default.
     let limit = s.limit.unwrap_or(if s.exact { 100 } else { 20 });
     if s.exact {
-        let args = json!({"symbol":s.symbol,"file":s.file,"limit":limit});
+        let args = json!({"symbol":s.symbol,"file":s.file,"limit":limit,"offset":s.offset.unwrap_or(0)});
         let missing = print_answer(&codegraph_mcp::exact::relations(&cg, &args, callers)?);
         cg.close();
         if missing {
@@ -1584,7 +1588,7 @@ fn symbol_command(s: Symbol, callers: bool) -> Result<()> {
         }
         return Ok(());
     }
-    let args = json!({"symbol":s.symbol,"file":s.file,"limit":limit});
+    let args = json!({"symbol":s.symbol,"file":s.file,"limit":limit,"offset":s.offset.unwrap_or(0)});
     let missing;
     if s.json {
         let data = wire::relations(&cg, &args, callers)?;
