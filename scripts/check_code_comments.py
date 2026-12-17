@@ -10,6 +10,7 @@ import json
 import re
 import sys
 import tokenize
+import unicodedata
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -613,12 +614,17 @@ def check_line_comments(path, lines, changed):
             probe = number
             while probe < len(lines) and comments[probe] and not lines[probe][:comments[probe][0]].strip():
                 probe += 1
-            while probe < len(lines) and re.match(r"\s*(#\[|@\w+)", lines[probe]):
-                depth = lines[probe].count("(") - lines[probe].count(")")
+            while probe < len(lines) and re.match(r"\s*(#\[|@\w+)", lines[probe]) and (mask_strings(lines[probe]).rstrip().endswith("]") or mask_strings(lines[probe]).count("[") > mask_strings(lines[probe]).count("]")):
+                depth = mask_strings(lines[probe]).count("[") - mask_strings(lines[probe]).count("]")
                 probe += 1
                 while depth > 0 and probe < len(lines):
-                    depth += lines[probe].count("(") - lines[probe].count(")")
+                    depth += mask_strings(lines[probe]).count("[") - mask_strings(lines[probe]).count("]")
+                    if depth <= 0 and re.search(r"\]\s*\S", mask_strings(lines[probe])):
+                        break
                     probe += 1
+                if depth < 0:
+                    probe -= 1
+                    break
             following = lines[probe] if probe < len(lines) else ""
             allowed = not re.match(r"\s*(if|while|for|switch|catch|match)\b", following) and bool(re.search(
                 r"\b(func|def|fn|function)\b|^\s*[\w.-]+\s*\(\s*\)|^\s*(?:abstract\s+)?\w+\s*\([^)]*\)\s*(?:\{|:[^;{]+;|[\w*\[\].,() ]+$)|=\s*(?:async\s*)?(?:func|function|fn|\(|\|)|=>|lambda\b|\btype\s+\w+\s*(?:=|\[)|^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*(?::[^=]+)?=\s*(?:async\s*)?(?:function|func|\(|\w+\s*=>)",
@@ -653,6 +659,16 @@ def check_line_comments(path, lines, changed):
         if not allowed:
             findings.append(Finding(str(path), number, "C002", "summary or explanatory plain comment is prohibited"))
     return findings
+
+
+def blank_match(match):
+    """@param match: raw string match."""
+    return re.sub(r"[^\n]", " ", match.group(0))
+
+
+def raw_body(match):
+    """@param match: raw string match."""
+    return match.group(2).replace("\\n", " ")
 
 
 def check_block_comments(path, lines, changed, original=None):
@@ -720,12 +736,6 @@ def check_block_comments(path, lines, changed, original=None):
             body_lines = [line for line in body_lines if line]
             if not body_lines or not all(allowed_directive(line) for line in body_lines):
                 findings.append(Finding(str(path), start, "C002", "summary or explanatory block comment is prohibited"))
-    if canonical_suffix(path) == ".rs":
-        for number, line in enumerate(original or lines, 1):
-            match = re.search(r'#\[(?:doc|cfg_attr\([^]]*doc)\s*=\s*(?:concat!\s*\()?"((?:[^"\\]|\\.)*)"', line)
-            embedded = line.count("\\n") + line.count("\\u{000a}") + line.count("\\u{a}")
-            if match and embedded >= 2 and intersects(number, number, changed):
-                findings.append(Finding(str(path), number, "C001", "comment block exceeds two lines"))
     for pattern in (r"<!--.*?-->", r"--\[\[.*?\]\]"):
         for match in re.finditer(pattern, text, re.S):
             start = text.count("\n", 0, match.start()) + 1
@@ -736,19 +746,35 @@ def check_block_comments(path, lines, changed, original=None):
                 findings.append(Finding(str(path), start, "C002", "summary or explanatory block comment is prohibited"))
     if canonical_suffix(path) == ".rs":
         joined = "\n".join(original or lines)
-        for match in re.finditer(r'#\[(?:cfg_attr\([^]]*,\s*)?doc\s*=\s*(?:concat!\s*\((.*?)\)|r#"(.*?)"#|include_str!\s*\(\s*"([^"]+)"\s*\))', joined, re.S):
-            if match.group(3) or match.group(4):
-                name = match.group(3) or "".join(re.findall(r'"([^"]*)"', match.group(4)))
-                target = (path.parent / name)
+        joined = re.sub(r'r(#+)"(?:(?!\1").)*#\s*!?\s*\[\s*(?:cfg_attr|doc\b)(?:(?!\1").)*"\1', blank_match, joined, flags=re.S)
+        doc_matches = list(re.finditer(r'#\s*!?\s*\[\s*(?:cfg_attr\s*\(.*,\s*)?doc\s*=\s*(?:concat\s*!\s*\((?P<concat>.*)\)\s*\)?\s*\]|r(?P<hashes>#*)"(?P<raw>.*?)"(?P=hashes)|include_str\s*!\s*\(\s*"(?P<include>[^"]+)"\s*\)|"(?P<plain>(?:[^"\\]|\\.)*)")', joined, re.S))
+        group_lines = 0
+        group_start = None
+        previous_end = None
+        for match in doc_matches:
+            if match.group("include"):
+                target = (path.parent / match.group("include"))
                 content = target.read_text(errors="ignore") if target.is_file() else ""
                 embedded = content.count("\n")
-            elif match.group(2) is not None:
-                embedded = match.group(2).count("\n")
+            elif match.group("raw") is not None:
+                embedded = match.group("raw").count("\n")
             else:
-                embedded = (match.group(1) or "").count("\\n") + (match.group(1) or "").count("\\u{a}") + (match.group(1) or "").count("\\x0a") + (match.group(1) or "").lower().count("\\u{000a}")
+                body = match.group("plain") if match.group("plain") is not None else (match.group("concat") or "")
+                body = re.sub(r'r(#*)"(.*?)"\1', raw_body, body, flags=re.S)
+                body = body.replace("\\\\", " ")
+                embedded = body.count("\n") + len(re.findall(r"\\(?:n|x0[aA]|u\{(?:0|_)*[aA]\})", body))
             start = joined.count("\n", 0, match.start()) + 1
-            if embedded >= 2 and intersects(start, start, changed):
-                findings.append(Finding(str(path), start, "C001", "comment block exceeds two lines"))
+            between = joined[previous_end:match.start()] if previous_end is not None else ""
+            adjacent = previous_end is not None and not re.sub(r"[#!\s\])]", "", strip_balanced(re.sub(r"/\*.*?\*/|//[/!][^\n]*", "", between, flags=re.S)))
+            if not adjacent:
+                boundary = max(joined.rfind("}", 0, match.start()), joined.rfind(";", 0, match.start()))
+                head = joined[boundary + 1:match.start()] if previous_end is None else joined[previous_end:match.start()]
+                group_lines = len(re.findall(r"(?m)^\s*//[/!]", head)) + len(re.findall(r"/\*\*?[^*]*\*/", head))
+                group_start = start
+            group_lines += embedded + 1
+            if group_lines > 2 and intersects(group_start, start, changed):
+                findings.append(Finding(str(path), group_start, "C001", "comment block exceeds two lines"))
+            previous_end = match.end()
     if canonical_suffix(path) == ".ps1":
         for match in re.finditer(r"<#.*?#>", text, re.S):
             start = text.count("\n", 0, match.start()) + 1
@@ -954,23 +980,80 @@ def balanced_end(lines, start, open_index):
     return None
 
 
+def rust_attributes_end(code, start):
+    """@param code: masked source. @param start: offset to scan."""
+    index = start
+    while True:
+        while index < len(code) and code[index].isspace():
+            index += 1
+        opener = re.match(r"#\s*!?\s*\[", code[index:])
+        if not opener:
+            return index
+        depth = 0
+        cursor = index + opener.end() - 1
+        while cursor < len(code):
+            if code[cursor] == "[":
+                depth += 1
+            elif code[cursor] == "]":
+                depth -= 1
+                if depth == 0:
+                    break
+            cursor += 1
+        if cursor >= len(code):
+            return None
+        index = cursor + 1
+
+
 def preceding_doc(lines, start, suffix):
     """@param lines: source lines. @param start: declaration line. @param suffix: file suffix."""
+    if 0 <= start < len(lines):
+        same = re.search(r"#\s*\[\s*(?:cfg_attr\s*\(.*?,\s*)?doc\s*=\s*(?:concat\s*!\s*\((.*?)\)|r#*\"(.*?)\"#*|\"((?:[^\"\\]|\\.)*)\")\s*\)?\s*\]", lines[start])
+        if same:
+            body = same.group(1) or same.group(2) or same.group(3) or ""
+            parts = re.findall(r'"((?:[^"\\]|\\.)*)"', body)
+            content = "".join(parts) if parts else body
+            if "@param" in content:
+                return content, (start + 1, start + 1)
     index = start - 1
-    while index >= 0 and re.match(r"\s*(#\[|@\w+|\[)", lines[index]) and ("]" not in lines[index] or lines[index].rstrip().endswith("]")):
+    while index >= 0 and re.match(r"\s*(#\s*\[|@\w+|\[)", lines[index]) and ("]" not in lines[index] or lines[index].rstrip().endswith("]")):
         if lines[index].strip().startswith("#[doc") or "doc =" in lines[index] or "doc=" in lines[index]:
             break
         index -= 1
-    if index >= 0 and lines[index].strip().endswith(")]"):
+    if index >= 0 and lines[index].strip().endswith(")]") and not re.match(r"\s*#\s*!\s*\[", lines[index]):
         probe = index
         while probe >= 0 and "#[" not in lines[probe]:
             probe -= 1
         if 0 <= probe < index:
-            index = probe - 1
+            index = probe if "/*" in lines[probe][:lines[probe].find("#[")] else probe - 1
     if index >= 0 and "///" in lines[index]:
         head, _, tail = lines[index].partition("///")
-        if head.rstrip().endswith("{") and "@param" in tail:
+        if head.rstrip().endswith(("{", "}", ";", ",", "(", "[")) and "@param" in tail:
             return lines[index][len(head):], (index + 1, index + 1)
+    probe = start - 1
+    while probe >= 0 and (re.match(r"\s*#\s*!?\s*\[", lines[probe]) or "@param" in lines[probe] or (probe < start - 1 and lines[probe].strip() and not re.search(r"[;{}]\s*$", mask_strings(lines[probe])))):
+        if re.match(r"\s*#\s*!\s*\[", lines[probe]):
+            break
+        if re.match(r"\s*#\s*\[\s*(?:cfg_attr\s*\(.*)?doc\s*=", lines[probe]):
+            segment = "\n".join(lines[probe:start])
+            if "@param" in segment:
+                parts = re.findall(r'r#*"(.*?)"#*|r"(.*?)"|"((?:[^"\\]|\\.)*)"', segment, re.S)
+                content = "".join(next(part for part in groups if part) for groups in parts if any(groups))
+                if "@param" in content:
+                    return content, (probe + 1, start)
+        probe -= 1
+    while index >= 0:
+        probe = index
+        while probe >= 0 and not re.match(r"\s*#\s*!?\s*\[", lines[probe]):
+            probe -= 1
+        if probe < 0 or probe == index and re.match(r"\s*#\s*!\s*\[", lines[probe]):
+            break
+        depth = sum(mask_strings(line).count("[") - mask_strings(line).count("]") for line in lines[probe:start + 1])
+        segment = "\n".join(mask_strings(line) for line in lines[probe:start + 1])
+        if re.search(r"\]\s*(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|extern(?:\s+\"[^\"]*\")?)\s+)*fn\b", segment):
+            segment = segment[:segment.rfind("]") + 1]
+        if depth > 0 or probe == index and "#[doc" in lines[probe] or "{" in segment or re.search(r"\b(mod|impl|trait|struct|enum|union|extern|macro_rules)\b", segment):
+            break
+        index = probe - 1
     collected = []
     while index >= 0:
         comment = line_comment(lines[index], suffix)
@@ -978,13 +1061,17 @@ def preceding_doc(lines, start, suffix):
         if comment and not lines[index][:comment[0]].strip():
             collected.append((index + 1, lines[index]))
             index -= 1
+        elif block.startswith("#[doc") or (block.startswith("#[cfg_attr") and "doc" in block):
+            collected.append((index + 1, "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', lines[index])) or lines[index]))
+            index -= 1
         elif re.match(r"#\[|@\w+", block) and collected:
             index -= 1
-        elif block.startswith("#[doc") or (block.startswith("#[cfg_attr") and "doc" in block):
-            collected.append((index + 1, lines[index]))
-            index -= 1
         elif block.startswith(("*", "/*", "<#")) or block.endswith("*/"):
-            if "*/" in block and block.rsplit("*/", 1)[1].strip() and not block.rsplit("*/", 1)[1].strip().startswith(("#[", "@")):
+            tail = block.rsplit("*/", 1)[1].strip() if "*/" in block else ""
+            masked_tail = mask_strings(tail)
+            attributes_end = rust_attributes_end(masked_tail, 0) if tail else None
+            only_attributes = attributes_end is not None and attributes_end > 0 and not masked_tail[attributes_end:].strip() and not re.search(r"#\s*!\s*\[", masked_tail)
+            if tail and not only_attributes and not (re.fullmatch(r"#\[.*\]", tail) or tail.startswith("#[") and masked_tail.count("[") > masked_tail.count("]")) and not tail.startswith("@"):
                 break
             collected.append((index + 1, lines[index]))
             index -= 1
@@ -1003,8 +1090,15 @@ def same_line_block_doc(line, column):
     candidates = [match for match in re.finditer(r"/\*.*?\*/", line[:column]) if "@param" in match.group(0)]
     for match in reversed(candidates):
         between = mask_strings(line[match.end():column])
-        if ";" not in between and "}" not in between and not re.search(r"\{\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:fn\s+(?:r#)?[A-Za-z_]\w*|type\s+[A-Za-z_]\w*|let\s|const\s+[A-Za-z_]\w*|static\s+[A-Za-z_]\w*|mod\s+[A-Za-z_]\w*|impl\b|trait\s+[A-Za-z_]\w*|struct\s+[A-Za-z_]\w*|enum\s+[A-Za-z_]\w*|union\s+[A-Za-z_]\w*|macro_rules!)", between):
-            return match.group(0)
+        if ";" not in between and "}" not in between and not re.search(r"#\s*!\s*\[", between):
+            blocked = False
+            for opener in re.finditer(r"(?:\{|[^\W\d]\w*!\s*[\{\[\(])\s*", between):
+                attributes_end = rust_attributes_end(between, opener.end())
+                if attributes_end is not None and re.match(r"(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|default|extern(?:\s+\"[^\"]*\")?)\s+)*(?:fn\s+(?:r#)?[^\W\d]\w*|type\s+[^\W\d]\w*|let\s|const\s+[^\W\d]\w*|static\s+[^\W\d]\w*|mod\s+[^\W\d]\w*|impl\b|trait\s+[^\W\d]\w*|struct\s+[^\W\d]\w*|enum\s+[^\W\d]\w*|union\s+[^\W\d]\w*|macro_rules!)", between[attributes_end:]):
+                    blocked = True
+                    break
+            if not blocked:
+                return match.group(0)
     return ""
 
 
@@ -1193,7 +1287,7 @@ def rust_match_stored(code, opener, end):
 
 def rust_item_match(segment):
     """@param segment: masked Rust declaration segment."""
-    patterns = (("fn", r"\bfn\s+(?:r#)?[A-Za-z_]\w*\b"), ("impl", r"\bimpl\b"), ("trait", r"\btrait\s+(?:r#)?[A-Za-z_]\w*\b"), ("mod", r"\bmod\s+(?:r#)?[A-Za-z_]\w*\s*$"), ("const", r"\b(?:const|static)\s+(?:mut\s+)?(?!fn\b)(?:r#)?[A-Za-z_]\w*\b"), ("type", r"\b(?:struct|enum|union)\s+(?:r#)?[A-Za-z_]\w*\b"), ("alias", r"\btype\s+(?:r#)?[A-Za-z_]\w*\b"), ("extern", r"\bextern\s*$"), ("macro", r"\bmacro_rules!\s+(?:r#)?[A-Za-z_]\w*\b"))
+    patterns = (("fn", r"\bfn\s+(?:r#)?[^\W\d]\w*\b"), ("impl", r"\bimpl\b"), ("trait", r"\btrait\s+(?:r#)?[^\W\d]\w*\b"), ("mod", r"\bmod\s+(?:r#)?[^\W\d]\w*\s*$"), ("const", r"\b(?:const|static)\s+(?:mut\s+)?(?!fn\b)(?:r#)?[^\W\d]\w*\b"), ("type", r"\b(?:struct|enum|union)\s+(?:r#)?[^\W\d]\w*\b"), ("alias", r"\btype\s+(?:r#)?[^\W\d]\w*\b"), ("extern", r"\bextern\s*$"), ("macro", r"\bmacro_rules!\s+(?:r#)?[^\W\d]\w*\b"))
     candidates = []
     for order, (kind, pattern) in enumerate(patterns):
         item = re.search(pattern, segment)
@@ -1357,6 +1451,8 @@ def rust_type_alias_pointer_offsets(code):
 def rust_doc_applies(code, doc_end, pos):
     """@param code: masked Rust source. @param doc_end: documentation end offset. @param pos: callable offset."""
     prefix = code[doc_end:pos]
+    if re.search(r"#\s*!\s*\[", prefix):
+        return False
     angle_depth = 0
     brace_depth = 0
     generic_let = False
@@ -1376,9 +1472,10 @@ def rust_doc_applies(code, doc_end, pos):
         elif token == "=" and angle_depth > 0:
             generic_assignment = True
     generic_assignment_bracket = angle_depth > 0 and brace_depth == 0 and bool(re.search(r"=\s*\[$", prefix.rstrip()))
-    if generic_let or (bool(re.match(r"(?:\||move\b|async\b)", code[pos:])) and generic_assignment):
+    if generic_let or (bool(re.match(r"(?:\||move\b|async\b)", code[pos:])) and generic_assignment and not re.search(r">\s*=\s*(?:move|async)?\s*$", prefix.rstrip())):
         return False
-    if re.match(r"\s*(?:#\[[^\]]*\]\s*)*(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|extern|default)\s+)*(?:type|struct|enum|union|trait|impl|fn|let|static|const)\b", prefix) and (generic_let or (bool(re.match(r"(?:\||move\b|async\b)", code[pos:])) and (generic_assignment or generic_assignment_bracket or re.search(r"(?:,|>)\s*(?:[A-Za-z_]\w*\s*)?=\s*\[$", prefix.rstrip())))):
+    attributes_end = rust_attributes_end(prefix, 0)
+    if attributes_end is not None and re.match(r"(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|extern|default)\s+)*(?:type|struct|enum|union|trait|impl|fn|let|static|const)\b", prefix[attributes_end:]) and (generic_let or (bool(re.match(r"(?:\||move\b|async\b)", code[pos:])) and ((generic_assignment and not re.search(r">\s*=\s*(?:move|async)?\s*$", prefix.rstrip())) or generic_assignment_bracket or re.search(r"(?:,|>)\s*(?:[A-Za-z_]\w*\s*)?=\s*\[$", prefix.rstrip())))):
         return False
     stack = []
     pairs = {")": "(", "]": "[", "}": "{"}
@@ -1392,6 +1489,8 @@ def rust_doc_applies(code, doc_end, pos):
             if item and item[0] == "fn":
                 kind = "function"
             elif item and item[0] in {"mod", "impl", "trait", "extern", "macro"}:
+                kind = "container"
+            elif re.search(r"(?:^|[\s=(:,])(?:r#)?[^\W\d]\w*!\s*$", code[segment_start:index]) or (char == "{" and re.fullmatch(r"\s*(?:unsafe|const|async(?:\s+move)?|'[^\W\d]\w*\s*:)?\s*", code[segment_start:index])):
                 kind = "container"
             elif item:
                 kind = "item"
@@ -1416,10 +1515,10 @@ def rust_doc_applies(code, doc_end, pos):
                     continuation = bool(re.search(r"\b(?:if|while|for)\b.*\bmatch\b", segment, re.S)) or ((generic_segment or bool(re.search(r"\b(?:let|static|const)\b[^;]*:", segment))) and bool(re.match(r">+\s*(?:as\b(?:.|\n)*\b(?:r#)?[A-Za-z_]\w*(?:<[^>]*>)?\s*=(?:.|\n)*$|as\b(?:.|\n)*>::(?:r#)?[A-Za-z_]\w*\s*<|\{|\(|;|=|where\b|,\s*(?:const\s+[A-Za-z_]\w*\s*:|'[A-Za-z_]\w*|(?:unsafe\s+|extern(?:\s+\"[^\"]*\")?\s+|&\s*(?:'[A-Za-z_]\w*\s+)?(?:mut\s+)?|\*\s*(?:const|mut)\s+)*fn\s*\(|(?:unsafe\s+|extern(?:\s+\"[^\"]*\")?\s+|&\s*(?:'[A-Za-z_]\w*\s+)?(?:mut\s+)?|\*\s*(?:const|mut)\s+)+(?:(?:::)?(?:r#)?[A-Za-z_]\w*(?:\s*::\s*(?:r#)?[A-Za-z_]\w*)*\s*<|\(\s*(?:.|\n)*$)|(?:unsafe\s+|extern(?:\s+\"[^\"]*\")?\s+|&\s*(?:'[A-Za-z_]\w*\s+)?(?:mut\s+)?|\*\s*(?:const|mut)\s+|unsafe|extern|&|\*\s*(?:const|mut))+\s*$|(?:unsafe\s+|extern(?:\s+\"[^\"]*\")?\s+|&\s*(?:'[A-Za-z_]\w*\s+)?(?:mut\s+)?|\*\s*(?:const|mut)\s+)+<(?:.|\n)*>::(?:r#)?[A-Za-z_]\w*\s*<|(?:unsafe\s+|extern(?:\s+\"[^\"]*\")?\s+|&\s*(?:'[A-Za-z_]\w*\s+)?(?:mut\s+)?|\*\s*(?:const|mut)\s+)*<(?:.|\n)*\b(?:r#)?[A-Za-z_]\w*(?:<[^>]*>)?\s*=(?:.|\n)*$|<(?:.|\n)*>::(?:r#)?[A-Za-z_]\w*\s*<|(?:::)?(?:r#)?[A-Za-z_]\w*(?:\s*::\s*(?:r#)?[A-Za-z_]\w*)*\s*(?::|=|,|>|<)|\(\s*(?:.|\n)*$|(?:&\s*(?:'[A-Za-z_]\w*\s+)?(?:mut\s+)?|\*\s*(?:const|mut)\s+)\[|\[|\s*$))", following)))
                 elif following[:1] == "{":
                     continuation = bool(re.search(r"\b(?:if|while|match|for)\b", segment))
-                elif following[:1] in ".+-*/%&|^<>=!?:":
+                elif following[:1] and following[:1] in ".+-*/%&|^<>=!?:":
                     continuation = "=" in segment or following.startswith("->") or bool(re.search(r"\b(?:return|if|while|match|let|static|const)\b", segment))
                 else:
-                    continuation = following[:1] in "])}" or bool(re.match(r"\s*(?:pub|async|unsafe|const|extern|default|type|struct|enum|union|trait|impl|fn|mod|static)\b", segment)) or segment.lstrip().startswith("#")
+                    continuation = following[:1] in "])}" or bool(re.match(r"\s*(?:pub|async|unsafe|const|extern|default|type|struct|enum|union|trait|impl|fn|mod|static)\b", segment)) or segment.lstrip().startswith("#") or (char == "]" and closed[3] > 0 and code[closed[3] - 1] == "#")
             elif closed[1] == "closure":
                 continuation = following[:1] in "])}" or (following[:1] == "," and bool(re.search(r"(?:^|[\[\(,{:]|=>)\s*\|[^|]*\|\s*$", segment)))
             elif re.match(r"else\b", following):
@@ -1454,6 +1553,20 @@ def rust_doc_applies(code, doc_end, pos):
     return not any(entry[1] in {"function", "container"} for entry in stack) and not completed_top_brace
 
 
+def strip_balanced(text):
+    """@param text: source segment."""
+    output = []
+    depth = 0
+    for char in text:
+        if char in "[(":
+            depth += 1
+        elif char in "])" and depth:
+            depth -= 1
+        elif not depth:
+            output.append(char)
+    return "".join(output)
+
+
 def rust_closure_doc(lines, string_code, code, offsets, pos, names):
     """@param lines: source lines. @param string_code: string-masked Rust source. @param code: masked Rust source. @param offsets: line offsets. @param pos: callable offset. @param names: callable parameter names."""
     candidates = []
@@ -1469,7 +1582,7 @@ def rust_closure_doc(lines, string_code, code, offsets, pos, names):
     string_lines = string_code.splitlines()
     for line_index, string_line in enumerate(string_lines):
         marker = string_line.find("///")
-        if marker > 0 and string_line[:marker].rstrip().endswith("{") and "@param" in string_line[marker:] and offsets[line_index] + len(lines[line_index]) <= pos:
+        if marker > 0 and string_line[:marker].rstrip().endswith(("{", "}", ";", ",", "(", "[")) and "@param" in string_line[marker:] and offsets[line_index] + len(lines[line_index]) <= pos:
             candidates.append((offsets[line_index] + len(lines[line_index]), offsets[line_index] + marker, lines[line_index][marker:], (line_index + 1, line_index + 1, offsets[line_index] + marker)))
     index = 0
     while index < len(lines):
@@ -1485,11 +1598,23 @@ def rust_closure_doc(lines, string_code, code, offsets, pos, names):
         if "@param" in doc and stop <= pos:
             candidates.append((stop, start, doc, (index + 1, end + 1, start)))
         index = end + 1
-    valid = [(doc_end, start, doc, doc_range) for doc_end, start, doc, doc_range in sorted(candidates, reverse=True) if rust_doc_applies(code, doc_end, pos)]
-    complete = [item for item in valid if set(names) <= set(documented_params(item[2]))]
+    joined_lines = "\n".join(lines)
+    for match in re.finditer(r"#\[\s*(?:cfg_attr\([^)]*,\s*)?doc\s*=\s*(?:concat!\s*\((.*?)\)|r#*\"(.*?)\"#*|\"((?:[^\"\\]|\\.)*)\")\s*\)?\s*\]", joined_lines[:pos], re.S):
+        body = match.group(1) or match.group(2) or match.group(3) or ""
+        if "@param" not in body:
+            continue
+        parts = re.findall(r'"((?:[^"\\]|\\.)*)"', body, re.S)
+        doc = "".join(parts) if parts else body
+        start_line = bisect.bisect_right(offsets, match.start())
+        end_line = bisect.bisect_right(offsets, match.end() - 1)
+        candidates.append((match.end(), match.start(), doc, (start_line, end_line, match.start())))
+    valid = [(doc_end, start, doc, doc_range) for doc_end, start, doc, doc_range in sorted(candidates, reverse=True) if rust_doc_applies(code, doc_end, pos) and not (doc_range and len(doc_range) > 2 and string_code[doc_range[2]:doc_range[2] + 3] == "///" and string_code[string_code.rfind("\n", 0, doc_range[2]) + 1:doc_range[2]].strip() and string_code[:doc_range[2]].rstrip().endswith(("{", "}", ";", ",", "(", "[")) and re.search(r"[,;]", strip_balanced(code[doc_end:pos])))]
+    complete = [entry for entry in valid if set(names) <= set(documented_params(entry[2]))]
     if complete:
-        # @param item: valid documentation candidate.
-        chosen = max(complete, key=lambda item: len(documented_params(item[2])))
+        chosen = complete[0]
+        for entry in complete:
+            if len(documented_params(entry[2])) > len(documented_params(chosen[2])):
+                chosen = entry
         return chosen[2], chosen[3]
     return (valid[0][2], valid[0][3]) if valid else ("", None)
 
@@ -1498,11 +1623,11 @@ def declaration_patterns(suffix):
     """@param suffix: lowercase file suffix."""
     if suffix == ".rs":
         return [
-            re.compile(r"\bfn\s+(?:r#)?([^\W\d_]\w*)\s*(?:<.+>)?\s*\("),
+            re.compile(r"\bfn\s+(?:r#)?([^\W\d]\w*)\s*(?:<.+>)?\s*\("),
             re.compile(r"\btype\s+([A-Za-z_]\w*)\s*(?:<[^;{}]*>)?\s*=\s*(?:unsafe\s+)?(?:extern\s+(?:[A-Za-z_]\w*\s+)?)?fn\s*\("),
             re.compile(r"(?:\b(?:let|static|const)\s+(?:mut\s+)?|\b)([A-Za-z_]\w*)\s*(?::[^=;]+)?=\s*(?:Box::new\s*\(\s*)?(?:move\s*)?(?:\||$)"),
             re.compile(r"\blet\s+\([^)]*\)\s*=\s*\(?(closure)(?=\|)"),
-            re.compile(r"\bmacro(?:_rules!)?\s+([A-Za-z_]\w*)"),
+            re.compile(r"\bmacro(?:_rules!)?\s+([^\W\d]\w*)"),
         ]
     if suffix == ".py":
         return [re.compile(r"^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(")]
@@ -1841,9 +1966,11 @@ def find_functions(path, lines, code_lines=None):
         """@param index: declaration line. @param start_column: declaration column. @param doc: documentation text. @param doc_range: documentation range."""
         if suffix != ".rs" or not doc:
             return doc, doc_range
-        if re.search(r"\b(?:fn|type|struct|enum|union|trait|impl|mod|const|static|extern|macro_rules!)\b[^;{}]*(?:;|\})", code_lines[index][:start_column]):
+        if re.fullmatch(r"[\s#\[\](),0-9]*", code_lines[index][:start_column]):
+            return doc, doc_range
+        if re.search(r"\b(?:fn|type|struct|enum|union|trait|impl|mod|const|static|extern|use|macro_rules!)\b[^;{}]*(?:;|\})", code_lines[index][:start_column]):
             return "", None
-        if re.search(r"(?:\b(?:mod\s+(?:r#)?[A-Za-z_]\w*|impl\b[^;{}]*|trait\s+(?:r#)?[A-Za-z_]\w*[^;{}]*|extern(?:\s+\"[^\"]*\")?\s*|macro_rules!\s+(?:r#)?[A-Za-z_]\w*|fn\s+(?:r#)?[A-Za-z_]\w*\s*\([^)]*\)|unsafe|loop|else)|[A-Za-z_]\w*!|=|^\s*)\s*\{", code_lines[index][:start_column]):
+        if re.search(r"(?:\b(?:mod\s+(?:r#)?[^\W\d]\w*|impl\b[^;{}]*|trait\s+(?:r#)?[^\W\d]\w*[^;{}]*|extern(?:\s+\"[^\"]*\")?\s*|macro_rules!\s+(?:r#)?[^\W\d]\w*|fn\s+(?:r#)?[^\W\d]\w*\s*\([^)]*\)|unsafe|loop|else|const|async(?:\s+move)?|if\b[^;{}]*|match\b[^;{}]*|while\b[^;{}]*|for\b[^;{}]*)|[^\W\d]\w*!|=|=>|'[^\W\d]\w*\s*:|^\s*)\s*(?:\{|\(|\[)", code_lines[index][:start_column]):
             return "", None
         if index in claimed_doc_lines and claimed_doc_lines[index] < start_column:
             return "", None
@@ -1883,7 +2010,7 @@ def find_functions(path, lines, code_lines=None):
                 continue
             if suffix == ".rs" and re.match(r"macro(?:_rules!)?\s", code[match.start():]):
                 body = "\n".join(code_lines[index:index + 10000])
-                params = sorted(set("$" + name for name in re.findall(r"\$([A-Za-z_]\w*)\s*:", body)))
+                params = sorted(set("$" + name for name in re.findall(r"\$([^\W\d][\w\u0300-\u036f]*)\s*:", body)))
                 doc, doc_range = claim_doc(index, match.start(), *preceding_doc(lines, index, suffix))
                 functions.append((match.group(1), index + 1, index + 1, params, doc, doc_range, rust_offsets[index] + match.start()))
                 continue
@@ -2016,7 +2143,7 @@ def find_functions(path, lines, code_lines=None):
         # @param offset: source offset.
         line_at = lambda offset: max(0, min(len(lines) - 1, bisect.bisect_right(offsets, offset) - 1))
         declaration_offsets = {item[6] for item in functions if len(item) > 6}
-        for declaration in re.finditer(r"\bfn\s+(?:r#)?([^\W\d_]\w*)\s*", joined_code):
+        for declaration in re.finditer(r"\bfn\s+(?:r#)?([^\W\d]\w*)\s*", joined_code):
             if declaration.start() in declaration_offsets:
                 continue
             position = declaration.end()
@@ -2125,7 +2252,7 @@ def find_functions(path, lines, code_lines=None):
 
 def documented_params(doc):
     """@param doc: documentation comment text."""
-    name = r"\[?\*{0,2}(?:r#)?(\$?[_$]*[^\W\d_]\w*|\$?\d+|\$@|\$\*|_)(?:=[^\]\s]*)?\]?"
+    name = r"\[?\*{0,2}(?:r#)?(\$?[_$]*[^\W\d_][\w\u0300-\u036f]*|\$?\d+|\$@|\$\*|_)(?:=[^\]\s]*)?\]?"
     found = []
     for pattern in (
         r"@param[ \t]+(?:\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}[ \t]*)?" + name + r"[ \t]*[-:\u2014][ \t]*(?=\S*[^\W_])\S",
@@ -2283,7 +2410,16 @@ def parse_diff(text):
 
 def scan_file(path, changed, suffix_override=None):
     """@param path: source path. @param changed: changed lines or None. @param suffix_override: forced suffix."""
-    lines = path.read_text(errors="ignore").lstrip("\ufeff").splitlines()
+    raw = path.read_text(errors="ignore").lstrip("\ufeff")
+    marks = {}
+    normalized = []
+    for char in unicodedata.normalize("NFC", raw):
+        if unicodedata.category(char).startswith("M"):
+            marks.setdefault(char, "a" + str(len(marks)))
+            normalized.append(marks[char])
+        else:
+            normalized.append(char)
+    lines = "".join(normalized).splitlines()
     suffix = suffix_override or canonical_suffix(path)
     masked = mask_python_strings(lines) if suffix == ".py" else mask_multiline(lines, suffix)
     code_lines = mask_line_comments(mask_block_comments(masked, suffix), suffix)
@@ -2450,7 +2586,16 @@ def rust_enclosing_item_spans(code, pos):
 
 def include_declarations(path):
     """@param path: Rust source path."""
-    lines = path.read_text(errors="ignore").lstrip("\ufeff").splitlines()
+    raw = path.read_text(errors="ignore").lstrip("\ufeff")
+    marks = {}
+    normalized = []
+    for char in unicodedata.normalize("NFC", raw):
+        if unicodedata.category(char).startswith("M"):
+            marks.setdefault(char, "a" + str(len(marks)))
+            normalized.append(marks[char])
+        else:
+            normalized.append(char)
+    lines = "".join(normalized).splitlines()
     masked = mask_multiline(lines, ".rs")
     code = "\n".join(mask_line_comments(mask_block_comments(masked, ".rs"), ".rs"))
     original = "\n".join(lines)

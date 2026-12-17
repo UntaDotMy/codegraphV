@@ -46,7 +46,21 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   same-line block documentation before a container item, documentation
   written inside a container after its opening brace, consecutive braced
   const-generic associated-type arguments, and named functions inside
-  macro invocations, bare blocks and const blocks.
+  macro invocations, bare blocks and const blocks, including qualified
+  inner items, second items in a container, and braced associated-type
+  closure bindings, macro parenthesis and bracket bodies, Unicode and
+  underscore-prefixed names, attribute strings and comma separators,
+  raw and concatenated doc attributes, nested-bracket attributes and
+  bare unsafe, const, async and labelled blocks, attributes nested to
+  any bracket depth, including multiline attributes, raw-string doc
+  attributes with any hash count,
+  tuple-field attributes and Unicode macro metavariables, plain
+  multiline doc strings, field-position multiline attributes, two-line
+  doc-attribute credit and combining-mark metavariables, doc-string
+  escape and aggregation counting, raw-hash/cfg_attr/concat doc credit,
+  nested multiline attributes and combining-mark identifiers, spaced
+  doc attributes, nested concat, fake doc credit, NFC equivalence and
+  inner-attribute doc credit.
 - The code comment checker now fails closed on unknown, double, trailing
   and Unicode suffixes, with the trailing suffix deciding the language so a
   stem cannot spoof another language. It full-scans rename, copy and mode
