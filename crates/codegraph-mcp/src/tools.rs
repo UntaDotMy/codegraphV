@@ -99,8 +99,6 @@ pub fn tool_definitions(require_project: bool) -> Vec<Value> {
             if schema["properties"].get("projectPath").is_none() {
                 schema["properties"]["projectPath"] = json!({});
             }
-            // Compact no-root discovery: names, required and enum stay;
-            // optional numeric/boolean types are handler-validated.
             let required: Vec<String> = schema["required"]
                 .as_array()
                 .map(|values| {
@@ -487,6 +485,7 @@ pub fn number(args: &Value, name: &str, default: usize, min: usize, max: usize) 
         .unwrap_or(default)
         .clamp(min, max)
 }
+/// @param args: tool arguments. @param name: argument name. @param default: fallback value.
 pub(crate) fn boolean(args: &Value, name: &str, default: bool) -> bool {
     match args.get(name) {
         Some(Value::Bool(value)) => *value,

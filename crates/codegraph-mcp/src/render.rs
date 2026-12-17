@@ -459,6 +459,7 @@ fn describe_omitted(nodes: &[Node], omitted: &[usize]) -> String {
     text
 }
 
+/// @param cg: open project. @param args: tool arguments.
 pub fn node(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     let Some(symbol) = args["symbol"].as_str().filter(|s| !s.trim().is_empty()) else {
         return if let Some(file) = args["file"].as_str() {
@@ -654,6 +655,7 @@ fn read_source(cg: &CodeGraph, file: &str) -> Option<String> {
     let abs = validate_path_within_root(cg.project_root(), file, ValidateOptions::default())?;
     std::fs::read_to_string(abs).ok()
 }
+/// @param cg: open project. @param file: indexed file. @param args: tool arguments.
 pub fn file_view(cg: &CodeGraph, file: &str, args: &Value) -> Result<ToolResult> {
     let all = cg.get_files()?;
     let want = file
@@ -741,7 +743,7 @@ pub fn file_view(cg: &CodeGraph, file: &str, args: &Value) -> Result<ToolResult>
             )
         }
     );
-    if boolean(args, "symbolsOnly", false) || CONFIG_LEAF_LANGUAGES.contains(&f.language.as_str()) {
+    if boolean(&args, "symbolsOnly", false) || CONFIG_LEAF_LANGUAGES.contains(&f.language.as_str()) {
         if CONFIG_LEAF_LANGUAGES.contains(&f.language.as_str()) {
             out.push_str("**Keys (values withheld for safety)**\n");
         }
@@ -1747,6 +1749,7 @@ pub fn explore(
     ));
     Ok(ToolResult::text(out))
 }
+/// @param cg: open project. @param args: tool arguments.
 pub fn files(cg: &CodeGraph, args: &Value) -> Result<String> {
     let mut files = cg.get_files()?;
     if files.is_empty() {
@@ -1862,9 +1865,8 @@ pub fn status(cg: &CodeGraph) -> Result<Value> {
     Ok(data)
 }
 
-/// `codegraphV_context`: the CLI's `context` over MCP — the entry points, related symbols and
-/// (unless `includeCode` is false) their source for a task described in words (real-usage report
-/// 0.0.14, finding 11: `context --no-code` answered in under 800 chars, but only on the CLI).
+/// `codegraphV_context`: entry points, related symbols and (unless `includeCode` is false) source for a task.
+/// @param cg: open project. @param args: tool arguments.
 pub fn context(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     let task = match required(args, "task") {
         Ok(task) => task,
