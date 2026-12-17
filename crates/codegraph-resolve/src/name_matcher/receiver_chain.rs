@@ -464,9 +464,8 @@ fn import_alias_original(alias: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<(S
     None
 }
 
-/// The declared type of a plain receiver variable, with the written form
-/// (generic arguments) read from its declaration line when the inference
-/// only kept the head name.
+/// Declared type of a plain receiver variable, generic arguments kept.
+/// @param name: variable; @param r: reference; @param ctx: graph context.
 fn variable_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<Typed> {
     if name == "this" {
         return enclosing_type(r, ctx);
@@ -594,12 +593,9 @@ fn element_typed(typed: &Typed) -> Option<Typed> {
     Typed::new(&elem, &typed.file)
 }
 
-/// Substitute a type-parameter return (`E`, `V`, `T`) from the receiver's
-/// written generic arguments. One argument is unambiguous; for a
-/// two-argument container `get` produces the value (second) argument.
+/// Substitute a container accessor's type-parameter return from generic arguments.
+/// @param ret: return text; @param receiver: receiver type; @param inner_method: called name.
 fn substitute_type_parameter(ret: &str, receiver: &Typed, inner_method: &str) -> Option<Typed> {
-    // Only a container accessor hands out its element type parameter;
-    // any other member returning `T` says no one type (upstream 5c902e3e).
     let container = matches!(inner_method, "get" | "at" | "item" | "first" | "last")
         || matches!(
             receiver.ty.as_str(),
@@ -690,10 +686,8 @@ fn callable_property_result(
     None
 }
 
-/// The type an inner call `receiver_expr.inner()` produces, from the
-/// inner method's declared return type on the receiver's propagated
-/// type, or generic element substitution for a container accessor the
-/// project does not declare (`list.get(0)`, `map.get(k)`).
+/// Type an inner call produces, from its declared return or container element.
+/// @param receiver_expr: receiver text; @param inner: called name; @param r: reference; @param ctx: graph context.
 fn call_result_type(receiver_expr: &str, inner: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<Typed> {
     // Bare factory: `make().run()` — a free function's declared return.
     if receiver_expr.is_empty() {
@@ -732,7 +726,6 @@ fn call_result_type(receiver_expr: &str, inner: &str, r: &UnresolvedRef, ctx: &C
     } else {
         receiver
     };
-    // A static member is only called on the type itself, not an instance.
     let static_receiver = receiver_expr
         .split('.')
         .next()
@@ -752,8 +745,6 @@ fn call_result_type(receiver_expr: &str, inner: &str, r: &UnresolvedRef, ctx: &C
     )
     .and_then(|hit| ctx.node_by_id(&hit.target_node_id));
     if let Some(node) = inner_node {
-        // Overloads, generic members, accessors and instance-called
-        // statics say no one return type: abstain, never pick one.
         let owner = node
             .qualified_name
             .rsplit_once("::")
@@ -791,8 +782,6 @@ fn call_result_type(receiver_expr: &str, inner: &str, r: &UnresolvedRef, ctx: &C
         }
         return Typed::new(&text, &node.file_path);
     }
-    // A function-typed property member (`make: () => Shape` on an
-    // interface or type alias) is callable; its return types the local.
     if is_ts_family(r.language) {
         if let Some(t) = callable_property_result(&receiver, inner, r, ctx, 0) {
             return Some(t);
@@ -854,9 +843,8 @@ fn generic_arg_is_project_type(raw: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool 
     })
 }
 
-/// Resolve `method` on a propagated type, validated against it.
-/// `Tri::Null` when the type is known and provably lacks the method (or
-/// is a library type), so callers do not fall through to name guessing.
+/// Resolve a method on a propagated type; proven absence abstains.
+/// @param typed: receiver type; @param method: called name; @param r: reference; @param ctx: graph context.
 fn resolve_on_typed(typed: &Typed, method: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRef> {
     if r.language == Language::Java {
         // A type the index cannot name (library / unindexed) proves
@@ -876,8 +864,6 @@ fn resolve_on_typed(typed: &Typed, method: &str, r: &UnresolvedRef, ctx: &Ctx) -
     if is_ts_family(r.language) {
         let expanded = expand_alias(typed, r, ctx);
         let typed = &expanded;
-        // An array value has no element method; a type no project file
-        // declares is an outside value, not a namesake guess.
         if typed.raw.trim().ends_with("[]") && !JS_ARRAY_METHODS.contains(method) {
             return Tri::Null;
         }
@@ -1104,7 +1090,6 @@ impl Drop for PropagatingGuard {
 /// Whether a call's result is proven outside the project (library/DOM).
 /// @param recv: receiver expression; @param inner: called name; @param line: binding line; @param r: reference; @param ctx: graph context.
 fn outside_call(recv: &str, inner: &str, line: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool {
-    // A DI lookup handed a project class may return that class.
     if let Some(m) = re!(r"\.(?:get|resolve|scope)\s*\(\s*([A-Z][\w$]*)").captures(line) {
         if m.text(1).is_some_and(|name| declared_project_type(name, r, ctx)) {
             return false;
@@ -1142,6 +1127,8 @@ fn outside_call(recv: &str, inner: &str, line: &str, r: &UnresolvedRef, ctx: &Ct
     false
 }
 
+/// Propagated type of a TS/JS local; proven outside values abstain.
+/// @param name: local name; @param r: reference; @param ctx: graph context.
 fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Typed> {
     let key = (r.file_path.clone(), name.to_string());
     let entered = PROPAGATING.with(|stack| {
@@ -1282,9 +1269,6 @@ fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Typ
                             return Tri::Value(t);
                         }
                     }
-                    // The nearest binding is a call whose result type
-                    // is unknown: older bindings do not apply. A proven
-                    // outside result abstains instead of guessing.
                     if idx != call_idx {
                         if outside_call(recv, inner, line, r, ctx) {
                             return Tri::Null;
@@ -1293,8 +1277,6 @@ fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Typ
                     }
                 }
             } else if decl_depth <= call_depth && idx != call_idx && rebind.is_match(line) {
-                // A multi-line chain rooted outside (`const c = document`
-                // then `.createElement(...)`) is an outside value too.
                 if let Some(m) = Re::cached(
                     &format!(r"(?<![\w$.]){var}\b\s*=\s*([A-Za-z_$][\w$]*)\s*\.?\s*$"),
                     "",
@@ -1323,8 +1305,8 @@ fn promise_element(typed: &Typed) -> Option<Typed> {
     Typed::new(&elem, &typed.file)
 }
 
-/// TS: `a.run()` where `a` is a local set from a call result, a for-of
-/// element, or an array-callback element.
+/// Resolve a call on a TS/JS local set from a call or element value.
+/// @param receiver: local name; @param method: called name; @param r: reference; @param ctx: graph context.
 pub fn match_ts_local_propagated_call(
     receiver: &str,
     method: &str,
@@ -1336,7 +1318,6 @@ pub fn match_ts_local_propagated_call(
     }
     match ts_local_propagated_type(receiver, r, ctx) {
         Tri::Value(typed) => resolve_on_typed(&typed, method, r, ctx),
-        // A proven outside value (library/DOM) calls no project method.
         Tri::Null => Tri::Null,
         Tri::Undefined => Tri::Undefined,
     }

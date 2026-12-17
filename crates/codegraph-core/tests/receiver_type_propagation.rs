@@ -469,7 +469,6 @@ fn ts_function_typed_property_alias_and_outside_locals() {
     );
     c.finish();
 
-    // Members that say no one type: no area guess among three owners.
     let fx = index(&[
         (
             "src/shapes.ts",
@@ -520,8 +519,6 @@ fn ts_function_typed_property_alias_and_outside_locals() {
     }
     c.finish();
 
-    // Outside values: library and DOM locals abstain; window, an own
-    // `document` parameter and a DI lookup keep the previous guess.
     let fx = index(&[
         (
             "package.json",
