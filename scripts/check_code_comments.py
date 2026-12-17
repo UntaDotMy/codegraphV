@@ -2991,10 +2991,10 @@ def mask_doc_code(doc):
             for _, props in stack:
                 inherited.update(props)
             names = [name for name, _ in stack]
-            svg_defs = "svg" in names and "defs" in names and max(pos for pos, name in enumerate(names) if name == "svg") < max(pos for pos, name in enumerate(names) if name == "defs")
+            svg_defs = "svg" in names and "defs" in names and "foreignobject" not in names and max(pos for pos, name in enumerate(names) if name == "svg") < max(pos for pos, name in enumerate(names) if name == "defs")
             ann = list(re.finditer(r"<annotation-xml([^>]*)>", source[:match.start()], flags=re.I))
             enc = re.search(r"(?:^|\s)encoding\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.sub(r"[A-Za-z_:][\w:.-]*\s*=\s*(?:\"[^\"]*\"|'[^']*')", lambda m: m.group(0) if m.group(0).lower().startswith("encoding") else " ", ann[-1].group(1)), flags=re.I) if ann else None
-            annotation_html = bool(enc and html.unescape(enc.group(1)).strip("\"'").lower() in {"text/html", "application/xhtml+xml"})
+            annotation_html = bool(enc and html.unescape(enc.group(1).strip(chr(34)+chr(39))).strip("\"'").lower() in {"text/html", "application/xhtml+xml"})
             integration = any(name in {"foreignobject", "mtext"} for name in names) or ("annotation-xml" in names and annotation_html)
             if not match.group(1) and tag in {"xmp", "plaintext", "textarea"} and ((any(name in {"svg", "math"} for name in names) and not integration) or svg_defs):
                 close = re.search(r"</" + tag + r"(?:\s[^>]*)?/?>", source[match.end():], flags=re.I)
@@ -3004,7 +3004,7 @@ def mask_doc_code(doc):
                 close = re.search(r"</" + tag + r"(?:\s[^>]*)?/?>", source[match.end():], flags=re.I)
                 end = len(source) if tag == "plaintext" else match.end() + close.end() if close else len(source)
                 out.append(source[index:end]); index = end; continue
-            if not match.group(1) and ((tag == "defs" and any(name == "svg" for name, _ in stack)) or (tag == "annotation-xml" and any(name == "math" for name, _ in stack) and (lambda enc: not enc or html.unescape(enc.group(1)).strip("\"'").lower() not in {"text/html", "application/xhtml+xml"})(re.search(r"(?<![-\w])encoding\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", html.unescape(match.group(3)), flags=re.I)))):
+            if not match.group(1) and ((tag == "defs" and any(name == "svg" for name, _ in stack)) or (tag == "annotation-xml" and any(name == "math" for name, _ in stack) and (lambda enc: not enc or enc.group(1).strip("\"'").lower() not in {"text/html", "application/xhtml+xml"})(re.search(r"(?<![-\w])encoding\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", html.unescape(match.group(3)), flags=re.I)))):
                 depth, scan, end = 1, match.end(), len(source)
                 while True:
                     inner = tag_re.search(source, scan)
@@ -3208,7 +3208,7 @@ def mask_doc_code(doc):
                         continue
                     blocked, seq_custom = False, dict(base_custom)
                     for mid in open_mids:
-                        if (mid.group(2).lower() in {"svg", "math"} and not any(name in {"mtext", "foreignobject", "annotation-xml"} for name in [m.group(2).lower() for m in open_mids])) or mid.group(2).lower() in {"iframe", "template", "plaintext", "script", "style", "title", "textarea", "xmp"} or (mid.group(2).lower() == "defs" and any(m.group(2).lower() == "svg" for m in open_mids)) or (mid.group(2).lower() == "annotation-xml" and not re.search(r"(?:^|\s)encoding\s*=\s*(?:\"(?:text/html|application/xhtml\+xml)\"|'(?:text/html|application/xhtml\+xml)'|(?:text/html|application/xhtml\+xml))(?=[\s/>])", re.sub(r"\w[\w:.-]*\s*=\s*(?:\"[^\"]*\"|'[^']*')", lambda m: m.group(0) if m.group(0).lower().startswith("encoding") else " ", mid.group(3)), flags=re.I)) or (non_rendered(mid.group(2).lower(), mid.group(3), seq_custom) and not (re.search(r"(?<!content-)visibility\s*:\s*(hidden|collapse)", mid.group(3), flags=re.I) and not non_rendered(mid.group(2).lower(), re.sub(r"(?<!content-)visibility\s*:[^;'\"]*;?", "", mid.group(3), flags=re.I), seq_custom))):
+                        if (mid.group(2).lower() in {"svg", "math"} and not (any(name in {"mtext", "foreignobject"} for name in [m.group(2).lower() for m in open_mids]) or ("annotation-xml" in [m.group(2).lower() for m in open_mids] and "math" in [m.group(2).lower() for m in open_mids]))) or mid.group(2).lower() in {"iframe", "template", "plaintext", "script", "style", "title", "textarea", "xmp"} or (mid.group(2).lower() == "defs" and any(m.group(2).lower() == "svg" for m in open_mids)) or (mid.group(2).lower() == "annotation-xml" and not re.search(r"(?:^|\s)encoding\s*=\s*(?:\"(?:text/html|application/xhtml\+xml)\"|'(?:text/html|application/xhtml\+xml)'|(?:text/html|application/xhtml\+xml))(?=[\s/>]|$)", re.sub(r"\w[\w:.-]*\s*=\s*(?:\"[^\"]*\"|'[^']*')", lambda m: m.group(0) if m.group(0).lower().startswith("encoding") else " ", mid.group(3)), flags=re.I)) or (non_rendered(mid.group(2).lower(), mid.group(3), seq_custom) and not (re.search(r"(?<!content-)visibility\s*:\s*(hidden|collapse)", mid.group(3), flags=re.I) and not non_rendered(mid.group(2).lower(), re.sub(r"(?<!content-)visibility\s*:[^;'\"]*;?", "", mid.group(3), flags=re.I), seq_custom))):
                             blocked = True; break
                         for name, val in re.findall(r"(--[\w-]+)\s*:\s*([^;]+)", html.unescape(mid.group(3))):
                             seq_custom[name] = (val.strip().strip(chr(34)+chr(39)), False)
@@ -3225,7 +3225,9 @@ def mask_doc_code(doc):
                             scan_pos = scan_pos + raw_close.end() if raw_close else len(segment)
                             continue
                         child_tag, inner_tag = child.group(2).lower(), inner.group(2).lower()
-                        if not inner.group(1) and ((child_tag == "p" and inner_tag in {"div", "p", "section", "article", "ul", "ol", "table", "form", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "address", "aside", "details", "dialog", "dl", "fieldset", "figcaption", "figure", "footer", "header", "hgroup", "hr", "listing", "main", "menu", "nav", "search", "summary", "xmp", "center", "dir"}) or (child_tag == "li" and inner_tag == "li") or (child_tag in {"dt", "dd"} and inner_tag in {"dt", "dd"}) or (child_tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and inner_tag in {"h1", "h2", "h3", "h4", "h5", "h6"}) or (child_tag in {"a", "button"} and inner_tag == child_tag) or (child_tag == "option" and inner_tag in {"option", "optgroup"}) or (child_tag in {"td", "th"} and inner_tag in {"td", "th", "tr"}) or (child_tag == "tr" and inner_tag == "tr") or (child_tag in {"thead", "tbody", "tfoot"} and inner_tag in {"thead", "tbody", "tfoot"})):
+                        if not inner.group(1) and ((child_tag == "p" and inner_tag in {"div", "p", "section", "article", "ul", "ol", "table", "form", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "address", "aside", "details", "dialog", "dl", "fieldset", "figcaption", "figure", "footer", "header", "hgroup", "hr", "listing", "main", "menu", "nav", "search", "summary", "xmp", "center", "dir"}) or (child_tag == "li" and inner_tag == "li") or (child_tag in {"dt", "dd"} and inner_tag in {"dt", "dd"}) or (child_tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and inner_tag in {"h1", "h2", "h3", "h4", "h5", "h6"}) or (child_tag in {"a", "button"} and inner_tag == child_tag) or (child_tag == "option" and inner_tag in {"option", "optgroup"}) or (child_tag in {"td", "th"} and inner_tag in {"td", "th", "tr", "caption", "colgroup", "thead", "tbody", "tfoot"}) or (child_tag == "tr" and inner_tag == "tr") or (child_tag in {"thead", "tbody", "tfoot"} and inner_tag in {"thead", "tbody", "tfoot"})):
+                            vend = inner.start(); break
+                        if inner.group(1) and inner_tag in {"table", "select", "ul", "ol", "menu", "dl"}:
                             vend = inner.start(); break
                         if inner_tag != child_tag:
                             continue
