@@ -2782,7 +2782,7 @@ def mask_doc_code(doc):
         out, index = [], 0
         for match in re.finditer(r"<!--(.*?)-->|<!--(.*)", source, flags=re.S):
             before = source[:match.start()].lower()
-            if before.rfind("<script") > before.rfind("</script"):
+            if any(before.rfind("<" + raw) > before.rfind("</" + raw) for raw in ("script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes")):
                 continue
             out.append(source[index:match.start()]); out.append(mask_comment_keep_raw(match)); index = match.end()
         out.append(source[index:])
@@ -2901,6 +2901,9 @@ def mask_doc_code(doc):
                 val = css_unescape(raw)
                 important = bool(re.search(r"![ \t\n\r\f]*important$", val, flags=re.I))
                 val = re.sub(r"![ \t\n\r\f]*important$", "", val, flags=re.I).strip(" \t\n\r\f")
+                env = re.fullmatch(r"env\(\s*([\w-]+)\s*(?:,(.*))?\)", val, flags=re.S | re.I)
+                if env:
+                    val = env.group(2).strip(" \t\n\r\f") if env.group(2) is not None and not env.group(1).lower().startswith("safe-area-inset") else "initial"
                 had_var = bool(re.search(r"var\(", val, flags=re.I))
                 val = css_unescape(resolve(val)).lower().strip(" \t\n\r\f")
                 tokens = val.split()
@@ -2921,12 +2924,7 @@ def mask_doc_code(doc):
                     if visibility is None or important or not visibility[1]:
                         visibility = (val, important)
                 elif not grammar:
-                    env = re.fullmatch(r"env\(\s*([\w-]+)\s*(?:,(.*))?\)", val, flags=re.S)
-                    if env and not env.group(1).startswith("safe-area-inset") and env.group(2) is not None:
-                        val = env.group(2).strip(" \t\n\r\f")
-                        if val not in valid:
-                            val = "initial"
-                    elif had_var or env:
+                    if had_var:
                         val = "initial"
                     else:
                         continue
@@ -2984,6 +2982,8 @@ def mask_doc_code(doc):
                     continue
                 if tag == "script" and "<!--" in source[scan:inner.start()]:
                     script_escape = max(script_escape, 1)
+                    if script_escape == 1 and "-->" in source[scan:inner.start()]:
+                        script_escape = 0
                 if tag == "script" and not inner.group(1) and name == "script" and script_escape == 1:
                     script_escape = 2
                     scan = inner.end()
@@ -2992,13 +2992,15 @@ def mask_doc_code(doc):
                     script_escape = 1
                     scan = inner.end()
                     continue
-                if name == "button":
-                    button_depth = max(0, button_depth + (-1 if inner.group(1) else 1))
-                if not inner.group(1) and not button_depth and ((tag == "p" and name in {"address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "center", "dialog", "dir", "header", "hgroup", "hr", "listing", "main", "menu", "nav", "ol", "p", "pre", "search", "section", "summary", "table", "ul", "xmp"}) or (tag == "li" and name == "li" and not list_depth) or (tag in {"dt", "dd"} and name in {"dt", "dd"}) or (tag in {"td", "th"} and name in {"td", "th", "tr"}) or (tag == "option" and name in {"option", "optgroup"}) or (tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and name in {"h1", "h2", "h3", "h4", "h5", "h6"} and not seen_start) or (tag == "tr" and name == "tr") or (tag in {"a", "button"} and name == tag)):
+                if tag == "script" and script_escape == 1 and "-->" in source[scan:inner.start()]:
+                    script_escape = 0
+                if not inner.group(1) and (not button_depth or (tag in {"a", "button"} and name == tag)) and ((tag == "p" and name in {"address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "center", "dialog", "dir", "header", "hgroup", "hr", "listing", "main", "menu", "nav", "ol", "p", "pre", "search", "section", "summary", "table", "ul", "xmp"}) or (tag == "li" and name == "li" and not list_depth) or (tag in {"dt", "dd"} and name in {"dt", "dd"}) or (tag in {"td", "th"} and name in {"td", "th", "tr"}) or (tag == "option" and name in {"option", "optgroup"}) or (tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and name in {"h1", "h2", "h3", "h4", "h5", "h6"} and not seen_start) or (tag == "tr" and name == "tr") or (tag in {"a", "button"} and name == tag)):
                     end = inner.start()
                     break
                 if tag == "li" and name in {"ul", "ol"}:
                     list_depth = max(0, list_depth + (-1 if inner.group(1) else 1))
+                if name in {"applet", "button", "caption", "marquee", "object", "table", "td", "th", "template"}:
+                    button_depth = max(0, button_depth + (-1 if inner.group(1) else 1))
                 if not inner.group(1):
                     seen_start = True
                 scan = inner.end()
