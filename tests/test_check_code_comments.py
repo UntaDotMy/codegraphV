@@ -1408,6 +1408,14 @@ class CodeCommentGateTests(unittest.TestCase):
             ("lib.rs", "/// Example: ``` rust\n/// @param value: v.\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// Example: ~~~rust ignore\n/// @param value: v.\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// Example: ``` @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Usage: ```rust ignore\n/// @param value: v.\n/// ```\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// See: ```rust ignore\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Examples: ```rust ignore\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Example — ```rust ignore\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Usage: ``` @param value: v.\nfn g(value: u8) {}\n"),
+            ("sample.js", "/** Usage: ```js ignore\n * @param value: v.\n */\nfunction g(value) {}\n"),
+            ("sample.py", "def g(value):\n    \"\"\"Usage: ```python ignore\n    @param value: v.\n    \"\"\"\n    pass\n"),
+            ("lib.rs", "#[doc = \"Usage: ```rust ignore\"]\n#[doc = \"@param value: v.\"]\nfn g(value: u8) {}\n"),
         ):
             self.assertIn("C003", self.codes(self.scan(name, text)), text)
         for name, text in (
@@ -1427,6 +1435,8 @@ class CodeCommentGateTests(unittest.TestCase):
             ("lib.rs", "/// @param `_value`: v.\nfn g(_value: u8) {}\n"),
             ("sample.js", "/** @param `$value`: v. */\nfunction g($value) {}\n"),
             ("lib.rs", "/// Use ``` or ````\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("sample.js", "/** @param `value$`: v. */\nfunction g(value$) {}\n"),
+            ("sample.js", "/** @param `$`: v. */\nfunction g($) {}\n"),
         ):
             self.assertEqual([], self.scan(name, text), text)
         after_fence = "/// Use ``` to fence.\n/// ```\n/// example\n/// ```\n/// @param value: v.\nfn g(value: u8) {}\n"

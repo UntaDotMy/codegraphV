@@ -33,6 +33,11 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   other references under a limit, edge deduplication keeps a direct call
   over an unproven function-value variant of the same pair, and default
   callees list function values under "References (not calls)".
+  Callback-channel, event-emitter and Go function-field synthesized edges
+  now carry function-value identity propagated only from the matching
+  registration reference; fallback resolution stays unproven, so exact
+  surfaces keep those hops as context until a proven-identity producer
+  lands.
 - The code comment checker no longer credits `@param` examples written
   inside Markdown code spans or fenced code blocks in documentation,
   including fences after prose mentions or in block quotes and lists, or

@@ -2717,7 +2717,7 @@ def mask_doc_code(doc):
         if len(runs) == 1:
             intro = runs[0]
             rest = line[intro.end():]
-            if not rest.strip() or re.fullmatch(r"[^\s`~]+\s*(?:\*/)?\s*", rest) or re.search(r"\bexample\s*:\s*$", line[:intro.start()], re.I):
+            if not rest.strip() or re.fullmatch(r"[^\s`~]+\s*(?:\*/)?\s*", rest) or re.search(r"(?::|—|–|\s-)\s*$", line[:intro.start()]):
                 kept[-1] = line[:intro.start()]
                 inline_fence = intro.group(0)
     text = "\n".join(kept)
@@ -2752,7 +2752,7 @@ def mask_doc_code(doc):
                 continue
             content = text[index + run:closing]
             blank = not any(item.isalnum() for item in content)
-            name_span = re.fullmatch(r"\[?\*{0,2}(?:r#)?(?:\$?[_$]*[^\W\d_][\w\u0300-\u036f]*|\$?\d+|\$@|\$\*|_)(?:=[^\]\s]*)?\*?\]?", content.strip()) and re.search(r"@param[ \t]+$", "".join(out))
+            name_span = re.fullmatch(r"\[?\*{0,2}(?:r#)?(?:\$?[_$]*[^\W\d_][\w$\u0300-\u036f]*|\$?\d+|\$@|\$\*|\$|_)(?:=[^\]\s]*)?\*?\]?", content.strip()) and re.search(r"@param[ \t]+$", "".join(out))
             out.append(" " * run + content + " " * run if name_span else " " * (closing + run - index) if blank else "code".ljust(closing + run - index))
             index = closing + run
             continue
@@ -2764,7 +2764,7 @@ def mask_doc_code(doc):
 def documented_params(doc):
     """@param doc: documentation comment text."""
     doc = mask_doc_code(doc)
-    name = r"\[?\*{0,2}(?:r#)?(\$?[_$]*[^\W\d_][\w\u0300-\u036f]*|\$?\d+|\$@|\$\*|_)(?:=[^\]\s]*)?\]?"
+    name = r"\[?\*{0,2}(?:r#)?(\$?[_$]*[^\W\d_][\w$\u0300-\u036f]*|\$?\d+|\$@|\$\*|\$|_)(?:=[^\]\s]*)?\]?"
     found = []
     for pattern in (
         r"@param[ \t]+(?:\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}[ \t]*)?" + name + r"[ \t]*[-:\u2014][ \t]*(?=\S*[^\W_])\S",
