@@ -1453,6 +1453,11 @@ class CodeCommentGateTests(unittest.TestCase):
             ("lib.rs", "/// > Example:\n/// >\n/// >     @param value: v.\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// # Example\n///     @param value: v.\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// Use ``` zig should_panic(expected = \"x\").\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use ``` zig ignore.\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use ``` rust.\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "///  > Example:\n///  >\n///  >     @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Example\n/// ===\n///     @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Example\n/// ---\n///     @param value: v.\nfn g(value: u8) {}\n"),
         ):
             self.assertIn("C003", self.codes(self.scan(name, text)), text)
         for name, text in (

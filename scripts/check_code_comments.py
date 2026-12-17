@@ -2697,8 +2697,8 @@ def mask_doc_code(doc):
     for line in lines:
         marked = re.match(r"\s*(?:///?|/\*\*?|\*|#)(?: (?![ \t])| (?=[ \t]))?(.*)$", line)
         text = marked.group(1) if marked else line
-        while re.match(r"> ?", text):
-            text = re.sub(r"> ?", "", text, count=1)
+        while re.match(r" {0,3}> ?", text):
+            text = re.sub(r" {0,3}> ?", "", text, count=1)
         contents.append((text, True) if marked else (text, False))
     indents = [len(re.match(r"[ \t]*", text).group(0).expandtabs(4)) for text, _ in contents]
     plain = [indents[i] for i in range(1, len(lines)) if (lines[i].strip() or i == len(lines) - 1) and not contents[i][1]]
@@ -2737,13 +2737,13 @@ def mask_doc_code(doc):
             kept.append("")
             continue
         kept.append(line)
-        if re.match(r"#{1,6}(?:\s|$)", contents[index][0].strip()):
+        if re.match(r"(?:#{1,6}(?:\s|$)|=+\s*$|-{3,}\s*$)", contents[index][0].strip()):
             previous_blank = True
         runs = list(re.finditer(r"```+|~~~+", line))
         if len(runs) == 1:
             intro = runs[0]
             rest = line[intro.end():]
-            if rest.rstrip().endswith(")."):
+            if rest.rstrip().endswith(".") and re.search(r"(?:\)|ignore|should[-_]panic(?:\([^)]*\))?|no[-_]run|compile[-_]fail|allow[-_]fail|does[-_]not[-_]compile|editable|linenums|edition\d{4}|rust|rs|javascript|js|typescript|ts|python3?|py|java|cpp|go|sh|bash|json|toml|ya?ml|html|css|sql|markdown|md|text|txt|zig|nim|crystal|gleam)\.$", rest.rstrip(), re.I):
                 rest = rest.rstrip()[:-1]
             token = r"(?:=|(?=[^\s]*[A-Za-z0-9])[^\s`~!?]*[^\s`~!?.])"
             info = re.fullmatch(r"\s*(?:" + token + r"[ \t]+)*" + token + r"\s*(?:\*/)?\s*", rest)
