@@ -28,7 +28,7 @@ const { size = 36 } = Astro.props;
 		flex: none;
 	}
 	.plate {
-		fill: #0e242b;
+		fill: var(--cgv-brand-plate);
 	}
 	.trace {
 		fill: none;
@@ -36,22 +36,22 @@ const { size = 36 } = Astro.props;
 		stroke-linecap: round;
 	}
 	.trace-a {
-		stroke: #2dd4bf;
+		stroke: var(--cgv-brand-accent);
 	}
 	.trace-b {
-		stroke: #e6f2ef;
+		stroke: var(--cgv-brand-ink);
 	}
 	.node-a {
-		fill: #0e242b;
-		stroke: #2dd4bf;
+		fill: var(--cgv-brand-plate);
+		stroke: var(--cgv-brand-accent);
 		stroke-width: 2.4;
 	}
 	.node-b {
-		fill: #0e242b;
-		stroke: #e6f2ef;
+		fill: var(--cgv-brand-plate);
+		stroke: var(--cgv-brand-ink);
 		stroke-width: 2.4;
 	}
 	.via {
-		fill: #e08a5a;
+		fill: var(--cgv-brand-copper);
 	}
 </style>

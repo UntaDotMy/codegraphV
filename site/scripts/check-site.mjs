@@ -1,0 +1,117 @@
+/** Gate checks: contrast pairs, token literals, accuracy single source, chip gaps. */
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
+
+const root = new URL('..', import.meta.url).pathname;
+const read = (p) => readFileSync(join(root, p), 'utf8');
+let failures = 0;
+const fail = (msg) => { failures++; console.error(`FAIL ${msg}`); };
+
+/** @param hex: sRGB hex colour. */
+function luminance(hex) {
+	const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+		.map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+	return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+}
+/** @param a: foreground hex; @param b: background hex. */
+function ratio(a, b) {
+	const [x, y] = [luminance(a), luminance(b)];
+	return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+}
+
+const tokensCss = read('src/styles/tokens.css');
+/** @param block: CSS block text holding custom properties. */
+function vars(block) {
+	const out = {};
+	for (const m of block.matchAll(/(--[\w-]+):\s*(#[0-9a-fA-F]{6})/g)) out[m[1]] = m[2].toLowerCase();
+	return out;
+}
+const brand = vars(tokensCss.split(":root[data-theme='light']")[0]);
+const light = { ...brand, ...vars(tokensCss.split(":root[data-theme='dark']")[0]) };
+const dark = { ...brand, ...vars(tokensCss.split(":root[data-theme='dark']")[1]) };
+
+// Every small-text foreground on the background it actually sits on.
+const pairs = [
+	['--cgv-ink', '--cgv-bg'], ['--cgv-ink', '--cgv-surface'],
+	['--cgv-ink', '--cgv-accent-soft'], ['--cgv-muted', '--cgv-bg'],
+	['--cgv-muted', '--cgv-surface'], ['--cgv-accent-text', '--cgv-bg'],
+	['--cgv-accent-text', '--cgv-surface'], ['--cgv-accent-text', '--cgv-accent-soft'],
+	['--cgv-copper-text', '--cgv-bg'], ['--cgv-copper-text', '--cgv-surface'],
+	['--cgv-warn-text', '--cgv-warn-soft'], ['--cgv-warn-text', '--cgv-surface'],
+	['--cgv-accent-ink', '--cgv-accent'], ['--sl-color-gray-3', '--cgv-bg'],
+	['--sl-color-gray-3', '--cgv-surface'], ['--sl-color-gray-4', '--cgv-bg'],
+	['--sl-color-gray-4', '--cgv-surface'],
+];
+for (const [name, theme] of [['light', light], ['dark', dark]]) {
+	for (const [fg, bg] of pairs) {
+		const r = ratio(theme[fg], theme[bg]);
+		console.log(`${name} ${fg} on ${bg}: ${r.toFixed(2)}`);
+		if (r < 4.5) fail(`contrast ${name} ${fg} on ${bg} = ${r.toFixed(2)} < 4.5`);
+	}
+}
+for (const [fg, bg] of [
+	['--cgv-brand-accent', '--cgv-brand-plate'],
+	['--cgv-brand-ink', '--cgv-brand-plate'],
+	['--cgv-brand-on-accent', '--cgv-brand-accent'],
+	['--cgv-brand-on-accent', '--cgv-brand-accent-hover'],
+	['--cgv-code-ink', '--cgv-code-bg'],
+]) {
+	const theme = fg.startsWith('--cgv-code') ? light : brand;
+	const r = ratio(theme[fg], theme[bg]);
+	console.log(`brand ${fg} on ${bg}: ${r.toFixed(2)}`);
+	if (r < 4.5) fail(`contrast brand ${fg} on ${bg} = ${r.toFixed(2)} < 4.5`);
+}
+
+/** @param dir: directory to walk for source files. */
+function walk(dir) {
+	return readdirSync(join(root, dir)).flatMap((name) => {
+		const p = join(dir, name);
+		return statSync(join(root, p)).isDirectory() ? walk(p) : [p];
+	});
+}
+const sources = [...walk('src'), ...walk('public'), 'astro.config.mjs', 'README.md'];
+const brandValues = new Set(Object.values(brand));
+for (const file of sources) {
+	if (file === 'src/styles/tokens.css') continue;
+	for (const m of read(file).matchAll(/#[0-9a-fA-F]{6}\b/g)) {
+		const hex = m[0].toLowerCase();
+		// Written brand exceptions: static favicon, Expressive Code config and
+		// meta theme-color cannot read CSS variables; values must match tokens.
+		const allowed = (file === 'public/favicon.svg' && brandValues.has(hex))
+			|| (file === 'astro.config.mjs' && (hex === dark['--cgv-line'] || hex === brand['--cgv-brand-plate']))
+			|| (file === 'src/lib/site-facts.ts' && hex === brand['--cgv-brand-plate']);
+		if (!allowed) fail(`hex literal ${hex} outside tokens.css in ${file}`);
+	}
+}
+
+const facts = read('src/lib/site-facts.ts');
+const accuracyValues = [...facts.matchAll(/value: (0\.\d{4})/g)].map((m) => m[1]);
+const exactPass = facts.match(/exactPass: '([\d/]+)'/)[1];
+for (const file of sources) {
+	if (file === 'src/lib/site-facts.ts') continue;
+	const text = read(file);
+	for (const m of text.matchAll(/\b0\.\d{4}\b|\b\d{3,}\/\d{3,}\b/g)) {
+		// README cannot import facts; its numbers must equal the single source.
+		const synced = file === 'README.md' && (accuracyValues.includes(m[0]) || m[0] === exactPass);
+		if (!synced) fail(`hardcoded accuracy ${m[0]} in ${file}; use AccuracyFacts/site-facts`);
+	}
+	for (const old of ['0.7218', '0.8006']) {
+		if (text.includes(old)) fail(`stale accuracy ${old} in ${file}`);
+	}
+}
+
+const trace = read('src/components/GraphTrace.astro');
+const chips = [...trace.matchAll(/<rect x="(\d+)" y="(\d+)" width="(\d+)" height="36"/g)]
+	.map((m) => ({ x: +m[1], y: +m[2], w: +m[3], h: 36 }));
+for (let i = 0; i < chips.length; i++) {
+	for (let j = i + 1; j < chips.length; j++) {
+		const a = chips[i]; const b = chips[j];
+		const dx = Math.max(0, Math.max(a.x - (b.x + b.w), b.x - (a.x + a.w)));
+		const dy = Math.max(0, Math.max(a.y - (b.y + b.h), b.y - (a.y + a.h)));
+		const gap = Math.hypot(dx, dy);
+		if (gap < 8) fail(`GraphTrace chip gap ${gap.toFixed(1)} < 8 between chips ${i} and ${j}`);
+	}
+}
+console.log(`GraphTrace chips: ${chips.length}, all pair gaps >= 8 checked`);
+console.log(failures ? `${failures} failure(s)` : 'check-site: all pass');
+process.exit(failures ? 1 : 0);

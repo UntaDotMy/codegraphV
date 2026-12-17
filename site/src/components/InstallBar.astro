@@ -60,7 +60,7 @@ const parts = command.split('/');
 		font-weight: 700;
 		letter-spacing: 0.06em;
 		text-transform: uppercase;
-		color: #2dd4bf;
+		color: var(--cgv-brand-accent);
 		white-space: nowrap;
 	}
 	code {
@@ -77,21 +77,27 @@ const parts = command.split('/');
 	button {
 		display: inline-flex;
 		align-items: center;
+		justify-content: center;
+		flex: none;
 		gap: 0.4rem;
 		min-width: 44px;
 		min-height: 44px;
 		padding: 0.5rem 0.85rem;
 		border: 0;
 		border-radius: var(--cgv-radius-sm);
-		background: #2dd4bf;
-		color: #08181c;
+		background: var(--cgv-brand-accent);
+		color: var(--cgv-brand-on-accent);
 		font-family: var(--cgv-font-mono);
 		font-size: 0.82rem;
 		font-weight: 700;
 		cursor: pointer;
 	}
+	button svg {
+		flex: none;
+		align-self: center;
+	}
 	button:hover {
-		background: #7deddc;
+		background: var(--cgv-brand-accent-hover);
 	}
 	@media (max-width: 560px) {
 		.label {

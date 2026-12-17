@@ -3,6 +3,8 @@ title: The Knowledge Graph
 description: The node and edge kinds the graph is built from.
 ---
 
+import AccuracyFacts from '../../../components/AccuracyFacts.astro';
+
 codegraphV stores three things: **nodes** (symbols and files), **edges** (relationships between them), and **files**. Every node and edge carries an exact `kind`, drawn from a fixed vocabulary so queries are consistent across languages.
 
 ## Node kinds
@@ -28,5 +30,4 @@ See the [CLI](../../reference/cli/) and [MCP Server](../../reference/mcp-server/
 
 In exact answers, a synthesized hop without proven function-value identity
 stays `~` context that asserts nothing; only proven hops are asserted as
-edges. Retrieval accuracy is below the project's 1.0 gate (recall 0.7262,
-precision 0.7993, completeness 0.7632).
+edges. Retrieval accuracy is below the project's 1.0 gate (<AccuracyFacts />).

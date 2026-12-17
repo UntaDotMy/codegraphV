@@ -3,7 +3,6 @@ import '@fontsource-variable/space-grotesk';
 import '@fontsource-variable/jetbrains-mono';
 import '../styles/tokens.css';
 import AccuracyMeter from '../components/AccuracyMeter.astro';
-import ComparisonChart from '../components/ComparisonChart.astro';
 import FeatureRow from '../components/FeatureRow.astro';
 import GraphTrace from '../components/GraphTrace.astro';
 import InstallBar from '../components/InstallBar.astro';
@@ -30,7 +29,7 @@ const stars = await getStarsLabel();
 		<meta property="og:title" content="codegraphV" />
 		<meta property="og:description" content="Trace code. Query the map." />
 		<meta property="og:type" content="website" />
-		<meta name="theme-color" content="#0e242b" />
+		<meta name="theme-color" content={facts.brandThemeColor} />
 		<script is:inline>
 			const saved = new URLSearchParams(location.search).get('theme') || localStorage.getItem('starlight-theme');
 			const theme = saved || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
@@ -47,7 +46,7 @@ const stars = await getStarsLabel();
 			<nav class="nav-links" aria-label="Main">
 				<a href={`${base}/getting-started/introduction/`}>Docs</a>
 				<a class="opt" href={`${base}/reference/languages/`}>Languages</a>
-				<a href={facts.repo}>GitHub</a>
+				<a class="gh" href={facts.repo}>GitHub</a>
 				<a class="star" href={`${facts.repo}/stargazers`} aria-label={`${stars} GitHub stars`}>
 					<span aria-hidden="true">★</span>{stars}
 				</a>
@@ -87,7 +86,6 @@ const stars = await getStarsLabel();
 			</section>
 
 			<AccuracyMeter />
-			<ComparisonChart />
 		</main>
 
 		<footer class="foot">
@@ -98,7 +96,7 @@ const stars = await getStarsLabel();
 			<p>Independent Rust rewrite. Original CodeGraph credited in the repository.</p>
 			<nav aria-label="Footer">
 				<a href={`${base}/getting-started/introduction/`}>Docs</a>
-				<a href={facts.repo}>GitHub</a>
+				<a class="gh" href={facts.repo}>GitHub</a>
 				<a href={facts.releases}>Releases</a>
 				<a href={`${facts.repo}/blob/main/LICENSE`}>MIT</a>
 			</nav>
@@ -165,7 +163,7 @@ const stars = await getStarsLabel();
 				text-decoration: none;
 			}
 			.wordmark strong {
-				color: var(--cgv-copper);
+				color: var(--cgv-copper-text);
 			}
 			.wordmark.small {
 				font-size: 1.1rem;
@@ -184,7 +182,7 @@ const stars = await getStarsLabel();
 				text-decoration: none;
 			}
 			.nav-links a:hover {
-				color: var(--cgv-accent);
+				color: var(--cgv-accent-text);
 				text-decoration: underline;
 				text-underline-offset: 4px;
 			}
@@ -274,12 +272,12 @@ const stars = await getStarsLabel();
 				background: var(--cgv-surface);
 			}
 			.btn.ghost:hover {
-				border-color: var(--cgv-accent);
-				color: var(--cgv-accent);
+				border-color: var(--cgv-accent-text);
+				color: var(--cgv-accent-text);
 			}
 			.btn.text {
 				padding-inline: 0.4rem;
-				color: var(--cgv-accent);
+				color: var(--cgv-accent-text);
 			}
 			.fineprint {
 				margin: 0.85rem 0 0;
@@ -326,7 +324,7 @@ const stars = await getStarsLabel();
 				text-decoration: none;
 			}
 			.foot nav a:hover {
-				color: var(--cgv-accent);
+				color: var(--cgv-accent-text);
 				text-decoration: underline;
 				text-underline-offset: 4px;
 			}
@@ -343,6 +341,14 @@ const stars = await getStarsLabel();
 						opacity: 0;
 						translate: 0 10px;
 					}
+				}
+			}
+			@media (max-width: 560px) {
+				.nav-links .gh {
+					display: none;
+				}
+				.wordmark {
+					font-size: 1.15rem;
 				}
 			}
 			@media (max-width: 900px) {

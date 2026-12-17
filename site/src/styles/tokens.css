@@ -8,6 +8,13 @@
 	--cgv-radius: 16px;
 	--cgv-radius-lg: 18px;
 	--cgv-radius-sm: 14px;
+	/* Fixed brand plate: logo, install bar and favicon share these values. */
+	--cgv-brand-plate: #0e242b;
+	--cgv-brand-accent: #2dd4bf;
+	--cgv-brand-accent-hover: #7deddc;
+	--cgv-brand-ink: #e6f2ef;
+	--cgv-brand-copper: #e08a5a;
+	--cgv-brand-on-accent: #08181c;
 }
 
 :root,
@@ -21,7 +28,10 @@
 	--cgv-accent-ink: #ffffff;
 	--cgv-accent-soft: #d9ede7;
 	--cgv-copper: #c25e2e;
+	--cgv-copper-text: #9a4a1e;
+	--cgv-accent-text: #0b6b5c;
 	--cgv-warn: #b45309;
+	--cgv-warn-text: #96400a;
 	--cgv-warn-soft: #fdf0e0;
 	--cgv-line: #c4d6d0;
 	--cgv-code-bg: #0e242b;
@@ -33,8 +43,8 @@
 	--sl-color-white: var(--cgv-ink);
 	--sl-color-gray-1: #1d3a3f;
 	--sl-color-gray-2: var(--cgv-muted);
-	--sl-color-gray-3: #557075;
-	--sl-color-gray-4: #7d979c;
+	--sl-color-gray-3: #47636a;
+	--sl-color-gray-4: #557075;
 	--sl-color-gray-5: #a9c0ba;
 	--sl-color-gray-6: var(--cgv-line);
 	--sl-color-gray-7: #dde8e3;
@@ -45,7 +55,7 @@
 	--sl-color-bg-inline-code: var(--cgv-accent-soft);
 	--sl-color-bg-accent: var(--cgv-accent);
 	--sl-color-text: var(--cgv-ink);
-	--sl-color-text-accent: var(--cgv-accent);
+	--sl-color-text-accent: var(--cgv-accent-text);
 	--sl-color-text-invert: #ffffff;
 	--sl-color-hairline: var(--cgv-line);
 	--sl-color-hairline-light: var(--cgv-line);
@@ -62,7 +72,10 @@
 	--cgv-accent-ink: #08181c;
 	--cgv-accent-soft: #123a3a;
 	--cgv-copper: #e08a5a;
+	--cgv-copper-text: #e08a5a;
+	--cgv-accent-text: #2dd4bf;
 	--cgv-warn: #f5b26b;
+	--cgv-warn-text: #f5b26b;
 	--cgv-warn-soft: #3a2a14;
 	--cgv-line: #21414a;
 	--cgv-code-bg: #061114;
@@ -75,7 +88,7 @@
 	--sl-color-gray-1: #d3e6e1;
 	--sl-color-gray-2: var(--cgv-muted);
 	--sl-color-gray-3: #8fb0aa;
-	--sl-color-gray-4: #6b8d93;
+	--sl-color-gray-4: #86a8ad;
 	--sl-color-gray-5: #40616a;
 	--sl-color-gray-6: var(--cgv-line);
 	--sl-color-gray-7: #122e36;
@@ -86,7 +99,7 @@
 	--sl-color-bg-inline-code: var(--cgv-accent-soft);
 	--sl-color-bg-accent: var(--cgv-accent);
 	--sl-color-text: var(--cgv-ink);
-	--sl-color-text-accent: var(--cgv-accent);
+	--sl-color-text-accent: var(--cgv-accent-text);
 	--sl-color-text-invert: #08181c;
 	--sl-color-hairline: var(--cgv-line);
 	--sl-color-hairline-light: var(--cgv-line);
@@ -170,7 +183,7 @@ starlight-toc a {
 	border-radius: 999px;
 }
 starlight-toc a[aria-current='true'] {
-	color: var(--cgv-accent);
+	color: var(--cgv-accent-text);
 	font-weight: 700;
 }
 .pagination-links a {
@@ -203,7 +216,7 @@ starlight-toc a[aria-current='true'] {
 	border-top: 1px solid var(--cgv-line);
 }
 .sl-markdown-content a {
-	color: var(--cgv-accent);
+	color: var(--cgv-accent-text);
 	text-underline-offset: 3px;
 }
 .sl-markdown-content table {

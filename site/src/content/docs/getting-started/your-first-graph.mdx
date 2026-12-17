@@ -3,6 +3,8 @@ title: Your First Graph
 description: Build an index and run the first queries against it.
 ---
 
+import AccuracyFacts from '../../../components/AccuracyFacts.astro';
+
 ## Index a project
 
 ```bash
@@ -36,5 +38,5 @@ before answering when files changed since the last sync, unless
 
 Add `--exact` to `query`, `callers`, `callees`, `impact` or `explore` for
 compact labelled facts instead of prose. Retrieval accuracy is below the
-project's 1.0 gate (recall 0.7262, precision 0.7993, completeness 0.7632),
+project's 1.0 gate (<AccuracyFacts />),
 so check important conclusions against the source.

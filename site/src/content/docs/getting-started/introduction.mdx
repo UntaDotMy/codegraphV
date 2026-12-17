@@ -3,6 +3,8 @@ title: Introduction
 description: What codegraphV is, and how it helps AI coding agents answer structural questions.
 ---
 
+import AccuracyFacts from '../../../components/AccuracyFacts.astro';
+
 codegraphV is an independent Rust rewrite of the original CodeGraph
 project. One native executable parses a codebase with
 [tree-sitter](https://tree-sitter.github.io/), stores symbols and edges in
@@ -24,8 +26,7 @@ between symbols.
 ## Accuracy limitation
 
 Retrieval accuracy is **below the project's 1.0 gate (FAIL)**: latest
-measured recall **0.7262**, precision **0.7993**, completeness
-**0.7632**, exact pass **872/1170**. codegraphV does not claim perfect
+measured **<AccuracyFacts exact />**. codegraphV does not claim perfect
 or 1.0 accuracy; answers can miss
 relevant symbols or edges, and important conclusions should be checked
 against the source.
