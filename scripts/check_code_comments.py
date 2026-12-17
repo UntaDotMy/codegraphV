@@ -986,10 +986,11 @@ def rust_attributes_end(code, start):
     while True:
         while index < len(code) and code[index].isspace():
             index += 1
-        if code[index:index + 2] != "#[":
+        opener = re.match(r"#\s*!?\s*\[", code[index:])
+        if not opener:
             return index
         depth = 0
-        cursor = index + 1
+        cursor = index + opener.end() - 1
         while cursor < len(code):
             if code[cursor] == "[":
                 depth += 1
@@ -1014,11 +1015,11 @@ def preceding_doc(lines, start, suffix):
             if "@param" in content:
                 return content, (start + 1, start + 1)
     index = start - 1
-    while index >= 0 and re.match(r"\s*(#\s*!?\s*\[|@\w+|\[)", lines[index]) and ("]" not in lines[index] or lines[index].rstrip().endswith("]")):
+    while index >= 0 and re.match(r"\s*(#\s*\[|@\w+|\[)", lines[index]) and ("]" not in lines[index] or lines[index].rstrip().endswith("]")):
         if lines[index].strip().startswith("#[doc") or "doc =" in lines[index] or "doc=" in lines[index]:
             break
         index -= 1
-    if index >= 0 and lines[index].strip().endswith(")]"):
+    if index >= 0 and lines[index].strip().endswith(")]") and not re.match(r"\s*#\s*!\s*\[", lines[index]):
         probe = index
         while probe >= 0 and "#[" not in lines[probe]:
             probe -= 1
@@ -1030,7 +1031,9 @@ def preceding_doc(lines, start, suffix):
             return lines[index][len(head):], (index + 1, index + 1)
     probe = start - 1
     while probe >= 0 and (re.match(r"\s*#\s*!?\s*\[", lines[probe]) or "@param" in lines[probe] or (probe < start - 1 and lines[probe].strip() and not re.search(r"[;{}]\s*$", mask_strings(lines[probe])))):
-        if re.match(r"\s*#\s*!?\s*\[\s*(?:cfg_attr\s*\(.*)?doc\s*=", lines[probe]):
+        if re.match(r"\s*#\s*!\s*\[", lines[probe]):
+            break
+        if re.match(r"\s*#\s*\[\s*(?:cfg_attr\s*\(.*)?doc\s*=", lines[probe]):
             segment = "\n".join(lines[probe:start])
             if "@param" in segment:
                 parts = re.findall(r'r#*"(.*?)"#*|r"(.*?)"|"((?:[^"\\]|\\.)*)"', segment, re.S)
@@ -1042,7 +1045,7 @@ def preceding_doc(lines, start, suffix):
         probe = index
         while probe >= 0 and not re.match(r"\s*#\s*!?\s*\[", lines[probe]):
             probe -= 1
-        if probe < 0:
+        if probe < 0 or probe == index and re.match(r"\s*#\s*!\s*\[", lines[probe]):
             break
         depth = sum(mask_strings(line).count("[") - mask_strings(line).count("]") for line in lines[probe:start + 1])
         segment = "\n".join(mask_strings(line) for line in lines[probe:start + 1])
@@ -1067,7 +1070,7 @@ def preceding_doc(lines, start, suffix):
             tail = block.rsplit("*/", 1)[1].strip() if "*/" in block else ""
             masked_tail = mask_strings(tail)
             attributes_end = rust_attributes_end(masked_tail, 0) if tail else None
-            only_attributes = attributes_end is not None and attributes_end > 0 and not masked_tail[attributes_end:].strip()
+            only_attributes = attributes_end is not None and attributes_end > 0 and not masked_tail[attributes_end:].strip() and not re.search(r"#\s*!\s*\[", masked_tail)
             if tail and not only_attributes and not (re.fullmatch(r"#\[.*\]", tail) or tail.startswith("#[") and masked_tail.count("[") > masked_tail.count("]")) and not tail.startswith("@"):
                 break
             collected.append((index + 1, lines[index]))
@@ -1087,7 +1090,7 @@ def same_line_block_doc(line, column):
     candidates = [match for match in re.finditer(r"/\*.*?\*/", line[:column]) if "@param" in match.group(0)]
     for match in reversed(candidates):
         between = mask_strings(line[match.end():column])
-        if ";" not in between and "}" not in between:
+        if ";" not in between and "}" not in between and not re.search(r"#\s*!\s*\[", between):
             blocked = False
             for opener in re.finditer(r"(?:\{|[^\W\d]\w*!\s*[\{\[\(])\s*", between):
                 attributes_end = rust_attributes_end(between, opener.end())
@@ -1448,6 +1451,8 @@ def rust_type_alias_pointer_offsets(code):
 def rust_doc_applies(code, doc_end, pos):
     """@param code: masked Rust source. @param doc_end: documentation end offset. @param pos: callable offset."""
     prefix = code[doc_end:pos]
+    if re.search(r"#\s*!\s*\[", prefix):
+        return False
     angle_depth = 0
     brace_depth = 0
     generic_let = False

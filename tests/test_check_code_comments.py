@@ -1087,6 +1087,28 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_rust_doc_inner_attribute_credit_regressions(self):
+        for text in (
+            "/** @param value: v. */ mod m { #![allow(dead_code)] fn g(value: u8) {} }\n",
+            "/** @param value: v. */ mod m { #![foo([[[1]]])] fn g(value: u8) {} }\n",
+            "/** @param value: v. */ mod m { fn g(value: u8) {} }\n",
+            "/** @param value: v. */ mod m { #[allow(dead_code)] fn g(value: u8) {} }\n",
+            "/** @param value: v. */ mod m {\n#![allow(dead_code)]\nfn g(value: u8) {}\n}\n",
+            "/** @param value: v. */ mod m { # ! [ allow(dead_code) ] fn g(value: u8) {} }\n",
+            "/** @param value: v. */ #![allow(dead_code)] fn g(value: u8) {}\n",
+            "/// @param value: v.\n#![allow(dead_code)]\nfn g(value: u8) {}\n",
+            "/// @param value: v.\n#[inline]\n#![allow(dead_code)]\nfn g(value: u8) {}\n",
+            "#![doc = \"@param value: v.\"]\nfn g(value: u8) {}\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
+        for text in (
+            "mod m { #![allow(dead_code)] /** @param value: v. */ fn g(value: u8) {} }\n",
+            "mod m {\n#![allow(dead_code)]\n/// @param value: v.\nfn g(value: u8) {}\n}\n",
+            "mod m { #![allow(dead_code)] /** @param value: v. */ #[inline] fn g(value: u8) {} }\n",
+            "/** @param value: v. */ # [ allow(dead_code) ] fn g(value: u8) {}\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+
 
 if __name__ == "__main__":
     unittest.main()
