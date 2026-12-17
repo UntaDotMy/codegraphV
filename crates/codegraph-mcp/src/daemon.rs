@@ -43,8 +43,68 @@ pub struct Endpoint {
 fn endpoint_path(root: &str) -> PathBuf {
     Path::new(&directory::get_code_graph_dir(root)).join("native-daemon.json")
 }
+/// Whether the endpoint file may be trusted as this user's daemon record.
+/// @param path endpoint file inspected before its port or token is used.
+#[cfg(unix)]
+fn endpoint_trusted(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
+    // SAFETY: geteuid has no preconditions and only reads process state.
+    meta.file_type().is_file() && meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o077 == 0
+}
+/// Whether the endpoint file may be trusted as this user's daemon record.
+/// @param path endpoint file inspected before its port or token is used.
+#[cfg(not(unix))]
+fn endpoint_trusted(_path: &Path) -> bool {
+    true
+}
 fn read_endpoint(root: &str) -> Option<Endpoint> {
-    serde_json::from_slice(&std::fs::read(endpoint_path(root)).ok()?).ok()
+    let path = endpoint_path(root);
+    if !endpoint_trusted(&path) {
+        return None;
+    }
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+/// HMAC-SHA256 of a message under a key, as lowercase hex.
+/// @param key secret key bytes; @param message bytes being proved.
+fn hmac_sha256(key: &[u8], message: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut block = [0u8; 64];
+    if key.len() > 64 {
+        block[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+    let mut inner = Sha256::new();
+    inner.update(block.map(|byte| byte ^ 0x36));
+    inner.update(message);
+    let mut outer = Sha256::new();
+    outer.update(block.map(|byte| byte ^ 0x5c));
+    outer.update(inner.finalize());
+    outer.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+/// Proof a peer holds the daemon token, without the token crossing the wire.
+/// @param token shared secret; @param label direction; @param nonce peer challenge.
+fn auth_proof(token: &str, label: &str, nonce: &str) -> String {
+    hmac_sha256(token.as_bytes(), format!("{label}:{nonce}").as_bytes())
+}
+/// A fresh 256-bit challenge or nonce, as lowercase hex.
+/// @param none randomness comes from the operating system.
+fn random_hex() -> io::Result<String> {
+    let mut random = [0u8; 32];
+    getrandom::fill(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
+    Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+/// Whether a challenge or nonce has the exact shape this protocol issues.
+/// @param value candidate challenge or nonce received from a peer.
+fn valid_nonce(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+/// Whether two proofs match, compared without an early exit on difference.
+/// @param expected proof computed locally; @param given proof from the peer.
+fn proof_matches(expected: &str, given: &str) -> bool {
+    expected.len() == given.len()
+        && expected.bytes().zip(given.bytes()).fold(0u8, |diff, (a, b)| diff | (a ^ b)) == 0
 }
 fn connect(endpoint: &Endpoint) -> io::Result<TcpStream> {
     let mut stream = TcpStream::connect_timeout(
@@ -53,21 +113,43 @@ fn connect(endpoint: &Endpoint) -> io::Result<TcpStream> {
     )?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    // The daemon proves it holds the token before this client sends anything
+    // worth reading: a planted endpoint or a squatter on a stale port gets a
+    // random challenge only, never the token or a query (upstream 1.6.4).
+    let challenge = random_hex()?;
     writeln!(
         stream,
         "{}",
-        json!({"token":endpoint.token,"version":env!("CARGO_PKG_VERSION")})
+        json!({"challenge":challenge,"version":env!("CARGO_PKG_VERSION")})
     )?;
+    let mut reader = BufReader::new(stream.try_clone()?);
     let mut line = String::new();
-    BufReader::new(&mut stream).read_line(&mut line)?;
+    reader.read_line(&mut line)?;
+    let reply: Value = serde_json::from_str(line.trim()).map_err(|_| auth_failed())?;
+    let nonce = reply["nonce"].as_str().filter(|nonce| valid_nonce(nonce));
+    let proven = reply["proof"]
+        .as_str()
+        .is_some_and(|proof| proof_matches(&auth_proof(&endpoint.token, "server", &challenge), proof));
+    let Some(nonce) = nonce.filter(|_| proven) else {
+        return Err(auth_failed());
+    };
+    writeln!(
+        stream,
+        "{}",
+        json!({"proof":auth_proof(&endpoint.token, "client", nonce)})
+    )?;
+    line.clear();
+    reader.read_line(&mut line)?;
     if line.trim() != "ok" {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "Native daemon authentication failed",
-        ));
+        return Err(auth_failed());
     }
     stream.set_read_timeout(None)?;
     Ok(stream)
+}
+/// The one refusal every failed daemon identity proof ends in.
+/// @param none the failure carries no detail a squatter could learn from.
+fn auth_failed() -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, "Native daemon authentication failed")
 }
 pub fn status(root: &str) -> Option<Value> {
     let endpoint = read_endpoint(root)?;
@@ -219,6 +301,12 @@ fn open_daemon(root: &str, executable: &Path) -> Result<Option<TcpStream>> {
     let mut child: Option<Child> = None;
     let mut spawned_at: Option<Instant> = None;
     let opened = loop {
+        let endpoint_file = endpoint_path(root);
+        if endpoint_file.exists() && !endpoint_trusted(&endpoint_file) {
+            // Another user's record, a link, or a loose-mode file: this daemon
+            // cannot prove it runs as this user, so serve in-process instead.
+            break None;
+        }
         if let Some(endpoint) = read_endpoint(root) {
             if handoff::proxy_uses_daemon_in_install(own, &endpoint.version, install_dir) {
                 match connect(&endpoint) {
@@ -520,14 +608,38 @@ pub fn run(root: &str, stop: &AtomicBool, idle_timeout: Duration) -> Result<()> 
                 if reader.by_ref().take(4096).read_line(&mut auth).is_err() {
                     return;
                 }
-                let valid = serde_json::from_str::<Value>(&auth).ok().is_some_and(|v| {
-                    v["token"] == token
-                        && handoff::daemon_accepts_client_in_install(
-                            env!("CARGO_PKG_VERSION"),
-                            v["version"].as_str().unwrap_or_default(),
-                            install_dir.as_deref(),
-                        )
+                let auth_value = serde_json::from_str::<Value>(&auth).ok();
+                let version_ok = auth_value.as_ref().is_some_and(|v| {
+                    handoff::daemon_accepts_client_in_install(
+                        env!("CARGO_PKG_VERSION"),
+                        v["version"].as_str().unwrap_or_default(),
+                        install_dir.as_deref(),
+                    )
                 });
+                // A current client proves token possession by challenge; the
+                // plain token stays accepted for a rollback proxy only.
+                let valid = version_ok
+                    && auth_value.as_ref().is_some_and(|v| {
+                        if v["token"] == token {
+                            return true;
+                        }
+                        let Some(challenge) = v["challenge"].as_str().filter(|c| valid_nonce(c)) else {
+                            return false;
+                        };
+                        let Ok(nonce) = random_hex() else { return false };
+                        let proof = auth_proof(&token, "server", challenge);
+                        if writeln!(stream, "{}", json!({"nonce":nonce,"proof":proof})).is_err() {
+                            return false;
+                        }
+                        let mut reply = String::new();
+                        if reader.by_ref().take(4096).read_line(&mut reply).is_err() {
+                            return false;
+                        }
+                        serde_json::from_str::<Value>(&reply)
+                            .ok()
+                            .and_then(|r| r["proof"].as_str().map(str::to_owned))
+                            .is_some_and(|given| proof_matches(&auth_proof(&token, "client", &nonce), &given))
+                    });
                 if !valid {
                     return;
                 }
@@ -752,5 +864,69 @@ mod control_tests {
                 ".", "test", &count, &count).unwrap();
             assert_eq!(stopped, method == "daemon/stop");
         }
+    }
+
+    #[test]
+    fn hmac_sha256_matches_the_rfc_4231_vector() {
+        assert_eq!(
+            hmac_sha256(&[0x0b; 20], b"Hi There"),
+            "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+        );
+        assert_ne!(auth_proof("token", "server", "aa"), auth_proof("token", "client", "aa"));
+    }
+    #[test]
+    fn a_squatter_never_receives_the_token_or_a_query() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (sent, received) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            sent.send(line).unwrap();
+            // The old impersonation: answer "ok" to whatever arrived.
+            let _ = writeln!(stream, "ok");
+        });
+        let endpoint = Endpoint {
+            pid: 1,
+            port,
+            token: "squatter-must-not-learn-this".into(),
+            project_path: ".".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+        };
+        let error = connect(&endpoint).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        let first_line = received.recv().unwrap();
+        assert!(!first_line.contains("squatter-must-not-learn-this"), "{first_line}");
+        assert!(first_line.contains("challenge"), "{first_line}");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn an_endpoint_file_must_be_private_and_not_a_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join(".codegraphV");
+        std::fs::create_dir_all(&data).unwrap();
+        let endpoint = Endpoint {
+            pid: 1,
+            port: 9,
+            token: "record".into(),
+            project_path: dir.path().to_string_lossy().into_owned(),
+            version: env!("CARGO_PKG_VERSION").into(),
+        };
+        let path = data.join("native-daemon.json");
+        std::fs::write(&path, serde_json::to_vec(&endpoint).unwrap()).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let root = dir.path().to_str().unwrap();
+        assert!(read_endpoint(root).is_some(), "a private record is trusted");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(read_endpoint(root).is_none(), "a loose-mode record is refused");
+        std::fs::remove_file(&path).unwrap();
+        let target = dir.path().join("elsewhere.json");
+        std::fs::write(&target, serde_json::to_vec(&endpoint).unwrap()).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(read_endpoint(root).is_none(), "a linked record is refused");
     }
 }

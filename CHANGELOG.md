@@ -22,6 +22,16 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- On a computer shared with other users, an agent session now proves the
+  background daemon it connects to holds that project's daemon token before
+  sending it anything, and the token itself no longer crosses the loopback
+  connection. An endpoint record that is a link, belongs to another user, or
+  is readable by group or others (Unix) is refused and the session is served
+  in-process instead, so another user can no longer stand in for the daemon
+  to read the session's queries or feed it made-up answers (upstream 1.6.4).
+
 ### Changed
 
 - The MCP `initialize` envelope no longer carries an inline `serverInfo`
