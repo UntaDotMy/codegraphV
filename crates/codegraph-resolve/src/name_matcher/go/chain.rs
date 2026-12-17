@@ -839,12 +839,13 @@ pub fn go_expr_type(expr: &str, at: usize, file_path: &str, index: Option<&GoSco
             other => other,
         };
     }
-    // `make(T, …)`, `new(T)`, `append(s, …)`.
-    if let Some(builtin) = re!(r"^(make|new|append)\s*\(").captures(s) {
+    // `make(T, …)`, `new(T)`, `append(s, …)`; a chain from one (`new(T).M()`)
+    // is read with the chains below.
+    if let Some(builtin) = re!(r"^(make|new|append)\s*\(").captures(s).filter(|c| {
+        let open = c.get(0).map_or(0, |m| m.end()) - 1;
+        go_closing_bracket(s, open) == Some(s.len() - 1)
+    }) {
         let open = builtin.get(0).map_or(0, |m| m.end()) - 1;
-        if go_closing_bracket(s, open) != Some(s.len() - 1) {
-            return Tri::Undefined;
-        }
         let first = go_split_top_level(&s[open + 1..s.len() - 1], ",").into_iter().next().map(|f| js_trim(&f).to_string()).unwrap_or_default();
         if first.is_empty() {
             return Tri::Undefined;
@@ -887,7 +888,8 @@ pub fn go_expr_type(expr: &str, at: usize, file_path: &str, index: Option<&GoSco
 
 /// Whether the value a Go declaration gives its name is a call or a conversion: `f(…)`,
 /// `pkg.F(…)`, `x.M(…)`, `T(x)`, `a.b().C(…)`, alone or as this name's place among several values
-/// (`a, b := f(), g()`). Not a `range` clause, a builtin's `make`/`new`/`append`, an assertion
+/// (`a, b := f(), g()`), a chain from a builtin's call too (`new(T).M()`). Not a `range` clause,
+/// a builtin's `make`/`new`/`append` that is the whole value, an assertion
 /// (`go_asserted_local_type` reads those) or a type switch's guard.
 fn go_value_is_call(local: &GoDecl, index: &GoScopeIndex) -> bool {
     let Some(GoValueAt { at, k, n }) = local.value else { return false };
@@ -904,7 +906,13 @@ fn go_value_is_call(local: &GoDecl, index: &GoScopeIndex) -> bool {
     if re!(r"\.\s*\([^()]*(?:\([^()]*\)[^()]*)*\)\s*$").is_match(value) {
         return false;
     }
-    re!(r"^\s*[A-Za-z_(][\s\S]*\)\s*$").is_match(value) && !re!(r"^\s*(?:new|make|append)\s*\(").is_match(value)
+    // A builtin's call that is the whole value; a chain from one is a call.
+    if let Some(builtin) = re!(r"^\s*(?:new|make|append)\s*\(").find(value) {
+        if go_closing_bracket(value, builtin.end() - 1) == Some(value.trim_end().len() - 1) {
+            return false;
+        }
+    }
+    re!(r"^\s*[A-Za-z_(][\s\S]*\)\s*$").is_match(value)
 }
 
 /// The type of the call or conversion a Go local's declaration gives it, read as the indexed and
