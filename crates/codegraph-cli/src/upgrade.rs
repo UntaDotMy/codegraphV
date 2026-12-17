@@ -62,6 +62,7 @@ fn binary_name() -> &'static str {
 }
 
 /// The version a binary reports (`codegraph 0.0.1` → `v0.0.1`).
+/// @param program - The binary to probe.
 fn reported_version(program: &Path) -> Option<String> {
     let mut command = Command::new(program);
     command.arg("--version").stdin(Stdio::null());
