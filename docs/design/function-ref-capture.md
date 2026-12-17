@@ -28,8 +28,41 @@ capture (tree-sitter.ts walkers, table-driven per language: src/extraction/funct
 ```
 
 `getCallers`/`getCallees`/`getImpactRadius` already traverse `references`, so
-registration sites surface with no graph-layer changes. The MCP callers/callees
-lists label them "via callback registration".
+registration sites surface with no graph-layer changes.
+
+**Exact and render contract.** A function handed on as a value is registration
+context, not dispatch. Exact `callers`, `callees`, `impact` and `explore`
+assert only a direct call or instantiation, or a synthesized dispatch whose
+function-value identity is recorded as proven, as `calls`. A `references`
+function-value edge is never asserted as `calls`, is never emitted as a `~at`
+call site, and never extends exact impact depth; in exact relations and in
+no-path exact explore it is listed as `~other` context, while an exact
+explore path that traverses it labels that hop `-references->`, never
+`-calls->`. A synthesized `calls` edge carrying a function-value marker
+without proven identity likewise stays context on every exact surface
+instead of becoming an asserted call, and narrow exact explore does not
+follow it as a call path. When one source/target/kind pair carries several
+variants, edge deduplication keeps a direct call first, a proven
+function-value variant second and an unproven variant last, so an unproven
+variant cannot hide a direct dispatch. Relation rows (per-definition and
+top-level union alike) and same-name representative definitions order direct
+calls first, proven function values second and other references last, before
+any limit applies, so registration rows cannot displace direct callers or
+callees. Exact explore ranks a `calls` hop before an `instantiates` hop
+before a `references` hop when several edges reach the same node. Default
+callees list a function value under "References (not calls)"; the "via
+callback registration" hop label is reserved for a proven function-value
+edge. No `calls` edge is synthesized for a function value by this contract,
+and no producer records proven identity yet: the consumer rules land first
+so later identity work cannot assert dispatch by accident.
+
+Exact output grammar: a `!exact <class> n=<facts>` header (with
+`truncated=<k>` when facts were cut), `S <name> <kind> <path>:<line>`
+symbol assertions, `E <from> -<kind>-> <to>` edge assertions,
+`P[<kind>] <a> -> <b> -> <c>` path assertions, and `~`-prefixed context
+lines (`~target`, `~context`, `~other`, `~at`, `~also`, `~depth`,
+`~no-path`) that are not assertions. `instantiates` asserts as `calls`;
+`~at` lists direct call-site lines only.
 
 Capture fires from three walkers (a node is only ever visited by one):
 `visitNode` (file/class scope), `visitForCallsAndStructure` (function bodies),
