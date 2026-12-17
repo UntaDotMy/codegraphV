@@ -75,10 +75,36 @@ fn no_root_schema_keeps_project_path_compact_on_all_nine_tools() {
             definition["name"]
         );
     }
+    // Optional numeric/boolean/integer types are compacted away in
+    // no-root discovery; names, required and enum stay advertised.
+    for definition in &definitions {
+        let schema = &definition["inputSchema"];
+        let required = schema["required"].as_array().cloned().unwrap_or_default();
+        for (name, property) in schema["properties"].as_object().unwrap() {
+            if required.iter().all(|v| v != name) {
+                assert!(
+                    !matches!(
+                        property["type"].as_str(),
+                        Some("number" | "boolean" | "integer")
+                    ),
+                    "{}: {name} keeps a compacted type",
+                    definition["name"]
+                );
+            }
+        }
+    }
+    let files = definitions
+        .iter()
+        .find(|d| d["name"] == "codegraphV_files")
+        .unwrap();
+    assert_eq!(
+        files["inputSchema"]["properties"]["format"]["enum"],
+        json!(["tree", "flat", "grouped", "package"])
+    );
     let compact = serde_json::to_string(&definitions).unwrap();
     assert!(
-        compact.len() <= 1902,
-        "no-root tools compact is {} bytes, over the 1902 budget",
+        compact.len() <= 1672,
+        "no-root tools compact is {} bytes, over the 1672 budget",
         compact.len()
     );
     let indexed = codegraph_mcp::tools::tool_definitions(false);
@@ -90,6 +116,12 @@ fn no_root_schema_keeps_project_path_compact_on_all_nine_tools() {
             definition["name"]
         );
     }
+    // Indexed discovery is unchanged: optional types stay advertised.
+    let search = indexed
+        .iter()
+        .find(|d| d["name"] == "codegraphV_search")
+        .unwrap();
+    assert_eq!(search["inputSchema"]["properties"]["limit"]["type"], "number");
 }
 
 #[test]

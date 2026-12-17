@@ -99,6 +99,30 @@ pub fn tool_definitions(require_project: bool) -> Vec<Value> {
             if schema["properties"].get("projectPath").is_none() {
                 schema["properties"]["projectPath"] = json!({});
             }
+            // Compact no-root discovery: names, required and enum stay;
+            // optional numeric/boolean types are handler-validated.
+            let required: Vec<String> = schema["required"]
+                .as_array()
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(|value| value.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(properties) = schema["properties"].as_object_mut() {
+                for (name, property) in properties {
+                    let compact_type = matches!(
+                        property["type"].as_str(),
+                        Some("number" | "boolean" | "integer")
+                    );
+                    if compact_type && !required.contains(name) {
+                        if let Some(property) = property.as_object_mut() {
+                            property.remove("type");
+                        }
+                    }
+                }
+            }
         }
     }
     definitions
