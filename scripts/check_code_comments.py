@@ -2780,9 +2780,9 @@ def mask_doc_code(doc):
     def mask_comments(source):
         """@param source: documentation text."""
         out, index = [], 0
-        for match in re.finditer(r"<!--->|<!-->|<!--(.*?)--!?>|<!--(.*)|<!\[CDATA\[.*?\]\]>|<\?.*?>|<![A-Za-z][^>]*>|</[^A-Za-z][^>]*>", source, flags=re.S):
+        for match in re.finditer(r"<!--->|<!-->|<!--(.*?)--!?>|<!--(.*)|<!\[CDATA\[.*?>|<\?.*?>|<![^>]*>|</[^A-Za-z][^>]*>", source, flags=re.S):
             before = re.sub(r"\"[^\"]*\"|'[^']*'", " ", "".join(out) + source[index:match.start()]).lower()
-            if any(before.rfind("<" + raw) > before.rfind("</" + raw) for raw in ("script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes")):
+            if any((re.search(r"<" + raw + r"(?=[\s/>])[^>]*>(?!.*</" + raw + r"\s*>)", before, flags=re.S)) for raw in ("script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes", "plaintext")):
                 continue
             out.append(source[index:match.start()]); out.append(mask_comment_keep_raw(match)); index = match.end()
         out.append(source[index:])
@@ -2833,7 +2833,7 @@ def mask_doc_code(doc):
                 index += 1
             out.append("".join(buf))
             return out
-        hidden, display, seen, custom, until_found, visibility = False, None, set(), dict(inherited or {}), False, None
+        hidden, display, seen, custom, until_found, visibility, css_vis = False, None, set(), dict(inherited or {}), False, None, None
         for attr in re.finditer(r"([A-Za-z_:][\w:.-]*)(?:\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'=<>`]+)))?", attrs):
             name = attr.group(1).lower()
             if name in seen:
@@ -2857,7 +2857,11 @@ def mask_doc_code(doc):
                     clean = css_unescape(val)
                     imp = bool(re.search(r"![ \t\n\r\f]*important$", clean, flags=re.I))
                     clean = re.sub(r"![ \t\n\r\f]*important$", "", clean, flags=re.I).strip(" \t\n\r\f")
-                    if prop not in custom or imp or not custom[prop][1]:
+                    if clean.lower() in {"inherit", "unset"} and prop in (inherited or {}):
+                        custom[prop] = (inherited or {})[prop]
+                    elif clean.lower() in {"inherit", "unset"}:
+                        custom[prop] = ("initial", imp)
+                    elif prop not in custom or imp or not custom[prop][1]:
                         custom[prop] = (clean, imp)
             graph = {name: set(re.findall(r"var\(\s*(--[\w-]+)", val[0], flags=re.I)) for name, val in custom.items()}
             def reaches(start, target, seen):
@@ -2893,7 +2897,7 @@ def mask_doc_code(doc):
                     out.append(result)
                     index = scan
             for prop, raw in parsed:
-                if prop not in {"display", "all", "content-visibility"}:
+                if prop not in {"display", "all", "content-visibility", "visibility"}:
                     continue
                 val = css_unescape(raw)
                 important = bool(re.search(r"![ \t\n\r\f]*important$", val, flags=re.I))
@@ -2910,6 +2914,10 @@ def mask_doc_code(doc):
                 if env:
                     val = env.group(2).strip(" \t\n\r\f") if env.group(2) is not None and env.group(1) not in known_env else "initial"
                 tokens = val.split()
+                if prop == "visibility" and val in {"visible", "hidden", "collapse", "initial", "unset", "inherit", "revert", "revert-layer"}:
+                    if css_vis is None or important or not css_vis[1]:
+                        css_vis = (val, important)
+                    continue
                 if prop == "content-visibility" and val in {"visible", "hidden", "auto", "initial", "unset", "inherit", "revert", "revert-layer"}:
                     if visibility is None or important or not visibility[1]:
                         visibility = ("visible" if val in {"initial", "unset", "inherit"} else "revert" if val.startswith("revert") else val, important)
@@ -2937,7 +2945,7 @@ def mask_doc_code(doc):
                     continue
                 if display is None or important or not display[1]:
                     display = (val, important)
-        return bool(display and display[0] == "none") or bool(visibility and visibility[0] == "hidden") or bool(until_found and visibility and visibility[0] == "revert") or (hidden and ((until_found and not (visibility and visibility[0] in {"visible", "auto", "initial"})) or (not until_found and (display is None or display[0].startswith("revert")))))
+        return bool(css_vis and css_vis[0] in {"hidden", "collapse"}) or bool(display and display[0] == "none") or bool(visibility and visibility[0] == "hidden") or bool(until_found and visibility and visibility[0] == "revert") or (hidden and ((until_found and not (visibility and visibility[0] in {"visible", "auto", "initial"})) or (not until_found and (display is None or display[0].startswith("revert")))))
     def mask_non_rendered(source):
         """@param source: documentation text."""
         tag_re = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9-]*)((?:[^>\"']|\"[^\"]*\"|'[^']*')*)>", re.S)
@@ -2950,8 +2958,8 @@ def mask_doc_code(doc):
                 out.append(source[index:])
                 return "".join(out)
             tag = match.group(2).lower()
-            if not match.group(1) and tag in {"xmp", "plaintext"} and not non_rendered(tag, match.group(3)):
-                close = re.search(r"</" + tag + r"\s*>", source[match.end():], flags=re.I)
+            if not match.group(1) and tag in {"xmp", "plaintext", "textarea"} and not non_rendered(tag, match.group(3)):
+                close = re.search(r"</" + tag + r"(?:\s[^>]*)?/?>", source[match.end():], flags=re.I)
                 end = match.end() + close.end() if close else len(source)
                 out.append(source[index:end]); index = end; continue
             inherited = {}
@@ -2963,16 +2971,24 @@ def mask_doc_code(doc):
                         del stack[pos:]; break
             if match.group(1) or tag in void or not non_rendered(tag, match.group(3), inherited):
                 if not match.group(1) and tag not in void:
-                    style = re.search(r"style\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", match.group(3), flags=re.I)
+                    if stack and ((tag == "li" and stack[-1][0] == "li") or (tag in {"dt", "dd"} and stack[-1][0] in {"dt", "dd"}) or (tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and stack[-1][0] in {"h1", "h2", "h3", "h4", "h5", "h6"}) or stack[-1][0] == "p"):
+                        stack.pop()
+                    style = re.search(r"(?:^|\s)style\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))", match.group(3), flags=re.I)
                     props = {}
                     if style:
-                        for name, val in re.findall(r"(--[\w-]+)\s*:\s*([^;]+)", style.group(1) or style.group(2) or ""):
-                            props[name] = (val.strip(" \t\n\r\f"), False)
+                        css = re.sub(r"/\*.*?\*/", " ", html.unescape(next(g for g in style.groups() if g is not None)), flags=re.S)
+                        for name, val in re.findall(r"(--[\w-]+)\s*:\s*([^;]+)", css):
+                            imp = bool(re.search(r"!\s*important$", val.strip(), flags=re.I))
+                            val = re.sub(r"!\s*important$", "", val.strip(), flags=re.I).strip()
+                            if name not in props or imp or not props[name][1]:
+                                props[name] = (val, imp)
                     stack.append((tag, props))
                 out.append(source[index:match.end()])
                 index = match.end()
                 continue
             depth, end, scan, list_depth, button_depth, script_escape, seen_start, scope_depth = 1, len(source), match.end(), 0, 0, 0, 0, 0
+            if tag == "plaintext":
+                out.append(source[index:match.start()]); out.append(re.sub(r"[^\n]", " ", source[match.start():])); return "".join(out)
             while True:
                 inner = tag_re.search(source, scan)
                 if not inner:
@@ -3028,7 +3044,7 @@ def mask_doc_code(doc):
                 if not inner.group(1) and (not scope_depth and (tag != "p" or not button_depth)) and ((tag == "p" and name in {"address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "center", "dialog", "dir", "header", "hgroup", "hr", "listing", "main", "menu", "nav", "ol", "p", "pre", "search", "section", "summary", "table", "ul", "xmp"}) or (tag == "li" and name == "li" and not list_depth) or (tag in {"dt", "dd"} and name in {"dt", "dd"}) or (tag in {"td", "th"} and name in {"td", "th", "tr"}) or (tag == "option" and name in {"option", "optgroup"}) or (tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and name in {"h1", "h2", "h3", "h4", "h5", "h6"} and not seen_start) or (tag == "tr" and name == "tr") or (tag in {"a", "button"} and name == tag)):
                     end = inner.start()
                     break
-                if tag == "li" and name in {"ul", "ol"}:
+                if tag == "li" and name in {"ul", "ol", "menu"}:
                     if inner.group(1) and depth > 1:
                         depth -= 1
                     list_depth = max(0, list_depth + (-1 if inner.group(1) else 1))
