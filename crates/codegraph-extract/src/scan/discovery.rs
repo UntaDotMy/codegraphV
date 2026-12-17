@@ -427,14 +427,69 @@ pub fn classify_git_dir(abs_dir: &Path) -> GitDirKind {
     if !meta.is_file() {
         return GitDirKind::None;
     }
-    if let Ok(bytes) = std::fs::read(&git_path) {
-        if let Some(gitdir) = gitdir_pointer(&String::from_utf8_lossy(&bytes)) {
-            if is_worktree_gitdir(&gitdir) {
-                return GitDirKind::Worktree;
-            }
-        }
+    if git_file_names_worktree(&git_path) {
+        return GitDirKind::Worktree;
     }
     GitDirKind::Embedded
+}
+
+/// Whether a `.git` file points at a linked worktree's gitdir; unreadable is no.
+/// @param git_file - path of the `.git` file to read
+fn git_file_names_worktree(git_file: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(git_file) else { return false };
+    gitdir_pointer(&String::from_utf8_lossy(&bytes)).is_some_and(|gitdir| is_worktree_gitdir(&gitdir))
+}
+
+/// How long a folder seen not to be a linked worktree is taken to stay so.
+const LINKED_WORKTREE_RECHECK: Duration = Duration::from_millis(1000);
+/// Folders a probe remembers before it starts over, whatever the time.
+const LINKED_WORKTREE_MEMO_ENTRIES: usize = 50_000;
+
+/// Linked worktrees below the root, for matchers judging one path at a time:
+/// the watcher and a scoped sync. A full scan needs none of this — git never
+/// lists a nested worktree's files, and the walk meets its `.git` on the way
+/// down — but a lone path has no such context, so each folder above it is
+/// asked (one stat of a usually-absent `.git`). A folder seen clear is not
+/// re-asked until the memo ages out; a worktree is never remembered, so its
+/// files are in scope again at the next event once it stops being one. The
+/// root is never asked about: running inside a worktree indexes it.
+struct LinkedWorktreeProbe {
+    root_dir: PathBuf,
+    /// Root-relative folders seen clear since `since`, and when that began.
+    clear: Mutex<(HashSet<String>, std::time::Instant)>,
+}
+
+impl LinkedWorktreeProbe {
+    /// True when `rel` lies inside a linked worktree below the root, or is one.
+    /// @param rel - root-relative path, trailing slash for a directory
+    fn covers(&self, rel: &str) -> bool {
+        rel.match_indices('/').any(|(slash, _)| self.is_linked_worktree(&rel[..slash]))
+    }
+
+    /// Forget every clear folder, so the next path is judged from disk again.
+    fn forget(&self) {
+        self.clear.lock().unwrap_or_else(|e| e.into_inner()).0.clear();
+    }
+
+    /// Whether one root-relative folder is a linked worktree right now.
+    /// @param dir - root-relative folder, no trailing slash
+    fn is_linked_worktree(&self, dir: &str) -> bool {
+        {
+            let mut memo = self.clear.lock().unwrap_or_else(|e| e.into_inner());
+            if memo.1.elapsed() >= LINKED_WORKTREE_RECHECK || memo.0.len() >= LINKED_WORKTREE_MEMO_ENTRIES {
+                memo.0.clear();
+                memo.1 = std::time::Instant::now();
+            } else if memo.0.contains(dir) {
+                return false;
+            }
+        }
+        let git_file = self.root_dir.join(dir).join(".git");
+        if std::fs::metadata(&git_file).is_ok_and(|m| m.is_file()) && git_file_names_worktree(&git_file) {
+            return true;
+        }
+        self.clear.lock().unwrap_or_else(|e| e.into_inner()).0.insert(dir.to_string());
+        false
+    }
 }
 
 /// `/(^|[\\/])\.git[\\/](modules[\\/][^\\/]+[\\/])?worktrees[\\/]/`
@@ -532,6 +587,9 @@ pub struct ScopeIgnore {
     /// pattern. As a pattern, `src/` matched every `src/` below the root too, hiding a whole Maven
     /// monorepo's sources (#2849), and a folder named `[draft]` read as a glob.
     git_ignored_dirs: HashSet<String>,
+    /// Set only for matchers judging single paths (watcher, scoped sync); a full
+    /// scan's file list never holds a worktree's files, so it makes no such call.
+    linked_worktrees: Option<LinkedWorktreeProbe>,
 }
 
 impl ScopeIgnore {
@@ -543,13 +601,28 @@ impl ScopeIgnore {
         include_roots: Vec<String>,
     ) -> ScopeIgnore {
         embedded.sort_by(|a, b| utf16_len(&b.0).cmp(&utf16_len(&a.0)));
-        ScopeIgnore { root_matcher, embedded, defaults: defaults_only_ignore(), exclude, include, include_roots, git_ignored_dirs: HashSet::new() }
+        ScopeIgnore { root_matcher, embedded, defaults: defaults_only_ignore(), exclude, include, include_roots, git_ignored_dirs: HashSet::new(), linked_worktrees: None }
     }
 
     /// The same matcher with the directories git reports as ignored (see `git_ignored_dirs`).
     pub fn with_git_ignored_dirs(mut self, dirs: impl IntoIterator<Item = String>) -> ScopeIgnore {
         self.git_ignored_dirs = dirs.into_iter().collect();
         self
+    }
+
+    /// The same matcher also leaving out linked worktrees below `root_dir`.
+    /// @param root_dir - the indexed root the matcher judges paths under
+    fn with_linked_worktrees(mut self, root_dir: &Path) -> ScopeIgnore {
+        self.linked_worktrees = Some(LinkedWorktreeProbe { root_dir: root_dir.to_path_buf(), clear: Mutex::new((HashSet::new(), std::time::Instant::now())) });
+        self
+    }
+
+    /// Judge linked worktrees from disk again instead of the last second's memo;
+    /// a scoped sync calls this before it judges its paths.
+    pub fn recheck_linked_worktrees(&self) {
+        if let Some(probe) = &self.linked_worktrees {
+            probe.forget();
+        }
     }
 
     /// True when `rel` is one of `git_ignored_dirs` or lies inside one.
@@ -578,20 +651,23 @@ impl ScopeIgnore {
                 }
             }
         }
+        let mut by_rules = None;
         for (root, matcher) in &self.embedded {
             if let Some(inner) = rel.strip_prefix(root.as_str()) {
-                if inner.is_empty() {
-                    return Ok(false);
-                }
                 // Built-in defaults apply to the FULL path uniformly (#407).
-                return Ok(self.defaults.ignores(rel)? || matcher.ignores(inner)?);
+                by_rules = Some(!inner.is_empty() && (self.defaults.ignores(rel)? || matcher.ignores(inner)?));
+                break;
             }
         }
-        // Never prune a directory that leads to an embedded repo.
-        if rel.ends_with('/') && self.embedded.iter().any(|(root, _)| root.starts_with(rel)) {
-            return Ok(false);
-        }
-        Ok(self.root_matcher.ignores(rel)? || self.in_git_ignored_dir(rel))
+        let by_rules = match by_rules {
+            Some(v) => v,
+            // Never prune a directory that leads to an embedded repo.
+            None if rel.ends_with('/') && self.embedded.iter().any(|(root, _)| root.starts_with(rel)) => false,
+            None => self.root_matcher.ignores(rel)? || self.in_git_ignored_dir(rel),
+        };
+        // A linked worktree is asked about last, only for a path the rules leave
+        // in scope; `exclude` and `include` above are the user's word and win.
+        Ok(by_rules || self.linked_worktrees.as_ref().is_some_and(|probe| probe.covers(rel)))
     }
 }
 
@@ -599,6 +675,9 @@ impl ScopeIgnore {
 /// roots (the scanner discovers them during collection) pass them to skip
 /// rediscovery; otherwise they're discovered here (the watcher path).
 pub fn build_scope_ignore(root_dir: &Path, embedded_roots: Option<Vec<String>>) -> Res<ScopeIgnore> {
+    // No embedded roots handed in means single paths are judged (watcher, scoped
+    // sync), so linked worktrees below the root are left out too.
+    let single_path = embedded_roots.is_none();
     let roots = match embedded_roots {
         Some(r) => r,
         None => discover_embedded_repo_roots(root_dir)?,
@@ -610,8 +689,9 @@ pub fn build_scope_ignore(root_dir: &Path, embedded_roots: Option<Vec<String>>) 
     let root_matcher = build_default_ignore(root_dir);
     let embedded = roots.iter().map(|root| (root.clone(), build_default_ignore(&root_dir.join(root)))).collect();
     let include_roots = if include.is_some() { include_static_roots(&load_include_patterns(root_dir)) } else { Vec::new() };
-    Ok(ScopeIgnore::new(root_matcher, embedded, load_exclude_matcher(root_dir), include, include_roots)
-        .with_git_ignored_dirs(list_git_ignored_directories(root_dir)))
+    let scope = ScopeIgnore::new(root_matcher, embedded, load_exclude_matcher(root_dir), include, include_roots)
+        .with_git_ignored_dirs(list_git_ignored_directories(root_dir));
+    Ok(if single_path { scope.with_linked_worktrees(root_dir) } else { scope })
 }
 
 /// The `codegraph.json` `includeIgnored` pattern that opts in exactly the repo at `repo_dir`, a
@@ -1266,14 +1346,26 @@ fn scan_directory_walk<'a>(root_dir: &'a Path, on_progress: Option<ScanProgress<
             if let Some(own) = own {
                 active.push(Arc::new(own));
             }
-            let entries = match std::fs::read_dir(dir) {
-                Ok(e) => e,
+            let entries: Vec<_> = match std::fs::read_dir(dir) {
+                Ok(e) => e.flatten().collect(),
                 Err(error) => {
                     log_debug("Skipping unreadable directory", &[("dir", dir.display().to_string()), ("error", error.to_string())]);
                     return Ok(());
                 }
             };
-            for entry in entries.flatten() {
+            // A linked worktree below the root is a second view of a repo, not
+            // more code: git listing skips one, and this walk indexed it again
+            // beside its repo in a plain folder of repos. Its `.git` file is
+            // among the entries just read, so other folders cost nothing. The
+            // root is indexed whatever it is.
+            if !dir_rel.is_empty()
+                && entries.iter().any(|e| e.file_name() == ".git" && !e.file_type().is_ok_and(|t| t.is_dir()))
+                && git_file_names_worktree(&dir.join(".git"))
+            {
+                log_debug("Skipping linked git worktree", &[("dir", dir.display().to_string())]);
+                return Ok(());
+            }
+            for entry in entries {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 // Never descend into git internals or any CodeGraph data directory (#636).
                 if name == ".git" || is_codegraph_data_dir(&name) {
@@ -1484,6 +1576,66 @@ mod tests {
         files.sort();
         assert_eq!(files, vec!["src/a.ts", "src/gen/keep.ts"]);
         assert_eq!(stats.unsupported_by_extension.get(".md"), Some(&1));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn walk_skips_a_linked_worktree_beside_its_repo() {
+        let root = temp_root("worktree-walk");
+        write(&root, "repo/src/a.ts", "export const a = 1;");
+        write(&root, "repo/.git/HEAD", "ref: refs/heads/main\n");
+        write(&root, "repo-topic/src/a.ts", "export const a = 1;");
+        write(&root, "repo-topic/.git", "gitdir: /elsewhere/repo/.git/worktrees/repo-topic\n");
+        // A submodule checkout and an ordinary nested repo are distinct code.
+        write(&root, "sub/src/b.ts", "export const b = 1;");
+        write(&root, "sub/.git", "gitdir: ../repo/.git/modules/sub\n");
+        write(&root, "plain/src/c.ts", "export const c = 1;");
+        write(&root, "plain/.git/HEAD", "ref: refs/heads/main\n");
+        let mut files = scan_directory_walk(&root, None, None).unwrap();
+        files.sort();
+        assert_eq!(files, vec!["plain/src/c.ts", "repo/src/a.ts", "sub/src/b.ts"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn walk_indexes_the_root_itself_when_it_is_a_worktree() {
+        let root = temp_root("worktree-root");
+        write(&root, "src/a.ts", "export const a = 1;");
+        write(&root, ".git", "gitdir: /elsewhere/repo/.git/worktrees/root\n");
+        assert_eq!(scan_directory_walk(&root, None, None).unwrap(), vec!["src/a.ts"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn single_path_scope_leaves_out_a_linked_worktree() {
+        let root = temp_root("worktree-scope");
+        write(&root, "src/a.ts", "export const a = 1;");
+        write(&root, "topic/src/a.ts", "export const a = 1;");
+        write(&root, "topic/.git", "gitdir: /elsewhere/repo/.git/worktrees/topic\n");
+        let scope = build_scope_ignore(&root, None).unwrap();
+        assert!(scope.ignores("topic/src/a.ts").unwrap());
+        assert!(scope.ignores("topic/").unwrap());
+        assert!(!scope.ignores("src/a.ts").unwrap());
+        // A worktree is never remembered: once it stops being one, its files
+        // are in scope again at the next path, no recheck needed.
+        std::fs::remove_file(root.join("topic/.git")).unwrap();
+        assert!(!scope.ignores("topic/src/a.ts").unwrap());
+        // A clear folder is memoized until a recheck reads the disk again.
+        write(&root, "topic/.git", "gitdir: /elsewhere/repo/.git/worktrees/topic\n");
+        assert!(!scope.ignores("topic/src/a.ts").unwrap());
+        scope.recheck_linked_worktrees();
+        assert!(scope.ignores("topic/src/a.ts").unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn include_named_worktree_path_stays_in_scope() {
+        let root = temp_root("worktree-include");
+        write(&root, "codegraph.json", "{\"include\":[\"topic/\"]}");
+        write(&root, "topic/src/a.ts", "export const a = 1;");
+        write(&root, "topic/.git", "gitdir: /elsewhere/repo/.git/worktrees/topic\n");
+        let scope = build_scope_ignore(&root, None).unwrap();
+        assert!(!scope.ignores("topic/src/a.ts").unwrap());
         let _ = std::fs::remove_dir_all(&root);
     }
 
