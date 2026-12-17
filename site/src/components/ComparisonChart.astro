@@ -15,7 +15,11 @@ const pct = (value: number, max: number) => Math.max(2, (value / max) * 100);
 					{group.rows.map((row) => (
 						<li>
 							<span class="label">{row.label}</span>
-							<span class="track" aria-hidden="true">
+							<span
+								class="track"
+								role="img"
+								aria-label={`${group.title}: ${row.label} ${row.display}`}
+							>
 								<span
 									class:list={['fill', row.tone]}
 									style={`width:${pct(row.value, group.max)}%`}
@@ -66,7 +70,7 @@ const pct = (value: number, max: number) => Math.max(2, (value / max) * 100);
 		font-weight: 700;
 		letter-spacing: 0.1em;
 		text-transform: uppercase;
-		color: var(--cgv-accent);
+		color: var(--cgv-accent-text);
 	}
 	h2 {
 		margin: 0 0 1.6rem;
@@ -129,11 +133,7 @@ const pct = (value: number, max: number) => Math.max(2, (value / max) * 100);
 		);
 	}
 	.fill.estimate {
-		background: repeating-linear-gradient(
-			45deg,
-			var(--cgv-accent) 0 6px,
-			var(--cgv-copper) 6px 12px
-		);
+		background: linear-gradient(90deg, var(--cgv-accent), var(--cgv-copper));
 	}
 	.source {
 		margin: 0.7rem 0 0;
@@ -184,3 +184,4 @@ const pct = (value: number, max: number) => Math.max(2, (value / max) * 100);
 		}
 	}
 </style>
+
