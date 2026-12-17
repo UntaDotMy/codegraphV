@@ -1013,12 +1013,18 @@ class CodeCommentGateTests(unittest.TestCase):
     def test_rust_doc_nested_attr_raw_hash_tuple_and_metavar_regressions(self):
         for text in (
             "/** @param value: v. */ mod m { #[foo([[1]])] fn g(value: u8) {} }\n",
+            "/** @param value: v. */ mod m { #[foo([[[1]]])] fn g(value: u8) {} }\n",
+            "/** @param value: v. */ mod m { #[foo([[[[1]]]])] fn g(value: u8) {} }\n",
+            "/** @param value: v. */ mod m { #[foo(\"]]]\", [[[1]]])] fn g(value: u8) {} }\n",
             "macro_rules! m { ($\u03b1:expr) => {} }\n",
         ):
             self.assertIn("C003", self.codes(self.scan("lib.rs", text)), text)
         self.assertIn("C001", self.codes(self.scan("lib.rs", "#[doc = r##\"x\ny\nz\"##]\nfn g() {}\n")))
         for text in (
             "/** @param value: v. */ #[foo([[1, 2], [3]])]\nfn g(value: u8) {}\n",
+            "/** @param value: v. */ #[foo([[[1]]])]\nfn g(value: u8) {}\n",
+            "/** @param value: v. */ #[foo([[[[1]]]])] fn g(value: u8) {}\n",
+            "/** @param value: v. */ #[foo(\"]]]\", [[[1]]])]\nfn g(value: u8) {}\n",
             "struct S(u8, /// @param value: v.\n#[allow(dead_code)] fn(value: u8));\n",
             "/** @param value: v. */ #[foo(\n1)]\nfn g(value: u8) {}\n",
             "/// @param $\u03b1: v.\nmacro_rules! m { ($\u03b1:expr) => {} }\n",

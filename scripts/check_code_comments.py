@@ -956,6 +956,29 @@ def balanced_end(lines, start, open_index):
     return None
 
 
+def rust_attributes_end(code, start):
+    """@param code: masked source. @param start: offset to scan."""
+    index = start
+    while True:
+        while index < len(code) and code[index].isspace():
+            index += 1
+        if code[index:index + 2] != "#[":
+            return index
+        depth = 0
+        cursor = index + 1
+        while cursor < len(code):
+            if code[cursor] == "[":
+                depth += 1
+            elif code[cursor] == "]":
+                depth -= 1
+                if depth == 0:
+                    break
+            cursor += 1
+        if cursor >= len(code):
+            return None
+        index = cursor + 1
+
+
 def preceding_doc(lines, start, suffix):
     """@param lines: source lines. @param start: declaration line. @param suffix: file suffix."""
     index = start - 1
@@ -987,7 +1010,10 @@ def preceding_doc(lines, start, suffix):
             index -= 1
         elif block.startswith(("*", "/*", "<#")) or block.endswith("*/"):
             tail = block.rsplit("*/", 1)[1].strip() if "*/" in block else ""
-            if tail and not re.fullmatch(r"(?:#\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\]]*\])*\])*\]\s*)+", mask_strings(tail)) and not (tail.startswith("#[") and mask_strings(tail).count("[") > mask_strings(tail).count("]")) and not tail.startswith("@"):
+            masked_tail = mask_strings(tail)
+            attributes_end = rust_attributes_end(masked_tail, 0) if tail else None
+            only_attributes = attributes_end is not None and attributes_end > 0 and not masked_tail[attributes_end:].strip()
+            if tail and not only_attributes and not (tail.startswith("#[") and masked_tail.count("[") > masked_tail.count("]")) and not tail.startswith("@"):
                 break
             collected.append((index + 1, lines[index]))
             index -= 1
@@ -1006,8 +1032,15 @@ def same_line_block_doc(line, column):
     candidates = [match for match in re.finditer(r"/\*.*?\*/", line[:column]) if "@param" in match.group(0)]
     for match in reversed(candidates):
         between = mask_strings(line[match.end():column])
-        if ";" not in between and "}" not in between and not re.search(r"(?:\{|[^\W\d]\w*!\s*[\{\[\(])\s*(?:#\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\]]*\])*\])*\]\s*)*(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|default|extern(?:\s+\"[^\"]*\")?)\s+)*(?:fn\s+(?:r#)?[^\W\d]\w*|type\s+[^\W\d]\w*|let\s|const\s+[^\W\d]\w*|static\s+[^\W\d]\w*|mod\s+[^\W\d]\w*|impl\b|trait\s+[^\W\d]\w*|struct\s+[^\W\d]\w*|enum\s+[^\W\d]\w*|union\s+[^\W\d]\w*|macro_rules!)", between):
-            return match.group(0)
+        if ";" not in between and "}" not in between:
+            blocked = False
+            for opener in re.finditer(r"(?:\{|[^\W\d]\w*!\s*[\{\[\(])\s*", between):
+                attributes_end = rust_attributes_end(between, opener.end())
+                if attributes_end is not None and re.match(r"(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|default|extern(?:\s+\"[^\"]*\")?)\s+)*(?:fn\s+(?:r#)?[^\W\d]\w*|type\s+[^\W\d]\w*|let\s|const\s+[^\W\d]\w*|static\s+[^\W\d]\w*|mod\s+[^\W\d]\w*|impl\b|trait\s+[^\W\d]\w*|struct\s+[^\W\d]\w*|enum\s+[^\W\d]\w*|union\s+[^\W\d]\w*|macro_rules!)", between[attributes_end:]):
+                    blocked = True
+                    break
+            if not blocked:
+                return match.group(0)
     return ""
 
 
@@ -1381,7 +1414,8 @@ def rust_doc_applies(code, doc_end, pos):
     generic_assignment_bracket = angle_depth > 0 and brace_depth == 0 and bool(re.search(r"=\s*\[$", prefix.rstrip()))
     if generic_let or (bool(re.match(r"(?:\||move\b|async\b)", code[pos:])) and generic_assignment and not re.search(r">\s*=\s*(?:move|async)?\s*$", prefix.rstrip())):
         return False
-    if re.match(r"\s*(?:#\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\]]*\])*\])*\]\s*)*(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|extern|default)\s+)*(?:type|struct|enum|union|trait|impl|fn|let|static|const)\b", prefix) and (generic_let or (bool(re.match(r"(?:\||move\b|async\b)", code[pos:])) and ((generic_assignment and not re.search(r">\s*=\s*(?:move|async)?\s*$", prefix.rstrip())) or generic_assignment_bracket or re.search(r"(?:,|>)\s*(?:[A-Za-z_]\w*\s*)?=\s*\[$", prefix.rstrip())))):
+    attributes_end = rust_attributes_end(prefix, 0)
+    if attributes_end is not None and re.match(r"(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|extern|default)\s+)*(?:type|struct|enum|union|trait|impl|fn|let|static|const)\b", prefix[attributes_end:]) and (generic_let or (bool(re.match(r"(?:\||move\b|async\b)", code[pos:])) and ((generic_assignment and not re.search(r">\s*=\s*(?:move|async)?\s*$", prefix.rstrip())) or generic_assignment_bracket or re.search(r"(?:,|>)\s*(?:[A-Za-z_]\w*\s*)?=\s*\[$", prefix.rstrip())))):
         return False
     stack = []
     pairs = {")": "(", "]": "[", "}": "{"}

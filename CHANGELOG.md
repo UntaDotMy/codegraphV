@@ -51,8 +51,9 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   closure bindings, macro parenthesis and bracket bodies, Unicode and
   underscore-prefixed names, attribute strings and comma separators,
   raw and concatenated doc attributes, nested-bracket attributes and
-  bare unsafe, const, async and labelled blocks, deeply nested and
-  multiline attributes, raw-string doc attributes with any hash count,
+  bare unsafe, const, async and labelled blocks, attributes nested to
+  any bracket depth, including multiline attributes, raw-string doc
+  attributes with any hash count,
   tuple-field attributes and Unicode macro metavariables.
 - The code comment checker now fails closed on unknown, double, trailing
   and Unicode suffixes, with the trailing suffix deciding the language so a
