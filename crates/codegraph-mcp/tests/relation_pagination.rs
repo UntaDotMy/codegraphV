@@ -1,5 +1,5 @@
-//! Caller/callee pagination: `offset` pages past the 100-row limit cap, the
-//! note names the exact next offset, and non-test rows sort before test rows.
+//! Caller/callee and search pagination: `offset` pages past the 100-row
+//! limit cap, notes name the exact next offset, non-test rows sort first.
 use codegraph_core::CodeGraph;
 use codegraph_mcp::{render, tools::TOOLS_JSON};
 use serde_json::{json, Value};
@@ -175,4 +175,60 @@ fn the_tool_schemas_advertise_a_non_negative_integer_offset() {
         assert_eq!(offset["type"], "integer", "{name}");
         assert_eq!(offset["minimum"], 0, "{name}");
     }
+}
+
+#[test]
+fn search_offset_pages_past_the_hundred_row_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("src")).unwrap();
+    let targets: String = (0..105)
+        .map(|i| format!("export function target{i:03}() {{ return {i}; }}\n"))
+        .collect();
+    fs::write(dir.path().join("src/targets.ts"), targets).unwrap();
+    let cg = CodeGraph::init_and_index(dir.path().to_str().unwrap(), None).unwrap();
+
+    let first = render::search(&cg, &json!({"query": "target", "kind": "function", "limit": 100})).unwrap();
+    assert!(first.contains("**Search Results (100 found)**"), "{first}");
+    assert!(first.contains("Showing 1-100; pass offset 100 for the next page."), "{first}");
+    let page_names = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter_map(|l| l.strip_prefix("**").and_then(|l| l.split("**").next()))
+            .filter(|n| n.starts_with("target"))
+            .map(str::to_string)
+            .collect()
+    };
+    let first_names = page_names(&first);
+    assert_eq!(first_names.len(), 100);
+
+    let second = render::search(
+        &cg,
+        &json!({"query": "target", "kind": "function", "limit": 100, "offset": 100}),
+    )
+    .unwrap();
+    assert!(second.contains("**Search Results (5 found)**"), "{second}");
+    assert!(second.contains("Showing 101-105."), "{second}");
+    let second_names = page_names(&second);
+    assert_eq!(second_names.len(), 5);
+    assert!(
+        second_names.iter().all(|n| !first_names.contains(n)),
+        "pages are disjoint: {second_names:?}"
+    );
+
+    // Offset 0 is the omitted-offset answer; a page past the end says so
+    // instead of claiming the query found nothing.
+    let omitted = render::search(&cg, &json!({"query": "target", "kind": "function"})).unwrap();
+    let zero = render::search(&cg, &json!({"query": "target", "kind": "function", "offset": 0})).unwrap();
+    assert_eq!(omitted, zero);
+    let past = render::search(&cg, &json!({"query": "target", "kind": "function", "offset": 999})).unwrap();
+    assert!(past.contains("No results at offset 999"), "{past}");
+    cg.close();
+}
+
+#[test]
+fn the_search_schema_advertises_a_non_negative_integer_offset() {
+    let tools: Vec<Value> = serde_json::from_str(TOOLS_JSON).unwrap();
+    let tool = tools.iter().find(|t| t["name"] == "codegraphV_search").unwrap();
+    let offset = &tool["inputSchema"]["properties"]["offset"];
+    assert_eq!(offset["type"], "integer");
+    assert_eq!(offset["minimum"], 0);
 }

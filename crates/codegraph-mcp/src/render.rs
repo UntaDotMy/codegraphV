@@ -30,18 +30,29 @@ pub fn search(cg: &CodeGraph, args: &Value) -> Result<String> {
         .as_str()
         .and_then(|s| NodeKind::parse(if s == "type" { "type_alias" } else { s }))
         .map(|k| vec![k]);
-    let results = cg.search_nodes(
+    let limit = number(args, "limit", 10, 1, 100);
+    let offset = number(args, "offset", 0, 0, usize::MAX);
+    // One sentinel row past the page says whether another page exists.
+    let mut results = cg.search_nodes(
         query,
         &SearchOptions {
-            limit: Some(number(args, "limit", 10, 1, 100)),
+            limit: Some(limit + 1),
+            offset: Some(offset),
             kinds,
             ..Default::default()
         },
     )?;
+    let more = results.len() > limit;
+    results.truncate(limit);
     if results.is_empty() {
-        return Ok(format!("No results found for \"{query}\""));
+        return Ok(if offset > 0 {
+            format!("No results at offset {offset} for \"{query}\"; lower the offset.")
+        } else {
+            format!("No results found for \"{query}\"")
+        });
     }
-    let mut out = format!("**Search Results ({} found)**\n\n", results.len());
+    let shown = results.len();
+    let mut out = format!("**Search Results ({shown} found)**\n\n");
     for r in results {
         out.push_str(&format!(
             "**{}** ({})\n{}:{}\n",
@@ -51,6 +62,16 @@ pub fn search(cg: &CodeGraph, args: &Value) -> Result<String> {
             out.push_str(&format!("`{sig}`\n"));
         }
         out.push('\n');
+    }
+    if more {
+        out.push_str(&format!(
+            "Showing {}-{}; pass offset {} for the next page.\n",
+            offset + 1,
+            offset + shown,
+            offset + shown
+        ));
+    } else if offset > 0 {
+        out.push_str(&format!("Showing {}-{}.\n", offset + 1, offset + shown));
     }
     Ok(out)
 }

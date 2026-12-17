@@ -24,12 +24,15 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- Caller and callee results paginate past the 100-row limit cap: the MCP
-  `codegraphV_callers`/`codegraphV_callees` tools and the `callers`/`callees`
-  CLI commands accept `offset`/`--offset` (default 0), text answers name the
-  exact next offset (`Showing 1-100 of 106; pass offset 100 for the next
-  page.`), JSON answers carry `offset` and `nextOffset`, and non-test rows
-  sort before test rows within each relation rank.
+- Caller, callee and search results paginate past the 100-row limit cap:
+  the MCP `codegraphV_callers`/`codegraphV_callees`/`codegraphV_search`
+  tools and the `callers`/`callees`/`query` CLI commands accept
+  `offset`/`--offset` (default 0), text answers name the exact next offset
+  (`Showing 1-100 of 106; pass offset 100 for the next page.`), relation
+  JSON answers carry `offset` and `nextOffset`, and non-test caller/callee
+  rows sort before test rows within each relation rank. `files` and
+  `impact` take no `limit`, so they take no `offset` either: narrow them
+  with `path`/`pattern`/`maxDepth` and `file`/`depth`.
 
 ### Changed
 

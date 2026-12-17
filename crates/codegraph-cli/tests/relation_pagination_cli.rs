@@ -1,5 +1,5 @@
-//! `callers`/`callees --offset` through the built binary: text pages name the
-//! next offset and JSON carries `offset`/`nextOffset`.
+//! `callers`/`callees`/`query --offset` through the built binary: text pages
+//! name the next offset and JSON carries `offset`/`nextOffset`.
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -59,6 +59,22 @@ fn offset_pages_callers_and_callees_from_the_cli() {
     assert_eq!(data["nextOffset"], serde_json::Value::Null);
     assert_eq!(data["callers"].as_array().unwrap().len(), 5);
     assert_eq!(data["definitions"][0]["offset"], 20);
+
+    let query_first = binary(dir.path(), home.path())
+        .args(["query", "caller", "--kind", "function", "--limit", "20"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&query_first.stderr).into_owned();
+    assert!(
+        stderr.contains("pass --offset 20 for the next page"),
+        "{stderr}"
+    );
+    let query_json = out(&binary(dir.path(), home.path())
+        .args(["query", "caller", "--kind", "function", "--limit", "20", "--offset", "20", "--json"])
+        .output()
+        .unwrap());
+    let rows: serde_json::Value = serde_json::from_str(&query_json).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 5, "{query_json}");
 
     let callees = out(&binary(dir.path(), home.path())
         .args(["callees", "hub", "--limit", "1", "--offset", "1"])

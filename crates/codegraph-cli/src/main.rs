@@ -141,6 +141,10 @@ enum Command {
         project: Project,
         #[arg(short, long, default_value_t = 10)]
         limit: usize,
+        /// Results to skip before the page (default 0); pair with --limit
+        /// to page. Exact answers are uncapped, so --exact rejects it.
+        #[arg(long, default_value_t = 0, conflicts_with = "exact")]
+        offset: usize,
         #[arg(short, long)]
         kind: Option<String>,
         #[arg(short, long, conflicts_with = "exact")]
@@ -968,6 +972,7 @@ fn run() -> Result<()> {
             search,
             project,
             limit,
+            offset,
             kind,
             json: as_json,
             exact,
@@ -997,6 +1002,7 @@ fn run() -> Result<()> {
                 &search,
                 &SearchOptions {
                     limit: Some(effective + 1),
+                    offset: Some(offset),
                     kinds: kind
                         .as_deref()
                         .map(|k| {
@@ -1014,7 +1020,7 @@ fn run() -> Result<()> {
                 } else {
                     String::new()
                 };
-                eprintln!("Results truncated at {effective}{requested}; pass --limit to widen.");
+                eprintln!("Results truncated at {effective}{requested}; pass --offset {} for the next page or --limit to widen.", offset + effective);
             }
             if as_json {
                 print_json(&results.into_iter().take(effective).collect::<Vec<_>>())?;
