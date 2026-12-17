@@ -151,16 +151,19 @@ pub fn php_web_roots_moved(before: &str, now: &str) -> bool {
     if before == CONFIGURED_WEB_ROOT || now == CONFIGURED_WEB_ROOT {
         return true;
     }
-    let parse = |s: &str| {
-        serde_json::from_str::<serde_json::Value>(s)
-            .ok()
-            .and_then(|v| v.as_object().cloned())
-    };
-    let (Some(was), Some(is)) = (parse(before), parse(now)) else {
+    let (Some(was), Some(is)) = (parse_snapshot(before), parse_snapshot(now)) else {
         return true;
     };
     is.iter()
         .any(|(folder, root)| was.get(folder).is_some_and(|old| old != root))
+}
+
+/// The folder-to-root object a snapshot holds, or `None` when it is not one.
+/// @param s snapshot text.
+fn parse_snapshot(s: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
+    serde_json::from_str::<serde_json::Value>(s)
+        .ok()
+        .and_then(|v| v.as_object().cloned())
 }
 
 #[cfg(test)]
@@ -286,9 +289,14 @@ mod tests {
         );
     }
 
+    /// Snapshot text for folder/root `pairs` with no configured root.
+    /// @param pairs folder and root, `None` for no root.
+    fn snap(pairs: &[(&str, Option<&str>)]) -> String {
+        php_web_root_snapshot(None, &roots(pairs))
+    }
+
     #[test]
     fn snapshot_moves_only_for_known_folders_or_configuration() {
-        let snap = |pairs: &[(&str, Option<&str>)]| php_web_root_snapshot(None, &roots(pairs));
         assert!(php_web_roots_moved(&snap(&[("", None)]), &snap(&[("", Some(""))])));
         assert!(php_web_roots_moved(
             &snap(&[("public", Some("public"))]),

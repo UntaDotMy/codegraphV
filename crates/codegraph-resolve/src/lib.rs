@@ -1,4 +1,4 @@
-//! Reference resolution — port of `src/resolution/*`.
+//! Reference resolution — port of the upstream resolution modules.
 
 pub mod alias_binding;
 pub mod c_feature_variants;
