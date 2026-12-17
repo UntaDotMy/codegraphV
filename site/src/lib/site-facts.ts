@@ -22,7 +22,7 @@ export const accuracy = [
 	{ label: 'Completeness', value: 0.7632 },
 ] as const;
 
-/** Labelled comparison stages; estimates stay marked until merged and measured. */
+/** Labelled discovery comparison; accuracy lives only in the accuracy list above. */
 export const comparison = [
 	{
 		title: 'MCP discovery, no-root tools/list',
@@ -40,23 +40,8 @@ export const comparison = [
 		source: 'Tools plus instructions. v0.0.16 installed binary measured; compact stages are estimates from the same audit, not a release claim.',
 		rows: [
 			{ label: 'v0.0.16', value: 1850, display: '1,850', tone: 'old' },
-			{ label: 'Compact main', value: 541, display: '~541', tone: 'now' },
-			{ label: 'Slice, unmerged', value: 484, display: '~484', tone: 'estimate' },
-		],
-	},
-	{
-		title: 'Accuracy against the 1.0 gate',
-		max: 1,
-		source: `GT v4, 1,170 tasks, measured 18 December 2026 on main. Exact pass ${facts.exactPass}. Gate ${facts.gate} ${facts.gateStatus}.`,
-		rows: [
-			...accuracy.map((metric) => ({
-				label: metric.label,
-				value: metric.value,
-				display: metric.value.toFixed(4),
-				tone: 'now' as const,
-			})),
-			{ label: 'Gate', value: 1, display: '1.0000', tone: 'old' as const },
+			{ label: 'Compact main ~', value: 541, display: '~541', tone: 'estimate' },
+			{ label: 'Slice, unmerged ~', value: 484, display: '~484', tone: 'estimate' },
 		],
 	},
 ] as const;
-
