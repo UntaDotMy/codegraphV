@@ -41,6 +41,14 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Objective-C++ files (`.mm`) are read as two languages: the file still
+  maps to Objective-C, and C++ written outside `@interface` /
+  `@implementation` blocks is read as C++, so an out-of-line method such
+  as `int Counter::increment() { … }` keeps its class and its callers, a
+  namespace or class is no longer a function named after its keyword, and
+  a brace initializer no longer nests every later definition inside its
+  function. Plain `.m` files read as before. Re-index projects with
+  `.mm` files after upgrading. (#3505)
 - Exact `callers`, `callees`, `impact` and `explore` now treat a function
   handed on as a value as registration context rather than dispatch: it is
   not asserted as a call, not listed as a call site and does not extend
