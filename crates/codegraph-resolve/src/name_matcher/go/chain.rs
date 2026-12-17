@@ -886,11 +886,8 @@ pub fn go_expr_type(expr: &str, at: usize, file_path: &str, index: Option<&GoSco
     go_receiver_chain_type(&links, s.starts_with('('), at, file_path, index, ctx, depth + 1, 0)
 }
 
-/// Whether the value a Go declaration gives its name is a call or a conversion: `f(…)`,
-/// `pkg.F(…)`, `x.M(…)`, `T(x)`, `a.b().C(…)`, alone or as this name's place among several values
-/// (`a, b := f(), g()`), a chain from a builtin's call too (`new(T).M()`). Not a `range` clause,
-/// a builtin's `make`/`new`/`append` that is the whole value, an assertion
-/// (`go_asserted_local_type` reads those) or a type switch's guard.
+/// Whether a declaration's value is a call or conversion, builtin chains included. @param local - the declaration judged
+/// @param index - the file's Go scope index
 fn go_value_is_call(local: &GoDecl, index: &GoScopeIndex) -> bool {
     let Some(GoValueAt { at, k, n }) = local.value else { return false };
     let code = &index.code;

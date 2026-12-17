@@ -261,10 +261,8 @@ pub fn read_go_scopes(code: String) -> GoScopeIndex {
                     .captures(rhs)
                     .and_then(|c| Some((c.text(1)?.to_string(), c.get(0)?.end())))
             });
-        // A selector after the literal or the `new(T)` makes it the start of a
-        // chain, `new(Route).Host("x").Subrouter()`: the local has the type the
-        // chain gives, read with its value like any call's result. So does one
-        // at a line's end, the way gofmt breaks a long chain.
+        // A selector after the head makes it a chain: the local takes the type
+        // the chain returns, including a selector at a line's end.
         let literal = written.and_then(|(name, len)| {
             let mut after = i + 2 + len;
             if at_byte(b, after - 1) == b'{' {
