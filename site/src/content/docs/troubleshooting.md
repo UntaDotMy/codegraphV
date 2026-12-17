@@ -31,7 +31,7 @@ Check that the file's language is supported, that the file is not inside a
 gitignored or default-excluded directory, and that it is not larger than
 the indexed size limit (`CODEGRAPHV_MAX_FILE_MB`, default 10). Matching is
 lexical; use an exact symbol name or an indexed file path. Retrieval
-accuracy is below the project's 1.0 gate (recall 0.7218, precision 0.8006,
+accuracy is below the project's 1.0 gate (recall 0.7262, precision 0.7993,
 completeness 0.7632), so a missing edge is a known limitation, not proof
 that no relationship exists.
 

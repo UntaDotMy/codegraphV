@@ -36,5 +36,5 @@ before answering when files changed since the last sync, unless
 
 Add `--exact` to `query`, `callers`, `callees`, `impact` or `explore` for
 compact labelled facts instead of prose. Retrieval accuracy is below the
-project's 1.0 gate (recall 0.7218, precision 0.8006, completeness 0.7632),
+project's 1.0 gate (recall 0.7262, precision 0.7993, completeness 0.7632),
 so check important conclusions against the source.

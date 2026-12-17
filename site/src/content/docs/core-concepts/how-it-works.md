@@ -44,5 +44,5 @@ The CLI commands `query`, `explore`, `node`, `callers`, `callees` and
 `impact` also auto-sync before answering when the index is stale;
 `CODEGRAPHV_NO_AUTO_SYNC=1` opts out with a stale-answer warning.
 
-Retrieval accuracy remains below the project's 1.0 gate (recall 0.7218,
-precision 0.8006, completeness 0.7632).
+Retrieval accuracy remains below the project's 1.0 gate (recall 0.7262,
+precision 0.7993, completeness 0.7632).

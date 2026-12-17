@@ -28,5 +28,5 @@ See the [CLI](../../reference/cli/) and [MCP Server](../../reference/mcp-server/
 
 In exact answers, a synthesized hop without proven function-value identity
 stays `~` context that asserts nothing; only proven hops are asserted as
-edges. Retrieval accuracy is below the project's 1.0 gate (recall 0.7218,
-precision 0.8006, completeness 0.7632).
+edges. Retrieval accuracy is below the project's 1.0 gate (recall 0.7262,
+precision 0.7993, completeness 0.7632).

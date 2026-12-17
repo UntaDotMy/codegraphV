@@ -30,6 +30,6 @@ Static parsing misses computed and indirect calls, so flows can break at dynamic
 Every synthesized edge is marked `provenance: 'heuristic'` with the site that wired it, and is shown inline wherever a path crosses it.
 
 Resolution is heuristic where static analysis cannot prove a target.
-Retrieval accuracy is below the project's 1.0 gate (recall 0.7218,
-precision 0.8006, completeness 0.7632), so a resolved graph must not be
+Retrieval accuracy is below the project's 1.0 gate (recall 0.7262,
+precision 0.7993, completeness 0.7632), so a resolved graph must not be
 read as a complete or perfect record of every relationship.

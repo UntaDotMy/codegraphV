@@ -15,5 +15,5 @@ changes never triggers a deploy. To publish, enable Pages deliberately
 only then link the site as the published codegraphV documentation.
 
 Retrieval accuracy is below the project's 1.0 gate (latest measured recall
-0.7218, precision 0.8006, completeness 0.7632). No page here claims perfect
+0.7262, precision 0.7993, completeness 0.7632). No page here claims perfect
 or 1.0 accuracy.

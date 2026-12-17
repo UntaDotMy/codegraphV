@@ -42,5 +42,5 @@ Language support is automatic from the file extension — there's nothing to con
 
 Language support means extraction and resolution are implemented for the
 language; it is not a claim of perfect accuracy. Retrieval accuracy is
-below the project's 1.0 gate (recall 0.7218, precision 0.8006,
+below the project's 1.0 gate (recall 0.7262, precision 0.7993,
 completeness 0.7632).

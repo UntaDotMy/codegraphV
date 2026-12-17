@@ -82,8 +82,9 @@ const install = 'curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegrap
 						</svg>
 						<h2>Tree-sitter parsing</h2>
 						<p>
-							Fast, incremental parsing across 20+ languages — accurate symbols and
-							edges drawn from real ASTs, not guesses.
+							Fast, incremental parsing across 20+ languages — symbols and edges
+							drawn from real ASTs. Retrieval accuracy is below the 1.0 gate
+							(recall 0.7262, precision 0.7993, measured 18 December 2026).
 						</p>
 					</article>
 					<article class="feature">
@@ -107,8 +108,9 @@ const install = 'curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegrap
 						</svg>
 						<h2>Impact analysis</h2>
 						<p>
-							Trace callers, callees, and the full impact radius of any symbol
-							before you change a line.
+							Trace callers, callees, and the indexed impact radius of a symbol
+							before you change a line. Results can be incomplete while
+							accuracy remains below the 1.0 gate.
 						</p>
 					</article>
 				</section>
@@ -271,7 +273,9 @@ const install = 'curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegrap
 				background: var(--cg-paper-press);
 			}
 			.install {
-				display: inline-flex;
+				display: flex;
+				max-width: 100%;
+				box-sizing: border-box;
 				align-items: center;
 				gap: 0.5rem;
 				border: 1px solid var(--cg-rule);
@@ -280,6 +284,10 @@ const install = 'curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegrap
 				font-size: 0.95rem;
 			}
 			.install code {
+				overflow-x: auto;
+				white-space: nowrap;
+				scrollbar-width: thin;
+				font-size: 0.82rem;
 				font-family: inherit;
 				background: none;
 				color: var(--cg-ink);

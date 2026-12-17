@@ -24,7 +24,7 @@ between symbols.
 ## Accuracy limitation
 
 Retrieval accuracy is **below the project's 1.0 gate**: latest measured
-recall **0.7218**, precision **0.8006** and completeness **0.7632**.
+recall **0.7262**, precision **0.7993** and completeness **0.7632**.
 codegraphV does not claim perfect or 1.0 accuracy; answers can miss
 relevant symbols or edges, and important conclusions should be checked
 against the source.
