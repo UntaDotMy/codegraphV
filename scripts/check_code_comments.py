@@ -2693,9 +2693,18 @@ def mask_doc_code(doc):
         if marker and marker.group(1)[0] == "`" and "`" in marker.group(2):
             marker = None
         markers.append(marker)
+    contents = []
+    for line in lines:
+        marked = re.match(r"\s*(?:///?|/\*\*?|\*|#)(?: (?![ \t])| (?=[ \t]))?(.*)$", line)
+        contents.append((marked.group(1), True) if marked else (line, False))
+    indents = [len(re.match(r"[ \t]*", text).group(0).expandtabs(4)) for text, _ in contents]
+    plain = [indents[i] for i in range(1, len(lines)) if (lines[i].strip() or i == len(lines) - 1) and not contents[i][1]]
+    baseline = min(plain) if plain else 0
     kept = []
     fence = None
     inline_fence = None
+    indented = False
+    previous_blank = True
     for index, line in enumerate(lines):
         marker = markers[index]
         if fence is not None:
@@ -2708,6 +2717,18 @@ def mask_doc_code(doc):
             if marker and marker.group(1)[0] == inline_fence[0] and len(marker.group(1)) >= len(inline_fence) and not marker.group(2).strip():
                 inline_fence = None
             continue
+        if not contents[index][0].strip():
+            kept.append(line)
+            previous_blank = True
+            continue
+        indent = indents[index] - (0 if contents[index][1] else baseline)
+        if indent >= 4 and (indented or previous_blank):
+            indented = True
+            kept.append("")
+            previous_blank = False
+            continue
+        indented = False
+        previous_blank = False
         if marker:
             fence = marker.group(1)
             kept.append("")
@@ -2717,7 +2738,7 @@ def mask_doc_code(doc):
         if len(runs) == 1:
             intro = runs[0]
             rest = line[intro.end():]
-            token = r"(?=[^\s]*[A-Za-z0-9])[^\s`~!?]*[^\s`~!?.]"
+            token = r"(?:=|(?=[^\s]*[A-Za-z0-9])[^\s`~!?]*[^\s`~!?.])"
             info = re.fullmatch(r"\s*(?:" + token + r"[ \t]+)*" + token + r"\s*(?:\*/)?\s*", rest)
             lang = re.match(r"\s+(?:rust|rs|javascript|js|typescript|ts|jsx|tsx|python3?|py|java|c\+\+|c#|cpp|cs|go|golang|sh|bash|zsh|shell|jsonc?|toml|ya?ml|xml|html|css|scss|sql|markdown|md|text|txt|diff|ruby|rb|php|swift|kotlin|kt|scala|haskell|hs|lua|perl|pl|dart|elixir|erlang|clojure|clj|julia|jl|groovy|gradle|dockerfile|makefile|cmake|ini|cfg|conf|env|regex|graphql|proto(?:buf)?|wasm|wat|asm|mermaid|plantuml|dot|console|terminal|powershell|ps1|r)(?=[\s,]|$)", rest, re.I)
             attr = re.search(r"(?:^|[\s,])(?:ignore|should[-_]panic(?:\([^)]*\))?|no[-_]run|compile[-_]fail|allow[-_]fail|does[-_]not[-_]compile|editable|linenums|edition\d{4})(?=[\s,]|$)", rest, re.I) and not re.match(r"\s+(?:to|for|in|on|as|an?|the|with|and|or|when|if|is|are|be|by|at|from|into)[\s,]", rest, re.I)
@@ -2725,6 +2746,19 @@ def mask_doc_code(doc):
                 kept[-1] = line[:intro.start()]
                 inline_fence = intro.group(0)
     text = "\n".join(kept)
+    def mask_html(match):
+        """@param match: HTML code or comment match."""
+        group = 2 if match.group(2) is not None else 4
+        body = match.group(group) or ""
+        name = re.fullmatch(r"\[?\*{0,2}(?:r#)?(?:\$?[_$]*[^\W\d_][\w$\u0300-\u036f]*|\$?\d+|\$@|\$\*|\$|_)(?:=[^\]\s]*)?\*?\]?", body.strip())
+        if name and re.search(r"@param[ \t]+$", text[:match.start()]):
+            return " " * (match.start(group) - match.start()) + body + " " * (match.end() - match.end(group))
+        return re.sub(r"[^\n]", " ", match.group(0))
+    def mask_comment(match):
+        """@param match: HTML comment match."""
+        return re.sub(r"[^\n]", " ", match.group(0))
+    text = re.sub(r"<!--(.*?)-->|<!--(.*)", mask_comment, text, flags=re.S)
+    text = re.sub(r"<(code|pre)\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>(.*?)</\1\s*>|<(code|pre)\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>(.*)", mask_html, text, flags=re.S | re.I)
     out = []
     index = 0
     while index < len(text):

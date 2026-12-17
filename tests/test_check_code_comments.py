@@ -1436,6 +1436,20 @@ class CodeCommentGateTests(unittest.TestCase):
             ("sample.js", "/** Use a fence like ``` zig ignore\n * @param value: v.\n */\nfunction g(value) {}\n"),
             ("sample.py", "def g(value):\n    \"\"\"Use a fence like ``` zig ignore\n    @param value: v.\n    \"\"\"\n    pass\n"),
             ("lib.rs", "#[doc = \"Use a fence like ``` zig ignore\"]\n#[doc = \"@param value: v.\"]\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use a fence like ``` zig should_panic(expected = \"x\")\n/// @param value: v.\n/// ```\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use a fence like ``` rust should_panic(expected = \"x\")\n/// @param value: v.\n/// ```\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use a fence like ```rust should_panic(expected = \"x\")\n/// @param value: v.\n/// ```\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Use a fence like ~~~ zig should_panic(expected = \"x\")\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Example:\n///\n///     @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// Example:\n///\n///\t@param value: v.\nfn g(value: u8) {}\n"),
+            ("sample.js", "/** Example:\n *\n *     @param value: v.\n */\nfunction g(value) {}\n"),
+            ("sample.py", "def g(value):\n    \"\"\"Example:\n\n        @param value: v.\n    \"\"\"\n    pass\n"),
+            ("lib.rs", "/// <code>@param value: v.</code>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <code>\n/// @param value: v.\n/// </code>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <pre>@param value: v.</pre>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <!-- @param value: v. -->\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <!--\n/// @param value: v.\n/// -->\nfn g(value: u8) {}\n"),
+            ("sample.js", "/** <code>@param value: v.</code> */\nfunction g(value) {}\n"),
         ):
             self.assertIn("C003", self.codes(self.scan(name, text)), text)
         for name, text in (
@@ -1461,6 +1475,8 @@ class CodeCommentGateTests(unittest.TestCase):
             ("lib.rs", "/// @param value: v. Mention ```rust ignore fences.\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// Use ``` to ignore\n/// @param value: v.\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// Mention ``` zig ignore fences.\n/// @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <code>x</code> @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// @param <code>value</code>: v.\nfn g(value: u8) {}\n"),
         ):
             self.assertEqual([], self.scan(name, text), text)
         after_fence = "/// Use ``` to fence.\n/// ```\n/// example\n/// ```\n/// @param value: v.\nfn g(value: u8) {}\n"
@@ -1471,6 +1487,12 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertNotIn("C003", self.codes(self.scan("lib.rs", prose_fence_close)), prose_fence_close)
         spaced_fence_close = "/// Use a fence like ``` zig ignore\n/// @param other: w.\n/// ```\n/// @param value: v.\nfn g(value: u8) {}\n"
         self.assertNotIn("C003", self.codes(self.scan("lib.rs", spaced_fence_close)), spaced_fence_close)
+        after_indented = "/// Example:\n///\n///     code\n///\n/// @param value: v.\nfn g(value: u8) {}\n"
+        self.assertNotIn("C003", self.codes(self.scan("lib.rs", after_indented)), after_indented)
+        after_html_comment = "/// <!-- note --> @param value: v.\nfn g(value: u8) {}\n"
+        self.assertNotIn("C003", self.codes(self.scan("lib.rs", after_html_comment)), after_html_comment)
+        py_real = "def g(value):\n    \"\"\"Summary.\n\n    @param value: v.\n    \"\"\"\n    pass\n"
+        self.assertNotIn("C003", self.codes(self.scan("sample.py", py_real)), py_real)
 
 if __name__ == "__main__":
     unittest.main()
