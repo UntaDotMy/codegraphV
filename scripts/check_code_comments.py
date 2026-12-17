@@ -2994,7 +2994,7 @@ def mask_doc_code(doc):
             svg_defs = "svg" in names and "defs" in names and "foreignobject" not in names and max(pos for pos, name in enumerate(names) if name == "svg") < max(pos for pos, name in enumerate(names) if name == "defs")
             ann = list(re.finditer(r"<annotation-xml([^>]*)>", source[:match.start()], flags=re.I))
             enc = re.search(r"(?:^|\s)encoding\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.sub(r"[A-Za-z_:][\w:.-]*\s*=\s*(?:\"[^\"]*\"|'[^']*')", lambda m: m.group(0) if m.group(0).lower().startswith("encoding") else " ", ann[-1].group(1)), flags=re.I) if ann else None
-            annotation_html = bool(enc and html.unescape(enc.group(1).strip(chr(34)+chr(39))).strip("\"'").lower() in {"text/html", "application/xhtml+xml"})
+            annotation_html = bool(enc and html.unescape(enc.group(1)[1:-1] if enc.group(1)[:1] in "\"'" else enc.group(1)).strip("\"'").lower() in {"text/html", "application/xhtml+xml"})
             integration = any(name in {"foreignobject", "mtext"} for name in names) or ("annotation-xml" in names and annotation_html)
             if not match.group(1) and tag in {"xmp", "plaintext", "textarea"} and ((any(name in {"svg", "math"} for name in names) and not integration) or svg_defs):
                 close = re.search(r"</" + tag + r"(?:\s[^>]*)?/?>", source[match.end():], flags=re.I)
@@ -3021,7 +3021,7 @@ def mask_doc_code(doc):
                     if stack[pos][0] == tag:
                         del stack[pos:]; break
             if match.group(1) or tag in void or not non_rendered(tag, match.group(3), inherited):
-                if not match.group(1) and tag not in void:
+                if not match.group(1) and tag not in void and not match.group(3).rstrip().endswith("/"):
                     if stack and ((tag == "li" and stack[-1][0] == "li") or (tag in {"dt", "dd"} and stack[-1][0] in {"dt", "dd"}) or (tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and stack[-1][0] in {"h1", "h2", "h3", "h4", "h5", "h6"}) or stack[-1][0] == "p"):
                         stack.pop()
                     style = re.search(r"(?:^|\s)style\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))", match.group(3), flags=re.I)
@@ -3225,6 +3225,8 @@ def mask_doc_code(doc):
                             scan_pos = scan_pos + raw_close.end() if raw_close else len(segment)
                             continue
                         child_tag, inner_tag = child.group(2).lower(), inner.group(2).lower()
+                        if not inner.group(1) and inner_tag in {"div", "p", "section", "article", "ul", "ol", "table", "form", "blockquote", "pre", "address", "aside", "details", "dialog", "dl", "fieldset", "figure", "footer", "header", "main", "menu", "nav", "search", "summary", "xmp", "center"} and any(m.group(2).lower() == "p" for m in open_mids):
+                            vend = inner.start(); break
                         if not inner.group(1) and ((child_tag == "p" and inner_tag in {"div", "p", "section", "article", "ul", "ol", "table", "form", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "address", "aside", "details", "dialog", "dl", "fieldset", "figcaption", "figure", "footer", "header", "hgroup", "hr", "listing", "main", "menu", "nav", "search", "summary", "xmp", "center", "dir"}) or (child_tag == "li" and inner_tag == "li") or (child_tag in {"dt", "dd"} and inner_tag in {"dt", "dd"}) or (child_tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and inner_tag in {"h1", "h2", "h3", "h4", "h5", "h6"}) or (child_tag in {"a", "button"} and inner_tag == child_tag) or (child_tag == "option" and inner_tag in {"option", "optgroup"}) or (child_tag in {"td", "th"} and inner_tag in {"td", "th", "tr", "caption", "colgroup", "thead", "tbody", "tfoot"}) or (child_tag == "tr" and inner_tag == "tr") or (child_tag in {"thead", "tbody", "tfoot"} and inner_tag in {"thead", "tbody", "tfoot"})):
                             vend = inner.start(); break
                         if inner.group(1) and (inner_tag in {"table", "select", "ul", "ol", "menu", "dl", "div", "foreignobject", "annotation-xml", "math", "svg"} or inner_tag in [m.group(2).lower() for m in open_mids]):
