@@ -38,7 +38,9 @@ debug = "line-tables-only"
 debug = false
 
 [profile.release]
+# Fat LTO and one codegen unit trade longer release builds for a smaller,
+# faster binary; measured in the release-size slice that introduced this.
 opt-level = 3
-lto = "thin"
-codegen-units = 16
+lto = "fat"
+codegen-units = 1
 strip = "symbols"
