@@ -64,7 +64,8 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   credit, inner doc comments and Unicode field parameters, per-unit
   aggregation and strict doc-string credit extraction, second-unit
   head aggregation and previous-item credit isolation, inner doc
-  units and mixed comment aggregation.
+  units and mixed comment aggregation, inner/outer doc-unit separation,
+  trailing field doc aggregation and same-line previous-item isolation.
 - The code comment checker now fails closed on unknown, double, trailing
   and Unicode suffixes, with the trailing suffix deciding the language so a
   stem cannot spoof another language. It full-scans rename, copy and mode

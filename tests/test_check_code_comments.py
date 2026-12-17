@@ -1179,6 +1179,42 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_rust_doc_inner_outer_unit_and_previous_item_regressions(self):
+        for text in (
+            "/// @param a: x.\nfn x(a: u8) {} #[doc = \"@param b: y.\"] fn g(a: u8, b: u8) {}\n",
+            "/** @param a: x. */ fn x(a: u8) {}\n#[doc = \"@param b: y.\"]\nfn g(\na: u8,\nb: u8) {}\n",
+            "#[cfg_attr(test,\nfoo(doc = \"@param value: v.\"))]\n#[doc = \"x\"]\nfn g(value: u8) {}\n",
+            "#![cfg_attr(test, doc = \"x\")]\n#![cfg_attr(test, doc = \"y\")]\n#![cfg_attr(test, doc = \"z\")]\nfn g() {}\n",
+            "#![doc = \"x\"]\n//! y\n//! z\nfn g() {}\n",
+            "//! x\n\n//! y\n//! z\nfn g() {}\n",
+            "/** x\ny */\n/// z\nfn g() {}\n",
+            "/// x\n\n/** y\nz */\nfn g() {}\n",
+            "struct S { f: u8, /// x\n/// y\n/// z\ng: u8 }\n",
+            "//! x\n/*! y */\n#![doc = \"z\"]\nfn g() {}\n",
+            "fn g(value: u8) {} #[doc = \"@param value: v.\"]\n",
+        ):
+            self.assertTrue(self.scan("lib.rs", text), text)
+        for text in (
+            "/*! x */\n/// y\n/// z\nfn g() {}\n",
+            "mod m { /*! x */ /// @param value: v.\npub fn g(value: u8) {} }\n",
+            "#![doc = \"x\"]\n#[doc = \"y\\nz\"]\nfn g() {}\n",
+            "mod m { /*! x */ /** @param value: v. */ pub fn g(value: u8) {} }\n",
+            "#[cfg_attr(test, foo(doc = \"x\"))]\n/// y\n/// z\nfn g() {}\n",
+            "/// x\n/*! y */\n/// z\nfn g() {}\n",
+            "struct S { f: u8, /// x\n/// y\ng: u8 }\n",
+            "mod m { //! x\n//! y\n/// @param value: v.\npub fn g(value: u8) {} }\n",
+            "/** x\ny */\nfn g() {}\n",
+            "/// x\n/** y */\nfn g() {}\n",
+        ):
+            self.assertEqual([], self.scan("lib.rs", text), text)
+        field = "struct S { f: u8, /// x\n/// y\n/// z\ng: u8 }\n"
+        self.assertIn("C001", self.codes(self.scan("lib.rs", field, {2})))
+        self.assertEqual([], self.scan("lib.rs", field, {4}))
+        inner = "#![cfg_attr(test, doc = \"x\")]\n#![cfg_attr(test, doc = \"y\")]\n#![cfg_attr(test, doc = \"z\")]\nfn g() {}\n"
+        self.assertIn("C001", self.codes(self.scan("lib.rs", inner, {2})))
+        mixed = "/** x\ny */\n/// z\nfn g() {}\n"
+        self.assertIn("C001", self.codes(self.scan("lib.rs", mixed, {3})))
+
 
 if __name__ == "__main__":
     unittest.main()
