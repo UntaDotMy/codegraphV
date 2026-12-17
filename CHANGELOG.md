@@ -22,6 +22,16 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- PHP web-root inference (upstream #3298): the folder
+  `$_SERVER['DOCUMENT_ROOT']` names is worked out from a project's own
+  includes only on clear evidence (at least three different paths placed on
+  files, at twice any rival folder's count), with the snapshot a later sync
+  compares. This slice ports the inference and its regression cases only;
+  `codegraph.json` `webRoot`, extraction and resolution wiring follow, so
+  such includes still link nothing yet.
+
 ### Changed
 
 - The MCP `initialize` envelope no longer carries an inline `serverInfo`
