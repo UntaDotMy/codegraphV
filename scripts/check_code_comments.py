@@ -1587,8 +1587,10 @@ def rust_closure_doc(lines, string_code, code, offsets, pos, names):
     valid = [(doc_end, start, doc, doc_range) for doc_end, start, doc, doc_range in sorted(candidates, reverse=True) if rust_doc_applies(code, doc_end, pos) and not (doc_range and len(doc_range) > 2 and string_code[doc_range[2]:doc_range[2] + 3] == "///" and string_code[string_code.rfind("\n", 0, doc_range[2]) + 1:doc_range[2]].strip() and string_code[:doc_range[2]].rstrip().endswith(("{", "}", ";", ",", "(", "[")) and re.search(r"[,;]", strip_balanced(code[doc_end:pos])))]
     complete = [entry for entry in valid if set(names) <= set(documented_params(entry[2]))]
     if complete:
-        # @param item: valid documentation candidate.
-        chosen = max(complete, key=lambda item: len(documented_params(item[2])))
+        chosen = complete[0]
+        for entry in complete:
+            if len(documented_params(entry[2])) > len(documented_params(chosen[2])):
+                chosen = entry
         return chosen[2], chosen[3]
     return (valid[0][2], valid[0][3]) if valid else ("", None)
 
