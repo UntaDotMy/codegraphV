@@ -2469,7 +2469,8 @@ impl ReferenceResolver {
         }
     }
 
-    /// `this.method` passed as a value: the method on the enclosing class.
+    /// `this.method` as a value: enclosing-class method; unique same-file member is proven identity.
+    /// @param r: function-value reference.
     fn resolve_this_member_fn_ref(&self, r: &UnresolvedRef) -> Option<ResolvedRef> {
         let ctx = &*self.ctx;
         let member = &r.reference_name["this.".len()..];
@@ -2502,8 +2503,6 @@ impl ReferenceResolver {
             }
         }
         let mut hit = ResolvedRef::new(r, target.id.clone(), 0.95, ResolvedBy::FunctionRef);
-        // Unique same-file `this.member` is proven: nothing shadows `this` or competes.
-        // Accessors, duplicates and inherited members stay unproven.
         if candidates.len() == 1 && !Self::is_accessor_member(ctx, &target) {
             let mut metadata = Metadata::new();
             metadata.insert("fnRefIdentity".to_string(), Value::String("proven".to_string()));
