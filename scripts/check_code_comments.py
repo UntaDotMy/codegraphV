@@ -2777,7 +2777,17 @@ def mask_doc_code(doc):
             """@param match: comment character match."""
             return match.group(0) if match.group(0).startswith("<") else " "
         return re.sub(r"</(?:script|style|title|textarea)\s*>|[^\n]", keep, match.group(0), flags=re.I)
-    text = re.sub(r"<!--(.*?)-->|<!--(.*)", mask_comment_keep_raw, text, flags=re.S)
+    def mask_comments(source):
+        """@param source: documentation text."""
+        out, index = [], 0
+        for match in re.finditer(r"<!--(.*?)-->|<!--(.*)", source, flags=re.S):
+            before = source[:match.start()].lower()
+            if before.rfind("<script") > before.rfind("</script"):
+                continue
+            out.append(source[index:match.start()]); out.append(mask_comment_keep_raw(match)); index = match.end()
+        out.append(source[index:])
+        return "".join(out)
+    text = mask_comments(text)
     def non_rendered(tag, attrs):
         """@param tag: element name. @param attrs: attribute text."""
         if tag in {"script", "style", "template", "title"}:
@@ -2832,7 +2842,7 @@ def mask_doc_code(doc):
             if name == "hidden":
                 hidden = True
                 val = next((group for group in attr.groups()[1:] if group is not None), "")
-                until_found = html.unescape(val).strip(" \t\n\r\f").lower() == "until-found"
+                until_found = html.unescape(val).lower() == "until-found"
             if name != "style":
                 continue
             value = next((group for group in attr.groups()[1:] if group is not None), "")
@@ -2849,6 +2859,14 @@ def mask_doc_code(doc):
                     clean = re.sub(r"![ \t\n\r\f]*important$", "", clean, flags=re.I).strip(" \t\n\r\f")
                     if prop not in custom or imp or not custom[prop][1]:
                         custom[prop] = (clean, imp)
+            graph = {name: set(re.findall(r"var\(\s*(--[\w-]+)", val[0], flags=re.I)) for name, val in custom.items()}
+            cyclic = {name for name in graph if any(name in graph.get(dep, set()) or dep == name for dep in graph[name])}
+            changed = True
+            while changed:
+                changed = False
+                for name, deps in graph.items():
+                    if name not in cyclic and deps & cyclic and any(name in graph.get(dep, set()) for dep in deps):
+                        cyclic.add(name); changed = True
             def resolve(val, seen=()):
                 """@param val: display value. @param seen: custom properties in use."""
                 out, index = [], 0
@@ -2865,7 +2883,7 @@ def mask_doc_code(doc):
                     inner = val[start + 4:scan - 1] if depth == 0 else val[start + 4:]
                     name, sep, fallback = inner.partition(",")
                     name = css_unescape(name.strip(" \t\n\r\f"))
-                    if name in seen or custom.get(name, ("",))[0].lower() == "initial":
+                    if name in seen or name in cyclic or custom.get(name, ("",))[0].lower() == "initial":
                         result = "\ue000"
                     elif name in custom:
                         result = resolve(custom[name][0], seen + (name,))
@@ -2886,9 +2904,9 @@ def mask_doc_code(doc):
                 had_var = bool(re.search(r"var\(", val, flags=re.I))
                 val = css_unescape(resolve(val)).lower().strip(" \t\n\r\f")
                 tokens = val.split()
-                if prop == "content-visibility" and val in {"visible", "hidden", "auto"}:
+                if prop == "content-visibility" and val in {"visible", "hidden", "auto", "initial", "unset", "inherit", "revert", "revert-layer"}:
                     if visibility is None or important or not visibility[1]:
-                        visibility = (val, important)
+                        visibility = ("visible" if val in {"initial", "unset", "inherit"} else "revert" if val.startswith("revert") else val, important)
                     continue
                 valid = {"none", "block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid", "contents", "flow-root", "list-item", "table", "inline-table", "table-caption", "table-cell", "table-column", "table-column-group", "table-footer-group", "table-header-group", "table-row", "table-row-group", "ruby", "ruby-base", "ruby-text", "run-in", "math", "inherit", "initial", "unset", "revert", "revert-layer"}
                 outside, inside = {"block", "inline", "run-in"}, {"flow", "flow-root", "table", "flex", "grid", "ruby"}
@@ -2903,7 +2921,12 @@ def mask_doc_code(doc):
                     if visibility is None or important or not visibility[1]:
                         visibility = (val, important)
                 elif not grammar:
-                    if had_var or re.fullmatch(r"env\(.*\)", val, flags=re.S):
+                    env = re.fullmatch(r"env\(\s*([\w-]+)\s*(?:,(.*))?\)", val, flags=re.S)
+                    if env and not env.group(1).startswith("safe-area-inset") and env.group(2) is not None:
+                        val = env.group(2).strip(" \t\n\r\f")
+                        if val not in valid:
+                            val = "initial"
+                    elif had_var or env:
                         val = "initial"
                     else:
                         continue
@@ -2930,27 +2953,34 @@ def mask_doc_code(doc):
                 out.append(source[index:match.end()])
                 index = match.end()
                 continue
-            depth, end, scan, list_depth, button_depth, script_escape = 1, len(source), match.end(), 0, 0, 0
+            depth, end, scan, list_depth, button_depth, script_escape, seen_start = 1, len(source), match.end(), 0, 0, 0, False
             while True:
                 inner = tag_re.search(source, scan)
                 if not inner:
                     break
                 name = inner.group(2).lower()
                 if not inner.group(1) and name in raw and name != tag and tag not in {"script", "style", "title", "textarea"}:
-                    nested, scan = 1, inner.end()
-                    while True:
-                        close = tag_re.search(source, scan)
-                        if not close:
-                            scan = len(source); break
-                        scan = close.end()
-                        if close.group(2).lower() != name:
-                            continue
-                        if close.group(1):
-                            nested -= 1
-                            if not nested:
-                                break
-                        elif name == "template":
-                            nested += 1
+                    def skip_raw(raw_name, pos):
+                        """@param raw_name: raw element name. @param pos: scan position."""
+                        nested = 1
+                        while True:
+                            close = tag_re.search(source, pos)
+                            if not close:
+                                return len(source)
+                            pos = close.end()
+                            close_name = close.group(2).lower()
+                            if not close.group(1) and close_name in raw and close_name != raw_name and raw_name == "template":
+                                pos = skip_raw(close_name, pos)
+                                continue
+                            if close_name != raw_name:
+                                continue
+                            if close.group(1):
+                                nested -= 1
+                                if not nested:
+                                    return pos
+                            elif raw_name == "template":
+                                nested += 1
+                    scan = skip_raw(name, inner.end())
                     continue
                 if tag == "script" and "<!--" in source[scan:inner.start()]:
                     script_escape = max(script_escape, 1)
@@ -2964,11 +2994,13 @@ def mask_doc_code(doc):
                     continue
                 if name == "button":
                     button_depth = max(0, button_depth + (-1 if inner.group(1) else 1))
-                if not inner.group(1) and not button_depth and ((tag == "p" and name in {"address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "center", "dialog", "dir", "header", "hgroup", "hr", "listing", "main", "menu", "nav", "ol", "p", "pre", "search", "section", "summary", "table", "ul", "xmp"}) or (tag == "li" and name == "li" and not list_depth) or (tag in {"dt", "dd"} and name in {"dt", "dd"}) or (tag in {"td", "th"} and name in {"td", "th", "tr"}) or (tag == "option" and name in {"option", "optgroup"}) or (tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and name in {"h1", "h2", "h3", "h4", "h5", "h6"}) or (tag == "tr" and name == "tr") or (tag in {"a", "button"} and name == tag)):
+                if not inner.group(1) and not button_depth and ((tag == "p" and name in {"address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "center", "dialog", "dir", "header", "hgroup", "hr", "listing", "main", "menu", "nav", "ol", "p", "pre", "search", "section", "summary", "table", "ul", "xmp"}) or (tag == "li" and name == "li" and not list_depth) or (tag in {"dt", "dd"} and name in {"dt", "dd"}) or (tag in {"td", "th"} and name in {"td", "th", "tr"}) or (tag == "option" and name in {"option", "optgroup"}) or (tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and name in {"h1", "h2", "h3", "h4", "h5", "h6"} and not seen_start) or (tag == "tr" and name == "tr") or (tag in {"a", "button"} and name == tag)):
                     end = inner.start()
                     break
                 if tag == "li" and name in {"ul", "ol"}:
                     list_depth = max(0, list_depth + (-1 if inner.group(1) else 1))
+                if not inner.group(1):
+                    seen_start = True
                 scan = inner.end()
                 if name != tag:
                     continue
