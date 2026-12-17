@@ -50,8 +50,6 @@ sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' '
 printf '%s  codegraphV-v0.0.13-linux-x64.tar.gz\n' "$(sha "$work/release/codegraphV-v0.0.13-linux-x64.tar.gz")" > "$work/release/SHA256SUMS"
 cp "$work/bin/uname" "$work/serve/uname"
 printf '#!/bin/sh\n# curl -fsSL <url> -o <file>\ncp "$RELEASE/$(basename "$2")" "$4"\n' > "$work/serve/curl"
-# gh stub: records its arguments and exits with $GH_EXIT (default 0), so the
-# attestation gate is exercised without a network or a real attestation.
 printf '#!/bin/sh\necho "$@" >> "$GH_LOG"\nexit "${GH_EXIT:-0}"\n' > "$work/serve/gh"
 chmod +x "$work/serve/curl" "$work/serve/gh"
 set +e
@@ -147,9 +145,6 @@ else
   failures=$((failures + 1))
 fi
 
-# Attestation enforcement is fail-closed: a failing verification, or no gh at
-# all, installs nothing; only the explicit override proceeds, with a warning,
-# and the checksum is still checked on that path (the fixture sums are valid).
 set +e
 out=$(STUB_OS=Linux STUB_ARCH=x86_64 RELEASE="$work/release" GH_LOG="$work/gh.log" GH_EXIT=1 PATH="$work/serve:$PATH" TMPDIR="$work" \
   CODEGRAPHV_VERSION=v0.0.13 CODEGRAPHV_INSTALL_DIR="$work/attest-fail" sh "$installer" 2>&1)

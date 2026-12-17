@@ -6,14 +6,7 @@
 # Options:
 #   CODEGRAPHV_VERSION      release tag to install, for example v0.0.2 (default: latest)
 #   CODEGRAPHV_INSTALL_DIR  where codegraphV goes (default: ~/.local/bin)
-#   CODEGRAPHV_SKIP_ATTESTATION=1  skip provenance verification (explicit override, see below)
-#   CODEGRAPHV_GH           GitHub CLI to verify with (default: gh on PATH)
-# The download is checked against the release's SHA256SUMS and its GitHub artifact
-# attestation (SLSA build provenance) is verified with the GitHub CLI, pinned to this
-# repository's release workflow, before anything is installed. Without gh, or when
-# verification fails, nothing is installed (fail closed); the only way past is the
-# explicit CODEGRAPHV_SKIP_ATTESTATION=1 override, which still checks SHA256SUMS.
-# Temporary files are deleted.
+# The download is checked against the release's SHA256SUMS; temporary files are deleted.
 set -eu
 repo=UntaDotMy/codegraphV
 
@@ -104,9 +97,6 @@ if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
   echo "Checksum mismatch for $name.tar.gz; nothing was installed." >&2
   exit 1
 fi
-# Provenance, not just integrity: SHA256SUMS comes from the same release as the
-# archive, so it cannot prove origin. The attestation binds this archive's digest
-# to the release workflow's identity; verify it before extracting anything.
 if [ "${CODEGRAPHV_SKIP_ATTESTATION:-}" = "1" ]; then
   echo "Warning: CODEGRAPHV_SKIP_ATTESTATION=1 set; provenance NOT verified for $name.tar.gz (checksum only)." >&2
 else

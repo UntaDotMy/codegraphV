@@ -70,8 +70,6 @@ function Move-Item {
     if ($scenario -eq 'rename-fails' -and $LiteralPath -eq $target) { throw 'injected rename failure' }
     Microsoft.PowerShell.Management\Move-Item @PSBoundParameters
 }
-# gh stub: records its arguments and exits with CODEGRAPHV_TEST_GH_EXIT, so the
-# attestation gate is exercised without a network or a real attestation.
 $ghStub = Join-Path $testRoot 'gh-stub.cmd'
 [IO.File]::WriteAllText($ghStub, "@echo %* >> `"%CODEGRAPHV_TEST_GH_LOG%`"`r`n@exit /b %CODEGRAPHV_TEST_GH_EXIT%`r`n")
 $env:CODEGRAPHV_TEST_GH_LOG = Join-Path $testRoot 'gh.log'
