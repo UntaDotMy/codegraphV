@@ -2800,7 +2800,7 @@ def mask_doc_code(doc):
                 foreign = foreign and "defs" not in stack and not re.search(r"<mtext(?=[\s/>])[^>]*>\s*<[A-Za-z]", before) and not any(name in {"foreignobject", "annotation-xml"} for name in stack[max(pos for pos, name in enumerate(stack) if name in {"svg", "math"}):]) and any(name in {"text", "mtext", "tspan", "textpath"} for name in stack)
                 if foreign:
                     continue
-                end = match.end() if foreign or (any(name in {"svg", "math"} for name in stack) and not any(name in {"foreignobject", "annotation-xml"} for name in stack)) else source.find(">", match.start()) + 1
+                end = match.end() if "defs" in stack or foreign or (any(name in {"svg", "math"} for name in stack) and not any(name in {"foreignobject", "annotation-xml"} for name in stack) and not re.search(r"<mtext(?=[\s/>])[^>]*>\s*<[A-Za-z]", before)) else source.find(">", match.start()) + 1
                 out.append(source[index:match.start()]); out.append(re.sub(r"[^\n]", " ", source[match.start():end])); index = end; continue
             if any((re.search(r"<" + raw + r"(?=[\s/>])[^>]*>(?!.*</" + raw + r"(?:\s[^>]*)?/?>)", before, flags=re.S)) for raw in ("script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes")):
                 continue
@@ -2983,11 +2983,11 @@ def mask_doc_code(doc):
             inherited = {}
             for _, props in stack:
                 inherited.update(props)
-            if not match.group(1) and tag in {"xmp", "plaintext", "textarea"} and any(name in {"svg", "math"} for name, _ in stack) and not any(name in {"foreignobject", "annotation-xml"} for name, _ in stack):
+            if not match.group(1) and tag in {"xmp", "plaintext", "textarea"} and any(name in {"svg", "math"} for name, _ in stack) and not any(name in {"foreignobject", "annotation-xml", "mtext"} for name, _ in stack) or any(name == "defs" for name, _ in stack):
                 close = re.search(r"</" + tag + r"(?:\s[^>]*)?/?>", source[match.end():], flags=re.I)
                 end = match.end() + close.end() if close else len(source)
                 out.append(source[index:match.start()]); out.append(re.sub(r"[^\n]", " ", source[match.start():end])); index = end; continue
-            if not match.group(1) and tag in {"xmp", "plaintext", "textarea"} and (not any(name in {"svg", "math"} for name, _ in stack) or any(name in {"foreignobject", "annotation-xml"} for name, _ in stack)) and not non_rendered(tag, match.group(3), inherited):
+            if not match.group(1) and tag in {"xmp", "plaintext", "textarea"} and (not any(name in {"svg", "math"} for name, _ in stack) or any(name in {"foreignobject", "annotation-xml", "mtext"} for name, _ in stack)) and not any(name == "defs" for name, _ in stack) and not non_rendered(tag, match.group(3), inherited):
                 close = re.search(r"</" + tag + r"(?:\s[^>]*)?/?>", source[match.end():], flags=re.I)
                 end = match.end() + close.end() if close else len(source)
                 out.append(source[index:end]); index = end; continue
@@ -3133,9 +3133,13 @@ def mask_doc_code(doc):
                     if not style:
                         continue
                     css = re.sub(r"/\*.*?\*/", " ", html.unescape(next(g for g in style.groups() if g is not None)), flags=re.S)
+                    for mid in tag_re.finditer(segment[pos:child.start()]):
+                        if not mid.group(1):
+                            for name, val in re.findall(r"(--[\w-]+)\s*:\s*([^;]+)", mid.group(3)):
+                                parent_custom[name] = (val.strip().strip(chr(34)+chr(39)), False)
                     vis, vis_imp = None, False
                     # @param m: CSS escape match.
-                    css = re.sub(r"\\([0-9a-fA-F]{1,6})[ \t]?", lambda m: chr(int(m.group(1), 16)), css)
+                    css = re.sub(r"\\(.)", r"\1", re.sub(r"\\([0-9a-fA-F]{1,6})[ \t]?", lambda m: chr(int(m.group(1), 16)), css))
                     for decl in css.split(";"):
                         if ":" in decl and decl.split(":", 1)[0].strip().lower() == "visibility":
                             imp = bool(re.search(r"!\s*important$", decl.strip(), flags=re.I))
