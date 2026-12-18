@@ -1,5 +1,5 @@
-//! Exact surface v3 (0.0.17 accuracy): canonical kinds, context kinds, every same-name definition,
-//! instantiates as calls, call-site-only ~at, and every depth-2 impact call edge asserted.
+//! Exact surface v3 (0.0.17 accuracy): canonical kinds, context kinds, one representative per
+//! name plus `~also` (`--expand` asserts every definition), instantiates as calls, call-site ~at.
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -76,7 +76,7 @@ fn callers_exact_at_lines_are_call_sites_only() {
 }
 
 #[test]
-fn callers_exact_same_name_definitions_each_assert() {
+fn callers_exact_same_name_representative_and_expand() {
     let (dir, home) = project(&[
         ("a.py", "def target_fn():\n    return 1\n\ndef dup_caller():\n    return target_fn()\n"),
         ("b.py", "from a import target_fn\n\ndef dup_caller():\n    return target_fn()\n"),
@@ -85,18 +85,51 @@ fn callers_exact_same_name_definitions_each_assert() {
     let text = run(dir.path(), home.path(), &["callers", "target_fn", "--exact"]);
     assert_eq!(
         text.lines().filter(|l| l.starts_with("S dup_caller ")).count(),
-        3,
-        "every same-name definition asserted: {text}"
+        1,
+        "one representative per name: {text}"
     );
-    assert!(text.contains("S dup_caller function a.py:4"), "{text}");
-    assert!(text.contains("S dup_caller function b.py:3"), "{text}");
-    assert!(text.contains("S dup_caller function tests/test_a.py:3"), "{text}");
-    assert!(!text.contains("~also"), "no representative suppression: {text}");
+    assert!(text.contains("S dup_caller function a.py:4"), "non-test first path rep: {text}");
+    assert!(!text.contains("S dup_caller function b.py:3"), "{text}");
+    assert!(text.contains("~also n=2"), "other definitions counted: {text}");
     assert_eq!(
         text.lines().filter(|l| *l == "E dup_caller -calls-> target_fn").count(),
         1,
         "{text}"
     );
+    let expanded = run(dir.path(), home.path(), &["callers", "target_fn", "--exact", "--expand"]);
+    assert_eq!(
+        expanded.lines().filter(
+            /// @param l: output line.
+            |l| l.starts_with("S dup_caller "),
+        ).count(),
+        3,
+        "expand asserts every definition: {expanded}"
+    );
+    assert!(expanded.contains("S dup_caller function tests/test_a.py:3"), "{expanded}");
+    assert!(!expanded.contains("~also"), "{expanded}");
+}
+
+#[test]
+fn callers_exact_reference_only_same_name_abstains() {
+    let (dir, home) = project(&[
+        ("a.ts", "export function target() { return 1; }\nexport function boot() { return target(); }\n"),
+        ("b.ts", "import { target } from './a.js';\nexport function boot() { return target; }\n"),
+    ]);
+    let text = run(dir.path(), home.path(), &["callers", "target", "--exact"]);
+    assert!(text.contains("S boot function a.ts:2"), "{text}");
+    assert!(!text.contains("S boot function b.ts:2"), "reference is not a call: {text}");
+    assert!(text.contains("~context boot function b.ts:2"), "{text}");
+    assert!(!text.contains("~also"), "not call-linked, not counted: {text}");
+}
+
+#[test]
+fn exact_expand_requires_exact() {
+    let (dir, home) = project(&[("a.ts", "export function target() { return 1; }\n")]);
+    let result = binary(dir.path(), home.path())
+        .args(["callers", "target", "--expand"])
+        .output()
+        .unwrap();
+    assert!(!result.status.success(), "expand without exact must fail");
 }
 
 #[test]

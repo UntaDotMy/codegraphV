@@ -50,7 +50,11 @@ In codegraphV, `query`, `callers` and `callees` page with `--limit` plus
 exact next offset, and relation JSON carries `offset` and `nextOffset`.
 Non-test caller/callee rows sort before test rows within each relation
 rank. `files` and `impact` take no `--limit`, so no `--offset`: narrow
-them with `--pattern`/`--max-depth` and `--file`/`--depth`.
+them with `--pattern`/`--max-depth` and `--file`/`--depth`. Exact
+`callers`, `callees` and `impact` answers assert one representative
+definition per name and count other call-linked same-name definitions
+under `~also n=`; pass `--expand` with `--exact` to assert every
+same-name definition instead.
 
 `explore` and `node` are the CLI faces of the `codegraph_explore` and `codegraph_node` MCP tools — same output — so subagents and non-MCP harnesses can reach the graph from a shell.
 
