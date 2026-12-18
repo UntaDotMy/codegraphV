@@ -18,6 +18,12 @@ Windows · macOS · Linux · MIT
 
 </div>
 
+<p align="center">
+  <a href="https://untadotmy.github.io/codegraphV/video/codegraphV.mp4">
+    <img alt="Watch the 18-second silent codegraphV demo: callers, callees and impact answered from the index" src="assets/video/codegraphV-poster.png" width="960">
+  </a>
+</p>
+
 > **Credit where it is due.** The original CodeGraph project
 > ([colbymchenry/codegraph](https://github.com/colbymchenry/codegraph), MIT) supplied the ideas, the
 > graph model, the MCP tools, the language extractors and the framework resolvers are all his
