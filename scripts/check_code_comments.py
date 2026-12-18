@@ -3028,7 +3028,7 @@ def mask_doc_code(doc):
                     while pos < len(attrs):
                         while pos < len(attrs) and attrs[pos] in " \t\n\f\r/":
                             pos += 1
-                        match = re.match(r"[^ \t\n\f\r/=>]+", attrs[pos:])
+                        match = re.match(r"=?[^ \t\n\f\r/=>]+", attrs[pos:])
                         if not match:
                             break
                         names.append(match.group(0).lower()); pos += match.end()
