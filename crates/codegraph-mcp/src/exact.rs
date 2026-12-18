@@ -242,7 +242,10 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
                             && if callers { src == row_id && target_ids.contains(dst) } else { dst == row_id && target_ids.contains(src) }
                     },
                 )
-                .map(dispatch_tier)
+                .map(
+                    /// @param e: serialized graph edge.
+                    |e| dispatch_tier(e),
+                )
                 .min();
             let Some(tier) = tier else { continue };
             call_linked_ids.insert(row_id.to_string());
@@ -451,7 +454,10 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
                             )
                     },
                 )
-                .map(dispatch_tier)
+                .map(
+                    /// @param e: serialized graph edge.
+                    |e| dispatch_tier(e),
+                )
                 .min()
                 .unwrap_or(2);
             reps.elect(
