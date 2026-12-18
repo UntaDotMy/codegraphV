@@ -1,0 +1,61 @@
+name: npm PR
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "npm/**"
+      - "docs/npm-api-viewer.md"
+      - ".github/workflows/npm-pr.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-pr-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            node: "20"
+          - os: ubuntu-22.04
+            node: "22"
+          - os: windows-latest
+            node: "22"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Package tests
+        working-directory: npm
+        run: npm test
+      - name: Pack tarball
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          cd npm
+          npm pack --pack-destination ../artifacts
+          ls -l ../artifacts
+      - name: Deep-test installed tarball
+        shell: bash
+        run: |
+          smoke="$RUNNER_TEMP/codegraphv-smoke"
+          mkdir -p "$smoke"
+          cd "$smoke"
+          npm init -y >/dev/null
+          npm install "$GITHUB_WORKSPACE"/artifacts/*.tgz
+          cp "$GITHUB_WORKSPACE/npm/scripts/deep-smoke.mjs" .
+          cp "$GITHUB_WORKSPACE/npm/test/fixtures/fake-binary.mjs" .
+          node deep-smoke.mjs "$smoke/fake-binary.mjs"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: codegraphv-npm-${{ matrix.os }}-node${{ matrix.node }}
+          path: artifacts/*.tgz
+          if-no-files-found: error

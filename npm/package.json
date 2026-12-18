@@ -1,0 +1,53 @@
+{
+  "bin": {
+    "codegraphv": "./bin/codegraphv.mjs"
+  },
+  "description": "JavaScript and TypeScript API plus a loopback viewer for the native codegraphV executable. 100% local.",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "exports": {
+    ".": {
+      "default": "./src/index.mjs",
+      "types": "./src/index.d.ts"
+    },
+    "./daemon": {
+      "default": "./src/daemon.mjs",
+      "types": "./src/daemon.d.ts"
+    },
+    "./package.json": "./package.json",
+    "./viewer": {
+      "default": "./src/viewer.mjs",
+      "types": "./src/viewer.d.ts"
+    }
+  },
+  "files": [
+    "bin",
+    "public",
+    "src",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "homepage": "https://untadotmy.github.io/codegraphV/",
+  "keywords": [
+    "codegraphv",
+    "code-intelligence",
+    "knowledge-graph",
+    "static-analysis",
+    "mcp"
+  ],
+  "license": "MIT",
+  "name": "codegraphv",
+  "private": true,
+  "repository": {
+    "directory": "npm",
+    "type": "git",
+    "url": "git+https://github.com/UntaDotMy/codegraphV.git"
+  },
+  "scripts": {
+    "pack:check": "npm pack --dry-run",
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "type": "module",
+  "version": "0.0.16"
+}
