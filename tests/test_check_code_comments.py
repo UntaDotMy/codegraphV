@@ -1615,6 +1615,7 @@ class CodeCommentGateTests(unittest.TestCase):
             ("lib.rs", "/// <div hidden style=\"--x:banana;display:var(--x)\">@param value: v.</div>\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// <p hidden><div>@param value: v.</div>\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// <template>x</template> @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "fn run() { let x = 1;\u000b\n /// @param value: v.\n let f = |value: u8| value;\n}\n"),
         ):
             self.assertEqual([], self.scan(name, text), text)
 

@@ -147,7 +147,7 @@ def canonical_suffix(path):
         return SUFFIX_ALIASES.get(suffix, suffix)
     if path.is_file():
         try:
-            first = path.read_text(errors="ignore").splitlines()[0]
+            first = _split_lines(path.read_text(errors="ignore"))[0]
         except (IndexError, OSError):
             return suffix
         if re.search(r"\bpython[\d.]*\b", first):
@@ -177,7 +177,7 @@ def is_source(path):
     if suffix in DOC_SUFFIXES or suffix in NON_SOURCE_SUFFIXES:
         if path.is_file():
             try:
-                first = path.read_text(errors="ignore").lstrip("\ufeff").splitlines()[0]
+                first = _split_lines(path.read_text(errors="ignore").lstrip("\ufeff"))[0]
             except (IndexError, OSError):
                 return False
             return first.startswith("#!")
@@ -189,7 +189,7 @@ def is_source(path):
     if not path.is_file():
         return False
     try:
-        first = path.read_text(errors="ignore").splitlines()[0]
+        first = _split_lines(path.read_text(errors="ignore"))[0]
     except (IndexError, OSError):
         return False
     return bool(re.match(r"#!.*\b(?:ba|z|k)?sh\b|#!.*\bpython[\d.]*\b|#!.*\b(?:node|deno|bun|pwsh|powershell)\b|#!.*\bruby\b|#!.*\bperl\b|#!.*\bphp\b", first))
@@ -438,7 +438,7 @@ def mask_python_strings(lines):
                         chars[index] = " "
     except (IndentationError, SyntaxError, tokenize.TokenError):
         return mask_multiline(lines, ".py")
-    return "".join(chars).splitlines()
+    return _split_lines("".join(chars))
 
 
 def mask_block_comments(lines, suffix):
@@ -1077,7 +1077,7 @@ def check_block_comments(path, lines, changed, original=None):
             if not re.search(r"\b(function|class|interface|type|const|let|var|export|fn|func|def)\b|^\s*\w+\s*\([^)]*\)\s*(?::[^;{]+)?\{", following, re.M) or re.search(r"\b(?:const|let|var)\s+\w+\s*=\s*\d", following):
                 doc_block = False
         if not doc_block and intersects(start, end, changed):
-            body_lines = [line.strip().lstrip("*").strip() for line in match.group(0)[2:-2].splitlines()]
+            body_lines = [line.strip().lstrip("*").strip() for line in _split_lines(match.group(0)[2:-2])]
             body_lines = [line for line in body_lines if line]
             if not body_lines or not all(allowed_directive(line) for line in body_lines):
                 findings.append(Finding(str(path), start, "C002", "summary or explanatory block comment is prohibited"))
@@ -1097,7 +1097,7 @@ def check_block_comments(path, lines, changed, original=None):
             end = text.count("\n", 0, match.end()) + 1
             if end - start + 1 > 2 and intersects(start, end, changed):
                 findings.append(Finding(str(path), start, "C001", "comment block exceeds two lines"))
-            body_lines = [line.strip() for line in match.group(0)[2:-2].splitlines() if line.strip()]
+            body_lines = [line.strip() for line in _split_lines(match.group(0)[2:-2]) if line.strip()]
             if intersects(start, end, changed) and not all(allowed_directive(line) for line in body_lines):
                 findings.append(Finding(str(path), start, "C002", "summary or explanatory block comment is prohibited"))
     if canonical_suffix(path) == ".py":
@@ -1996,7 +1996,7 @@ def rust_closure_doc(lines, string_code, code, offsets, pos, names):
         start_line = bisect.bisect_right(offsets, match.start())
         end_line = bisect.bisect_right(offsets, match.end() - 1)
         candidates.append((match.end(), match.start(), match.group(0), (start_line, end_line, match.start())))
-    string_lines = string_code.splitlines()
+    string_lines = _split_lines(string_code)
     for line_index, string_line in enumerate(string_lines):
         marker = string_line.find("///")
         if marker > 0 and string_line[marker + 3:marker + 4] != "/" and string_line[:marker].rstrip().endswith(("{", "}", ";", ",", "(", "[")) and "@param" in string_line[marker:] and offsets[line_index] + len(lines[line_index]) <= pos:
