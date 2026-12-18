@@ -16,7 +16,7 @@ use crate::ctx::Ctx;
 use crate::types::{NodeRef, ResolvedBy, ResolvedRef, Tri, UnresolvedRef};
 use codegraph_jsre::{escape_regex, re, Re};
 use codegraph_search::is_test_path;
-use codegraph_types::{Language, Node, NodeKind};
+use codegraph_types::{EdgeKind, Language, Node, NodeKind};
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -59,12 +59,76 @@ fn lua_members(chain: &str) -> Vec<String> {
 memo_map!(LuaMemberMemo, String, Tri<NodeRef>);
 
 pub fn lua_alias_target(r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRef> {
+    if is_lua_parameter_shadowed_call(r, ctx) {
+        return Tri::Null;
+    }
     let Some(decl) = lua_local_decl(&r.reference_name, &r.file_path, r.line, ctx) else { return Tri::Undefined };
     match lua_alias_of(&decl, ctx) {
         Tri::Undefined => Tri::Undefined,
         Tri::Null => Tri::Null,
         Tri::Value(target) => Tri::Value(ResolvedRef::new(r, target.id.clone(), 0.9, ResolvedBy::Import)),
     }
+}
+
+/// Whether a bare Lua call reads an enclosing function's parameter, not a namesake or alias.
+/// @param r: the reference; @param ctx: resolution context.
+pub fn is_lua_parameter_shadowed_call(r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    if !matches!(r.language, Language::Lua | Language::Luau)
+        || !r.is_kind(EdgeKind::Calls)
+        || !re!(r"^[A-Za-z_]\w*$").is_match(&r.reference_name)
+    {
+        return false;
+    }
+    let nodes = ctx.get_nodes_in_file(&r.file_path);
+    let Some(binding) = nodes
+        .iter()
+        .filter(|n| {
+            matches!(n.kind, NodeKind::Function | NodeKind::Method)
+                && n.start_line <= r.line
+                && r.line <= n.end_line
+                && lua_signature_binds(n.signature.as_deref(), &r.reference_name)
+        })
+        .max_by_key(|n| n.start_line)
+    else {
+        return false;
+    };
+    let rebound = nodes.iter().any(|n| {
+        n.name == r.reference_name
+            && matches!(n.kind, NodeKind::Function | NodeKind::Method)
+            && n.start_line > binding.start_line
+            && n.start_line < r.line
+            && n.end_line <= binding.end_line
+    });
+    if rebound {
+        return false;
+    }
+    !lua_local_decl(&r.reference_name, &r.file_path, r.line, ctx)
+        .is_some_and(|decl| decl.start_line > binding.start_line && matches!(lua_alias_of(&decl, ctx), Tri::Value(_)))
+}
+
+/// Whether a stored Lua signature's parameter list binds `name` (Luau types included).
+/// @param signature: the stored signature, when present; @param name: parameter name.
+fn lua_signature_binds(signature: Option<&str>, name: &str) -> bool {
+    let Some(signature) = signature else { return false };
+    let Some(open) = signature.find('(') else { return false };
+    let mut depth = 0i32;
+    let mut params = "";
+    for (i, c) in signature[open..].char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    params = &signature[open + 1..open + i];
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    params.split(',').any(|param| {
+        param.trim().split(|c: char| c == ':' || c.is_whitespace()).next() == Some(name)
+    })
 }
 
 fn lua_local_decl(name: &str, file: &str, line: u32, ctx: &Ctx) -> Option<NodeRef> {

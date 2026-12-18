@@ -1283,7 +1283,10 @@ impl ReferenceResolver {
         // A name the calling code binds in scope at the reference (a parameter, a local, a nested
         // function, in the calling function or one around it) is that binding, which the name match
         // below finds (#2949), and so is the receiver of `stream.onAbort()` (#2953).
-        if import_result.as_ref().is_some_and(|i| is_import_shadowed_by_js_binding(i, r, ctx)) {
+        if import_result
+            .as_ref()
+            .is_some_and(|i| is_import_shadowed_by_js_binding(i, r, ctx) || is_lua_parameter_shadowed_call(r, ctx))
+        {
             import_result = None;
         }
         if let Some(import_result) = import_result {
