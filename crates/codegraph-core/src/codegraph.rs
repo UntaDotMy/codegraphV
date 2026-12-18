@@ -525,6 +525,8 @@ impl CodeGraph {
         outcome
     }
 
+    /// Full index run.
+    /// @param options index options; @param on_progress progress callback; @param signal cancel flag; @param fresh_db new database; @param fast_init fast init; @param before node/edge counts; @param started start time.
     #[allow(clippy::too_many_arguments)]
     fn index_all_inner(
         &self,
@@ -917,6 +919,8 @@ impl CodeGraph {
         outcome
     }
 
+    /// Incremental sync run.
+    /// @param options index options; @param on_progress progress callback; @param started start time.
     fn sync_body(&self, options: &IndexOptions, on_progress: &mut Option<ProgressFn<'_>>, started: Instant) -> Result<SyncResult> {
         let store = &self.store;
         // Captured BEFORE the sync runs: the sync's own incremental writes populate vocab rows for

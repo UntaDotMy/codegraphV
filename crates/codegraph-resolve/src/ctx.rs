@@ -237,8 +237,8 @@ fn read_package_json(path: &Path) -> Option<serde_json::Map<String, serde_json::
     }
 }
 
-/// `path`'s real path, in the form the rest of the path code spells: Windows' `\\?\` prefix,
-/// under which `/` is no separator, taken off again.
+/// `path`'s real path as the path code spells it, Windows prefix taken off.
+/// @param path path to canonicalize.
 fn real_path(path: &Path) -> Option<PathBuf> {
     let real = std::fs::canonicalize(path).ok()?;
     #[cfg(windows)]

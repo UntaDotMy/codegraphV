@@ -137,8 +137,8 @@ fn extract_web_root(parsed: &Value, file: &Path) -> Option<String> {
     Some(parts.join("/"))
 }
 
-/// Read + parse a `codegraph.json` once. Every failure mode degrades to the
-/// zero-config default.
+/// Read + parse a `codegraph.json` once; every failure degrades to the default.
+/// @param file config file path.
 fn parse_config(file: &Path) -> ParsedConfig {
     let Ok(raw) = std::fs::read(file).map(|b| String::from_utf8_lossy(&b).into_owned()) else {
         return ParsedConfig::default();
