@@ -521,6 +521,19 @@ come with character pages and a source hash that detects edits between pages.
 | `CODEGRAPHV_AUTO_UPGRADE=1` | opt-in seamless auto-upgrade in a running server |
 | `CODEGRAPHV_PROMPT_HOOK_TIMEOUT_MS` | Claude prompt-hook budget in ms (100-5000) |
 
+A PHP project whose web server serves a subfolder can name it in `codegraph.json` at the
+project root, so an include built from `$_SERVER['DOCUMENT_ROOT']` links under that folder:
+
+```json
+{ "webRoot": "public" }
+```
+
+`webRoot` is relative to the project root (`"."` means the root itself). An absolute path,
+a path that leaves the project, or a non-string value is ignored with a warning and counts
+as unset; with no `webRoot`, the folder is worked out from the project's own includes only
+on clear evidence, and otherwise such an include links nothing. Changing `webRoot` is
+picked up by the next sync.
+
 ## Privacy
 
 codegraphV sends no usage data anywhere. Its network requests are the daily check for a
