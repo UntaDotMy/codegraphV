@@ -1689,16 +1689,24 @@ fn declared_function_param_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri
     if start > call_idx || call_idx - start > 600 {
         return Tri::Undefined;
     }
+    let decl_start = start.saturating_sub(12);
     let decl_end = (start + 60).min(call_idx + 1);
-    let joined = lines[start..decl_end].join("\n");
+    let joined = lines[decl_start..decl_end].join("\n");
     let head = Re::cached(
         &format!(
             r"\b(?:const|let|var)\s+{}\b",
             escape_regex(&caller.name)
         ),
-        "",
+        "g",
     );
-    let Some(head) = head.find(&joined) else {
+    let mut chosen = None;
+    for m in head.captures_iter(&joined) {
+        let Some(m) = m.get(0) else { continue };
+        if decl_start + joined[..m.start()].matches('\n').count() <= start {
+            chosen = Some(m);
+        }
+    }
+    let Some(head) = chosen else {
         return Tri::Undefined;
     };
     let after_name = &joined[head.end()..];
@@ -1726,7 +1734,7 @@ fn declared_function_param_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri
         };
         let consumed = (joined.len() - value.len() + end).min(joined.len());
         let before = &joined[..consumed];
-        let line = start + before.matches('\n').count();
+        let line = decl_start + before.matches('\n').count();
         let col = consumed - before.rfind('\n').map_or(0, |i| i + 1);
         (value[1..end - 1].to_string(), (line, col))
     } else {
@@ -1734,7 +1742,7 @@ fn declared_function_param_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri
             Some((ident, tail)) if tail.trim_start().starts_with("=>") => {
                 let consumed = joined.len() - value.len() + ident.len();
                 let before = &joined[..consumed.min(joined.len())];
-                let line = start + before.matches('\n').count();
+                let line = decl_start + before.matches('\n').count();
                 let col = consumed - before.rfind('\n').map_or(0, |i| i + 1);
                 (ident.to_string(), (line, col))
             }
@@ -1796,6 +1804,9 @@ fn declared_function_param_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri
                 binding = Some((index, None));
             }
         }
+    }
+    if params_end.0 + 2 < start {
+        return Tri::Undefined;
     }
     let Some((index, property)) = binding else {
         return Tri::Undefined;
