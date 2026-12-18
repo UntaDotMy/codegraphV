@@ -109,3 +109,5 @@ Per-project data lives in a `.codegraphV/` directory at your project root, conta
 | `CODEGRAPHV_GUARD=0` | Claude search guard allows everything |
 | `CODEGRAPHV_MAX_FILE_MB` | Largest source file indexed, in MB (default 10) |
 | `CODEGRAPHV_DIR` | Per-project folder name (default `.codegraphV`) |
+| `CODEGRAPHV_DAEMON_ROOT_CHECK_MS` | How often (ms) a daemon checks its project folder is still there (default 5000, `0` = never, capped at a day) |
+| `CODEGRAPHV_DAEMON_ROOT_GRACE_MS` | How long (ms) the project must stay gone before its daemon exits (default 30000, capped at a day) |

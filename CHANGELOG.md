@@ -26,6 +26,31 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A background daemon now exits once the project it serves is gone (upstream
+  `96abf099`): a removed git worktree or deleted project folder no longer keeps
+  its watcher, index and endpoint record alive until the last client leaves
+  and the idle timeout passes. The daemon checks every 5 seconds and exits
+  after the project has stayed gone for 30 seconds, so a folder that comes
+  back inside that grace period — a network share that dropped out for a
+  moment — keeps it running. Gone means the project folder or its
+  data folder (`.codegraphV/` by default) no longer exists, or its endpoint record
+  (`native-daemon.json`) is gone or names another daemon; the last is the
+  Windows case, where the open database keeps the data folder from being
+  deleted with the rest of the folder but the record goes with it. A record
+  caught mid-write, and read failures other than a missing path, count as
+  present. `CODEGRAPHV_DAEMON_ROOT_CHECK_MS` (default 5000, `0` turns the
+  check off) and `CODEGRAPHV_DAEMON_ROOT_GRACE_MS` (default 30000) tune it;
+  values above a day are capped at a day, and unparsable values keep the
+  default. A daemon that finds another has taken its project over leaves that
+  one's endpoint record alone on its way out.
+- Objective-C++ files (`.mm`) are read as two languages: the file still
+  maps to Objective-C, and C++ written outside `@interface` /
+  `@implementation` blocks is read as C++, so an out-of-line method such
+  as `int Counter::increment() { … }` keeps its class and its callers, a
+  namespace or class is no longer a function named after its keyword, and
+  a brace initializer no longer nests every later definition inside its
+  function. Plain `.m` files read as before. Re-index projects with
+  `.mm` files after upgrading. (#3505)
 - Rebuilding an index now takes the write lock before replacing the database
   (upstream 9e729910): when another process is indexing, the rebuild refuses
   and the existing index is left untouched instead of being deleted under the
@@ -74,9 +99,8 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the new favicon and app icon, PNG apple-touch and manifest icons
   (180, 192 and 512 pixels), a web app manifest, and brand tokens
   matching the logo palette. The landing hero leads with product
-  advantages; measured accuracy and its limits stay stated in the
-  accuracy section below it. GitHub Pages remains disabled and deploy
-  stays manual-only.
+  advantages, with measured accuracy and comparisons below it.
+  GitHub Pages deploys site pushes to `main`.
 
 - Site ledger redesign: paper, ink and one teal accent with rust reserved
   for the failed accuracy gate; full-width headline, trace sheet pairing
@@ -188,6 +212,11 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   failing verification, a missing `gh`, and the override.
 
 ### Changed
+- Documentation site presents product advantages and labelled measured
+  comparisons: discovery comparison now uses current main at 1,573 B
+  against v0.0.16 at 8,177 B, with a bytes/4 token proxy, and measured
+  accuracy is shown with its date and exact pass. Site checker rejects
+  limitation presentation.
 
 - Function-value identity is now proven for a unique same-file getter
   accessor registration with no setter and no rebinding in the file.
@@ -258,6 +287,21 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   1,703-byte budget.
 
 ### Fixed
+
+- In TypeScript, a parameter with no annotation of its own now takes the
+  type its function's declared type gives it: `const onChange: OnChange =
+  ({ scene }) => scene.mutateElement(…)` with `type OnChange = (props:
+  { scene: Scene }) => void` links `Scene::mutateElement`, not a
+  same-named method on another class, and the same holds for a plain
+  parameter, an inline function type, a local alias and an alias
+  re-exported through a barrel. The by-name fallback in a `.tsx` file
+  now also sees same-named methods in `.ts` files (and the reverse, and
+  `.jsx`/`.js`), so an unnamed receiver abstains instead of taking the
+  one method of its own file kind, while a receiver named for the other
+  kind's class still links it. A union,
+  `any`/`unknown`, a type parameter, a named props type, a callable
+  interface, a package type, and a shadowed or reassigned parameter
+  abstain as before. Re-index TypeScript projects after upgrading.
 
 - In Java, a text block passed to an overloaded method now picks the
   `String` overload: quotes, commas and parentheses in the block's body no

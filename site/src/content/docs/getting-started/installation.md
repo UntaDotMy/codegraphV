@@ -31,8 +31,8 @@ Linux it goes in `~/.local/bin`.
 | Windows x64 | Yes | PowerShell installer |
 | macOS x64 (Intel) | Yes | Shell installer |
 | Linux x64 | Yes | Shell installer |
-| Apple Silicon (macOS arm64) | No | Build from source |
-| Linux arm64 | No | Build from source |
+| Apple Silicon (macOS arm64) | Source build | `cargo build --release -p codegraph-cli` |
+| Linux arm64 | Source build | `cargo build --release -p codegraph-cli` |
 
 Build from source with `cargo build --release -p codegraph-cli`.
 
