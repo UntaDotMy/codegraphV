@@ -41,6 +41,10 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `offset` stays typed (integer, minimum 0), while no-root discovery compacts
   `offset` to a bare property too, keeping that tools list inside its
   1,724-byte budget; the server still parses and clamps numeric values.
+- Release builds now use fat LTO with one codegen unit instead of thin LTO
+  with sixteen codegen units, trading longer release build time for a
+  smaller binary. Runtime behaviour and output are unchanged.
+
 - The MCP `initialize` envelope no longer carries an inline `serverInfo`
   icon. The base64 SVG icon was optional in MCP and cost 386 o200k / 449
   cl100k tokens in every session (measured 2026-12-16); `serverInfo` now
