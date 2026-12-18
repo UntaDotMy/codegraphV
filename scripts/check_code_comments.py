@@ -2239,7 +2239,7 @@ def shell_params(lines, start, end, suffix, column=0, end_column=None, code_line
     kept = []
     heredocs = []
     in_single = False
-    for line, code_line in zip(text.splitlines(), code_text.splitlines()):
+    for line, code_line in zip(_split_lines(text), _split_lines(code_text)):
         if heredocs:
             delimiter, quoted = heredocs[0]
             if line.strip().lstrip("-").strip() == delimiter:
@@ -2683,6 +2683,12 @@ def find_functions(path, lines, code_lines=None):
                 doc, doc_range = "", None
             functions.append(("fn", index + 1, line_at(end) + 1, names, doc, doc_range))
     return functions
+
+
+def _split_lines(text):
+    """@param text: source text."""
+    parts = re.split(r"\r\n|\r|\n", text)
+    return parts[:-1] if parts and parts[-1] == "" else parts
 
 
 class _TagMatch:
@@ -3545,7 +3551,7 @@ def parse_diff_details(text):
     line_number = 0
     remaining_old = 0
     remaining_new = 0
-    for line in text.splitlines():
+    for line in _split_lines(text):
         if remaining_old > 0 or remaining_new > 0:
             if line.startswith("\\"):
                 continue
@@ -3636,7 +3642,7 @@ def scan_file(path, changed, suffix_override=None):
             normalized.append(marks[char])
         else:
             normalized.append(char)
-    lines = "".join(normalized).splitlines()
+    lines = _split_lines("".join(normalized))
     suffix = suffix_override or canonical_suffix(path)
     masked = mask_python_strings(lines) if suffix == ".py" else mask_multiline(lines, suffix)
     code_lines = mask_line_comments(mask_block_comments(masked, suffix), suffix)
@@ -3812,7 +3818,7 @@ def include_declarations(path):
             normalized.append(marks[char])
         else:
             normalized.append(char)
-    lines = "".join(normalized).splitlines()
+    lines = _split_lines("".join(normalized))
     masked = mask_multiline(lines, ".rs")
     code = "\n".join(mask_line_comments(mask_block_comments(masked, ".rs"), ".rs"))
     original = "\n".join(lines)
