@@ -1589,6 +1589,8 @@ class CodeCommentGateTests(unittest.TestCase):
         for name, text in (
             ("lib.rs", "/// <svg><defs><font color=red'>@param value: v.</font></defs></svg>\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// <svg><defs><font data-x=don't color=red>@param value: v.</font></defs></svg>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <svg><defs><font color=red '>@param value: v.</font></defs></svg>\nfn g(value: u8) {}\n"),
+            ("lib.rs", '/// <svg><defs><font color=red ">@param value: v.</font></defs></svg>\nfn g(value: u8) {}\n'),
             ("lib.rs", "/// <span>@param value: v.</span>\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// <a href=\"https://example.invalid\">@param value: v.</a>\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// @param <code>value</code>: v.\nfn g(value: u8) {}\n"),

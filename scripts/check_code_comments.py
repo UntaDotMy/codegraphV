@@ -2977,7 +2977,7 @@ def mask_doc_code(doc):
         return bool(css_vis and css_vis[0] in {"hidden", "collapse"}) or bool(display and display[0] == "none") or bool(visibility and visibility[0] == "hidden") or bool(until_found and visibility and visibility[0] == "revert") or (hidden and ((until_found and not (visibility and visibility[0] in {"visible", "auto", "initial"})) or (not until_found and (display is None or display[0].startswith("revert")))))
     def mask_non_rendered(source):
         """@param source: documentation text."""
-        tag_re = re.compile(r"<(/?)([A-Za-z][^\s/>]*)((?:[^>\"\']|\"[^\"]*\"|'[^']*'|(?<![=\s])'(?=[^']*>)|(?<![=\s])\"(?=[^\"]*>))*)>", re.S)
+        tag_re = re.compile(r"<(/?)([A-Za-z][^\s/>]*)((?:[^>\"\']|\"[^\"]*\"|'[^']*'|(?<![=\s])'(?=[^']*>)|(?<!=\s)(?<!=\s\s)(?<!=\s\s\s)(?<=\s)'(?=[^\s\'\">]*>|\s)|(?<![=\s])\"(?=[^\"]*>)|(?<!=\s)(?<!=\s\s)(?<!=\s\s\s)(?<=\s)\"(?=[^\s\">']*>|\s))*)>", re.S)
         def keep_encoding(m):
             """@param m: attribute match."""
             return m.group(0) if m.group(0).lower().startswith("encoding") else " "
@@ -3306,8 +3306,8 @@ def mask_doc_code(doc):
             out.append(re.sub(r"[^\n]", " ", segment))
             index = end
     text = mask_non_rendered(text)
-    text = re.sub(r"<(code|pre)\b(?:[^>\"']|\"[^\"]*\"|'[^']*'|(?<![=\s])'(?=[^']*>)|(?<![=\s])\"(?=[^\"]*>))*>(.*?)</\1\s*>|<(code|pre)\b(?:[^>\"']|\"[^\"]*\"|'[^']*'|(?<![=\s])'(?=[^']*>)|(?<![=\s])\"(?=[^\"]*>))*>(.*)", mask_html, text, flags=re.S | re.I)
-    text = re.sub(r"</?[A-Za-z][A-Za-z0-9-]*(?:[^>\"']|\"[^\"]*\"|'[^']*'|(?<![=\s])'(?=[^']*>)|(?<![=\s])\"(?=[^\"]*>))*>", mask_comment, text)
+    text = re.sub(r"<(code|pre)\b(?:[^>\"']|\"[^\"]*\"|'[^']*'|(?<![=\s])'(?=[^']*>)|(?<!=\s)(?<!=\s\s)(?<!=\s\s\s)(?<=\s)'(?=[^\s\'\">]*>|\s)|(?<![=\s])\"(?=[^\"]*>)|(?<!=\s)(?<!=\s\s)(?<!=\s\s\s)(?<=\s)\"(?=[^\s\">']*>|\s))*>(.*?)</\1\s*>|<(code|pre)\b(?:[^>\"']|\"[^\"]*\"|'[^']*'|(?<![=\s])'(?=[^']*>)|(?<!=\s)(?<!=\s\s)(?<!=\s\s\s)(?<=\s)'(?=[^\s\'\">]*>|\s)|(?<![=\s])\"(?=[^\"]*>)|(?<!=\s)(?<!=\s\s)(?<!=\s\s\s)(?<=\s)\"(?=[^\s\">']*>|\s))*>(.*)", mask_html, text, flags=re.S | re.I)
+    text = re.sub(r"</?[A-Za-z][A-Za-z0-9-]*(?:[^>\"']|\"[^\"]*\"|'[^']*'|(?<![=\s])'(?=[^']*>)|(?<!=\s)(?<!=\s\s)(?<!=\s\s\s)(?<=\s)'(?=[^\s\'\">]*>|\s)|(?<![=\s])\"(?=[^\"]*>)|(?<!=\s)(?<!=\s\s)(?<!=\s\s\s)(?<=\s)\"(?=[^\s\">']*>|\s))*>", mask_comment, text)
     out = []
     index = 0
     while index < len(text):
