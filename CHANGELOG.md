@@ -285,6 +285,15 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   credit, requires substantive qualified documentation, and recursively
   scans include, path, module and symlink targets.
 
+- Exact `explore` now asserts the best recorded path for each relevant
+  named source-target pair (at most four pairs, chosen deterministically;
+  same-clause and multi-hop pairs claim the cap first, redundant subpaths
+  are not re-asserted, and dropped pairs are counted in `truncated=`)
+  instead of one global path, and wide traversal also follows recorded
+  `overrides` edges so they stay in the asserted path. Weaker-tier pairs
+  do not flood a stronger pair, and a question with no connecting path
+  keeps the previous answer.
+
 The `Fixes` entries below are inherited from the original project's
 changelog. They predate the codegraphV v0.0.16 tag and are retained for
 provenance; they are not changes made since v0.0.16 and must not be read
