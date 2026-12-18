@@ -244,10 +244,17 @@ pub fn compute_path_proximity(file_path1: &str, file_path2: &str) -> i64 {
     path_proximity_from_dirs(&dir1, file_path2)
 }
 
-/// The best-scoring candidate for `r`: same file, near directories, same language, a kind that
-/// suits the reference, exported, near the line.
+/// The best-scoring candidate: same file, near directories, same language, fitting kind, exported, near line.
+/// @param r: the reference; @param candidates: same-named pool; @param ctx: resolution context.
 pub fn find_best_match(r: &UnresolvedRef, candidates: &[NodeRef], ctx: &Ctx) -> Option<NodeRef> {
+    find_best_match_with_margin(r, candidates, ctx).map(|(best, _)| best)
+}
+
+/// The best-scoring candidate and its score lead over the runner-up (`INFINITY` when unopposed).
+/// @param r: the reference; @param candidates: same-named pool; @param ctx: resolution context.
+pub fn find_best_match_with_margin(r: &UnresolvedRef, candidates: &[NodeRef], ctx: &Ctx) -> Option<(NodeRef, f64)> {
     let mut best_score = -1.0f64;
+    let mut second_score = f64::NEG_INFINITY;
     let mut best: Option<NodeRef> = None;
     let mut tied: Vec<NodeRef> = Vec::new();
     let mut ref_dirs: Vec<&str> = r.file_path.split('/').collect();
@@ -306,21 +313,26 @@ pub fn find_best_match(r: &UnresolvedRef, candidates: &[NodeRef], ctx: &Ctx) -> 
             score += (20.0 - distance / 10.0).max(0.0);
         }
         if score > best_score {
+            if best.is_some() {
+                second_score = best_score.max(second_score);
+            }
             best_score = score;
             best = Some(candidate.clone());
             tied = vec![candidate.clone()];
         } else if score == best_score {
+            second_score = score;
             tied.push(candidate.clone());
+        } else if score > second_score {
+            second_score = score;
         }
     }
-    // Proximity is capped, so on a deep tree two copies of one symbol in sibling modules can tie;
-    // the caller's own copy, if uniquely closest, wins.
+    let margin = if second_score.is_finite() { best_score - second_score } else { f64::INFINITY };
     if tied.len() > 1 {
         if let Some(copy) = closest_copy(r, &tied) {
-            return Some(copy);
+            return Some((copy, margin));
         }
     }
-    best
+    best.map(|best| (best, margin))
 }
 
 /// Leading directory segments two file paths share, uncapped.
@@ -332,7 +344,9 @@ pub(crate) fn shared_dir_depth(file_path1: &str, file_path2: &str) -> usize {
     a.iter().zip(&b).take_while(|(x, y)| x == y).count()
 }
 
-fn file_basename(file_path: &str) -> &str {
+/// Final path segment of a file path.
+/// @param file_path: path whose basename is returned.
+pub(crate) fn file_basename(file_path: &str) -> &str {
     file_path.rsplit('/').next().unwrap_or(file_path)
 }
 

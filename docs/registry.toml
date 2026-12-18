@@ -1,14 +1,15 @@
 [registry]
 version = 1
 generated = "2026-12-18"
-base_commit = "0babed532698ddfdfcac3b3cf2e5651b8ab80656"
+base_commit = "413682be1d5c89027d09d18ee38288d30ee31566"
 scope = "docs/**/*.md"
-document_count = 75
+document_count = 77
 status_values = ["current", "reference", "historical", "needs-review", "deprecated"]
 owner_values = ["documentation", "engineering", "testing", "design", "release", "security", "devops"]
 
 documents = [
   { path = "docs/AGENTS.md", category = "guide", owner = "documentation", reviewer = "engineering", status = "needs-review", review_cadence_days = 30, last_reviewed = "", next_review = "2027-01-17" },
+  { path = "docs/README.md", category = "index", owner = "documentation", reviewer = "engineering", status = "current", review_cadence_days = 90, last_reviewed = "2026-12-18", next_review = "2027-03-18" },
   { path = "docs/SEARCH_QUALITY_LOOP.md", category = "guide", owner = "testing", reviewer = "engineering", status = "needs-review", review_cadence_days = 30, last_reviewed = "", next_review = "2027-01-17" },
   { path = "docs/benchmarks/agent-eval-feedback-metrics.md", category = "benchmark", owner = "testing", reviewer = "engineering", status = "historical", review_cadence_days = 365, last_reviewed = "", next_review = "2027-12-18" },
   { path = "docs/benchmarks/answer-directly-vs-explore-agent.md", category = "benchmark", owner = "testing", reviewer = "engineering", status = "historical", review_cadence_days = 365, last_reviewed = "", next_review = "2027-12-18" },
@@ -68,6 +69,7 @@ documents = [
   { path = "docs/design/swift-kernel-port-checklist.md", category = "design", owner = "engineering", reviewer = "documentation", status = "reference", review_cadence_days = 90, last_reviewed = "", next_review = "2027-03-18" },
   { path = "docs/design/telemetry.md", category = "design", owner = "engineering", reviewer = "documentation", status = "reference", review_cadence_days = 90, last_reviewed = "", next_review = "2027-03-18" },
   { path = "docs/design/template-markup-parser.md", category = "design", owner = "engineering", reviewer = "documentation", status = "reference", review_cadence_days = 90, last_reviewed = "", next_review = "2027-03-18" },
+  { path = "docs/design/typescript-type-references.md", category = "design", owner = "engineering", reviewer = "documentation", status = "needs-review", review_cadence_days = 30, last_reviewed = "", next_review = "2027-01-17" },
   { path = "docs/design/value-reference-edges-playbook.md", category = "design", owner = "engineering", reviewer = "documentation", status = "needs-review", review_cadence_days = 30, last_reviewed = "", next_review = "2027-01-17" },
   { path = "docs/design/value-reference-edges.md", category = "design", owner = "engineering", reviewer = "documentation", status = "reference", review_cadence_days = 90, last_reviewed = "", next_review = "2027-03-18" },
   { path = "docs/from-chat/no-it-s-the-opposite.md", category = "note", owner = "documentation", reviewer = "engineering", status = "historical", review_cadence_days = 365, last_reviewed = "", next_review = "2027-12-18" },

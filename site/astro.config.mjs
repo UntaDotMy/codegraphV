@@ -2,52 +2,47 @@
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 
-// Project page on GitHub Pages: https://colbymchenry.github.io/codegraph/
-// `site` + `base` make every internal link resolve under the /codegraph/ prefix.
+const base = '/codegraphV';
 export default defineConfig({
-	site: 'https://colbymchenry.github.io',
-	base: '/codegraph',
+	site: 'https://untadotmy.github.io',
+	base,
 	integrations: [
 		starlight({
-			title: 'codegraph',
+			title: 'codegraphV',
 			description:
-				'A local-first code-intelligence tool that turns any codebase into a queryable knowledge graph for AI coding agents.',
+				'Trace code, query the map: one native Rust binary maps symbols and edges for coding agents.',
 			favicon: '/favicon.svg',
 			head: [
 				{
-					// Default to the light / paper theme on first visit; the toggle still
-					// lets a visitor switch to (and persist) the dark / ink theme.
-					tag: 'script',
-					content:
-						"if(!localStorage.getItem('starlight-theme')){try{localStorage.setItem('starlight-theme','light')}catch(e){}document.documentElement.dataset.theme='light';document.documentElement.style.colorScheme='light'}",
+					tag: 'link',
+					attrs: { rel: 'icon', href: `${base}/favicon-16.svg`, type: 'image/svg+xml', sizes: '16x16' },
 				},
+				{ tag: 'link', attrs: { rel: 'manifest', href: `${base}/site.webmanifest` } },
+				{ tag: 'link', attrs: { rel: 'apple-touch-icon', href: `${base}/apple-touch-icon.png` } },
 			],
 			social: [
 				{
 					icon: 'github',
 					label: 'GitHub',
-					href: 'https://github.com/colbymchenry/codegraph',
+					href: 'https://github.com/UntaDotMy/codegraphV',
 				},
 			],
 			customCss: [
-				'@fontsource-variable/archivo',
-				'@fontsource/ibm-plex-mono/400.css',
-				'@fontsource/ibm-plex-mono/500.css',
-				'@fontsource/ibm-plex-mono/600.css',
-				'./src/styles/theme.css',
+				'@fontsource-variable/space-grotesk',
+				'@fontsource-variable/jetbrains-mono',
+				'./src/styles/tokens.css',
 			],
 			components: {
-				// Wordmark in the docs header.
 				SiteTitle: './src/components/SiteTitle.astro',
-				// Default GitHub icon + a live star-count pill (matches the landing nav).
 				SocialIcons: './src/components/SocialIcons.astro',
 			},
 			expressiveCode: {
-				themes: ['github-light', 'github-dark'],
+				themes: ['github-dark'],
 				styleOverrides: {
-					borderRadius: '0px',
-					borderColor: '#cdcabf',
-					codeFontFamily: "'IBM Plex Mono', ui-monospace, monospace",
+					borderRadius: '2px',
+					borderColor: '#21414a',
+					codeBackground: '#10201f',
+					codeFontFamily: "'JetBrains Mono Variable', ui-monospace, monospace",
 				},
 			},
 			sidebar: [
@@ -74,7 +69,7 @@ export default defineConfig({
 					label: 'Guides',
 					items: [
 						{ label: 'Indexing a Project', slug: 'guides/indexing' },
-						{ label: 'Reading Your Graph in the Browser', slug: 'guides/viewer' },
+						{ label: 'No Browser Viewer', slug: 'guides/viewer' },
 						{ label: 'Framework Routes', slug: 'guides/framework-routes' },
 						{ label: 'Affected Tests in CI', slug: 'guides/affected-tests' },
 					],

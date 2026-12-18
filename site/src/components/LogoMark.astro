@@ -1,0 +1,50 @@
+---
+/** @param size: rendered edge length in CSS pixels. */
+interface Props {
+	size?: number;
+}
+const { size = 36 } = Astro.props;
+---
+
+<svg
+	class="cgv-logo"
+	width={size}
+	height={size}
+	viewBox="0 0 64 64"
+	aria-hidden="true"
+	focusable="false"
+>
+	<rect width="64" height="64" class="plate" />
+	<path d="M16 14 L32 48 L48 14" class="trace trace-a" />
+	<path d="M32 48 L48 14" class="trace trace-b" />
+	<rect x="10" y="8" width="12" height="12" class="node" />
+	<rect x="42" y="8" width="12" height="12" class="node" />
+	<rect x="26" y="44" width="12" height="12" transform="rotate(45 32 50)" class="via" />
+</svg>
+
+<style>
+	.cgv-logo {
+		display: block;
+		flex: none;
+	}
+	.plate {
+		fill: var(--cgv-brand-plate);
+	}
+	.trace {
+		fill: none;
+		stroke-width: 7;
+		stroke-linejoin: miter;
+	}
+	.trace-a {
+		stroke: var(--cgv-brand-accent);
+	}
+	.trace-b {
+		stroke: var(--cgv-brand-copper);
+	}
+	.node {
+		fill: var(--cgv-brand-ink);
+	}
+	.via {
+		fill: var(--cgv-brand-copper);
+	}
+</style>
