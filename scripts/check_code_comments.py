@@ -3011,7 +3011,7 @@ def mask_doc_code(doc):
                     if not inner:
                         break
                     scan = inner.end()
-                    if inner.group(1) and inner.group(2).lower() not in nested and depth == 1 and not any(name in {"foreignobject", "mtext"} for name in nested):
+                    if inner.group(1) and inner.group(2).lower() in [n for n, _ in stack] + ["svg", "math"] and inner.group(2).lower() not in nested and depth == 1 and not any(name in {"foreignobject", "mtext"} for name in nested):
                         end = inner.start(); break
                     if not inner.group(1):
                         nested.append(inner.group(2).lower())
@@ -3022,9 +3022,9 @@ def mask_doc_code(doc):
                         if not depth:
                             end = inner.end(); break
                 segment = source[match.start():end]
-                breakout = re.search(r"<(b|big|blockquote|body|br|center|code|dd|div|dl|dt|em|embed|h1|h2|h3|h4|h5|h6|head|hr|i|img|li|listing|menu|meta|nobr|ol|p|pre|ruby|s|small|span|strong|strike|sub|sup|table|tt|u|ul|var)(?=[\s/>])", re.sub(chr(34)+"[^"+chr(34)+"]*"+chr(34)+"|'[^']*'", " ", segment), flags=re.I)
+                breakout = next((m for m in re.finditer(r"<(b|big|blockquote|body|br|center|code|dd|div|dl|dt|em|embed|font|h1|h2|h3|h4|h5|h6|head|hr|i|img|li|listing|menu|meta|nobr|ol|p|pre|ruby|s|small|span|strong|strike|sub|sup|table|tt|u|ul|var)(?=[\s/>])", re.sub(chr(34)+"[^"+chr(34)+"]*"+chr(34)+"|'[^']*'", lambda m: " " * len(m.group(0)), segment), flags=re.I) if segment[max(0,m.start()-1):m.start()] != "=" and (m.group(1).lower() != "font" or re.search(r"\s(color|face|size)\s*=", segment[m.start():m.start()+80], flags=re.I))), None) if False else re.search(r"<(b|big|blockquote|body|br|center|code|dd|div|dl|dt|em|embed|h1|h2|h3|h4|h5|h6|head|hr|i|img|li|listing|menu|meta|nobr|ol|p|pre|ruby|s|small|span|strong|strike|sub|sup|table|tt|u|ul|var|font)(?=[\s/>])", re.sub(chr(34)+"[^"+chr(34)+"]*"+chr(34)+"|'[^']*'", lambda m: " " * len(m.group(0)), segment), flags=re.I)
                 out.append(source[index:match.start()])
-                if breakout and not any(name in {"div", "span", "section"} for name, _ in stack):
+                if breakout:
                     out.append(re.sub(r"[^\n]", " ", segment[:breakout.start()]) + mask_non_rendered(segment[breakout.start():]))
                 else:
                     out.append(re.sub(r"[^\n]", " ", segment))
@@ -3122,7 +3122,7 @@ def mask_doc_code(doc):
                     continue
                 if tag == "script" and script_escape == 1 and "-->" in source[scan:inner.start()]:
                     script_escape = 0
-                if not inner.group(1) and (not scope_depth and (tag != "p" or not button_depth)) and ((tag == "p" and name in {"address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "center", "dialog", "dir", "header", "hgroup", "hr", "listing", "main", "menu", "nav", "ol", "p", "pre", "search", "section", "summary", "table", "ul", "xmp"}) or (tag == "li" and name == "li" and not list_depth) or (tag in {"dt", "dd"} and name in {"dt", "dd"}) or (tag in {"td", "th"} and name in {"td", "th", "tr"}) or (tag in {"thead", "tbody", "tfoot", "tr", "td", "th"} and name in {"thead", "tbody", "tfoot", "caption", "colgroup"}) or (tag == "option" and name in {"option", "optgroup"}) or (tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and name in {"h1", "h2", "h3", "h4", "h5", "h6"} and not seen_start) or (tag == "tr" and name == "tr") or (tag in {"a", "button"} and name == tag)):
+                if not inner.group(1) and (not scope_depth and (tag != "p" or not button_depth)) and ((tag == "p" and name in {"address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "center", "dialog", "dir", "header", "hgroup", "hr", "listing", "main", "menu", "nav", "ol", "p", "pre", "search", "section", "summary", "table", "ul", "xmp"}) or (tag == "li" and name == "li" and not list_depth) or (tag in {"dt", "dd"} and name in {"dt", "dd"}) or (tag in {"td", "th"} and name in {"td", "th", "tr"}) or (tag in {"thead", "tbody", "tfoot", "tr", "td", "th", "caption", "colgroup"} and name in {"thead", "tbody", "tfoot", "caption", "colgroup", "tr"}) or (tag == "option" and name in {"option", "optgroup"}) or (tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and name in {"h1", "h2", "h3", "h4", "h5", "h6"} and not seen_start) or (tag == "tr" and name == "tr") or (tag in {"a", "button"} and name == tag)):
                     end = inner.start()
                     break
                 if tag == "li" and inner.group(1) and name in {"ul", "ol", "menu"} and not list_depth and depth == 1:
