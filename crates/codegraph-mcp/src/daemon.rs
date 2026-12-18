@@ -60,10 +60,26 @@ fn endpoint_trusted(_path: &Path) -> bool {
 /// @param root project root whose endpoint record is read.
 fn read_endpoint(root: &str) -> Option<Endpoint> {
     let path = endpoint_path(root);
-    if !endpoint_trusted(&path) {
-        return None;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
     }
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    let mut file = options.open(&path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata().ok()?;
+        // SAFETY: geteuid has no preconditions and only reads process state.
+        if !meta.file_type().is_file() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+            return None;
+        }
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 /// HMAC-SHA256 of a message under a key, as lowercase hex.
 /// @param key secret key bytes; @param message bytes being proved.
@@ -122,7 +138,7 @@ fn connect(endpoint: &Endpoint) -> io::Result<TcpStream> {
     )?;
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut line = String::new();
-    reader.read_line(&mut line)?;
+    reader.by_ref().take(4096).read_line(&mut line)?;
     let reply: Value = serde_json::from_str(line.trim()).map_err(|_| auth_failed())?;
     let nonce = reply["nonce"].as_str().filter(|nonce| valid_nonce(nonce));
     let proven = reply["proof"]
@@ -137,7 +153,7 @@ fn connect(endpoint: &Endpoint) -> io::Result<TcpStream> {
         json!({"proof":auth_proof(&endpoint.token, "client", nonce)})
     )?;
     line.clear();
-    reader.read_line(&mut line)?;
+    reader.by_ref().take(4096).read_line(&mut line)?;
     if line.trim() != "ok" {
         return Err(auth_failed());
     }
@@ -611,7 +627,7 @@ pub fn run(root: &str, stop: &AtomicBool, idle_timeout: Duration) -> Result<()> 
                 });
                 let valid = version_ok
                     && auth_value.as_ref().is_some_and(|v| {
-                        if v["token"] == token {
+                        if v["token"].as_str().is_some_and(|given| proof_matches(&token, given)) {
                             return true;
                         }
                         let Some(challenge) = v["challenge"].as_str().filter(|c| valid_nonce(c)) else {
