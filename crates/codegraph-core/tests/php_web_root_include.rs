@@ -1,6 +1,5 @@
-//! PHP `$_SERVER['DOCUMENT_ROOT']` includes (upstream #3298): extraction keeps
-//! the written form, resolution links it only under a configured or clearly
-//! inferred web root, and abstains on thin or rival evidence.
+//! PHP `$_SERVER['DOCUMENT_ROOT']` includes (upstream #3298): linked only
+//! under a configured or clearly inferred web root, else abstained.
 use codegraph_core::CodeGraph;
 use codegraph_types::{EdgeKind, NodeKind};
 use std::fs;

@@ -306,14 +306,8 @@ fn is_c_cpp_stdlib_header(name: &str) -> bool {
     )
 }
 
-/// Check if an import is external (npm package, etc.).
-///
-/// `ctx` is consulted for project-defined path aliases (tsconfig/jsconfig `paths`). Without that
-/// check, custom prefixes like `@components/*` would fail the bare-specifier heuristic and be
-/// classified as external before alias resolution can run.
-///
-/// `alias_prefixes: false` skips that check, for a caller that has already asked
-/// `resolve_import_path` whether an alias maps the specifier to a file.
+/// Whether an import is external, consulting project path aliases unless skipped.
+/// @param import_path specifier; @param language language; @param ctx context; @param options choices.
 pub fn is_external_import(import_path: &str, language: Language, ctx: &Ctx, options: ExternalOpts) -> bool {
     // Relative imports are not external.
     if import_path.starts_with('.') {
@@ -823,12 +817,7 @@ fn resolve_php_document_root(written: &str, from_file: &str, ctx: &Ctx) -> Optio
     ctx.file_exists(&target).then_some(target)
 }
 
-/// Resolve a PHP include/require path to a project-relative file path. PHP resolves includes
-/// relative to the including file's directory; php.ini `include_path` is not modeled. Callers pass
-/// an already-extracted static path: a literal, or one appended to `__DIR__` /
-/// `dirname(__FILE__)`, which the extractor writes as `./x.php` or `../x.php` (upstream #3298).
-/// A `$_SERVER['DOCUMENT_ROOT']` path resolves only under the configured or clearly
-/// inferred web root, and abstains otherwise rather than guessing a relative file.
+/// Resolve a PHP include path; document-root paths abstain without a web root.
 /// @param include_path extracted path; @param from_file including file; @param ctx context.
 pub fn resolve_php_include_path(include_path: &str, from_file: &str, ctx: &Ctx) -> Option<String> {
     if let Some(written) = include_path.strip_prefix(PHP_DOCUMENT_ROOT_PREFIX) {

@@ -877,6 +877,8 @@ impl<'t> Walker<'t> {
         self.push_ref_at(from_row, &name, edge_kind_index("imports").unwrap(), node);
     }
 
+    /// Extract one PHP import or include node.
+    /// @param node syntax node.
     fn extract_import(&mut self, node: Node<'t>) {
         let kind = node.kind();
         let import_text = self.text(node).trim().to_string();
@@ -887,9 +889,6 @@ impl<'t> Walker<'t> {
             "include_expression" | "include_once_expression" | "require_expression"
                 | "require_once_expression"
         ) {
-            // phpStaticIncludePath: a string literal, or literals appended to
-            // the file's own directory or to `$_SERVER['DOCUMENT_ROOT']`
-            // (upstream #3298); every other dynamic form emits NOTHING.
             let Some(module_name) = self.php_static_include_path(node) else { return };
             if module_name.is_empty() {
                 return;
@@ -986,10 +985,8 @@ impl<'t> Walker<'t> {
 
     // --- calls ---------------------------------------------------------------------
 
-    /// phpStaticIncludePath (languages/php.ts): the path argument is
-    /// namedChild(0), one `parenthesized_expression` unwrapped. A
-    /// `binary_expression` reads as a path from the file's own directory
-    /// (upstream #3298), anything else as a pure string literal.
+    /// Static include path: a literal, or literals appended to a directory anchor.
+    /// @param node include expression node.
     fn php_static_include_path(&mut self, node: Node<'t>) -> Option<String> {
         let mut arg = node.named_child(0)?;
         if arg.kind() == "parenthesized_expression" {
@@ -1042,8 +1039,7 @@ impl<'t> Walker<'t> {
         (rest.starts_with('/') && !rest.ends_with('/')).then_some(rest)
     }
 
-    /// `$_SERVER['DOCUMENT_ROOT'] . '/inc/a.php'` (upstream #3298), kept in that
-    /// written form so resolution can infer or read the configured web root.
+    /// `$_SERVER['DOCUMENT_ROOT'] . '/inc/a.php'`, kept in that written form.
     /// @param expr the include argument concatenation.
     fn php_document_root_include_path(&mut self, expr: Node<'t>) -> Option<String> {
         let parts = php_concat_parts(expr, self.src)?;
@@ -1066,13 +1062,8 @@ impl<'t> Walker<'t> {
         whole_segments.then(|| format!("$_SERVER['DOCUMENT_ROOT']{rest}"))
     }
 
-    /// phpDirectoryIncludePath (upstream #3298): `__DIR__ . '/inc/a.php'`,
-    /// `dirname(__FILE__) . DIRECTORY_SEPARATOR . 'a.php'` — string literals
-    /// (and `DIRECTORY_SEPARATOR`, read as `/`) appended to the including
-    /// file's directory, written relative to it (`./inc/a.php`,
-    /// `../config/a.php`). The appended text starts with `/` and doesn't end
-    /// with one, and no segment of the result is empty. None when an
-    /// unqualified `dirname` reaches one the file declares or imports.
+    /// `__DIR__ . '/inc/a.php'` written relative to the including file's directory.
+    /// @param expr the include argument concatenation.
     fn php_directory_include_path(&mut self, expr: Node<'t>) -> Option<String> {
         let parts = php_concat_parts(expr, self.src)?;
         let (head, tail) = parts.split_first()?;
