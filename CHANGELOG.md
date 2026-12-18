@@ -22,8 +22,24 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Caller, callee and search results paginate past the 100-row limit cap:
+  the MCP `codegraphV_callers`/`codegraphV_callees`/`codegraphV_search`
+  tools and the `callers`/`callees`/`query` CLI commands accept
+  `offset`/`--offset` (default 0), text answers name the exact next offset
+  (`Showing 1-100 of 106; pass offset 100 for the next page.`), relation
+  JSON answers carry `offset` and `nextOffset`, and non-test caller/callee
+  rows sort before test rows within each relation rank. `files` and
+  `impact` take no `limit`, so they take no `offset` either: narrow them
+  with `path`/`pattern`/`maxDepth` and `file`/`depth`.
+
 ### Changed
 
+- Numeric MCP tool properties (`limit`, `depth`, `maxFiles` and the like)
+  advertise as bare properties, like the compact `projectPath`, so adding
+  the typed `offset` (integer, minimum 0) keeps the tools list inside its
+  compact size budget; the server still parses and clamps numeric values.
 - The MCP `initialize` envelope no longer carries an inline `serverInfo`
   icon. The base64 SVG icon was optional in MCP and cost 386 o200k / 449
   cl100k tokens in every session (measured 2026-12-16); `serverInfo` now

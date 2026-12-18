@@ -39,6 +39,15 @@ CODEGRAPH_MCP_TOOLS=explore,node,search,callers
 
 Each also has a CLI equivalent (`codegraph node` / `query` / `callers` / `callees` / `impact` / `files` / `status`) for scripts and non-MCP harnesses.
 
+In codegraphV, `codegraphV_search`, `codegraphV_callers` and
+`codegraphV_callees` page with `limit` plus `offset` (integer, minimum 0,
+default 0) past the 100-row cap; a truncated text answer names the exact
+next offset, and relation JSON carries `offset` and `nextOffset`.
+Non-test caller/callee rows sort before test rows within each relation
+rank. `codegraphV_files` and `codegraphV_impact` take no `limit`, so no
+`offset`: narrow them with `path`/`pattern`/`maxDepth` and
+`file`/`depth`.
+
 ## How agents should use it
 
 CodeGraph *is* the pre-built search index. For "how does X work?", architecture, a flow ("how does X reach Y"), or where-is-X questions — and while editing code — an agent should answer with `codegraph_explore` and stop, typically with **zero file reads**, rather than re-deriving the answer with `grep` + `Read`. A direct CodeGraph answer is one to a few calls; a grep/read exploration is dozens.
