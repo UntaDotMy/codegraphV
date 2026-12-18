@@ -23,7 +23,7 @@ env:
 
 jobs:
   test:
-    name: test (${{ matrix.os }}, ${{ matrix.name }})
+    name: "test (${{ matrix.os }}, ${{ matrix.name }})"
     strategy:
       fail-fast: false
       matrix:
@@ -80,13 +80,8 @@ jobs:
         if: runner.os != 'Windows'
         run: sh scripts/test-install-rust-sh.sh
 
-  # Required-status-check aggregators. The main ruleset requires the exact
-  # contexts `test (ubuntu-22.04)` and `test (windows-latest)`; those names
-  # are permanent and must not follow matrix runner or platform renames.
-  # Each aggregator passes only when every platform leg above succeeded,
-  # so the required checks also gate the arm64 and macOS legs.
   test-ubuntu-22-04:
-    name: test (ubuntu-22.04)
+    name: "test (ubuntu-22.04)"
     needs: test
     if: always()
     runs-on: ubuntu-22.04
@@ -99,7 +94,7 @@ jobs:
           [ "$result" = "success" ]
 
   test-windows-latest:
-    name: test (windows-latest)
+    name: "test (windows-latest)"
     needs: test
     if: always()
     runs-on: windows-latest
