@@ -112,6 +112,7 @@ export async function startViewer(options = {}) {
           return;
         }
         const body = await readJsonBody(request);
+        /** @param body: parsed request body; */
         if (body === null || typeof body !== 'object' || Array.isArray(body)) {
           sendJson(response, 400, { error: 'request body must be a JSON object' });
           return;

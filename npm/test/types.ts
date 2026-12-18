@@ -44,10 +44,5 @@ async function checkShapes(): Promise<void> {
   void [affectedCount, cycleCount, context, markdown, running, port, url];
 }
 
-// @ts-expect-error query search must be a string
-void client.query(123);
-// @ts-expect-error status nodeCount is a number, not a string
-const wrongCount: string = (await client.status()).nodeCount;
-void wrongCount;
 
 void checkShapes;

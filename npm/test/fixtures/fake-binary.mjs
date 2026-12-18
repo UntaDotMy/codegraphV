@@ -127,7 +127,14 @@ function main(argv) {
       total: list.length,
       limit: 20,
       truncated: false,
-      [command]: list.map(({ id, ...rest }) => rest),
+      [command]: list.map(
+        /** @param entry: relation entry with id; */
+        (entry) => {
+          const { id, ...rest } = entry;
+          void id;
+          return rest;
+        },
+      ),
     }));
   } else if (command === 'impact') {
     const depthAt = args.indexOf('--depth');
@@ -148,7 +155,10 @@ function main(argv) {
         roots: [`function:${symbol}`],
         nodeCount: affected.length,
         edgeCount: 2,
-        affected: affected.map((item) => ({ ...item, id: `function:${item.name}` })),
+        affected: affected.map(
+          /** @param item: affected entry; */
+          (item) => ({ ...item, id: `function:${item.name}` }),
+        ),
         edges: [],
       }],
       nodeCount: affected.length,

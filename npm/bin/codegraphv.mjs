@@ -16,10 +16,12 @@ function parseArgs(argv) {
   const parsed = { command: argv[0], positional: [], projectPath: '.', port: 0 };
   for (let at = 1; at < argv.length; at += 1) {
     const arg = argv[at];
+    /** @param arg: current option token; */
     if (arg === '--path' || arg === '--port') {
       const value = argv[at + 1];
       if (value === undefined || value.startsWith('--')) usageError(`${arg} needs a value`);
       at += 1;
+      /** @param arg: option being assigned; */
       if (arg === '--path') {
         parsed.projectPath = value;
       } else {
@@ -49,9 +51,11 @@ async function main(argv) {
   if (!['viewer', 'status', 'query', 'version'].includes(command)) {
     usageError(`unknown command ${command}`);
   }
+  /** @param command: command needing one symbol; */
   if (command === 'query' && positional.length !== 1) {
     usageError('query needs exactly one symbol');
   }
+  /** @param command: command taking no arguments; */
   if (command !== 'query' && positional.length > 0) {
     usageError(`${command} takes no arguments`);
   }

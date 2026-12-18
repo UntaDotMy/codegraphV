@@ -156,6 +156,7 @@ test('endpoint for another project is refused', async () => {
 });
 
 test('symlinked endpoint file is refused on Unix', async (t) => {
+  /** @param t: test context for skipping; */
   if (process.platform === 'win32') {
     t.skip('O_NOFOLLOW check applies on Unix');
     return;

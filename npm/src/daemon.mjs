@@ -70,6 +70,7 @@ export function readDaemonEndpoint(projectPath) {
   } catch {
     throw new CodegraphVError('daemon endpoint record is not valid JSON');
   }
+  /** @param endpoint: parsed endpoint record; */
   if (endpoint === null || typeof endpoint !== 'object' || Array.isArray(endpoint)) {
     throw new CodegraphVError('daemon endpoint record must be a JSON object');
   }
@@ -147,6 +148,7 @@ export async function connectDaemon(options = {}) {
 
   /** @param line: one newline-delimited message from the daemon; */
   function deliver(line) {
+    /** @param handshakeDone: whether RPC dispatch has started; */
     if (handshakeDone) {
       dispatchRpc(line);
       return;

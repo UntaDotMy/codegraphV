@@ -38,11 +38,15 @@ function formatBytes(bytes) {
 /** @param counts: native count map such as nodesByKind; */
 function topCounts(counts) {
   if (!isRecord(counts)) return '';
-  return Object.entries(counts)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 3)
-    .map(([key, value]) => `${key} ${value}`)
-    .join(' · ');
+  /** @param a: first count entry; @param b: second count entry; */
+  function byCountDesc(a, b) {
+    return b[1] - a[1];
+  }
+  /** @param entry: one count entry; */
+  function formatEntry(entry) {
+    return `${entry[0]} ${entry[1]}`;
+  }
+  return Object.entries(counts).sort(byCountDesc).slice(0, 3).map(formatEntry).join(' · ');
 }
 
 /** @param status: native status object from the API; */
@@ -63,8 +67,13 @@ function renderStatus(status) {
     ['Top kinds', topCounts(status?.nodesByKind)],
     ['Pending refs', index.pendingRefs],
     ['Updated', updated],
-  ].filter(([, value]) => value !== '' && value !== undefined && value !== null);
-  for (const [key, value] of entries) {
+  ];
+  /** @param entry: one status entry; */
+  function hasValue(entry) {
+    return entry[1] !== '' && entry[1] !== undefined && entry[1] !== null;
+  }
+  const shownEntries = entries.filter(hasValue);
+  for (const [key, value] of shownEntries) {
     const cell = document.createElement('div');
     const term = document.createElement('dt');
     const detail = document.createElement('dd');
@@ -100,6 +109,7 @@ function normalizeRow(item) {
 function resultList(data, kind) {
   if (Array.isArray(data)) return data;
   if (!isRecord(data)) return null;
+  /** @param kind: impact carries the affected list; */
   if (kind === 'impact') return Array.isArray(data.affected) ? data.affected : null;
   if (kind === 'callers' || kind === 'callees') {
     return Array.isArray(data[kind]) ? data[kind] : null;
