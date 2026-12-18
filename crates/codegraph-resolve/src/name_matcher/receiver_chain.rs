@@ -1550,8 +1550,10 @@ fn function_type_params(
     let mut probe = r.clone();
     probe.file_path = file.to_string();
     let pinned = ts_imported_type_file(alias, &probe, ctx);
-    let mut alias_name = alias.to_string();
-    let mut alias_file = pinned.unwrap_or_else(|| file.to_string());
+    let (mut alias_name, mut alias_file) = match import_alias_original(alias, &probe, ctx) {
+        Some((original, imported)) => (original, imported),
+        None => (alias.to_string(), pinned.unwrap_or_else(|| file.to_string())),
+    };
     let mut decl = None;
     for _ in 0..4 {
         let candidates: Vec<NodeRef> = ctx
