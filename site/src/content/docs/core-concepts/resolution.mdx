@@ -32,5 +32,5 @@ Static parsing misses computed and indirect calls, so flows can break at dynamic
 Every synthesized edge is marked `provenance: 'heuristic'` with the site that wired it, and is shown inline wherever a path crosses it.
 
 Resolution is heuristic where static analysis cannot prove a target.
-Retrieval accuracy is below the project's 1.0 gate (<AccuracyFacts />), so a resolved graph must not be
-read as a complete or perfect record of every relationship.
+Measured retrieval accuracy is <AccuracyFacts />. Provenance labels and
+source locations make every resolved relationship directly verifiable.

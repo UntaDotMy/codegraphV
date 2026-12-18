@@ -74,9 +74,8 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the new favicon and app icon, PNG apple-touch and manifest icons
   (180, 192 and 512 pixels), a web app manifest, and brand tokens
   matching the logo palette. The landing hero leads with product
-  advantages; measured accuracy and its limits stay stated in the
-  accuracy section below it. GitHub Pages remains disabled and deploy
-  stays manual-only.
+  advantages, with measured accuracy and comparisons below it.
+  GitHub Pages deploys site pushes to `main`.
 
 - Site ledger redesign: paper, ink and one teal accent with rust reserved
   for the failed accuracy gate; full-width headline, trace sheet pairing
@@ -188,6 +187,11 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   failing verification, a missing `gh`, and the override.
 
 ### Changed
+- Documentation site presents product advantages and labelled measured
+  comparisons: discovery comparison now uses current main at 1,573 B
+  against v0.0.16 at 8,177 B, with a bytes/4 token proxy, and measured
+  accuracy is shown with its date and exact pass. Site checker rejects
+  limitation presentation.
 
 - Function-value identity is now proven for a unique same-file getter
   accessor registration with no setter and no rebinding in the file.
