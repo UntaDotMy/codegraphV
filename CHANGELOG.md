@@ -75,6 +75,12 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Exact `impact` now asserts dispatch edges into symbols at the
+  requested depth boundary, not only edges into shallower symbols:
+  when two callers sit at the maximum depth and one calls the other,
+  or a shallower caller also calls a boundary caller, that recorded
+  call edge is an asserted fact. Reference-only links into a boundary
+  symbol and callers beyond the requested depth still assert nothing.
 - A Go local given a chain that starts with `new(T)` or a struct literal
   now has the type the chain returns, not the type its head writes:
   `sub := new(Route).Host("x").Subrouter()` is a `*Router`, so

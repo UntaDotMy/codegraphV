@@ -416,7 +416,9 @@ asserted as a call, never listed as a call site and never extends impact
 depth, and a synthesized hop without proven function-value identity stays
 context. A unique same-file `this.member` registration records proven
 identity, so its matched dispatch hop is asserted; other registrations
-stay context. Relation rows and same-name representatives order direct calls
+stay context. Exact `impact` asserts recorded dispatch edges between
+in-radius symbols, including edges into symbols at the requested depth
+boundary. Relation rows and same-name representatives order direct calls
 before proven function values before other references, before any limit
 applies.
 

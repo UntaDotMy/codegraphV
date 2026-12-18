@@ -257,3 +257,49 @@ fn impact_exact_same_name_edge_asserts() {
     assert!(text.contains("E boot -calls-> boot"), "same-name impact edge: {text}");
     assert!(!text.contains("~also"), "{text}");
 }
+
+#[test]
+fn impact_exact_boundary_edges_assert() {
+    let (dir, home) = project(&[(
+        "a.ts",
+        "export function target() { return 1; }\nexport function mid() { return target() + right(); }\nexport function right() { return mid(); }\nexport function left(): number { return mid() + right() + left(); }\nexport function peer() { return mid() + (right ? 1 : 0); }\nexport function outside() { return left(); }\n",
+    )]);
+    let text = run(dir.path(), home.path(), &["impact", "target", "-d", "2", "--exact"]);
+    assert_fact_accounting(&text);
+    let d2 = section(&text, 2);
+    assert!(d2.contains("S left function a.ts:4"), "{text}");
+    assert!(d2.contains("S right function a.ts:3"), "{text}");
+    assert!(d2.contains("E left -calls-> right"), "boundary-to-boundary edge: {text}");
+    assert!(d2.contains("E left -calls-> left"), "boundary self edge: {text}");
+    assert!(text.contains("E mid -calls-> right"), "shallower-to-boundary edge: {text}");
+    let mut boundary_count = 0;
+    for line in text.lines() {
+        if line == "E left -calls-> right" {
+            boundary_count += 1;
+        }
+    }
+    assert_eq!(boundary_count, 1, "boundary edge asserted once: {text}");
+    assert!(d2.contains("S peer function a.ts:5"), "{text}");
+    assert!(!text.contains("E peer -calls-> right"), "reference is not dispatch: {text}");
+    assert!(!text.contains("outside"), "beyond requested depth: {text}");
+}
+
+#[test]
+fn impact_exact_boundary_follows_requested_depth() {
+    let (dir, home) = project(&[(
+        "a.ts",
+        "export function target() { return 1; }\nexport function mid() { return target() + right(); }\nexport function right() { return mid(); }\nexport function left() { return mid() + right(); }\nexport function outside() { return left(); }\n",
+    )]);
+    let text = run(dir.path(), home.path(), &["impact", "target", "-d", "1", "--exact"]);
+    assert_fact_accounting(&text);
+    assert!(text.contains("S mid function a.ts:2"), "{text}");
+    assert!(text.contains("E mid -calls-> target"), "{text}");
+    assert!(!text.contains("right"), "outside depth 1 radius: {text}");
+    assert!(!text.contains("left"), "outside depth 1 radius: {text}");
+    let text = run(dir.path(), home.path(), &["impact", "target", "-d", "3", "--exact"]);
+    assert_fact_accounting(&text);
+    let d3 = section(&text, 3);
+    assert!(d3.contains("S outside function a.ts:5"), "{text}");
+    assert!(d3.contains("E outside -calls-> left"), "new boundary edge: {text}");
+    assert!(text.contains("E left -calls-> right"), "{text}");
+}

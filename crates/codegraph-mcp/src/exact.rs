@@ -308,13 +308,30 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     let name_of = |id: &str| -> String {
         by_id.get(id).map_or_else(|| id.into(), |n| n["name"].as_str().unwrap_or_default().into())
     };
+    let requested_depth = data["depth"].as_u64().unwrap_or(2) as usize;
+    let mut boundary: Vec<String> = Vec::new();
+    for (id, &d) in &depth {
+        if d == requested_depth {
+            boundary.push(id.clone());
+        }
+    }
+    let mut boundary_edges: Vec<(String, String)> = Vec::new();
+    if !boundary.is_empty() {
+        for edge in cg.get_incoming_edges_to(&boundary, &[EdgeKind::Calls, EdgeKind::Instantiates])? {
+            let in_radius = matches!(depth.get(&edge.source), Some(&d) if (1..=requested_depth).contains(&d));
+            if in_radius && is_asserted_call(edge.kind.as_str(), edge.metadata.as_ref()) {
+                boundary_edges.push((edge.source, edge.target));
+            }
+        }
+        boundary_edges.sort();
+        boundary_edges.dedup();
+    }
     let mut body = String::new();
     for t in &targets {
         body.push_str(&value_target(t));
         body.push('\n');
     }
     let mut n_facts = 0usize;
-    let requested_depth = data["depth"].as_u64().unwrap_or(2) as usize;
     let max_depth = depth
         .values()
         .copied()
@@ -358,6 +375,16 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
                     && is_dispatch_edge(e)
                     && depth.get(dst).is_some_and(|&dd| dd + 1 <= requested_depth)
                 {
+                    let line = format!("E {} -calls-> {}", name_of(src), name_of(dst));
+                    if seen_e.insert(line.clone()) {
+                        body.push_str(&line);
+                        body.push('\n');
+                        n_facts += 1;
+                    }
+                }
+            }
+            for (src, dst) in &boundary_edges {
+                if src == id {
                     let line = format!("E {} -calls-> {}", name_of(src), name_of(dst));
                     if seen_e.insert(line.clone()) {
                         body.push_str(&line);

@@ -53,6 +53,10 @@ impl CodeGraph {
     pub fn get_incoming_edges(&self, id: &str) -> Result<Vec<Edge>> {
         Ok(self.store().get_incoming_edges(id, &[])?)
     }
+    /// @param ids: target node ids; @param kinds: edge kinds to keep.
+    pub fn get_incoming_edges_to(&self, ids: &[String], kinds: &[EdgeKind]) -> Result<Vec<Edge>> {
+        Ok(self.store().get_incoming_edges_to(ids, kinds)?)
+    }
     pub fn has_files_under(&self, dir: &str) -> Result<bool> {
         Ok(self.store().has_files_under(dir)?)
     }
