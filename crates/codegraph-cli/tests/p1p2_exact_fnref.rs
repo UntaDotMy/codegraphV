@@ -215,7 +215,7 @@ fn insert_fnref_edge(cg: &CodeGraph, source: &str, target: &str, kind: EdgeKind,
 }
 
 #[test]
-fn exact_representative_prefers_direct_over_proven_fnref() {
+fn exact_same_name_direct_and_proven_fnref_both_assert() {
     let (dir, home) = project(&[
         ("target.ts", "export function helper() { return 1; }\n"),
         ("aaa.ts", "export function worker() { return 1; }\n"),
@@ -233,13 +233,14 @@ fn exact_representative_prefers_direct_over_proven_fnref() {
         .unwrap()
         .message();
     assert!(callers.contains("S worker function zzz.ts:2"), "{callers}");
-    assert!(!callers.contains("S worker function aaa.ts:1"), "{callers}");
-    assert!(callers.contains("~also n=1"), "{callers}");
+    assert!(callers.contains("S worker function aaa.ts:1"), "{callers}");
+    assert!(!callers.contains("~also"), "{callers}");
     let impact = codegraph_mcp::exact::impact(&cg, &json!({"symbol": "helper", "depth": 2}))
         .unwrap()
         .message();
     assert!(impact.contains("S worker function zzz.ts:2"), "{impact}");
-    assert!(!impact.contains("S worker function aaa.ts:1"), "{impact}");
+    assert!(impact.contains("S worker function aaa.ts:1"), "{impact}");
+    assert!(!impact.contains("~also"), "{impact}");
     cg.close();
 }
 
