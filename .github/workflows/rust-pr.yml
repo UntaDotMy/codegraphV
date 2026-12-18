@@ -5,10 +5,6 @@
 # not gates yet: the existing formatting baseline still differs (audit A29), and adding them
 # here would make every PR red for pre-existing debt instead of the change under review.
 #
-# No macOS leg. `macos-15-intel` repeatedly went 15 minutes without a runner and was cancelled
-# with no steps started (PR #31, 2026-11-19), which left every PR blocked on capacity rather
-# than on its change. The release workflow still builds the macOS archive and its own test leg
-# runs on `macos-15-intel`, so macOS code is validated there, at release time.
 name: Rust PR
 
 on:
@@ -30,9 +26,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest]
+        include:
+          - { os: ubuntu-22.04, name: linux-x64 }
+          - { os: ubuntu-22.04-arm, name: linux-arm64 }
+          - { os: windows-latest, name: windows-x64 }
+          - { os: windows-11-arm, name: windows-arm64 }
+          - { os: macos-14, name: macos-arm64 }
     runs-on: ${{ matrix.os }}
     steps:
+      - name: Verify runner architecture
+        shell: bash
+        run: |
+          native="$(uname -s) $(uname -m) ${PROCESSOR_ARCHITEW6432:-} ${PROCESSOR_ARCHITECTURE:-}"
+          echo "runner: ${{ matrix.os }} ${{ matrix.name }} native=$native"
+          case "${{ matrix.name }}" in
+            *-arm64) case "$native" in *ARM64*|*arm64*|*aarch64*) ;; *) echo "expected arm64 runner, got $native"; exit 1 ;; esac ;;
+            *-x64) case "$native" in *ARM64*|*arm64*|*aarch64*) echo "expected x64 runner, got $native"; exit 1 ;; *x86_64*|*AMD64*|*amd64*) ;; *) echo "expected x64 runner, got $native"; exit 1 ;; esac ;;
+            *) echo "unknown platform ${{ matrix.name }}"; exit 1 ;;
+          esac
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -44,19 +55,19 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: runner.os == 'Windows'
         with:
-          name: codegraphV-${{ runner.os }}
+          name: codegraphV-${{ matrix.name }}
           path: target/release/codegraphV.exe
           if-no-files-found: error
       - uses: actions/upload-artifact@v7
         if: runner.os != 'Windows'
         with:
-          name: codegraphV-${{ runner.os }}
+          name: codegraphV-${{ matrix.name }}
           path: target/release/codegraphV
           if-no-files-found: error
       # No user-visible text may use the original's names; deliberate uses are pinned allowances in
       # crates/xtask/check_names_rules.rs. Linux only: the check reads text, the same on every OS.
       - name: Name check
-        if: runner.os != 'Windows'
+        if: matrix.name == 'linux-x64'
         run: cargo xtask check-names
       - name: Windows installer recovery
         if: runner.os == 'Windows'
