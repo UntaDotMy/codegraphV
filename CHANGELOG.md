@@ -77,6 +77,15 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `sub.Path(...)` reaches `Router`'s `Path`. The same holds when the
   chain is broken after its `.`s across lines. A local given the head
   alone (`x := new(T)`, `x := &T{...}`) keeps the written type.
+- Express routes registered on an app or router under any name are now
+  indexed: `const routes = Router()`,
+  `export const usersRouter = express.Router()`, a typed parameter such as
+  `function register(api: Router)`, import aliases, `express-promise-router`,
+  JSDoc types and the forms TypeScript and Babel compile an import to. A
+  receiver the file does not show to be an app or router, such as an HTTP
+  client, a cache or a map, still registers no route, and a registration on
+  a router named like a client is no longer read as a client request.
+  Re-index Express projects after upgrading.
 - Exact `callers`, `callees`, `impact` and `explore` now treat a function
   handed on as a value as registration context rather than dispatch: it is
   not asserted as a call, not listed as a call site and does not extend
