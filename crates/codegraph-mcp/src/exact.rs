@@ -12,6 +12,7 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 fn s_line(name: &str, kind: &str, path: &str, line: u64) -> String {
     format!("S {name} {} {path}:{line}", canonical_kind(kind))
 }
+/// @param n: node rendered as an S fact line.
 pub(crate) fn node_s(n: &Node) -> String {
     s_line(&n.name, n.kind.as_str(), &n.file_path, n.start_line as u64)
 }
@@ -116,6 +117,7 @@ fn is_assertion_kind(kind: &str) -> bool {
     matches!(canonical_kind(kind), "function" | "method" | "type" | "macro")
 }
 /// Edge label asserted in exact facts: instantiating a type is a call.
+/// @param kind: recorded edge kind.
 pub(crate) fn edge_label(kind: &str) -> &str {
     if kind == "instantiates" { "calls" } else { kind }
 }
@@ -450,14 +452,13 @@ fn proximity(path: &str, other: &str) -> usize {
         .take_while(|(a, b)| a == b)
         .count()
 }
+/// @param path: file path scored; @param others: nodes compared against.
 pub(crate) fn best_proximity(path: &str, others: &[Node]) -> usize {
     others.iter().map(|n| proximity(path, &n.file_path)).max().unwrap_or(0)
 }
 
-/// Identifier tokens in question order, qualified names kept whole and
-/// their last segment added as its own token. No small token cap: a long
-/// natural-language question names its second symbol late, and dropping
-/// it was the Lane B long-query failure.
+/// Identifier tokens in question order, qualified names kept whole with their last segment added; no small token cap.
+/// @param query: explore question text.
 pub(crate) fn question_tokens(query: &str) -> Vec<String> {
     let chars: Vec<char> = query.chars().collect();
     let ident_start = |c: char| c.is_alphabetic() || c == '_' || c == '$';
@@ -516,6 +517,7 @@ fn precise_token(token: &str) -> bool {
             .any(|(a, b)| a.is_lowercase() && b.is_uppercase())
 }
 
+/// @param cg: indexed graph; @param query: explore question text.
 pub(crate) fn named_symbols(cg: &CodeGraph, query: &str) -> Result<Vec<NamedSymbol>> {
     let tokens = question_tokens(query);
     let mut order: Vec<String> = Vec::new();

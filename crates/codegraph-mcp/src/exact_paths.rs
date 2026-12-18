@@ -78,13 +78,12 @@ fn is_subpath(steps: &[(Node, Option<String>)], other: &[(Node, Option<String>)]
         })
 }
 
+/// Multi-hop pairs claim the cap before direct edges; identical step sequences are one pair.
 /// @param pairs: candidate pair paths in relevance order.
 fn select_pairs(pairs: Vec<PairPath>) -> (Vec<PairPath>, usize) {
     let mut selected: Vec<PairPath> = Vec::new();
     let mut used: HashSet<usize> = HashSet::new();
     let mut truncated = 0usize;
-    // Multi-hop paths claim the cap before direct edges, whose facts are
-    // still rendered from the remaining slots.
     for multi_hop in [true, false] {
         for pair in pairs.iter().filter(|p| (p.steps.len() >= 3) == multi_hop) {
             if selected
@@ -165,8 +164,6 @@ pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
                 y.order,
             ))
     });
-    // A qualified name and its last segment name the same definitions;
-    // identical step sequences are one pair, not two cap slots.
     let mut seen_steps: HashSet<Vec<(String, Option<String>)>> = HashSet::new();
     pairs.retain(|p| {
         seen_steps.insert(
