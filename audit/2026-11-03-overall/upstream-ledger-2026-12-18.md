@@ -10,6 +10,7 @@
 - Verdict: **HOLD** untuk dakwaan parity v1.6.7. Sebab: 14 `bug present`, 3 `partly`, 51 `pending`, 356 `unchecked`.
 - Lubang terbesar: 409 commit awal segmen 1.6.3 (3–29 Okt 2026) tiada baris dalam ledger lama; 345 daripadanya kekal `unchecked` selepas semakan petikan.
 - Upstream tidak dipasang dan tidak dijalankan. Semua bacaan melalui GitHub API helper, laluan bermula `/`.
+- Kemas kini 19 Disember 2026: slice port `0dddc9ae` (minified JS stall) dibuka sebagai draft; baris 178 kekal `bug present` sehingga CI exact-head, deep-test artifact dan GT canonical lulus.
 
 ## Kiraan skrip
 
@@ -268,7 +269,7 @@
 | 175 | `07cdb0a4` | 1.6.6 | unchecked | P2 | fix(typescript): read variance annotations on a type parameter without a parse error | ledger263:unchecked;run |
 | 176 | `3343abe3` | 1.6.6 | not applicable | P4 | Merge pull request #3517 from colbymchenry/regression-gate | ledger263:merge commit;subject only |
 | 177 | `8493781d` | 1.6.6 | pending | P2 | test: a regression gate for speed, graph and answers | ledger263:pending;- |
-| 178 | `0dddc9ae` | 1.6.6 | bug present | P1 | perf(js): a minified script no longer stalls the pass that links events to listeners (#3516) | ledger263:bug present (did not finish);run |
+| 178 | `0dddc9ae` | 1.6.6 | bug present | P1 | perf(js): a minified script no longer stalls the pass that links events to listeners (#3516) | ledger263:bug present (did not finish);run;draft slice 2026-12-19, gate evidence pending |
 | 179 | `a3d7c167` | 1.6.6 | pending | P2 | fix(explore): an answer sized to named symbols never drops one of them (#3515) | ledger263:to evaluate (explore design);subject only |
 | 180 | `05a8d23c` | 1.6.6 | pending | P2 | fix(explore): size an answer to the code a query names, and let a host cap it (#3514) | ledger263:to evaluate (explore design);subject only |
 | 181 | `aedff9ab` | 1.6.5 | not applicable | P4 | docs(changelog): promote [Unreleased] into [1.6.5] | ledger263:not applicable (by subject);subject only |
