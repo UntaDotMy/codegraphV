@@ -6,6 +6,7 @@ use std::fs;
 
 const IMPL: &str = "export default function gadget(): number { return 1 }\nexport function helper(): number { return 2 }\n";
 
+/// @param files: relative path and content pairs to write and index.
 fn index(files: &[(&str, &str)]) -> (tempfile::TempDir, CodeGraph) {
     let dir = tempfile::tempdir().unwrap();
     for (rel, content) in files {
@@ -17,7 +18,7 @@ fn index(files: &[(&str, &str)]) -> (tempfile::TempDir, CodeGraph) {
     (dir, cg)
 }
 
-/// `kind qualifiedName (file:line)` for each call out of the function `name`, sorted.
+/// `kind qualifiedName (file:line)` per call out of `name`, sorted. @param cg: indexed graph; @param name: function name.
 fn calls_from(cg: &CodeGraph, name: &str) -> Vec<String> {
     let from = cg
         .get_all_nodes()

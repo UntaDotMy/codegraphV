@@ -82,6 +82,8 @@ fn find_exported_symbol_with(
     find_exported_symbol_walk(file_path, want, language, ctx, visited, depth, members)
 }
 
+/// @param file_path: module asked; @param want: name asked for; @param language: reference language; @param ctx: graph context.
+/// @param visited: modules already walked; @param depth: re-export depth; @param members: member-answer pass.
 fn find_exported_symbol_walk(
     file_path: &str,
     want: &Want,
@@ -239,8 +241,6 @@ fn find_exported_symbol_walk(
         }
     }
 
-    // `export *` never forwards a default: only the barrel's own default, or a named
-    // `export { default } from` above, answers one (ES ResolveExport).
     if is_esm_import_language(language) && target_name == "default" {
         return member();
     }
