@@ -34,6 +34,14 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Exact `explore` now bridges a two-symbol question that has no recorded
+  directed path over one unnamed intermediate, or over two unnamed
+  intermediates in the same file when both named symbols call into that
+  shared local dependency, asserting only the recorded
+  call/instantiation edges on that bridge (one local bridge, hub and
+  remote intermediates excluded, reference-only and unproven
+  function-value hops never asserted). No path line is printed, because
+  no directed path was recorded; the answer still ends with `~no-path`.
 - Silent 18-second product video on the documentation-site landing hero and
   in the README, where the poster links to the Pages-hosted MP4: callers,
   callees and impact answered from the index, with compact MCP discovery
