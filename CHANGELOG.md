@@ -34,6 +34,13 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `impact` take no `limit`, so they take no `offset` either: narrow them
   with `path`/`pattern`/`maxDepth` and `file`/`depth`.
 
+- A documentation registry at `docs/registry.toml` lists each Markdown
+  file under `docs/` with its category, owner, reviewer, status and
+  review dates. Owner and reviewer are roles, not people; an empty
+  `last_reviewed` means no review is recorded in the document itself,
+  and `next_review` is a proposal from the generated date plus the
+  entry's review cadence.
+
 ### Changed
 
 - Numeric MCP tool properties (`limit`, `depth`, `maxFiles` and the like)
@@ -41,6 +48,10 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `offset` stays typed (integer, minimum 0), while no-root discovery compacts
   `offset` to a bare property too, keeping that tools list inside its
   1,724-byte budget; the server still parses and clamps numeric values.
+- Release builds now use fat LTO with one codegen unit instead of thin LTO
+  with sixteen codegen units, trading longer release build time for a
+  smaller binary. Runtime behaviour and output are unchanged.
+
 - The MCP `initialize` envelope no longer carries an inline `serverInfo`
   icon. The base64 SVG icon was optional in MCP and cost 386 o200k / 449
   cl100k tokens in every session (measured 2026-12-16); `serverInfo` now
@@ -109,6 +120,16 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   duplicate definitions and inherited members stay unproven, and
   registration itself is still never asserted as a call. Reindex to pick
   up proven identity on existing projects.
+- A linked git worktree below the indexed root is no longer indexed as
+  duplicate code. The filesystem walk used when git cannot list the root
+  (for example a plain folder of repositories, with a worktree beside its
+  repository) now skips a folder whose `.git` file points into a
+  repository's `.git/worktrees/`, and the watcher and scoped sync judge
+  paths inside one out of scope from their first event. An ordinary
+  nested repository, a submodule checkout, a path named by `include` in
+  `codegraph.json`, and the root itself when run inside a worktree stay
+  indexed; files of a worktree an earlier version indexed leave the
+  index at the next full sync.
 - The code comment checker no longer credits `@param` examples written
   inside Markdown code spans or fenced code blocks in documentation,
   including multi-token fence info strings after prose mentions, spaced
@@ -119,6 +140,14 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   after thematic breaks and closing fences), HTML `<code>`/`<pre>`
   elements and HTML comments, or an escaped `\@param`, while a real
   `@param` whose description mentions code keeps its credit.
+- In TypeScript and JavaScript, a method call on a value that is only
+  named like a class, like `ky.create()` beside `class Ky`, no longer
+  links to that class's static method, which an instance cannot reach
+  (upstream 1.6.6). The class itself, an alias with a different name,
+  and an instance method of the same name still link; a namesake holder
+  such as `const ky = Ky` does not link, which is the fail-closed side
+  of the rule. `callers` and `impact` no longer list the value's call
+  as a use of the static method.
 - Upgrade and rollback version probes now retry briefly when the executable
   is busy (`ETXTBSY`), instead of treating a transient freshly written binary
   as broken.
@@ -178,6 +207,15 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   diffs statefully so embedded headers cannot spoof files or documentation
   credit, requires substantive qualified documentation, and recursively
   scans include, path, module and symlink targets.
+
+- Exact `explore` now asserts the best recorded path for each relevant
+  named source-target pair (at most four pairs, chosen deterministically;
+  same-clause and multi-hop pairs claim the cap first, redundant subpaths
+  are not re-asserted, and dropped pairs are counted in `truncated=`)
+  instead of one global path, and wide traversal also follows recorded
+  `overrides` edges so they stay in the asserted path. Weaker-tier pairs
+  do not flood a stronger pair, and a question with no connecting path
+  keeps the previous answer.
 
 ### Added
 
