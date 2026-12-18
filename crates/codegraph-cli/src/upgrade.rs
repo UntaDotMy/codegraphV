@@ -100,31 +100,29 @@ pub fn windows_powershell() -> Command {
     c
 }
 
+/// Runs the current installer pinned to `tag`; an old tag's script may select the wrong architecture.
+/// @param tag - target release tag. @param dir - folder the running binary lives in.
 fn run_installer(tag: &str, dir: &Path) -> std::io::Result<bool> {
-    // The selected release's own script first (an older release may not carry one), then the
-    // branch's, so a rollback to a pre-script tag still installs.
-    let mut urls = Vec::new();
-    if let Some(url) = codegraph_installer::upgrade::installer_url_for_tag(tag, cfg!(windows)) {
-        urls.push(url);
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    if codegraph_installer::upgrade::release_platform(os, arch).is_none() {
+        eprintln!(
+            "Error: no codegraphV release archive for {os}/{arch}; \
+             build from source with: cargo build --release -p codegraph-cli"
+        );
+        return Ok(false);
     }
-    urls.push(installer_url(cfg!(windows)));
-    for (at, url) in urls.iter().enumerate() {
-        let mut command = if cfg!(windows) {
-            let mut c = windows_powershell();
-            c.args(["-ExecutionPolicy", "Bypass", "-Command", &format!("irm '{url}' | iex")]);
-            c
-        } else {
-            let mut c = Command::new("sh");
-            c.args(["-c", &format!("curl -fsSL '{url}' | sh")]);
-            c
-        };
-        command.env("CODEGRAPHV_VERSION", tag).env("CODEGRAPHV_INSTALL_DIR", dir);
-        let ok = command.status()?.success();
-        if ok || at + 1 == urls.len() {
-            return Ok(ok);
-        }
-    }
-    Ok(false)
+    let url = installer_url(cfg!(windows));
+    let mut command = if cfg!(windows) {
+        let mut c = windows_powershell();
+        c.args(["-ExecutionPolicy", "Bypass", "-Command", &format!("irm '{url}' | iex")]);
+        c
+    } else {
+        let mut c = Command::new("sh");
+        c.args(["-c", &format!("curl -fsSL '{url}' | sh")]);
+        c
+    };
+    command.env("CODEGRAPHV_VERSION", tag).env("CODEGRAPHV_INSTALL_DIR", dir);
+    Ok(command.status()?.success())
 }
 
 /// Returns the process exit code.
