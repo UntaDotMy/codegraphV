@@ -122,6 +122,14 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `sub.Path(...)` reaches `Router`'s `Path`. The same holds when the
   chain is broken after its `.`s across lines. A local given the head
   alone (`x := new(T)`, `x := &T{...}`) keeps the written type.
+- TypeScript type-position references are emitted once per occurrence: a
+  return type is no longer walked again as a plain annotation, and a type
+  alias member's types are not duplicated by the alias value walk. A name
+  bound by a local type parameter (function, method, class, interface, type
+  alias, generic function type, mapped type or `infer`) no longer becomes a
+  reference to a same-name definition, while real, imported and qualified
+  types still link, and constraint and default types of a type parameter
+  (`<T extends Real, U = Real>`) are now recorded. Reindex to pick this up.
 - TypeScript receiver propagation now reads a function-typed property
   member (`make: () => Shape` on an interface or type alias, inherited
   included) and a plain type alias (`type Api = Maker`), so a local set
