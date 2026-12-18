@@ -371,7 +371,7 @@ fn is_ambiguous_name_guess(pool: &[NodeRef], best: &NodeRef, r: &UnresolvedRef, 
             c.qualified_name == first.qualified_name && c.kind == first.kind && file_basename(&c.file_path) == file_basename(&first.file_path)
         });
     let same_dir = file_dir(&best.file_path) == file_dir(&r.file_path);
-    !overloads && !deep_copies && !same_dir && proximity < 30 && margin <= 10.0
+    !overloads && !deep_copies && !same_dir && proximity == 0 && margin <= 10.0
 }
 
 /// isDecisiveSameFileMatch (name-matcher.ts, cde4cd74): `best` won because it is
