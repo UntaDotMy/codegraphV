@@ -1,7 +1,6 @@
 /** One source for every release fact, metric and outbound link on the site. */
 export const facts = {
-	gate: '1.0',
-	gateStatus: 'FAIL',
+	measuredOn: '18 December 2026',
 	exactPass: '872/1170',
 	brandThemeColor: '#10201f',
 	repo: 'https://github.com/UntaDotMy/codegraphV',
@@ -12,7 +11,7 @@ export const facts = {
 		'irm https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.ps1 | iex',
 } as const;
 
-/** Measured retrieval accuracy against the 1.0 gate; update only with new evidence. */
+/** Measured retrieval accuracy; update only with new evidence. */
 export const accuracy = [
 	{ label: 'Recall', value: 0.7262 },
 	{ label: 'Precision', value: 0.7993 },
@@ -24,21 +23,19 @@ export const comparison = [
 	{
 		title: 'MCP discovery, no-root tools/list',
 		max: 8177,
-		source: 'Bytes, linear scale. v0.0.16 installed binary, then compact main measured 18 December 2026. The 1,703 B stage is an unmerged slice, not in v0.0.16.',
+		source: 'Bytes, linear scale. v0.0.16 installed binary compared with current main measured 18 December 2026; lower uses less agent context.',
 		rows: [
 			{ label: 'v0.0.16', value: 8177, display: '8,177 B', tone: 'old' },
-			{ label: 'Compact main', value: 1902, display: '1,902 B', tone: 'now' },
-			{ label: 'Slice, unmerged', value: 1703, display: '1,703 B', tone: 'estimate' },
+			{ label: 'Current main', value: 1573, display: '1,573 B', tone: 'now' },
 		],
 	},
 	{
-		title: 'Discovery tokens, o200k estimate',
-		max: 1850,
-		source: 'Tools plus instructions. v0.0.16 installed binary measured; compact stages are estimates from the same audit, not a release claim.',
+		title: 'Discovery token proxy, bytes / 4',
+		max: 2044,
+		source: 'Size proxy from the measured discovery bytes above, not a provider tokenizer count; lower uses less agent context.',
 		rows: [
-			{ label: 'v0.0.16', value: 1850, display: '1,850', tone: 'old' },
-			{ label: 'Compact main ~', value: 541, display: '~541', tone: 'estimate' },
-			{ label: 'Slice, unmerged ~', value: 484, display: '~484', tone: 'estimate' },
+			{ label: 'v0.0.16', value: 2044, display: '2,044', tone: 'old' },
+			{ label: 'Current main', value: 393, display: '393', tone: 'now' },
 		],
 	},
 ] as const;

@@ -1,12 +1,4 @@
 #!/bin/sh
-# Install codegraphV (the Rust rewrite of codegraph) from a GitHub Release (Linux x64, macOS x64).
-#
-#   curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.sh | sh
-#
-# Options:
-#   CODEGRAPHV_VERSION      release tag to install, for example v0.0.2 (default: latest)
-#   CODEGRAPHV_INSTALL_DIR  where codegraphV goes (default: ~/.local/bin)
-# The download is checked against the release's SHA256SUMS; temporary files are deleted.
 set -eu
 repo=UntaDotMy/codegraphV
 
@@ -20,14 +12,6 @@ case "$(uname -m)" in
   arm64 | aarch64) arch=arm64 ;;
   *) echo "Unsupported CPU $(uname -m)." >&2; exit 1 ;;
 esac
-if [ "$os-$arch" = linux-arm64 ]; then
-  echo "No Linux arm64 build yet; build from source with: cargo build --release -p codegraph-cli" >&2
-  exit 1
-fi
-if [ "$os-$arch" = macos-arm64 ]; then
-  echo "No Apple Silicon (arm64) build yet; build from source with: cargo build --release -p codegraph-cli" >&2
-  exit 1
-fi
 
 # Try curl, then wget: a host can have curl installed but blocked from the release host.
 fetch() {
@@ -84,7 +68,15 @@ trap 'rm -rf "$tmp"; rmdir "$lock" 2>/dev/null || true' EXIT
 echo "Downloading codegraphV $version..."
 fetch "$base/$name.tar.gz" "$tmp/$name.tar.gz"
 fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS"
-expected=$(grep " \*\{0,1\}$name.tar.gz\$" "$tmp/SHA256SUMS" | cut -d' ' -f1)
+entries=$(grep -c " \*\{0,1\}$name.tar.gz\$" "$tmp/SHA256SUMS" || true)
+expected=$(grep " \*\{0,1\}$name.tar.gz\$" "$tmp/SHA256SUMS" | cut -d' ' -f1 || true)
+if [ "$entries" != 1 ] || [ "${#expected}" -ne 64 ]; then
+  echo "SHA256SUMS has no single checksum entry for $name.tar.gz; nothing was installed." >&2
+  exit 1
+fi
+case "$expected" in
+  *[!0-9a-fA-F]*) echo "SHA256SUMS entry for $name.tar.gz is not a SHA-256 hash; nothing was installed." >&2; exit 1 ;;
+esac
 sha256_of() {
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "$1" | cut -d' ' -f1
@@ -96,6 +88,21 @@ actual=$(sha256_of "$tmp/$name.tar.gz")
 if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
   echo "Checksum mismatch for $name.tar.gz; nothing was installed." >&2
   exit 1
+fi
+if [ "${CODEGRAPHV_SKIP_ATTESTATION:-}" = "1" ]; then
+  echo "Warning: CODEGRAPHV_SKIP_ATTESTATION=1 set; provenance NOT verified for $name.tar.gz (checksum only)." >&2
+else
+  gh=${CODEGRAPHV_GH:-gh}
+  if ! command -v "$gh" >/dev/null 2>&1; then
+    echo "GitHub CLI (gh) is required to verify the release attestation; nothing was installed." >&2
+    echo "Install gh (https://cli.github.com), or set CODEGRAPHV_SKIP_ATTESTATION=1 to skip provenance verification explicitly." >&2
+    exit 1
+  fi
+  if ! "$gh" attestation verify "$tmp/$name.tar.gz" -R "$repo" \
+      --signer-workflow "$repo/.github/workflows/rust-release.yml"; then
+    echo "Attestation verification failed for $name.tar.gz; nothing was installed." >&2
+    exit 1
+  fi
 fi
 tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
 # Replace by rename so a running codegraphV (an MCP server) keeps its old file. The stage name

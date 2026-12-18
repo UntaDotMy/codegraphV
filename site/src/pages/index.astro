@@ -28,7 +28,7 @@ const stars = await getStarsLabel();
 		<title>codegraphV — Trace code. Query the map.</title>
 		<meta
 			name="description"
-			content="One native Rust binary maps symbols and edges for coding agents. Measured accuracy, stated plainly."
+			content="One native Rust binary maps symbols and edges for coding agents, with compact MCP discovery and measured retrieval accuracy."
 		/>
 		<meta property="og:title" content="codegraphV" />
 		<meta property="og:description" content="Trace code. Query the map." />
@@ -70,7 +70,7 @@ const stars = await getStarsLabel();
 				<h1>Trace code. Query the map.</h1>
 				<p class="lede">
 					One native Rust binary maps symbols and edges for coding agents.
-					No npm, JavaScript API, browser viewer or telemetry.
+					CLI and MCP surfaces run locally with no telemetry.
 				</p>
 				<GraphTrace />
 				<div class="install-row">
@@ -81,13 +81,34 @@ const stars = await getStarsLabel();
 						<a href={facts.releases}>Releases</a>
 					</nav>
 				</div>
+				<figure class="video-figure">
+					<video
+						autoplay
+						muted
+						loop
+						playsinline
+						controls
+						preload="metadata"
+						width="1280"
+						height="720"
+						poster={`${base}/video/codegraphV-poster.png`}
+						aria-label="18-second silent codegraphV demo: callers, callees and impact answered from the index"
+					>
+						<source src={`${base}/video/codegraphV.mp4`} type="video/mp4" />
+						<a href={`${base}/video/codegraphV.mp4`}>Watch the 18-second silent demo</a>
+					</video>
+					<figcaption>
+						18-second silent demo — callers, callees and impact from the index, with compact
+						MCP discovery: 1,573 B discovery under a 1,703 B budget.
+					</figcaption>
+				</figure>
 			</section>
 
 			<section class="features" aria-label="How it works">
 				<p class="section-no">01 — How it works</p>
 				<FeatureRow index="01" title="Parse" text="Tree-sitter symbols and edges, indexed locally in SQLite." />
 				<FeatureRow index="02" title="Query" text="Nine MCP tools answer callers, callees and impact questions." />
-				<FeatureRow index="03" title="Ship" text="One x64 native binary. No Node, npm or telemetry." />
+				<FeatureRow index="03" title="Ship" text="One native binary for Windows, macOS and Linux, with local indexing and no telemetry." />
 			</section>
 
 			<AccuracyMeter />
@@ -243,6 +264,25 @@ const stars = await getStarsLabel();
 				margin-top: 0.6rem;
 				font-family: var(--cgv-font-mono);
 				font-size: 0.9rem;
+			}
+			.video-figure {
+				margin: 2rem 0 0;
+			}
+			.video-figure video {
+				display: block;
+				width: 100%;
+				height: auto;
+				aspect-ratio: 16 / 9;
+				border: 1px solid var(--cgv-line);
+				border-radius: 2px;
+				background: var(--cgv-surface);
+			}
+			.video-figure figcaption {
+				margin-top: 0.6rem;
+				font-family: var(--cgv-font-mono);
+				font-size: 0.85rem;
+				line-height: 1.5;
+				color: var(--cgv-muted);
 			}
 			.text-links a {
 				display: inline-flex;

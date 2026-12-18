@@ -26,6 +26,68 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Native arm64 release archives for Windows, macOS (Apple Silicon) and Linux,
+  alongside the existing x64 archives: six platforms in total, each built and
+  tested on a native runner (`windows-11-arm`, `macos-26`, `ubuntu-22.04-arm`).
+  `install-rust.sh` no longer refuses Linux or macOS arm64, and
+  `install-rust.ps1` selects the archive for the native Windows architecture
+  (including an x64 PowerShell running on arm64 Windows) instead of always
+  downloading x64. The release workflow now fails closed: it publishes only the
+  exact six-archive set, with `SHA256SUMS` and the build-provenance attestation
+  covering every archive, and a missing, extra or duplicate archive stops the
+  release. The installers likewise install nothing when the selected release
+  has no archive or no single `SHA256SUMS` entry for the platform, and
+  `codegraphV upgrade` refuses a platform with no archive and always runs the
+  current installer pinned to the target release, so an old release's script can
+  never select the wrong architecture. Pull-request artifacts are named per
+  platform (`codegraphV-linux-arm64`, and so on) instead of per operating system,
+  so same-OS architectures no longer collide.
+
+
+### Fixed
+
+- A background daemon now exits once the project it serves is gone (upstream
+  `96abf099`): a removed git worktree or deleted project folder no longer keeps
+  its watcher, index and endpoint record alive until the last client leaves
+  and the idle timeout passes. The daemon checks every 5 seconds and exits
+  after the project has stayed gone for 30 seconds, so a folder that comes
+  back inside that grace period — a network share that dropped out for a
+  moment — keeps it running. Gone means the project folder or its
+  data folder (`.codegraphV/` by default) no longer exists, or its endpoint record
+  (`native-daemon.json`) is gone or names another daemon; the last is the
+  Windows case, where the open database keeps the data folder from being
+  deleted with the rest of the folder but the record goes with it. A record
+  caught mid-write, and read failures other than a missing path, count as
+  present. `CODEGRAPHV_DAEMON_ROOT_CHECK_MS` (default 5000, `0` turns the
+  check off) and `CODEGRAPHV_DAEMON_ROOT_GRACE_MS` (default 30000) tune it;
+  values above a day are capped at a day, and unparsable values keep the
+  default. A daemon that finds another has taken its project over leaves that
+  one's endpoint record alone on its way out.
+- Objective-C++ files (`.mm`) are read as two languages: the file still
+  maps to Objective-C, and C++ written outside `@interface` /
+  `@implementation` blocks is read as C++, so an out-of-line method such
+  as `int Counter::increment() { … }` keeps its class and its callers, a
+  namespace or class is no longer a function named after its keyword, and
+  a brace initializer no longer nests every later definition inside its
+  function. Plain `.m` files read as before. Re-index projects with
+  `.mm` files after upgrading. (#3505)
+- Rebuilding an index now takes the write lock before replacing the database
+  (upstream 9e729910): when another process is indexing, the rebuild refuses
+  and the existing index is left untouched instead of being deleted under the
+  other writer. The rebuilt instance holds the lock until its first full
+  index finishes — including when that index fails early — or it is closed.
+
+### Added
+
+- Silent 18-second product video on the documentation-site landing hero and
+  in the README, where the poster links to the Pages-hosted MP4: callers,
+  callees and impact answered from the index, with compact MCP discovery
+  labelled in the video (1,573 B discovery under a 1,703 B budget). The
+  Pages deploy workflow now also runs on pushes to `main` that touch
+  `site/**` or the workflow itself, alongside manual dispatch; enabling
+  GitHub Pages remains a separate step, so nothing deploys until Pages is
+  switched on. The code-comment gate now treats media files (video and
+  audio) as non-source, like images, instead of scanning their bytes.
 - Codex CLI can get codegraphV context on your prompt, as Claude Code does (upstream
   CodeGraph 1.6.7). With Codex chosen, `codegraphV install` offers the prompt hook: one
   `UserPromptSubmit` entry in `hooks.json` beside Codex's `config.toml`, running the same
@@ -57,9 +119,8 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the new favicon and app icon, PNG apple-touch and manifest icons
   (180, 192 and 512 pixels), a web app manifest, and brand tokens
   matching the logo palette. The landing hero leads with product
-  advantages; measured accuracy and its limits stay stated in the
-  accuracy section below it. GitHub Pages remains disabled and deploy
-  stays manual-only.
+  advantages, with measured accuracy and comparisons below it.
+  GitHub Pages deploys site pushes to `main`.
 
 - Site ledger redesign: paper, ink and one teal accent with rust reserved
   for the failed accuracy gate; full-width headline, trace sheet pairing
@@ -142,8 +203,40 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is readable by group or others (Unix) is refused and the session is served
   in-process instead, so another user can no longer stand in for the daemon
   to read the session's queries or feed it made-up answers (upstream 1.6.4).
+- The Rust release workflow now pins `actions/attest-build-provenance`
+  to a full commit SHA (v4.2.2) instead of the mutable `@v4` tag, and
+  only the release job holds `contents: write`, `id-token: write` and
+  `attestations: write`; the test and build jobs are read-only
+  (previously the whole workflow held all three writes). The
+  README documents the manual `gh attestation verify` check,
+  pinning this repository and the signer workflow; a verification
+  example that named the upstream repository was removed from the
+  workflow. Attestation upload is retried three times with pauses
+  (Sigstore's transparency log can fail an upload with a 500 for a
+  while; 2026-12-11: three release attempts lost to it), and the
+  last try fails the job, so a release never ships without its
+  attestation. Workflow and documentation change only; no program
+  behaviour change.
+- The installers (`install-rust.sh` / `install-rust.ps1`) now verify
+  the release archive's GitHub artifact attestation with
+  `gh attestation verify`, pinned to this repository's release
+  workflow, after the `SHA256SUMS` check and before extracting
+  anything. Without `gh`, or when verification fails, nothing is
+  installed and an existing install is untouched (fail closed); the
+  explicit `CODEGRAPHV_SKIP_ATTESTATION=1` override proceeds with a
+  warning and still checks the checksum, and `CODEGRAPHV_GH` names
+  the GitHub CLI to use. `codegraphV upgrade` and auto-upgrade
+  re-run the same installer, so they inherit the gate: without
+  `gh`, upgrades stop until it is installed or the override is set.
+  Installer tests stub `gh` and cover the pinned arguments, a
+  failing verification, a missing `gh`, and the override.
 
 ### Changed
+- Documentation site presents product advantages and labelled measured
+  comparisons: discovery comparison now uses current main at 1,573 B
+  against v0.0.16 at 8,177 B, with a bytes/4 token proxy, and measured
+  accuracy is shown with its date and exact pass. Site checker rejects
+  limitation presentation.
 
 - Function-value identity is now proven for a unique same-file getter
   accessor registration with no setter and no rebinding in the file.
@@ -215,6 +308,43 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- In TypeScript, a parameter with no annotation of its own now takes the
+  type its function's declared type gives it: `const onChange: OnChange =
+  ({ scene }) => scene.mutateElement(…)` with `type OnChange = (props:
+  { scene: Scene }) => void` links `Scene::mutateElement`, not a
+  same-named method on another class, and the same holds for a plain
+  parameter, an inline function type, a local alias and an alias
+  re-exported through a barrel. The by-name fallback in a `.tsx` file
+  now also sees same-named methods in `.ts` files (and the reverse, and
+  `.jsx`/`.js`), so an unnamed receiver abstains instead of taking the
+  one method of its own file kind, while a receiver named for the other
+  kind's class still links it. A union,
+  `any`/`unknown`, a type parameter, a named props type, a callable
+  interface, a package type, and a shadowed or reassigned parameter
+  abstain as before. Re-index TypeScript projects after upgrading.
+
+- In Java, a text block passed to an overloaded method now picks the
+  `String` overload: quotes, commas and parentheses in the block's body no
+  longer split or truncate the argument list, and a block joined with `+`
+  or written beside another argument counts as one `String`. A private
+  `String` overload in another file still does not take the call, and a
+  receiver whose type the project does not declare still links nothing.
+  Re-index Java projects after upgrading.
+
+- In Lua and Luau, a bare call whose name is a parameter of the calling
+  function (or of a function enclosing it) no longer links to a
+  same-named module function, import or alias: the call runs the
+  parameter value, whose identity is not proven, so it stays
+  unresolved. Calls outside that scope, a nested local function of
+  the name, and a proven local alias declared inside the scope still
+  link as before. Reindex to drop previously guessed edges.
+- In TypeScript and JavaScript, a bare call of a name destructured from a
+  namespace import (`const { helper } = NS; helper()`, including an aliased
+  member and a named barrel re-export) now links to the proven exported
+  member, so exact `callees` lists it as a dependency. Ambiguous
+  `export *` members, a `default` read through a star barrel, mutable or
+  defaulted destructuring, shadowed names and unproven sources still
+  abstain instead of guessing.
 - Exact `impact` now asserts dispatch edges into symbols at the
   requested depth boundary, not only edges into shallower symbols:
   when two callers sit at the maximum depth and one calls the other,

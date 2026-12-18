@@ -31,6 +31,10 @@ const MAX_FRUITLESS_HANDOFFS: u32 = 3;
 const UPGRADE_POLL: Duration = Duration::from_secs(2);
 /// How long an upgrade hand-off waits for full syncs still answering before it goes anyway.
 const SYNC_DRAIN_CAP: Duration = Duration::from_secs(300);
+/// How often a daemon checks that the project it serves is still there (upstream 96abf099).
+const ROOT_CHECK: Duration = Duration::from_secs(5);
+/// How long the project must stay gone before its daemon exits (upstream 96abf099).
+const ROOT_GONE_GRACE: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Endpoint {
@@ -120,6 +124,45 @@ fn valid_nonce(value: &str) -> bool {
 fn proof_matches(expected: &str, given: &str) -> bool {
     expected.len() == given.len()
         && expected.bytes().zip(given.bytes()).fold(0u8, |diff, (a, b)| diff | (a ^ b)) == 0
+}
+/// A daemon timing from the environment in whole milliseconds: `0` is kept, unparsable keeps `default`, a day caps it.
+/// @param raw: environment value, when set; @param default: timing used when it is not usable.
+fn root_timing_ms(raw: Option<&str>, default: Duration) -> Duration {
+    raw.and_then(|value| value.trim().parse::<u64>().ok())
+        .map_or(default, |ms| Duration::from_millis(ms.min(86_400_000)))
+}
+/// Why the served project is gone (upstream 96abf099), or `None` while present; a mid-write record or a non-missing read failure counts as present.
+/// @param root: project folder; @param endpoint: this daemon's record; @param pid: this daemon; @param token: this daemon's token.
+fn project_gone_reason(root: &Path, endpoint: &Path, pid: u32, token: &str) -> Option<String> {
+    for dir in [Some(root), endpoint.parent()].into_iter().flatten() {
+        match std::fs::metadata(dir) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Some(format!("{} is no longer a folder", dir.display())),
+            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
+                return Some(format!("{} was removed", dir.display()));
+            }
+            Err(_) => return None,
+        }
+    }
+    let bytes = match std::fs::read(endpoint) {
+        Ok(bytes) => bytes,
+        Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
+            return Some(format!("its endpoint record {} was removed", endpoint.display()));
+        }
+        Err(_) => return None,
+    };
+    let record = serde_json::from_slice::<Endpoint>(&bytes).ok()?;
+    (record.pid != pid || !proof_matches(token, &record.token))
+        .then(|| format!("its endpoint record {} now names pid {}", endpoint.display(), record.pid))
+}
+/// Whether the project has stayed gone for the whole grace period; back inside it clears the clock.
+/// @param since: when first found gone; @param gone: found gone now; @param now: check time; @param grace: how long gone is tolerated.
+fn root_gone_expired(since: &mut Option<Instant>, gone: bool, now: Instant, grace: Duration) -> bool {
+    if !gone {
+        *since = None;
+        return false;
+    }
+    now.saturating_duration_since(*since.get_or_insert(now)) >= grace
 }
 /// Connect only after the daemon proves it holds the token (upstream 1.6.4).
 /// @param endpoint trusted record naming the daemon port and token.
@@ -559,10 +602,21 @@ pub fn run(root: &str, stop: &AtomicBool, idle_timeout: Duration) -> Result<()> 
             }
         }
     }
+    let endpoint_file = path.clone();
     let cleanup = Cleanup {
         path,
         token: token.clone(),
     };
+    let root_check = root_timing_ms(
+        std::env::var("CODEGRAPHV_DAEMON_ROOT_CHECK_MS").ok().as_deref(),
+        ROOT_CHECK,
+    );
+    let root_grace = root_timing_ms(
+        std::env::var("CODEGRAPHV_DAEMON_ROOT_GRACE_MS").ok().as_deref(),
+        ROOT_GONE_GRACE,
+    );
+    let mut next_root_check = Instant::now() + root_check;
+    let mut root_gone_since: Option<Instant> = None;
     let (sender, receiver) = mpsc::sync_channel(crate::session::MAX_QUEUED_FRAMES);
     let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let clients_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -785,6 +839,18 @@ pub fn run(root: &str, stop: &AtomicBool, idle_timeout: Duration) -> Result<()> 
         if clients.is_empty() && idle.elapsed() >= idle_timeout {
             break;
         }
+        if !root_check.is_zero() && next_root_check <= Instant::now() {
+            next_root_check = Instant::now() + root_check;
+            let reason = project_gone_reason(Path::new(&root), &endpoint_file, std::process::id(), &token);
+            let first_gone = reason.is_some() && root_gone_since.is_none();
+            if root_gone_expired(&mut root_gone_since, reason.is_some(), Instant::now(), root_grace) {
+                eprintln!("[codegraphV daemon] The project is gone ({}); exiting.", reason.as_deref().unwrap_or("removed"));
+                break;
+            }
+            if first_gone {
+                eprintln!("[codegraphV daemon] The project looks gone ({}); exiting if it is still gone in {}ms.", reason.as_deref().unwrap_or("removed"), root_grace.as_millis());
+            }
+        }
         // Replaced by an upgrade: leave, and each client's proxy hands its session to the new
         // binary's daemon.
         if next_upgrade_poll <= Instant::now() {
@@ -934,5 +1000,66 @@ mod control_tests {
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
         std::os::unix::fs::symlink(&target, &path).unwrap();
         assert!(read_endpoint(root).is_none(), "a linked record is refused");
+    }
+    #[test]
+    fn a_daemon_knows_when_its_project_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let data = root.join(".codegraphV");
+        std::fs::create_dir_all(&data).unwrap();
+        let endpoint = data.join("native-daemon.json");
+        let mut record = Endpoint {
+            pid: 7,
+            port: 9,
+            token: "own".into(),
+            project_path: root.to_string_lossy().into_owned(),
+            version: "test".into(),
+        };
+        std::fs::write(&endpoint, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert_eq!(project_gone_reason(&root, &endpoint, 7, "own"), None, "present");
+        std::fs::write(&endpoint, b"{\"pid\":").unwrap();
+        assert_eq!(project_gone_reason(&root, &endpoint, 7, "own"), None, "mid-write counts as present");
+        record.pid = 8;
+        std::fs::write(&endpoint, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(project_gone_reason(&root, &endpoint, 7, "own").is_some_and(|r| r.contains("pid 8")), "another daemon took over");
+        record.pid = 7;
+        record.token = "other".into();
+        std::fs::write(&endpoint, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(project_gone_reason(&root, &endpoint, 7, "own").is_some(), "a reused pid with another token is another daemon");
+        record.token = "own".into();
+        std::fs::write(&endpoint, serde_json::to_vec(&record).unwrap()).unwrap();
+        std::fs::remove_file(&endpoint).unwrap();
+        assert!(project_gone_reason(&root, &endpoint, 7, "own").is_some_and(|r| r.contains("endpoint record")), "record removed: the Windows deletion signal");
+        std::fs::remove_dir_all(&data).unwrap();
+        assert!(project_gone_reason(&root, &endpoint, 7, "own").is_some(), "data folder removed");
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(project_gone_reason(&root, &endpoint, 7, "own").is_some_and(|r| r.contains("was removed")), "project removed");
+        std::fs::write(&root, "not a folder").unwrap();
+        assert!(project_gone_reason(&root, &endpoint, 7, "own").is_some_and(|r| r.contains("no longer a folder")), "project replaced by a file");
+    }
+    #[test]
+    fn a_project_back_inside_the_grace_period_keeps_its_daemon() {
+        let start = Instant::now();
+        let grace = Duration::from_secs(30);
+        let mut since = None;
+        assert!(!root_gone_expired(&mut since, false, start, grace));
+        assert!(!root_gone_expired(&mut since, true, start, grace), "first sighting starts the clock");
+        assert!(!root_gone_expired(&mut since, true, start + grace - Duration::from_secs(1), grace));
+        assert!(!root_gone_expired(&mut since, false, start + grace, grace), "back inside grace: clock cleared");
+        assert_eq!(since, None);
+        assert!(!root_gone_expired(&mut since, true, start + grace, grace), "gone again restarts the clock");
+        assert!(root_gone_expired(&mut since, true, start + grace * 2, grace), "stayed gone: exit");
+        let mut since = None;
+        assert!(root_gone_expired(&mut since, true, start, Duration::ZERO), "zero grace exits at once");
+    }
+    #[test]
+    fn daemon_root_timing_keeps_zero_and_refuses_garbage() {
+        assert_eq!(root_timing_ms(None, ROOT_CHECK), ROOT_CHECK);
+        assert_eq!(root_timing_ms(Some(""), ROOT_CHECK), ROOT_CHECK);
+        assert_eq!(root_timing_ms(Some("soon"), ROOT_CHECK), ROOT_CHECK);
+        assert_eq!(root_timing_ms(Some("-5"), ROOT_CHECK), ROOT_CHECK);
+        assert_eq!(root_timing_ms(Some("0"), ROOT_CHECK), Duration::ZERO, "0 turns the check off");
+        assert_eq!(root_timing_ms(Some(" 250 "), ROOT_CHECK), Duration::from_millis(250));
+        assert_eq!(root_timing_ms(Some("999999999999"), ROOT_CHECK), Duration::from_millis(86_400_000), "capped at a day");
     }
 }

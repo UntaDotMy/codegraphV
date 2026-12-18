@@ -1,11 +1,9 @@
 ---
-title: API
-description: codegraphV exposes a CLI and MCP tools, not a library API.
+title: Programmatic Surfaces
+description: Automate codegraphV through its CLI and MCP tools.
 ---
 
-codegraphV does not ship a JavaScript or TypeScript library API, and there
-is no npm package to embed. The supported programmatic surfaces in a
-release are:
+The programmatic surfaces in a release are:
 
 - The **MCP server** (`codegraphV serve --mcp`, launched by the agent),
   listing nine tools by default: `codegraphV_explore`, `codegraphV_node`,
@@ -17,5 +15,5 @@ release are:
   compact `--exact` surface on `query`, `callers`, `callees`, `impact` and
   `explore`. Run `codegraphV <command> --help` for each command's options.
 
-The TypeScript implementation retained in the repository is a parity
-reference for development; it is not a published codegraphV API.
+The TypeScript implementation retained in the repository supports
+development parity checks against the Rust executable.

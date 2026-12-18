@@ -1,17 +1,6 @@
-//! An in-process MCP session execs into a replacement binary and resumes
-//! without the client re-initializing (Phase 2 seamless update).
-//!
-//! The server runs as `serve --mcp` with `CODEGRAPHV_DAEMON=0`, which forces the
-//! in-process fallback (`session::serve`). Replacing the binary on disk makes its
-//! ExeWatch fire; the server saves its session to a handoff file, pre-checks the
-//! replacement (`--resume-check`), and execs into it. The client connection never
-//! drops (the exec keeps the stdio fds), and the resumed session answers tool
-//! calls without a new `initialize`.
-//!
-//! The exec is observed through /proc: after a replace-by-rename the running
-//! process's exe points at a deleted inode; after the exec it points at the new
-//! file. Unix only: exec and /proc are platform-specific.
-#![cfg(unix)]
+//! An in-process MCP session execs into a replacement binary and resumes without re-initializing.
+//! Linux only: the exec is observed through `/proc/<pid>/exe`, which macOS does not provide.
+#![cfg(target_os = "linux")]
 
 mod common;
 

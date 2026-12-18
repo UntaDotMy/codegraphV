@@ -10,13 +10,19 @@
 **A full rewrite in Rust of the original [CodeGraph](https://github.com/colbymchenry/codegraph) project.**
 One native executable: indexer, CLI and MCP server. No Node.js, no npm, no telemetry.
 
-Current release: **v0.0.16** (14 December 2026). Release archives are x64 only:
-Windows x64, macOS x64 (Intel) and Linux x64. Apple Silicon and Linux arm64
-build from source (see [Install](#install)).
+Current release: **v0.0.16** (14 December 2026). Its release archives are x64 only:
+Windows x64, macOS x64 (Intel) and Linux x64. From the next release, archives cover
+Windows, macOS and Linux in both x64 and arm64 (see [Install](#install)).
 
 Windows · macOS · Linux · MIT
 
 </div>
+
+<p align="center">
+  <a href="https://untadotmy.github.io/codegraphV/video/codegraphV.mp4">
+    <img alt="Watch the 18-second silent codegraphV demo: callers, callees and impact answered from the index" src="assets/video/codegraphV-poster.png" width="960">
+  </a>
+</p>
 
 > **Credit where it is due.** The original CodeGraph project
 > ([colbymchenry/codegraph](https://github.com/colbymchenry/codegraph), MIT) supplied the ideas, the
@@ -98,11 +104,18 @@ curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-r
 ```
 
 Both scripts download the release archive for your platform, check it against the release's
-`SHA256SUMS`, and delete their temporary files.
-Release archives cover Windows x64, macOS x64 (Intel) and Linux x64 only.
-There is no release archive for Apple Silicon Macs or Linux arm64 yet:
-`install-rust.sh` stops on those platforms and prints the command to build
-from source.
+`SHA256SUMS`, verify its build-provenance attestation (below), and delete their temporary
+files. The GitHub CLI (`gh`) is required for that verification.
+From the next release, archives cover six platforms: Windows x64 and arm64, macOS
+x64 (Intel) and arm64 (Apple Silicon), and Linux x64 and arm64, each built and
+tested on a native runner. A release publishes only when all six archives are
+present, and `SHA256SUMS` and the build-provenance attestation cover the complete
+set. The installers select the archive for your exact platform and fail closed —
+installing nothing — when the selected release has no archive or no single
+`SHA256SUMS` entry for it, as v0.0.16 does not for arm64; until the next release,
+arm64 machines build from source with `cargo build --release -p codegraph-cli`.
+`codegraphV upgrade` likewise refuses a platform with no archive instead of
+downloading another architecture's binary.
 The Windows installer stages the replacement before switching executables and restores the
 previous executable if activation fails.
 
@@ -110,7 +123,27 @@ previous executable if activation fails.
   PATH.
 - **macOS / Linux:** the binary goes in `~/.local/bin`.
 - **Options:** set `CODEGRAPHV_VERSION` (for example `v0.0.16`) to pin a version, or
-  `CODEGRAPHV_INSTALL_DIR` to pick the folder.
+  `CODEGRAPHV_INSTALL_DIR` to pick the folder. `CODEGRAPHV_GH` names the GitHub CLI to
+  verify with (default: `gh` on PATH).
+
+**Verify provenance manually.** Release archives and `SHA256SUMS` carry a GitHub artifact
+attestation (SLSA build provenance) created by the release workflow before publishing;
+`SHA256SUMS` alone proves integrity, not origin. With the GitHub CLI, verify a downloaded
+archive before installing it, pinning both the repository and the signer workflow:
+
+```sh
+gh attestation verify <file> -R UntaDotMy/codegraphV --signer-workflow UntaDotMy/codegraphV/.github/workflows/rust-release.yml
+```
+
+The installers enforce this themselves: after the checksum check and before extracting
+anything, they run the same `gh attestation verify` command, pinned to this repository's
+release workflow. Without `gh`, or when verification fails, nothing is installed (fail
+closed) and any existing install is left untouched. The only way past is the explicit
+override `CODEGRAPHV_SKIP_ATTESTATION=1`, which prints a warning and still checks
+`SHA256SUMS`; use it only when provenance cannot be verified and the risk is accepted
+deliberately. Because `codegraphV upgrade` and auto-upgrade re-run the same installer,
+they inherit the same gate: on a machine without `gh`, upgrades stop until `gh` is
+installed or the override is set in the environment.
 
 Then connect your agents and index a project:
 
@@ -252,8 +285,10 @@ Retrieval accuracy is **below the project's 1.0 gate**. The latest measured
 figures available for this audit are recall **0.7262**, precision **0.7993**
 and completeness **0.7632**. codegraphV therefore does not claim perfect or
 1.0 accuracy: answers can miss relevant symbols or edges, and important
-conclusions should be checked against the source. The older benchmark tables
-below measure narrower questions on named repositories and releases; a
+conclusions should be checked against the source. Proven bindings such as
+a name destructured from a namespace import (`const { helper } = NS`) link
+to the exported member they name; ambiguous or unproven bindings abstain.
+The older benchmark tables below measure narrower questions on named repositories and releases; a
 recall of 1.00 in one of those tables is not the current accuracy-gate result.
 
 ## Benchmarks
@@ -420,7 +455,10 @@ deliberately not advanced on its own.
 - **Between sessions:** when a session starts, it first catches up on edits made while no
   session was running, so the first answer is already current.
 - **Several sessions on one project:** they share one background server per project
-  (`codegraphV daemon` shows or stops it). It exits on its own once no session uses it.
+  (`codegraphV daemon` shows or stops it). It exits on its own once no session uses it,
+  and also once the project folder it serves has been gone for 30 seconds (checked every
+  5 seconds), so a removed worktree does not keep its watcher and index alive; a folder
+  back inside that grace period keeps it running.
 - **When the agent goes away:** its server notices within about 5 seconds and exits, even if
   the agent was killed or something else still holds its input open.
 - **Turning it off:** set `CODEGRAPHV_NO_WATCH=1`, then run `codegraphV sync` by hand.
@@ -509,6 +547,8 @@ come with character pages and a source hash that detects edits between pages.
 | `CODEGRAPHV_GUARD=0` | the Claude search guard allows everything |
 | `CODEGRAPHV_NO_WATCH=1` | no file watching in MCP sessions |
 | `CODEGRAPHV_DAEMON=0` | each session runs its own server instead of the shared one |
+| `CODEGRAPHV_DAEMON_ROOT_CHECK_MS` | how often (ms) a daemon checks its project folder is still there (default 5000, `0` = never, capped at a day) |
+| `CODEGRAPHV_DAEMON_ROOT_GRACE_MS` | how long (ms) the project must stay gone before its daemon exits (default 30000, capped at a day) |
 | `CODEGRAPHV_PPID_POLL_MS` | how often (ms) a server checks that its agent is still there (default 5000, `0` = never) |
 | `CODEGRAPHV_DIR` | the per-project folder name (default `.codegraphV`) |
 | `CODEGRAPHV_PARSE_WORKERS` / `CODEGRAPHV_RESOLVE_WORKERS` | thread counts for indexing (default: parsing uses every hardware thread, resolving one per physical core) |

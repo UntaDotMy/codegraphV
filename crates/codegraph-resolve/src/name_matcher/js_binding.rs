@@ -964,6 +964,42 @@ pub fn is_js_bound_at_ref(r: &UnresolvedRef, ctx: &Ctx) -> bool {
     js_binding_at(&r.reference_name, &file, line_start + r.column as usize).is_some()
 }
 
+/// @param r: the call reference; @param ctx: resolution context; @param namespaces: namespace import names.
+/// @returns the namespace and member of an exact `const { member: name } = namespace;` binding in scope, else None.
+pub fn js_namespace_destructured_member(r: &UnresolvedRef, ctx: &Ctx, namespaces: &[String]) -> Option<(String, String)> {
+    let file = js_scope_file(&r.file_path, ctx)?;
+    let line_start = file.line_starts.get((r.line as usize).wrapping_sub(1)).copied().unwrap_or(file.units.len());
+    let offset = line_start + r.column as usize;
+    let (sites, i) = js_binding_at(&r.reference_name, &file, offset)?;
+    let site = &sites[i];
+    if site.kind != SiteKind::Other || site.at > offset {
+        return None;
+    }
+    let decl = site.decl.unwrap_or(site.at);
+    let text = file.slice(decl, decl + 4000);
+    let m = re!(r"^const\s*\{([^{}]*)\}\s*=\s*([A-Za-z_$][\w$]*)\s*(?:;|\r?\n|$)").captures(text)?;
+    let namespace = m.text(2)?.to_string();
+    if !namespaces.iter().any(|n| n == &namespace) || js_binding_at(&namespace, &file, decl).is_some() {
+        return None;
+    }
+    let mut member: Option<String> = None;
+    for raw in m.text(1).unwrap_or("").split(',') {
+        let entry = raw.trim();
+        let (key, local) = match entry.split_once(':') {
+            Some((k, l)) => (k.trim(), l.trim()),
+            None => (entry, entry),
+        };
+        if local != r.reference_name {
+            continue;
+        }
+        if member.is_some() || !re!(r"^[A-Za-z_$][\w$]*$").is_match(key) {
+            return None;
+        }
+        member = Some(key.to_string());
+    }
+    member.map(|member| (namespace, member))
+}
+
 /// The methods React calls on a class component itself.
 const REACT_LIFECYCLE_METHODS: [&str; 13] = [
     "render",

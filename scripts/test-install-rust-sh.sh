@@ -36,9 +36,10 @@ check() {
   fi
 }
 
-check "macOS arm64 is refused, naming Apple Silicon" Darwin arm64 "Apple Silicon" ""
-check "Linux arm64 keeps its refusal" Linux aarch64 "No Linux arm64 build yet" ""
-check "macOS x64 gets past the refusal" Darwin x86_64 "Could not download" "Apple Silicon"
+check "macOS arm64 proceeds to the download" Darwin arm64 "Could not download" "Apple Silicon"
+check "Linux arm64 proceeds to the download" Linux aarch64 "Could not download" "No Linux arm64"
+check "macOS x64 proceeds to the download" Darwin x86_64 "Could not download" "Apple Silicon"
+check "an unsupported CPU still fails closed" Linux riscv64 "Unsupported CPU" ""
 
 # A whole install from a local release: curl serves the files from $work/release. The marker
 # beside the binary names the sha256 of the binary put in place, and no stage file is left.
@@ -50,12 +51,19 @@ sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' '
 printf '%s  codegraphV-v0.0.13-linux-x64.tar.gz\n' "$(sha "$work/release/codegraphV-v0.0.13-linux-x64.tar.gz")" > "$work/release/SHA256SUMS"
 cp "$work/bin/uname" "$work/serve/uname"
 printf '#!/bin/sh\n# curl -fsSL <url> -o <file>\ncp "$RELEASE/$(basename "$2")" "$4"\n' > "$work/serve/curl"
-chmod +x "$work/serve/curl"
+printf '#!/bin/sh\necho "$@" >> "$GH_LOG"\nexit "${GH_EXIT:-0}"\n' > "$work/serve/gh"
+chmod +x "$work/serve/curl" "$work/serve/gh"
 set +e
-out=$(STUB_OS=Linux STUB_ARCH=x86_64 RELEASE="$work/release" PATH="$work/serve:$PATH" TMPDIR="$work" \
+out=$(STUB_OS=Linux STUB_ARCH=x86_64 RELEASE="$work/release" GH_LOG="$work/gh.log" PATH="$work/serve:$PATH" TMPDIR="$work" \
   CODEGRAPHV_VERSION=v0.0.13 CODEGRAPHV_INSTALL_DIR="$work/local" sh "$installer" 2>&1)
 status=$?
 set -e
+if grep -q "attestation verify .*codegraphV-v0.0.13-linux-x64.tar.gz -R UntaDotMy/codegraphV --signer-workflow UntaDotMy/codegraphV/.github/workflows/rust-release.yml" "$work/gh.log" 2>/dev/null; then
+  echo "ok   the archive attestation is verified, pinned to the release workflow"
+else
+  echo "FAIL attestation verify arguments: $(cat "$work/gh.log" 2>/dev/null)"
+  failures=$((failures + 1))
+fi
 marker=$(cat "$work/local/codegraphV.sha256" 2>/dev/null || true)
 left=$(ls -A "$work/local" | grep -v '^codegraphV$' | grep -v '^codegraphV.sha256$' || true)
 mode=$(ls -l "$work/local/codegraphV.sha256" 2>/dev/null | cut -c1-10)
@@ -70,7 +78,7 @@ fi
 # their content: the version it reported and the marker that named it. Those records
 # are what a later rollback restores and proves its state from.
 set +e
-out=$(STUB_OS=Linux STUB_ARCH=x86_64 RELEASE="$work/release" PATH="$work/serve:$PATH" TMPDIR="$work" \
+out=$(STUB_OS=Linux STUB_ARCH=x86_64 RELEASE="$work/release" GH_LOG="$work/gh.log" PATH="$work/serve:$PATH" TMPDIR="$work" \
   CODEGRAPHV_VERSION=v0.0.13 CODEGRAPHV_INSTALL_DIR="$work/local" sh "$installer" 2>&1)
 status=$?
 set -e
@@ -96,7 +104,7 @@ printf '#!/bin/sh\nexit 1\n' > "$work/broken-prev/codegraphV"
 chmod +x "$work/broken-prev/codegraphV"
 printf 'previous marker\n' > "$work/broken-prev/codegraphV.sha256"
 set +e
-out=$(STUB_OS=Linux STUB_ARCH=x86_64 RELEASE="$work/release" PATH="$work/serve:$PATH" TMPDIR="$work" \
+out=$(STUB_OS=Linux STUB_ARCH=x86_64 RELEASE="$work/release" GH_LOG="$work/gh.log" PATH="$work/serve:$PATH" TMPDIR="$work" \
   CODEGRAPHV_VERSION=v0.0.13 CODEGRAPHV_INSTALL_DIR="$work/broken-prev" sh "$installer" 2>&1)
 status=$?
 set -e
@@ -114,7 +122,7 @@ fi
 # ones.
 mkdir "$work/local/.codegraphV.install.lock"
 set +e
-out=$(STUB_OS=Linux STUB_ARCH=x86_64 RELEASE="$work/release" PATH="$work/serve:$PATH" TMPDIR="$work" \
+out=$(STUB_OS=Linux STUB_ARCH=x86_64 RELEASE="$work/release" GH_LOG="$work/gh.log" PATH="$work/serve:$PATH" TMPDIR="$work" \
   CODEGRAPHV_VERSION=v0.0.13 CODEGRAPHV_INSTALL_DIR="$work/local" sh "$installer" 2>&1)
 status=$?
 set -e
@@ -127,7 +135,7 @@ else
 fi
 touch -t 202001010000 "$work/local/.codegraphV.install.lock"
 set +e
-out=$(STUB_OS=Linux STUB_ARCH=x86_64 RELEASE="$work/release" PATH="$work/serve:$PATH" TMPDIR="$work" \
+out=$(STUB_OS=Linux STUB_ARCH=x86_64 RELEASE="$work/release" GH_LOG="$work/gh.log" PATH="$work/serve:$PATH" TMPDIR="$work" \
   CODEGRAPHV_VERSION=v0.0.13 CODEGRAPHV_INSTALL_DIR="$work/local" sh "$installer" 2>&1)
 status=$?
 set -e
@@ -135,6 +143,74 @@ if [ "$status" -eq 0 ] && [ ! -e "$work/local/.codegraphV.install.lock" ]; then
   echo "ok   a stale install lock is taken over and released"
 else
   echo "FAIL stale lock: exit $status, output: $out"
+  failures=$((failures + 1))
+fi
+
+set +e
+out=$(STUB_OS=Linux STUB_ARCH=x86_64 RELEASE="$work/release" GH_LOG="$work/gh.log" GH_EXIT=1 PATH="$work/serve:$PATH" TMPDIR="$work" \
+  CODEGRAPHV_VERSION=v0.0.13 CODEGRAPHV_INSTALL_DIR="$work/attest-fail" sh "$installer" 2>&1)
+status=$?
+set -e
+if [ "$status" -eq 1 ] && printf '%s' "$out" | grep -q "Attestation verification failed" \
+  && [ ! -e "$work/attest-fail/codegraphV" ]; then
+  echo "ok   a failing attestation installs nothing"
+else
+  echo "FAIL attestation failure: exit $status, output: $out"
+  failures=$((failures + 1))
+fi
+set +e
+out=$(STUB_OS=Linux STUB_ARCH=x86_64 RELEASE="$work/release" GH_LOG="$work/gh.log" PATH="$work/serve:$PATH" TMPDIR="$work" \
+  CODEGRAPHV_GH="$work/no-such-gh" CODEGRAPHV_VERSION=v0.0.13 CODEGRAPHV_INSTALL_DIR="$work/no-gh" sh "$installer" 2>&1)
+status=$?
+set -e
+if [ "$status" -eq 1 ] && printf '%s' "$out" | grep -q "GitHub CLI (gh) is required" \
+  && [ ! -e "$work/no-gh/codegraphV" ]; then
+  echo "ok   a missing gh fails closed and installs nothing"
+else
+  echo "FAIL missing gh: exit $status, output: $out"
+  failures=$((failures + 1))
+fi
+set +e
+out=$(STUB_OS=Linux STUB_ARCH=x86_64 RELEASE="$work/release" GH_LOG="$work/gh.log" GH_EXIT=1 PATH="$work/serve:$PATH" TMPDIR="$work" \
+  CODEGRAPHV_SKIP_ATTESTATION=1 CODEGRAPHV_VERSION=v0.0.13 CODEGRAPHV_INSTALL_DIR="$work/skipped" sh "$installer" 2>&1)
+status=$?
+set -e
+if [ "$status" -eq 0 ] && printf '%s' "$out" | grep -q "provenance NOT verified" \
+  && [ -x "$work/skipped/codegraphV" ]; then
+  echo "ok   the explicit override installs with a provenance warning"
+else
+  echo "FAIL skip override: exit $status, output: $out"
+  failures=$((failures + 1))
+fi
+
+mkdir -p "$work/release-arm64/codegraphV-v0.0.13-linux-arm64"
+printf '#!/bin/sh\necho "codegraphV 0.0.13"\n' > "$work/release-arm64/codegraphV-v0.0.13-linux-arm64/codegraphV"
+chmod +x "$work/release-arm64/codegraphV-v0.0.13-linux-arm64/codegraphV"
+tar -czf "$work/release-arm64/codegraphV-v0.0.13-linux-arm64.tar.gz" -C "$work/release-arm64" codegraphV-v0.0.13-linux-arm64
+printf '%s  codegraphV-v0.0.13-linux-arm64.tar.gz\n' "$(sha "$work/release-arm64/codegraphV-v0.0.13-linux-arm64.tar.gz")" > "$work/release-arm64/SHA256SUMS"
+set +e
+out=$(STUB_OS=Linux STUB_ARCH=aarch64 RELEASE="$work/release-arm64" GH_LOG="$work/gh.log" PATH="$work/serve:$PATH" TMPDIR="$work" \
+  CODEGRAPHV_VERSION=v0.0.13 CODEGRAPHV_INSTALL_DIR="$work/local-arm64" sh "$installer" 2>&1)
+status=$?
+set -e
+if [ "$status" -eq 0 ] && [ -x "$work/local-arm64/codegraphV" ] \
+  && grep -q "attestation verify .*codegraphV-v0.0.13-linux-arm64.tar.gz" "$work/gh.log"; then
+  echo "ok   a local Linux arm64 install fetches and verifies the arm64 archive"
+else
+  echo "FAIL arm64 local install: exit $status, output: $out"
+  failures=$((failures + 1))
+fi
+printf '%s  codegraphV-v0.0.13-linux-x64.tar.gz\n' "$(sha "$work/release-arm64/codegraphV-v0.0.13-linux-arm64.tar.gz")" > "$work/release-arm64/SHA256SUMS"
+set +e
+out=$(STUB_OS=Linux STUB_ARCH=aarch64 RELEASE="$work/release-arm64" GH_LOG="$work/gh.log" PATH="$work/serve:$PATH" TMPDIR="$work" \
+  CODEGRAPHV_VERSION=v0.0.13 CODEGRAPHV_INSTALL_DIR="$work/no-checksum" sh "$installer" 2>&1)
+status=$?
+set -e
+if [ "$status" -eq 1 ] && printf '%s' "$out" | grep -q "no single checksum entry" \
+  && [ ! -e "$work/no-checksum/codegraphV" ]; then
+  echo "ok   a missing SHA256SUMS entry fails closed and installs nothing"
+else
+  echo "FAIL missing checksum entry: exit $status, output: $out"
   failures=$((failures + 1))
 fi
 

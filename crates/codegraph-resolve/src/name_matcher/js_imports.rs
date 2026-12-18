@@ -253,3 +253,65 @@ pub fn import_binds_other(candidate: &Node, r: &UnresolvedRef, ctx: &Ctx) -> boo
     let body = lines.get(from..to.max(from).min(lines.len())).map(|s| s.join("\n")).unwrap_or_default();
     !re!(r"\bimport\s*\(").is_match(&body)
 }
+
+/// @param file: barrel file; @param member: member name; @param r: the call; @param ctx: context; @param seen: visited files.
+/// @returns whether two or more `export *` sources export the member with no named or direct winner.
+fn wildcard_member_ambiguous(file: &str, member: &str, r: &UnresolvedRef, ctx: &Ctx, seen: &mut std::collections::HashSet<String>) -> bool {
+    if !seen.insert(file.to_string()) {
+        return false;
+    }
+    let re_exports = ctx.get_re_exports(file, r.language);
+    let named = re_exports.iter().any(|x| matches!(x, ReExport::Named { exported_name, .. } if exported_name == member));
+    let direct = ctx.get_nodes_in_file(file).iter().any(|n| n.name == member && n.is_exported == Some(true));
+    if named || direct {
+        return false;
+    }
+    let mut targets: Vec<String> = Vec::new();
+    for rex in re_exports.iter() {
+        let ReExport::Wildcard { source } = rex else { continue };
+        let Some(next) = crate::import_resolver::resolve_import_path(source, file, r.language, ctx) else { continue };
+        if wildcard_member_ambiguous(&next, member, r, ctx, seen) {
+            return true;
+        }
+        let want = crate::import_resolver::Want {
+            is_default: false,
+            is_namespace: true,
+            exported_name: member.to_string(),
+            member_name: Some(member.to_string()),
+        };
+        if let Some(found) = crate::import_resolver::find_exported_symbol(&next, &want, r.language, ctx, &mut std::collections::HashSet::new(), 0) {
+            if !targets.contains(&found.id) {
+                targets.push(found.id.clone());
+            }
+        }
+    }
+    targets.len() > 1
+}
+
+/// @param r: the call reference; @param ctx: resolution context.
+/// @returns the proven `NS.a` member for `const { a } = NS; a()`, else None.
+pub fn match_namespace_destructured_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
+    if !is_js_family(r.language) || !is_calls(r) || !is_js_ident(&r.reference_name) {
+        return None;
+    }
+    let mappings = ctx.get_import_mappings(&r.file_path, r.language);
+    let namespaces: Vec<String> = mappings.iter().filter(|m| m.is_namespace).map(|m| m.local_name.clone()).collect();
+    if namespaces.is_empty() {
+        return None;
+    }
+    let (namespace, member) = super::js_binding::js_namespace_destructured_member(r, ctx, &namespaces)?;
+    let mapping = mappings.iter().find(|m| m.is_namespace && m.local_name == namespace)?;
+    let barrel = crate::import_resolver::resolve_import_path(&mapping.source, &r.file_path, r.language, ctx)?;
+    if wildcard_member_ambiguous(&barrel, &member, r, ctx, &mut std::collections::HashSet::new()) {
+        return None;
+    }
+    let mut synthetic = r.clone();
+    synthetic.reference_name = format!("{namespace}.{member}");
+    let mut resolved = crate::import_resolver::resolve_via_import(&synthetic, ctx)?;
+    let target = ctx.node_by_id(&resolved.target_node_id)?;
+    if !matches!(target.kind, NodeKind::Function | NodeKind::Method | NodeKind::Class | NodeKind::Constant | NodeKind::Variable) {
+        return None;
+    }
+    resolved.original = r.clone();
+    Some(resolved)
+}
