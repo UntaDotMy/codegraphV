@@ -58,6 +58,8 @@ fn lua_members(chain: &str) -> Vec<String> {
 
 memo_map!(LuaMemberMemo, String, Tri<NodeRef>);
 
+/// What a bare Lua call through a local alias names, or nothing when a parameter shadows it.
+/// @param r: the reference; @param ctx: resolution context.
 pub fn lua_alias_target(r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRef> {
     if is_lua_parameter_shadowed_call(r, ctx) {
         return Tri::Null;
