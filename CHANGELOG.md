@@ -43,9 +43,10 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - A bare call or reference with several same-named declarations and no
   import, qualifier or positional evidence no longer resolves to an
-  arbitrary distant namesake: when the best guessed-by-name candidate
-  ties with another, or leads only by the exported flag from a distant
-  file, it stays unresolved instead of asserting a low-confidence edge.
+  arbitrary namesake in an unrelated directory: when the best
+  guessed-by-name candidate ties with another, or leads only by the
+  exported flag from an unrelated file, it stays unresolved instead
+  of asserting a low-confidence edge.
   Unique names, proven imports and qualified names, decisive same-file
   definitions, overload sets, the caller's own copy of a duplicated
   module, same-directory namesakes and nearby namesakes keep resolving
