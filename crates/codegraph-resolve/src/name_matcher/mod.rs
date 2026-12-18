@@ -182,8 +182,10 @@ pub use exact::{
 };
 pub use calls::{is_go_bare_name, is_js_this_call, is_lexical_binding_of_js_this_call, is_python_self_call};
 pub use js_scope::is_import_shadowed_by_js_binding;
+pub use lua::is_lua_parameter_shadowed_call;
 pub use python_scope::is_import_shadowed_by_python_binding;
 pub use reach::crosses_workspace_root;
+pub use js_imports::match_namespace_destructured_call;
 pub use js_store::{is_unresolved_js_member_call, match_js_store_binding_call};
 pub use object_literal::{match_object_path_call, resolve_object_literal_binding, this_scope_caller};
 pub use receiver_chain::{

@@ -34,6 +34,15 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Silent 18-second product video on the documentation-site landing hero and
+  in the README, where the poster links to the Pages-hosted MP4: callers,
+  callees and impact answered from the index, with compact MCP discovery
+  labelled in the video (1,573 B discovery under a 1,703 B budget). The
+  Pages deploy workflow now also runs on pushes to `main` that touch
+  `site/**` or the workflow itself, alongside manual dispatch; enabling
+  GitHub Pages remains a separate step, so nothing deploys until Pages is
+  switched on. The code-comment gate now treats media files (video and
+  audio) as non-source, like images, instead of scanning their bytes.
 - Codex CLI can get codegraphV context on your prompt, as Claude Code does (upstream
   CodeGraph 1.6.7). With Codex chosen, `codegraphV install` offers the prompt hook: one
   `UserPromptSubmit` entry in `hooks.json` beside Codex's `config.toml`, running the same
@@ -150,6 +159,22 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is readable by group or others (Unix) is refused and the session is served
   in-process instead, so another user can no longer stand in for the daemon
   to read the session's queries or feed it made-up answers (upstream 1.6.4).
+- The Rust release workflow now pins `actions/attest-build-provenance`
+  to a full commit SHA (v4.2.2) instead of the mutable `@v4` tag, and
+  only the release job holds `contents: write`, `id-token: write` and
+  `attestations: write`; the test and build jobs are read-only
+  (previously the whole workflow held all three writes). The
+  README documents the manual `gh attestation verify` check,
+  pinning this repository and the signer workflow; a verification
+  example that named the upstream repository was removed from the
+  workflow. Attestation upload is retried three times with pauses
+  (Sigstore's transparency log can fail an upload with a 500 for a
+  while; 2026-12-11: three release attempts lost to it), and the
+  last try fails the job, so a release never ships without its
+  attestation. The installers still check
+  `SHA256SUMS` only and do not yet verify attestations themselves.
+  Workflow and documentation change only; no program behaviour
+  change.
 
 ### Changed
 
@@ -231,6 +256,20 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   receiver whose type the project does not declare still links nothing.
   Re-index Java projects after upgrading.
 
+- In Lua and Luau, a bare call whose name is a parameter of the calling
+  function (or of a function enclosing it) no longer links to a
+  same-named module function, import or alias: the call runs the
+  parameter value, whose identity is not proven, so it stays
+  unresolved. Calls outside that scope, a nested local function of
+  the name, and a proven local alias declared inside the scope still
+  link as before. Reindex to drop previously guessed edges.
+- In TypeScript and JavaScript, a bare call of a name destructured from a
+  namespace import (`const { helper } = NS; helper()`, including an aliased
+  member and a named barrel re-export) now links to the proven exported
+  member, so exact `callees` lists it as a dependency. Ambiguous
+  `export *` members, a `default` read through a star barrel, mutable or
+  defaulted destructuring, shadowed names and unproven sources still
+  abstain instead of guessing.
 - In TypeScript and JavaScript, a default import from a barrel that only
   star-re-exports the module holding the default (`export * from './impl'`,
   then `import Widget from './barrel'`) no longer links to that module's
