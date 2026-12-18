@@ -7,12 +7,13 @@
     "start": "astro dev",
     "build": "astro build",
     "preview": "astro preview",
-    "astro": "astro"
+    "astro": "astro",
+    "check": "node scripts/check-site.mjs"
   },
   "dependencies": {
     "@astrojs/starlight": "^0.39.2",
-    "@fontsource-variable/archivo": "^5.2.8",
-    "@fontsource/ibm-plex-mono": "^5.2.7",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@fontsource-variable/space-grotesk": "^5.3.1",
     "astro": "^6.3.1",
     "sharp": "^0.34.5"
   }

@@ -1,39 +1,46 @@
 ---
 title: Get Started
-description: Get up and running with CodeGraph in seconds.
+description: Install codegraphV, connect an agent and index a project.
 ---
 
-Get up and running with CodeGraph in seconds.
+## 1. Install the executable
 
-## 1. Install the CLI
+Windows (PowerShell):
 
-No Node.js required — one command grabs the right build for your OS:
-
-```bash
-# macOS / Linux
-curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.sh | sh
-
-# Windows (PowerShell)
-irm https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.ps1 | iex
+```powershell
+irm https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.ps1 | iex
 ```
 
-Already have Node? `npm i -g @colbymchenry/codegraph` works on any version. CodeGraph bundles its own runtime — nothing to compile, no native build, works the same everywhere. The installer puts `codegraph` on your `PATH` but doesn't change your current shell — open a new terminal before the next step.
-
-## 2. Wire up your agent(s)
+macOS / Linux:
 
 ```bash
-codegraph install
+curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.sh | sh
 ```
 
-Auto-detects and configures Claude Code, Cursor, Codex CLI, opencode, Hermes Agent, Gemini CLI, Antigravity IDE, and Kiro — wiring the CodeGraph MCP server into each. This step connects your agents only; it does **not** index any code. (Shortcut: `npx @colbymchenry/codegraph` downloads and runs the installer in one go.)
+The scripts download the release archive for the platform, check it against
+the release `SHA256SUMS` and delete their temporary files. Release archives
+cover Windows x64, macOS x64 (Intel) and Linux x64 only; Apple Silicon and
+Linux arm64 build from source with `cargo build --release -p codegraph-cli`.
+There is no npm install for codegraphV.
 
-## 3. Initialize each project
+## 2. Connect agents
+
+```bash
+codegraphV install
+```
+
+This detects supported agents and writes their MCP configuration, asking
+first. Restart the agent once afterwards.
+
+## 3. Index a project
 
 ```bash
 cd your-project
-codegraph init
+codegraphV init
+codegraphV status
 ```
 
-`codegraph init` creates the local `.codegraph/` directory and builds the full graph in the same step — one command, done. Your agent will use CodeGraph tools automatically when a `.codegraph/` directory exists.
-
-Next: build [Your First Graph](/codegraph/getting-started/your-first-graph/), or see the full [Installation](/codegraph/getting-started/installation/) options.
+`init` builds the `.codegraphV/` index for the project. New projects only
+need `init`; the MCP server keeps the index in sync while a session runs,
+and the CLI read commands `query`, `explore`, `node`, `callers`, `callees`
+and `impact` auto-sync before answering when the index is stale.

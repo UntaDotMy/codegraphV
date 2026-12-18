@@ -1,6 +1,6 @@
 [package]
 name = "codegraph-types"
-description = "Core graph types shared by every CodeGraph crate (port of src/types.ts + node-id scheme)"
+description = "Core graph types shared by every codegraphV crate (port of src/types.ts + node-id scheme)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

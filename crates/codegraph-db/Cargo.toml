@@ -1,6 +1,6 @@
 [package]
 name = "codegraph-db"
-description = "SQLite store for the CodeGraph knowledge graph (port of src/db/*)"
+description = "SQLite store for the codegraphV knowledge graph (port of src/db/*)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
