@@ -479,6 +479,7 @@ impl<'t> Walker<'t> {
 
     // --- extractClass ------------------------------------------------------------
 
+    /// @param node: class declaration or expression node.
     pub(super) fn extract_class(&mut self, node: Node<'t>) {
         let resolved_body = body_of(node); // skipBodilessClass unset for TS/JS
         let name = self.extract_name(node);
@@ -498,6 +499,7 @@ impl<'t> Walker<'t> {
         };
 
         self.extract_inheritance(node, row);
+        self.extract_type_parameter_refs(node, row);
         self.extract_decorators_for(node, row);
 
         self.stack.push(Scope { row, kind: "class", name });
@@ -582,6 +584,7 @@ impl<'t> Walker<'t> {
 
     // --- extractInterface / extractEnum / members -----------------------------------
 
+    /// @param node: interface declaration node.
     pub(super) fn extract_interface(&mut self, node: Node<'t>) {
         let name = self.extract_name(node);
         let extra = Extra {
@@ -593,6 +596,7 @@ impl<'t> Walker<'t> {
             return;
         };
         self.extract_inheritance(node, row);
+        self.extract_type_parameter_refs(node, row);
         self.stack.push(Scope { row, kind: "interface", name });
         let body = body_of(node).unwrap_or(node);
         for i in 0..body.named_child_count() {
@@ -1515,8 +1519,7 @@ impl<'t> Walker<'t> {
 
     // --- extractTypeAlias + members (#359, #634) -------------------------------------
 
-    /// Returns skipChildren (always false on the TS path — the alias value is
-    /// still traversed by the dispatcher).
+    /// Returns skipChildren, always false on the TS path. @param node: type alias declaration node.
     pub(super) fn extract_type_alias(&mut self, node: Node<'t>) -> bool {
         let name = self.extract_name(node);
         if name == "<anonymous>" {
@@ -1530,6 +1533,7 @@ impl<'t> Walker<'t> {
         let Some(row) = self.create_node("type_alias", &name, node, extra) else {
             return false;
         };
+        self.extract_type_parameter_refs(node, row);
         if let Some(value) = node.child_by_field_name("value") {
             self.extract_type_refs_from_subtree(value, row);
             self.extract_ts_type_alias_members(value, row, &name);
@@ -2460,21 +2464,34 @@ impl<'t> Walker<'t> {
 
     // --- type annotations (#381 — TS family only) ----------------------------------------------
 
+    /// @param node: declaration whose annotations are read; @param from_row: owning node row.
     pub(super) fn extract_type_annotations(&mut self, node: Node<'t>, from_row: u32) {
         if !self.variant.is_ts() {
             return;
         }
+        self.extract_type_parameter_refs(node, from_row);
         if let Some(params) = node.child_by_field_name("parameters") {
             self.extract_type_refs_from_subtree(params, from_row);
         }
-        if let Some(ret) = node.child_by_field_name("return_type") {
+        let ret = node.child_by_field_name("return_type");
+        if let Some(ret) = ret {
             self.extract_type_refs_from_subtree(ret, from_row);
         }
         let type_annotation = (0..node.named_child_count())
             .filter_map(|i| node.named_child(i))
-            .find(|c| c.kind() == "type_annotation");
+            .find(|c| c.kind() == "type_annotation" && Some(c.id()) != ret.map(|r| r.id()));
         if let Some(ta) = type_annotation {
             self.extract_type_refs_from_subtree(ta, from_row);
+        }
+    }
+
+    /// @param node: declaration carrying type parameters; @param from_row: owning node row.
+    pub(super) fn extract_type_parameter_refs(&mut self, node: Node<'t>, from_row: u32) {
+        if !self.variant.is_ts() {
+            return;
+        }
+        if let Some(params) = node.child_by_field_name("type_parameters") {
+            self.extract_type_refs_from_subtree(params, from_row);
         }
     }
 
@@ -2490,20 +2507,244 @@ impl<'t> Walker<'t> {
         }
     }
 
+    /// @param node: type subtree root; @param from_row: owning node row.
     fn extract_type_refs_from_subtree(&mut self, node: Node<'t>, from_row: u32) {
+        let bound = self.type_names_bound_at(node);
+        self.extract_type_refs_bound(node, from_row, &bound);
+    }
+
+    /// @param node: type subtree root; @param from_row: owning row; @param bound: local type names.
+    fn extract_type_refs_bound(&mut self, node: Node<'t>, from_row: u32, bound: &HashSet<String>) {
         stack_guard!();
-        if node.kind() == "type_identifier" {
-            let type_name = self.text(node).to_string();
-            if !type_name.is_empty() && !is_builtin_type(&type_name) {
-                self.push_ref(from_row, &type_name, edge_kind_index("references").unwrap(), node);
+        match node.kind() {
+            "type_identifier" => {
+                let name = self.text(node).to_string();
+                if !bound.contains(&name) {
+                    self.push_type_ref(from_row, &name, node);
+                }
             }
+            "nested_type_identifier" => {
+                if let Some(name_node) = node.child_by_field_name("name") {
+                    let name = self.text(name_node).to_string();
+                    self.push_type_ref(from_row, &name, name_node);
+                }
+            }
+            "type_parameters" => {
+                let mut inner = bound.clone();
+                for i in 0..node.named_child_count() {
+                    let Some(param) = node.named_child(i) else {
+                        continue;
+                    };
+                    if param.kind() != "type_parameter" {
+                        self.extract_type_refs_bound(param, from_row, &inner);
+                        continue;
+                    }
+                    let declared = self.declared_type_name(param);
+                    for j in 0..param.named_child_count() {
+                        let Some(child) = param.named_child(j) else {
+                            continue;
+                        };
+                        if child.kind() == "type_identifier"
+                            && Some(child.id()) == param.child_by_field_name("name").map(|n| n.id())
+                        {
+                            continue;
+                        }
+                        self.extract_type_refs_bound(child, from_row, &inner);
+                    }
+                    if let Some(name) = declared {
+                        inner.insert(name);
+                    }
+                }
+            }
+            "mapped_type_clause" => {
+                if let Some(ty) = node.child_by_field_name("type") {
+                    self.extract_type_refs_bound(ty, from_row, bound);
+                }
+                if let Some(alias) = node.child_by_field_name("alias") {
+                    let mut inner = bound.clone();
+                    if let Some(name) = self.declared_type_name(node) {
+                        inner.insert(name);
+                    }
+                    self.extract_type_refs_bound(alias, from_row, &inner);
+                }
+            }
+            "infer_type" => {
+                for i in 0..node.named_child_count() {
+                    let Some(child) = node.named_child(i) else {
+                        continue;
+                    };
+                    if Some(child.id()) != self.declared_type_name_node(node).map(|n| n.id()) {
+                        self.extract_type_refs_bound(child, from_row, bound);
+                    }
+                }
+            }
+            "index_signature" => {
+                let clause = (0..node.named_child_count())
+                    .filter_map(|i| node.named_child(i))
+                    .find(|c| c.kind() == "mapped_type_clause");
+                let mut inner = bound.clone();
+                if let Some(name) = clause.and_then(|c| self.declared_type_name(c)) {
+                    inner.insert(name);
+                }
+                for i in 0..node.named_child_count() {
+                    let Some(child) = node.named_child(i) else {
+                        continue;
+                    };
+                    if Some(child.id()) == clause.map(|c| c.id()) {
+                        self.extract_type_refs_bound(child, from_row, bound);
+                    } else {
+                        self.extract_type_refs_bound(child, from_row, &inner);
+                    }
+                }
+            }
+            "conditional_type" => {
+                let mut inferred = bound.clone();
+                if let Some(right) = node.child_by_field_name("right") {
+                    self.collect_infer_names(right, &mut inferred);
+                }
+                for i in 0..node.named_child_count() {
+                    let Some(child) = node.named_child(i) else {
+                        continue;
+                    };
+                    if Some(child.id()) == node.child_by_field_name("consequence").map(|n| n.id()) {
+                        self.extract_type_refs_bound(child, from_row, &inferred);
+                    } else {
+                        self.extract_type_refs_bound(child, from_row, bound);
+                    }
+                }
+            }
+            _ => {
+                if let Some(params) = node.child_by_field_name("type_parameters") {
+                    self.extract_type_refs_bound(params, from_row, bound);
+                    let mut inner = bound.clone();
+                    inner.extend(self.type_parameter_names(params));
+                    for i in 0..node.named_child_count() {
+                        let Some(child) = node.named_child(i) else {
+                            continue;
+                        };
+                        if child.id() != params.id() {
+                            self.extract_type_refs_bound(child, from_row, &inner);
+                        }
+                    }
+                } else {
+                    for i in 0..node.named_child_count() {
+                        if let Some(child) = node.named_child(i) {
+                            self.extract_type_refs_bound(child, from_row, bound);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// @param from_row: owning row; @param name: referenced type; @param node: occurrence.
+    fn push_type_ref(&mut self, from_row: u32, name: &str, node: Node<'t>) {
+        if name.is_empty() || is_builtin_type(name) {
             return;
         }
-        for i in 0..node.named_child_count() {
-            if let Some(c) = node.named_child(i) {
-                self.extract_type_refs_from_subtree(c, from_row);
+        let key = (
+            from_row,
+            name.to_string(),
+            self.line_of(node),
+            self.col_of(node),
+        );
+        if self.type_refs_seen.insert(key) {
+            self.push_ref(from_row, name, edge_kind_index("references").unwrap(), node);
+        }
+    }
+
+    /// @param node: type_parameter, mapped_type_clause or infer_type declaring a name.
+    fn declared_type_name(&self, node: Node<'t>) -> Option<String> {
+        self.declared_type_name_node(node)
+            .map(|n| self.text(n).to_string())
+            .filter(|n| !n.is_empty())
+    }
+
+    /// @param node: declaration whose name node is read; infer has no name field.
+    fn declared_type_name_node(&self, node: Node<'t>) -> Option<Node<'t>> {
+        if node.kind() == "infer_type" {
+            return (0..node.named_child_count())
+                .filter_map(|i| node.named_child(i))
+                .find(|c| c.kind() == "type_identifier");
+        }
+        node.child_by_field_name("name")
+    }
+
+    /// @param params: a type_parameters node whose declared names are collected.
+    fn type_parameter_names(&self, params: Node<'t>) -> Vec<String> {
+        (0..params.named_child_count())
+            .filter_map(|i| params.named_child(i))
+            .filter(|c| c.kind() == "type_parameter")
+            .filter_map(|c| self.declared_type_name(c))
+            .collect()
+    }
+
+    /// @param node: subtree searched for infer declarations; @param out: names found.
+    fn collect_infer_names(&self, node: Node<'t>, out: &mut HashSet<String>) {
+        stack_guard!();
+        if node.kind() == "infer_type" {
+            if let Some(name) = self.declared_type_name(node) {
+                out.insert(name);
             }
         }
+        for i in 0..node.named_child_count() {
+            if let Some(child) = node.named_child(i) {
+                self.collect_infer_names(child, out);
+            }
+        }
+    }
+
+    /// @param node: occurrence whose enclosing local type names are collected.
+    fn type_names_bound_at(&self, node: Node<'t>) -> HashSet<String> {
+        let mut bound = HashSet::new();
+        let mut child = node;
+        let mut current = node.parent();
+        while let Some(ancestor) = current {
+            if let Some(params) = ancestor.child_by_field_name("type_parameters") {
+                if child.id() == params.id() {
+                    let mut inner = node;
+                    while inner.parent().map(|p| p.id()) != Some(params.id()) {
+                        match inner.parent() {
+                            Some(parent) => inner = parent,
+                            None => break,
+                        }
+                    }
+                    for i in 0..params.named_child_count() {
+                        let Some(param) = params.named_child(i) else {
+                            continue;
+                        };
+                        if param.id() == inner.id() {
+                            break;
+                        }
+                        if let Some(name) = self.declared_type_name(param) {
+                            bound.insert(name);
+                        }
+                    }
+                } else {
+                    bound.extend(self.type_parameter_names(params));
+                }
+            }
+            if ancestor.kind() == "index_signature" {
+                let clause = (0..ancestor.named_child_count())
+                    .filter_map(|i| ancestor.named_child(i))
+                    .find(|c| c.kind() == "mapped_type_clause");
+                if let Some(clause) = clause.filter(|c| c.id() != child.id()) {
+                    if let Some(name) = self.declared_type_name(clause) {
+                        bound.insert(name);
+                    }
+                }
+            }
+            if ancestor.kind() == "conditional_type"
+                && Some(child.id()) == ancestor.child_by_field_name("consequence").map(|n| n.id())
+            {
+                if let Some(right) = ancestor.child_by_field_name("right") {
+                    self.collect_infer_names(right, &mut bound);
+                }
+            }
+            child = ancestor;
+            current = ancestor.parent();
+        }
+        bound
     }
 }
 

@@ -135,7 +135,7 @@ fn impact_exact_class_without_method_callers_asserts_nothing() {
 }
 
 #[test]
-fn impact_exact_class_same_name_callers_each_assert() {
+fn impact_exact_class_same_name_callers_representative() {
     let (dir, home) = project(&[
         (
             "a.ts",
@@ -150,12 +150,16 @@ fn impact_exact_class_same_name_callers_each_assert() {
     assert_fact_accounting(&text);
     assert_eq!(
         text.lines().filter(|l| l.starts_with("S boot ")).count(),
-        2,
-        "every distinct same-name definition asserts: {text}"
+        1,
+        "one representative per name: {text}"
     );
-    assert!(text.contains("S boot function a.ts:4"), "{text}");
-    assert!(text.contains("S boot function b.ts:2"), "{text}");
-    assert!(!text.contains("~also"), "no representative suppression: {text}");
+    assert!(text.contains("S boot function a.ts:4"), "first path rep: {text}");
+    assert!(!text.contains("S boot function b.ts:2"), "{text}");
+    assert!(text.contains("~also n=1"), "other definition counted: {text}");
+    let expanded = run(dir.path(), home.path(), &["impact", "Engine", "-d", "2", "--exact", "--expand"]);
+    assert_fact_accounting(&expanded);
+    assert!(expanded.contains("S boot function b.ts:2"), "expand: {expanded}");
+    assert!(!expanded.contains("~also"), "{expanded}");
     assert_eq!(
         text.lines().filter(|l| *l == "E boot -calls-> start").count(),
         1,
@@ -206,7 +210,7 @@ fn impact_exact_method_target_still_asserts_internal_caller() {
 }
 
 #[test]
-fn callers_exact_same_name_callers_each_assert() {
+fn callers_exact_same_name_callers_representative() {
     let (dir, home) = project(&[
         ("a.ts", "export function target() { return 1; }\nexport function boot() { return target(); }\n"),
         ("b.ts", "import { target } from './a.js';\nexport function boot() { return target(); }\n"),
@@ -214,10 +218,15 @@ fn callers_exact_same_name_callers_each_assert() {
     ]);
     let text = run(dir.path(), home.path(), &["callers", "target", "--exact"]);
     assert_fact_accounting(&text);
+    assert!(text.contains("S boot function a.ts:2"), "first path rep: {text}");
+    assert!(!text.contains("S boot function b.ts:2"), "{text}");
+    assert!(text.contains("~also n=2"), "other definitions counted: {text}");
+    let expanded = run(dir.path(), home.path(), &["callers", "target", "--exact", "--expand"]);
+    assert_fact_accounting(&expanded);
     for line in ["S boot function a.ts:2", "S boot function b.ts:2", "S boot function c.ts:2"] {
-        assert!(text.contains(line), "{line}: {text}");
+        assert!(expanded.contains(line), "{line}: {expanded}");
     }
-    assert!(!text.contains("~also"), "no representative suppression: {text}");
+    assert!(!expanded.contains("~also"), "{expanded}");
     assert_eq!(
         text.lines().filter(|l| *l == "E boot -calls-> target").count(),
         1,
@@ -226,21 +235,25 @@ fn callers_exact_same_name_callers_each_assert() {
 }
 
 #[test]
-fn callees_exact_same_name_callees_each_assert() {
+fn callees_exact_same_name_callees_representative() {
     let (dir, home) = project(&[
         ("a.ts", "export function dup_target() { return 1; }\nexport function boot() { return dup_target(); }\n"),
         ("b.ts", "export function dup_target() { return 2; }\nexport function boot() { return dup_target(); }\n"),
     ]);
     let text = run(dir.path(), home.path(), &["callees", "boot", "--exact"]);
     assert_fact_accounting(&text);
-    assert!(text.contains("S dup_target function a.ts:1"), "{text}");
-    assert!(text.contains("S dup_target function b.ts:1"), "{text}");
+    assert!(text.contains("S dup_target function a.ts:1"), "first path rep: {text}");
+    assert!(!text.contains("S dup_target function b.ts:1"), "{text}");
+    assert!(text.contains("~also n=1"), "other definition counted: {text}");
     assert_eq!(
         text.lines().filter(|l| *l == "E boot -calls-> dup_target").count(),
         1,
         "name-pair edge asserted once: {text}"
     );
-    assert!(!text.contains("~also"), "{text}");
+    let expanded = run(dir.path(), home.path(), &["callees", "boot", "--exact", "--expand"]);
+    assert_fact_accounting(&expanded);
+    assert!(expanded.contains("S dup_target function b.ts:1"), "expand: {expanded}");
+    assert!(!expanded.contains("~also"), "{expanded}");
 }
 
 #[test]
@@ -251,9 +264,13 @@ fn impact_exact_same_name_edge_asserts() {
     ]);
     let text = run(dir.path(), home.path(), &["impact", "target", "-d", "2", "--exact"]);
     assert_fact_accounting(&text);
-    assert!(text.contains("S boot function a.ts:2"), "{text}");
-    assert!(text.contains("S boot function b.ts:2"), "{text}");
+    assert!(text.contains("S boot function a.ts:2"), "first path rep: {text}");
+    assert!(!text.contains("S boot function b.ts:2"), "{text}");
+    assert!(text.contains("~also n=1"), "other definition counted: {text}");
     assert!(text.contains("E boot -calls-> target"), "{text}");
-    assert!(text.contains("E boot -calls-> boot"), "same-name impact edge: {text}");
-    assert!(!text.contains("~also"), "{text}");
+    assert!(!text.contains("E boot -calls-> boot"), "name-pair edge needs distinct names: {text}");
+    let expanded = run(dir.path(), home.path(), &["impact", "target", "-d", "2", "--exact", "--expand"]);
+    assert_fact_accounting(&expanded);
+    assert!(expanded.contains("S boot function b.ts:2"), "expand: {expanded}");
+    assert!(!expanded.contains("~also"), "{expanded}");
 }

@@ -82,6 +82,8 @@ fn find_exported_symbol_with(
     find_exported_symbol_walk(file_path, want, language, ctx, visited, depth, members)
 }
 
+/// @param file_path: module asked; @param want: name asked for; @param language: reference language; @param ctx: graph context.
+/// @param visited: modules already walked; @param depth: re-export depth; @param members: member-answer pass.
 fn find_exported_symbol_walk(
     file_path: &str,
     want: &Want,
@@ -239,6 +241,9 @@ fn find_exported_symbol_walk(
         }
     }
 
+    if is_esm_import_language(language) && target_name == "default" {
+        return member();
+    }
     // A source's own export of the name answers before any source's member of an object, whichever
     // `export *` line comes first (#3233): the members are the second pass, over the same sources
     // afresh.

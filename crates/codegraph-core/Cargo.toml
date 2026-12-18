@@ -1,6 +1,6 @@
 [package]
 name = "codegraph-core"
-description = "The CodeGraph engine: project directory, scanning, indexing orchestration and the CodeGraph facade (port of src/index.ts, src/extraction/index.ts, src/directory.ts, src/sync/*)"
+description = "The codegraphV engine: project directory, scanning, indexing orchestration and the codegraphV facade (port of src/index.ts, src/extraction/index.ts, src/directory.ts, src/sync/*)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

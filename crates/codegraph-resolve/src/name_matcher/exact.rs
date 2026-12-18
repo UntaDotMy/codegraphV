@@ -142,6 +142,8 @@ fn objc_type_declarations(candidates: Vec<NodeRef>, r: &UnresolvedRef) -> Vec<No
     }
 }
 
+/// Resolve a reference by exact name, abstaining on an ambiguous guessed namesake.
+/// @param r: the reference; @param ctx: resolution context.
 pub fn match_by_exact_name(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     let bare_js = is_bare_js_call(r, ctx);
     let bare_no_members = is_bare_go_call(r, ctx) || is_bare_r_call(r, ctx);
@@ -299,7 +301,7 @@ pub fn match_by_exact_name(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> 
     if pool.len() > ambiguous_name_ceiling() {
         return None;
     }
-    let nearest = find_best_match(r, pool, ctx)?;
+    let (nearest, margin) = find_best_match_with_margin(r, pool, ctx)?;
     let best = cpp_function_overload(&nearest, pool, r, ctx);
     if ruby_hidden(&best) {
         return None;
@@ -329,9 +331,15 @@ pub fn match_by_exact_name(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> 
             };
             best.id != r.from_node_id && closest_copy(r, &weighed).is_some_and(|copy| copy.id == best.id)
         };
-        let confidence = if is_decisive_same_file_match(&best, r, &candidates, ctx) {
+        let decisive = is_decisive_same_file_match(&best, r, &candidates, ctx);
+        let closest = is_closest_copy();
+        let guessed = is_calls(r) || is_kind(r, EdgeKind::References);
+        if guessed && !decisive && !closest && is_ambiguous_name_guess(pool, &best, r, margin, proximity) {
+            return None;
+        }
+        let confidence = if decisive {
             0.9
-        } else if is_closest_copy() {
+        } else if closest {
             0.8
         } else if proximity >= 30 {
             0.7
@@ -341,6 +349,24 @@ pub fn match_by_exact_name(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> 
         return Some(ResolvedRef::new(r, best.id.clone(), confidence, ResolvedBy::ExactMatch));
     }
     None
+}
+
+/// @param path: file path whose directory segment is returned.
+fn file_dir(path: &str) -> &str {
+    path.rfind('/').map_or("", |i| &path[..i])
+}
+
+/// A far guessed-by-name winner with no score evidence over its namesakes.
+/// @param pool: candidates; @param best: winner; @param r: reference; @param margin: lead; @param proximity: path proximity.
+fn is_ambiguous_name_guess(pool: &[NodeRef], best: &NodeRef, r: &UnresolvedRef, margin: f64, proximity: i64) -> bool {
+    let first = &pool[0];
+    let overloads = pool.iter().all(|c| c.qualified_name == first.qualified_name && c.file_path == first.file_path);
+    let deep_copies = proximity >= 30
+        && pool.iter().all(|c| {
+            c.qualified_name == first.qualified_name && c.kind == first.kind && file_basename(&c.file_path) == file_basename(&first.file_path)
+        });
+    let same_dir = file_dir(&best.file_path) == file_dir(&r.file_path);
+    !overloads && !deep_copies && !same_dir && proximity == 0 && margin <= 10.0
 }
 
 /// isDecisiveSameFileMatch (name-matcher.ts, cde4cd74): `best` won because it is

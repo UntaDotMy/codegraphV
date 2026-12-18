@@ -877,6 +877,8 @@ impl<'t> Walker<'t> {
         self.push_ref_at(from_row, &name, edge_kind_index("imports").unwrap(), node);
     }
 
+    /// Extract one PHP import or include node.
+    /// @param node syntax node.
     fn extract_import(&mut self, node: Node<'t>) {
         let kind = node.kind();
         let import_text = self.text(node).trim().to_string();
@@ -887,10 +889,6 @@ impl<'t> Walker<'t> {
             "include_expression" | "include_once_expression" | "require_expression"
                 | "require_once_expression"
         ) {
-            // phpStaticIncludePath: a string literal, or literals appended to
-            // the file's own directory (upstream #3298); every other dynamic
-            // form (`$_SERVER['DOCUMENT_ROOT'] . '/x'`, `$var`, interpolation)
-            // emits NOTHING.
             let Some(module_name) = self.php_static_include_path(node) else { return };
             if module_name.is_empty() {
                 return;
@@ -985,19 +983,17 @@ impl<'t> Walker<'t> {
         self.push_php_use_ref(&module_name, parent, node);
     }
 
-    // --- calls ---------------------------------------------------------------------
-
-    /// phpStaticIncludePath (languages/php.ts): the path argument is
-    /// namedChild(0), one `parenthesized_expression` unwrapped. A
-    /// `binary_expression` reads as a path from the file's own directory
-    /// (upstream #3298), anything else as a pure string literal.
+    /// Static include path: a literal, or literals appended to a directory anchor.
+    /// @param node include expression node.
     fn php_static_include_path(&mut self, node: Node<'t>) -> Option<String> {
         let mut arg = node.named_child(0)?;
         if arg.kind() == "parenthesized_expression" {
             arg = arg.named_child(0)?;
         }
         if arg.kind() == "binary_expression" {
-            return self.php_directory_include_path(arg);
+            return self
+                .php_directory_include_path(arg)
+                .or_else(|| self.php_document_root_include_path(arg));
         }
         self.php_literal_text(arg).map(str::to_string)
     }
@@ -1022,13 +1018,50 @@ impl<'t> Walker<'t> {
         content.map(|c| self.text(c))
     }
 
-    /// phpDirectoryIncludePath (upstream #3298): `__DIR__ . '/inc/a.php'`,
-    /// `dirname(__FILE__) . DIRECTORY_SEPARATOR . 'a.php'` — string literals
-    /// (and `DIRECTORY_SEPARATOR`, read as `/`) appended to the including
-    /// file's directory, written relative to it (`./inc/a.php`,
-    /// `../config/a.php`). The appended text starts with `/` and doesn't end
-    /// with one, and no segment of the result is empty. None when an
-    /// unqualified `dirname` reaches one the file declares or imports.
+    /// Literals appended after a concat head, as one `/`-led path.
+    /// @param tail concat parts after the head.
+    fn php_concat_rest(&self, tail: &[Node<'t>]) -> Option<String> {
+        let mut rest = String::new();
+        for part in tail {
+            if let Some(literal) = self.php_literal_text(*part) {
+                rest.push_str(literal);
+                continue;
+            }
+            let text = self.text(*part);
+            if text.strip_prefix('\\').unwrap_or(text) == "DIRECTORY_SEPARATOR" {
+                rest.push('/');
+            } else {
+                return None;
+            }
+        }
+        (rest.starts_with('/') && !rest.ends_with('/')).then_some(rest)
+    }
+
+    /// `$_SERVER['DOCUMENT_ROOT'] . '/inc/a.php'`, kept in that written form.
+    /// @param expr the include argument concatenation.
+    fn php_document_root_include_path(&mut self, expr: Node<'t>) -> Option<String> {
+        let parts = php_concat_parts(expr, self.src)?;
+        let (head, tail) = parts.split_first()?;
+        if tail.is_empty() {
+            return None;
+        }
+        let squeezed: String = self.text(*head).chars().filter(|c| !is_js_space(*c)).collect();
+        if !matches!(
+            squeezed.as_str(),
+            "$_SERVER['DOCUMENT_ROOT']"
+                | "$_SERVER[\"DOCUMENT_ROOT\"]"
+                | "($_SERVER['DOCUMENT_ROOT'])"
+                | "($_SERVER[\"DOCUMENT_ROOT\"])"
+        ) {
+            return None;
+        }
+        let rest = self.php_concat_rest(tail)?;
+        let whole_segments = rest.split('/').skip(1).all(|seg| !seg.is_empty());
+        whole_segments.then(|| format!("$_SERVER['DOCUMENT_ROOT']{rest}"))
+    }
+
+    /// `__DIR__ . '/inc/a.php'` written relative to the including file's directory.
+    /// @param expr the include argument concatenation.
     fn php_directory_include_path(&mut self, expr: Node<'t>) -> Option<String> {
         let parts = php_concat_parts(expr, self.src)?;
         let (head, tail) = parts.split_first()?;
@@ -1043,22 +1076,7 @@ impl<'t> Walker<'t> {
         if dirname_arg.is_some() && !qualified && self.php_shadows_dirname() {
             return None;
         }
-        let mut rest = String::new();
-        for part in tail {
-            if let Some(literal) = self.php_literal_text(*part) {
-                rest.push_str(literal);
-                continue;
-            }
-            let text = self.text(*part);
-            if text.strip_prefix('\\').unwrap_or(text) == "DIRECTORY_SEPARATOR" {
-                rest.push('/');
-            } else {
-                return None;
-            }
-        }
-        if !rest.starts_with('/') || rest.ends_with('/') {
-            return None;
-        }
+        let rest = self.php_concat_rest(tail)?;
         // `__DIR__` and `dirname(__FILE__)` are the file's directory;
         // `dirname(__DIR__)` is one up; a levels argument climbs that many
         // from `__FILE__` (one more from `__DIR__`). A levels number past u64
