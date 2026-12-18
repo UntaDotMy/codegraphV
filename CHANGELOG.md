@@ -24,6 +24,19 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Binary size and memory budget gate in the Rust PR workflow
+  (`scripts/check_binary_budget.py` with tests): deterministic
+  size and gzip ceilings, plus peak-RSS ceilings for indexing and
+  broad explore on the deterministic 500-file `corpus-v1` fixture.
+  Ceilings are provisional regression ceilings from the
+  18 December 2026 measured baseline (Linux binary 77,656,128
+  bytes; index peak RSS median 217,236 KiB, broad-explore median
+  52,128 KiB, n=3 each); the proposed budget tiers in
+  `docs/benchmarks/binary-memory-budget.md` are pending owner
+  decision.
+
 ### Fixed
 
 - Rebuilding an index now takes the write lock before replacing the database
