@@ -52,7 +52,7 @@ const PI_HOOKS_BIN_TOKEN: &str = "__CODEGRAPHV_BIN__";
 pub struct Brand {
     /// The MCP server key (`mcpServers.<server>`, `[mcp_servers.<server>]`, ...).
     pub server: &'static str,
-    /// Claude's tool permission; allow entries starting with `permission_prefix` are this product's.
+    /// Its default tool permission entry; entries starting with `permission_prefix` are this product's.
     pub permission: &'static str,
     pub permission_prefix: &'static str,
     /// Its program name: a prompt hook running `<path>/<binary>[.exe|.cmd] prompt-hook` is its.
@@ -65,7 +65,7 @@ pub struct Brand {
 }
 pub const CODEGRAPHV: Brand = Brand {
     server: "codegraphV",
-    permission: "mcp__codegraphV__*",
+    permission: "mcp__codegraphV__codegraphV_explore",
     permission_prefix: "mcp__codegraphV__",
     binary: "codegraphV",
     hook_forms: &[PROMPT_HOOK_COMMAND],
@@ -347,11 +347,18 @@ impl Environment {
         }
         entry
     }
+    /// @param id: target id. @param loc: install location.
     pub fn print_config(&self, id: &str, loc: Location) -> Result<String> {
         let entry = self.entry(id, loc);
         self.config_path(id, loc)?;
-        if id == "codex" || id == "grok" {
+        if id == "grok" {
             return edit::toml("", CODEGRAPHV.server, Some(&entry));
+        }
+        if id == "codex" {
+            let toml = edit::toml("", CODEGRAPHV.server, Some(&entry))?;
+            let hook = json!({"hooks": {"UserPromptSubmit": [{"hooks": [codex_hook_entry(&self.executable)]}]}});
+            let hooks = self.codex_hooks_path(loc);
+            return Ok(format!("{toml}\n# Optional prompt hook: add to {}, then review it in Codex with /hooks.\n{}\n", hooks.display(), serde_json::to_string_pretty(&hook)?));
         }
         if id == "dsh" {
             return Ok(dsh::render_entry(CODEGRAPHV.server, &self.executable, &mcp_args(&entry)).join("\n") + "\n");
@@ -378,8 +385,19 @@ impl Environment {
         let evidence = |p: PathBuf| p.exists() || p.parent().is_some_and(|dir| dir != self.home && dir != self.project && dir.exists());
         self.config_path(id, loc).is_ok_and(evidence) || self.instructions_path(id, loc).is_some_and(evidence)
     }
+    /// @param id: target id. @param loc: install location.
     pub fn configured(&self, id: &str, loc: Location) -> bool {
-        self.configured_as(&CODEGRAPHV, id, loc) || self.claude_hooks_configured(id, loc)
+        self.configured_as(&CODEGRAPHV, id, loc) || self.claude_hooks_configured(id, loc) || self.codex_hook_configured(id, loc)
+    }
+    /// @param loc: install location.
+    fn codex_hooks_path(&self, loc: Location) -> PathBuf {
+        self.profile(loc, "CODEX_HOME", ".codex").join("hooks.json")
+    }
+    /// @param id: target id. @param loc: install location.
+    fn codex_hook_configured(&self, id: &str, loc: Location) -> bool {
+        if id != "codex" || (loc == Location::Local && self.project_is_home()) { return false; }
+        let Ok(text) = std::fs::read_to_string(self.codex_hooks_path(loc)) else { return false };
+        parse_codex_hooks(&text).is_some_and(|data| codex_hook_present(&CODEGRAPHV, &data))
     }
     /// Claude keeps its two hooks in `settings.json`, not in the MCP file [`config_path`] names,
     /// so a setup that opted out of (or never had) the MCP entry is still configured: without
@@ -564,7 +582,8 @@ impl Environment {
         }
         Ok(results)
     }
-    /// Compute one target's complete write set without touching the disk.
+    /// @param brand: product brand. @param id: target id. @param loc: location. @param options: choices. @param remove: removal. @param batch: batch ids.
+    /// Codex refresh (prompt_hook None) never adds, removes or rewrites its hook entry.
     fn plan_as(
         &self,
         brand: &Brand,
@@ -627,9 +646,7 @@ impl Environment {
                 let legacy = if id == "opencode" {
                     edit::json(&before, &["mcp", brand.server], None)?
                 } else if id == "qwen" {
-                    // Qwen Code's allow rule names the server (upstream 61e16218).
-                    let rule = format!("mcp__{}", brand.server);
-                    qwen_allow_rule(&before, &rule, if remove { Some(false) } else { options.auto_allow.then_some(true) })?
+                    qwen_allow_rule(&before, brand, remove, options)?
                 } else {
                     before.clone()
                 };
@@ -657,6 +674,7 @@ impl Environment {
                 }
             }
         };
+        let codex_hooks = (id == "codex").then(|| (file.clone(), toml_hooks_state(brand, &before)));
         // `None` deletes the file: uninstall left nothing in it.
         let mut planned = vec![planned_file(file, existed, before, after)];
         planned.append(&mut extra);
@@ -768,16 +786,30 @@ impl Environment {
             // Permissions, then the prompt hook, applied in turn to the same file.
             let mut after: Option<String> = Some(before.clone());
             validate_claude_settings(&parse(&before)?)?;
-            if (remove || !options.preserve_permissions) && (!before.is_empty() || options.auto_allow) {
+            if !before.is_empty() || (!remove && !options.preserve_permissions && options.auto_allow) {
                 let data = parse(&before)?;
                 let mut allow = data["permissions"]["allow"]
                     .as_array()
                     .cloned()
                     .unwrap_or_default();
                 let prior = allow.clone();
-                allow.retain(|v| !v.as_str().is_some_and(|s| s.starts_with(brand.permission_prefix)));
-                if !remove && options.auto_allow {
-                    allow.push(json!(brand.permission));
+                if remove || !options.preserve_permissions {
+                    allow.retain(|v| !v.as_str().is_some_and(|s| s.starts_with(brand.permission_prefix)));
+                    if !remove && options.auto_allow {
+                        allow.push(json!(brand.permission));
+                    }
+                } else {
+                    let legacy = format!("{}*", brand.permission_prefix);
+                    if allow.iter().any(|v| v.as_str() == Some(legacy.as_str())) {
+                        let mut narrowed: Vec<Value> = Vec::new();
+                        for entry in allow {
+                            let entry = if entry.as_str() == Some(legacy.as_str()) { json!(brand.permission) } else { entry };
+                            if entry.as_str() != Some(brand.permission) || !narrowed.contains(&entry) {
+                                narrowed.push(entry);
+                            }
+                        }
+                        allow = narrowed;
+                    }
                 }
                 if allow != prior {
                     after = if allow.is_empty() {
@@ -824,6 +856,49 @@ impl Environment {
                 if !before.is_empty() {
                     let after = remove_json(&before, &before, &["mcpServers", brand.server])?;
                     planned.push(planned_file(file, existed, before, after));
+                }
+            }
+        }
+        if id == "codex" {
+            let choice = if remove { Some(false) } else { options.prompt_hook };
+            if let Some(on) = choice {
+                let path = self.codex_hooks_path(loc);
+                let existed = path.exists();
+                let hook_before = read(&path)?;
+                if on && !existed {
+                    let (config_file, hooks_state) = codex_hooks.expect("codex hooks state");
+                    match hooks_state {
+                        TomlHooks::Ours => {}
+                        TomlHooks::Others => notes.push(format!("The prompt hook was not added: {} declares this layer's hooks, and Codex warns when a hooks.json sits beside them. Add the entry there by hand (see `codegraphV install --print-config codex`), then review it in Codex with /hooks.", config_file.display())),
+                        TomlHooks::None => {
+                            let data = json!({"hooks": {"UserPromptSubmit": [{"hooks": [codex_hook_entry(&self.executable)]}]}});
+                            planned.push(planned_file(path, existed, hook_before, Some(serde_json::to_string_pretty(&data)? + "\n")));
+                            notes.push("Codex runs a new hook only once you have reviewed it. Open Codex, type /hooks and trust the CodeGraphV prompt hook; until then Codex skips it.".into());
+                        }
+                    }
+                } else if existed {
+                    match parse_codex_hooks(&hook_before) {
+                        None => notes.push(format!("The prompt hook was not changed: {} is not a hooks file CodeGraphV can read, so it was left as it is.", path.display())),
+                        Some(data) if on && codex_hook_present(brand, &data) => {}
+                        Some(mut data) => {
+                            if on {
+                                let groups = data["hooks"]["UserPromptSubmit"].as_array_mut().map(|g| { g.push(json!({"hooks": [codex_hook_entry(&self.executable)]})); });
+                                if groups.is_none() {
+                                    if !data["hooks"].is_object() { data["hooks"] = json!({}); }
+                                    data["hooks"]["UserPromptSubmit"] = json!([{"hooks": [codex_hook_entry(&self.executable)]}]);
+                                }
+                                planned.push(planned_file(path, existed, hook_before.clone(), Some(edit::json(&hook_before, &["hooks"], Some(&data["hooks"]))?)));
+                                notes.push("Codex runs a new hook only once you have reviewed it. Open Codex, type /hooks and trust the CodeGraphV prompt hook; until then Codex skips it.".into());
+                            } else if codex_hook_present(brand, &data) {
+                                let next = codex_hooks_without(brand, &data);
+                                let after = match next {
+                                    Some(hooks) => Some(edit::json(&hook_before, &["hooks"], Some(&hooks))?),
+                                    None => remove_json(&hook_before, &hook_before, &["hooks"])?,
+                                };
+                                planned.push(planned_file(path, existed, hook_before, after));
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -955,36 +1030,49 @@ fn ts_string_escape(path: &str) -> String {
 fn mcp_args(entry: &Value) -> Vec<String> {
     entry["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned)).collect()
 }
-/// Qwen Code's `permissions.allow` with `rule` added (`Some(true)`), removed (`Some(false)`, with
-/// an emptied `allow` and a then-empty `permissions` dropped) or left alone (`None`). A shape
-/// other than an object holding an array is the user's and is never changed.
-fn qwen_allow_rule(text: &str, rule: &str, add: Option<bool>) -> Result<String> {
-    let Some(add) = add else { return Ok(text.to_owned()) };
+/// @param text — Qwen settings; @param brand — product whose grant is managed; @param remove — uninstall.
+/// @param options — auto-allow and refresh-preserve choices; @returns settings with only the explore grant.
+fn qwen_allow_rule(text: &str, brand: &Brand, remove: bool, options: InstallOptions) -> Result<String> {
     let data = jsonc_parser::parse_to_serde_value(if text.trim().is_empty() { "{}" } else { text }, &Default::default())?
         .unwrap_or(json!({}));
     let permissions = data.get("permissions");
-    let allow = permissions.and_then(|p| p.get("allow"));
-    if add {
-        let next = match (permissions, allow) {
-            (None, _) => json!([rule]),
-            (Some(p), _) if !p.is_object() => return Ok(text.to_owned()),
-            (Some(_), None) => json!([rule]),
-            (Some(_), Some(Value::Array(rules))) if !rules.iter().any(|r| r == rule) => {
-                let mut rules = rules.clone();
-                rules.push(json!(rule));
-                Value::Array(rules)
-            }
-            _ => return Ok(text.to_owned()),
-        };
-        return edit::json(text, &["permissions", "allow"], Some(&next));
-    }
-    let Some(Value::Array(rules)) = allow else { return Ok(text.to_owned()) };
-    if !rules.iter().any(|r| r == rule) {
+    if permissions.is_some_and(|p| !p.is_object())
+        || permissions.and_then(|p| p.get("allow")).is_some_and(|a| !a.is_array())
+    {
         return Ok(text.to_owned());
     }
-    if rules.len() > 1 {
-        let rest: Vec<Value> = rules.iter().filter(|r| *r != rule).cloned().collect();
-        return edit::json(text, &["permissions", "allow"], Some(&Value::Array(rest)));
+    let prior: Vec<Value> = permissions
+        .and_then(|p| p.get("allow"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let legacy = format!("mcp__{}", brand.server);
+    let mut rules: Vec<Value> = Vec::new();
+    if remove || (!options.preserve_permissions && !options.auto_allow) {
+        rules = prior.iter().filter(|r| r.as_str() != Some(brand.permission) && r.as_str() != Some(legacy.as_str())).cloned().collect();
+    } else if options.preserve_permissions {
+        if !prior.iter().any(|r| r.as_str() == Some(legacy.as_str())) {
+            return Ok(text.to_owned());
+        }
+        for entry in &prior {
+            let entry = if entry.as_str() == Some(legacy.as_str()) { json!(brand.permission) } else { entry.clone() };
+            if entry.as_str() != Some(brand.permission) || !rules.contains(&entry) {
+                rules.push(entry);
+            }
+        }
+    } else if prior.iter().any(|r| r.as_str() == Some(brand.permission))
+        && !prior.iter().any(|r| r.as_str() == Some(legacy.as_str()))
+    {
+        return Ok(text.to_owned());
+    } else {
+        rules = prior.iter().filter(|r| r.as_str() != Some(brand.permission) && r.as_str() != Some(legacy.as_str())).cloned().collect();
+        rules.push(json!(brand.permission));
+    }
+    if rules == prior {
+        return Ok(text.to_owned());
+    }
+    if !rules.is_empty() {
+        return edit::json(text, &["permissions", "allow"], Some(&Value::Array(rules)));
     }
     let only_allow = permissions.and_then(Value::as_object).is_some_and(|p| p.len() == 1);
     let path: &[&str] = if only_allow { &["permissions"] } else { &["permissions", "allow"] };
@@ -1000,9 +1088,9 @@ fn config_keys<'a>(id: &str, server: &'a str) -> Vec<&'a str> {
 #[derive(Debug, Clone, Copy)]
 pub struct InstallOptions {
     pub auto_allow: bool,
-    /// Refresh leaves the user's current allow list exactly as configured.
+    /// Refresh preserves the user's allow choices, narrowing only this product's old broad grant.
     pub preserve_permissions: bool,
-    /// Claude's front-load `UserPromptSubmit` hook: Some(true) writes it, Some(false) strips it
+    /// Front-load `UserPromptSubmit` hook (Claude, Codex): Some(true) writes, Some(false) strips
     /// (an opt-out round-trips), None leaves whatever is there (a refresh).
     pub prompt_hook: Option<bool>,
     /// Report what would change (the same actions) and write nothing.
@@ -1080,7 +1168,7 @@ fn validate_claude_settings(data: &Value) -> Result<()> {
     Ok(())
 }
 
-/// The shell form of `brand`'s hook running `arg`, as earlier builds wrote it.
+/// @param brand: hook owner. @param command: command value. @param arg: hook argument.
 fn is_hook_command(brand: &Brand, command: &Value, arg: &str) -> bool {
     let Some(command) = command.as_str() else { return false };
     if arg == PROMPT_HOOK.arg && brand.hook_forms.iter().any(|f| command.trim() == *f) {
@@ -1088,15 +1176,31 @@ fn is_hook_command(brand: &Brand, command: &Value, arg: &str) -> bool {
     }
     // `"<dir>/<binary>[.exe]" prompt-hook` or `<dir>/<binary> prompt-hook`.
     let command = command.trim();
-    let (program, rest) = match command.strip_prefix('"') {
-        Some(quoted) => match quoted.split_once('"') {
-            Some(split) => split,
-            None => return false,
-        },
+    let owned;
+    let (program, rest) = match command.strip_prefix('\'') {
+        Some(_) => {
+            let mut program = String::new();
+            let mut rest = command;
+            loop {
+                let Some(quoted) = rest.strip_prefix('\'') else { break };
+                let Some((segment, tail)) = quoted.split_once('\'') else { return false };
+                program.push_str(segment);
+                rest = tail;
+                if let Some(escaped) = rest.strip_prefix("\\'") { program.push('\''); rest = escaped; }
+            }
+            owned = program;
+            (owned.as_str(), rest)
+        }
+        None => match command.strip_prefix('"') {
+            Some(quoted) => match quoted.split_once('"') {
+                Some(split) => split,
+                None => return false,
+            },
         None => {
             let split = command.split_once(char::is_whitespace).unwrap_or((command, ""));
             if split.0.contains([';', '&', '|', '<', '>', '$', '`', '(', ')']) { return false; }
-            split
+                split
+            },
         },
     };
     if rest.trim() != arg {
@@ -1195,6 +1299,64 @@ fn command_hooks(brand: &Brand, hooks: Option<&Value>, spec: &HookSpec, on: bool
         return Some(original.clone());
     }
     (!events.is_empty()).then_some(hooks)
+}
+/// @param executable: installing binary path.
+fn codex_hook_entry(executable: &str) -> Value {
+    let windows = if executable.to_ascii_lowercase().ends_with(".exe") || executable.to_ascii_lowercase().ends_with(".cmd") { executable.to_owned() } else { format!("{executable}.cmd") };
+    json!({"type": "command", "command": format!("'{}' prompt-hook", executable.replace('\'', "'\\''")), "commandWindows": format!("\"{windows}\" prompt-hook"), "timeout": 60, "statusMessage": "Checking CodeGraphV", "additionalContextLimit": 10000})
+}
+/// @param text: hooks.json content.
+fn parse_codex_hooks(text: &str) -> Option<Value> {
+    if text.trim().is_empty() { return Some(json!({})); }
+    let data: Value = serde_json::from_str(text).ok()?;
+    if !data.is_object() { return None; }
+    if data.get("hooks").is_some_and(|h| !h.is_object()) { return None; }
+    if data["hooks"].get("UserPromptSubmit").is_some_and(|g| !g.is_array()) { return None; }
+    Some(data)
+}
+/// @param brand: hook owner. @param hook: one handler.
+fn is_codex_hook(brand: &Brand, hook: &Value) -> bool {
+    hook["type"] == "command" && (is_hook_command(brand, &hook["command"], PROMPT_HOOK.arg) || is_hook_command(brand, &hook["commandWindows"], PROMPT_HOOK.arg))
+}
+/// @param brand: hook owner. @param data: parsed hooks.json.
+fn codex_hook_present(brand: &Brand, data: &Value) -> bool {
+    data["hooks"]["UserPromptSubmit"].as_array().is_some_and(|groups| groups.iter().any(|g| g["hooks"].as_array().is_some_and(|hs| hs.iter().any(|h| is_codex_hook(brand, h)))))
+}
+/// @param brand: hook owner. @param data: parsed hooks.json.
+fn codex_hooks_without(brand: &Brand, data: &Value) -> Option<Value> {
+    let mut hooks = data["hooks"].clone();
+    let events = hooks.as_object_mut()?;
+    if let Some(groups) = events.get_mut("UserPromptSubmit").and_then(Value::as_array_mut) {
+        groups.retain_mut(|group| {
+            let Some(hs) = group.get_mut("hooks").and_then(Value::as_array_mut) else { return true };
+            let before = hs.len();
+            hs.retain(|h| !is_codex_hook(brand, h));
+            hs.len() == before || !hs.is_empty() || group.as_object().is_some_and(|g| g.keys().any(|k| k != "hooks" && k != "matcher"))
+        });
+        if groups.is_empty() { events.remove("UserPromptSubmit"); }
+    }
+    (!events.is_empty()).then_some(hooks)
+}
+enum TomlHooks { None, Ours, Others }
+/// @param brand: hook owner. @param text: config.toml content.
+fn toml_hooks_state(brand: &Brand, text: &str) -> TomlHooks {
+    let mut table = String::new();
+    let mut declared = false;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') { continue; }
+        if line.starts_with('[') {
+            table = line.trim_matches(['[', ']', ' ']).replace(['"', '\'', ' '], "");
+            if table.starts_with("hooks.") && &table["hooks.".len()..] != "state" && !table["hooks.".len()..].starts_with("state.") { declared = true; }
+            continue;
+        }
+        let Some(key) = line.split('=').next().map(|k| k.trim().replace(['"', '\''], "")) else { continue };
+        if table == "hooks" && key != "state" && !key.starts_with("state.") { declared = true; }
+        if table.is_empty() && (key == "hooks" || (key.starts_with("hooks.") && &key["hooks.".len()..] != "state" && !key["hooks.".len()..].starts_with("state."))) { declared = true; }
+    }
+    if !declared { return TomlHooks::None; }
+    let ours = brand.hook_forms.iter().any(|f| text.contains(f)) || text.lines().any(|l| l.contains(brand.binary) && l.contains("prompt-hook"));
+    if ours { TomlHooks::Ours } else { TomlHooks::Others }
 }
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct WriteResult {
