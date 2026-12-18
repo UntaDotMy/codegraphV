@@ -49,3 +49,12 @@ assertions, `P[...]` path assertions and `~`-prefixed context lines that
 assert nothing. Exact relations default to a limit of 100. A function
 handed on as a value is registration context, not dispatch, and a
 synthesized hop without proven function-value identity stays context.
+
+## Pagination
+
+`query`, `callers` and `callees` page with `--limit` plus `--offset`
+(default 0) past the 100-row cap; a truncated answer names the exact
+next offset, and relation JSON carries `offset` and `nextOffset`.
+Non-test caller/callee rows sort before test rows within each relation
+rank. `files` and `impact` take no `--limit`, so no `--offset`: narrow
+them with `--pattern`/`--max-depth` and `--file`/`--depth`.

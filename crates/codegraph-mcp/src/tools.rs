@@ -99,6 +99,28 @@ pub fn tool_definitions(require_project: bool) -> Vec<Value> {
             if schema["properties"].get("projectPath").is_none() {
                 schema["properties"]["projectPath"] = json!({});
             }
+            let required: Vec<String> = schema["required"]
+                .as_array()
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(|value| value.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(properties) = schema["properties"].as_object_mut() {
+                for (name, property) in properties {
+                    let compact_type = name != "line"
+                        && (name == "offset"
+                            || matches!(property["type"].as_str(), Some("number" | "boolean")));
+                    if compact_type && !required.contains(name) {
+                        if let Some(property) = property.as_object_mut() {
+                            property.remove("type");
+                            property.remove("minimum");
+                        }
+                    }
+                }
+            }
         }
     }
     definitions
@@ -464,6 +486,15 @@ pub fn number(args: &Value, name: &str, default: usize, min: usize, max: usize) 
         .map(|n| n as usize)
         .unwrap_or(default)
         .clamp(min, max)
+}
+/// @param args: tool arguments. @param name: argument name. @param default: fallback value.
+pub(crate) fn boolean(args: &Value, name: &str, default: bool) -> bool {
+    match args.get(name) {
+        Some(Value::Bool(value)) => *value,
+        Some(Value::String(value)) if value == "true" => true,
+        Some(Value::String(value)) if value == "false" => false,
+        _ => default,
+    }
 }
 /// The longest string argument a tool takes, a query included.
 pub const MAX_ARGUMENT_CHARS: usize = 10_000;

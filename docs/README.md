@@ -24,13 +24,14 @@ Review date: 18 December 2026
 
 ## Site content
 
-[`../site/`](../site/) holds documentation-site content for codegraphV.
-The site is not currently published from this repository: GitHub Pages is
-not enabled for it, and the site configuration and landing page still carry
-upstream identity and routing that documentation-only changes cannot fix.
-Until that configuration work is done and Pages is enabled deliberately,
-the README above is the canonical documentation and the site must not be
-linked as the published codegraphV documentation.
+[`../site/`](../site/) holds documentation-site content for codegraphV,
+with the codegraphV identity and routing
+(https://untadotmy.github.io/codegraphV/). The site is not currently
+published from this repository: GitHub Pages is not enabled for it, and
+the deploy workflow is manual-only, so merging site changes never
+triggers a deploy. Until Pages is enabled deliberately and the deploy
+workflow is run, the README above is the canonical documentation and the
+site must not be linked as the published codegraphV documentation.
 
 ## Internal and historical material
 
