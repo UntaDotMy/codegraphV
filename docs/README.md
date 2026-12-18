@@ -21,6 +21,9 @@ Review date: 18 December 2026
   versions and vulnerability reporting.
 - [`code-comment-standard.md`](code-comment-standard.md) — code comment,
   `@param` and documentation standard enforced on pull-request diffs.
+- [`registry.toml`](registry.toml) — registry of every Markdown file
+  under `docs/` with category, owner role, reviewer role, status and
+  review dates.
 
 ## Site content
 
