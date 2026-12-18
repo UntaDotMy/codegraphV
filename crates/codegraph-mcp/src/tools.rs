@@ -111,10 +111,12 @@ pub fn tool_definitions(require_project: bool) -> Vec<Value> {
             if let Some(properties) = schema["properties"].as_object_mut() {
                 for (name, property) in properties {
                     let compact_type = name != "line"
-                        && matches!(property["type"].as_str(), Some("number" | "boolean"));
+                        && (name == "offset"
+                            || matches!(property["type"].as_str(), Some("number" | "boolean")));
                     if compact_type && !required.contains(name) {
                         if let Some(property) = property.as_object_mut() {
                             property.remove("type");
+                            property.remove("minimum");
                         }
                     }
                 }
