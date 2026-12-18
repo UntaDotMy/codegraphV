@@ -191,6 +191,7 @@ fn add(decls: &mut HashMap<String, Vec<Rc<GoDecl>>>, name: &str, decl: GoDecl) {
     decls.entry(name.to_string()).or_default().push(Rc::new(decl));
 }
 
+/// The Go scope index read from one file's source. @param code: file source text.
 pub fn read_go_scopes(code: String) -> GoScopeIndex {
     let b = code.as_bytes();
     let mut line_starts = vec![0usize];
@@ -253,10 +254,25 @@ pub fn read_go_scopes(code: String) -> GoScopeIndex {
             GoDeclKind::Local
         };
         let rhs = slice_bytes(&code, i + 2, i + 160);
-        let literal = re!(r"^[ \t]*&?[ \t]*((?:[A-Za-z_]\w*\.)?[A-Za-z_]\w*)[ \t]*\{")
+        let written = re!(r"^[ \t]*&?[ \t]*((?:[A-Za-z_]\w*\.)?[A-Za-z_]\w*)[ \t]*\{")
             .captures(rhs)
-            .and_then(|c| c.text(1).map(String::from))
-            .or_else(|| re!(r"^[ \t]*new\([ \t]*((?:[A-Za-z_]\w*\.)?[A-Za-z_]\w*)[ \t]*\)").captures(rhs).and_then(|c| c.text(1).map(String::from)));
+            .and_then(|c| Some((c.text(1)?.to_string(), c.get(0)?.end())))
+            .or_else(|| {
+                re!(r"^[ \t]*new\([ \t]*((?:[A-Za-z_]\w*\.)?[A-Za-z_]\w*)[ \t]*\)")
+                    .captures(rhs)
+                    .and_then(|c| Some((c.text(1)?.to_string(), c.get(0)?.end())))
+            });
+        let literal = written.and_then(|(name, len)| {
+            let mut after = i + 2 + len;
+            if at_byte(b, after - 1) == b'{' {
+                after = close.get(&(after - 1)).map_or(code.len(), |c| c + 1);
+            }
+            while matches!(at_byte(b, after), b' ' | b'\t') {
+                after += 1;
+            }
+            let onward = at_byte(b, after) == b'.' && code.get(after + 1..).is_some_and(|rest| !rest.trim_start().is_empty());
+            (!onward).then_some(name)
+        });
         let ty = if names.len() == 1 { literal.filter(|l| !GO_TYPE_KEYWORDS.contains(l.as_str())) } else { None };
         let from = re!(r"^[ \t]*&?[ \t]*([A-Za-z_]\w*)\.[A-Za-z_]\w*[ \t]*[({]").captures(rhs).and_then(|c| c.text(1).map(String::from));
         let call = if from.is_some() {
