@@ -195,6 +195,15 @@ impl Drop for IndexingGuard<'_> {
     }
 }
 
+/// Releases the cross-process write lock on drop, on every exit path.
+struct FileLockGuard<'a>(&'a RefCell<FileLock>);
+
+impl Drop for FileLockGuard<'_> {
+    fn drop(&mut self) {
+        self.0.borrow_mut().release();
+    }
+}
+
 /// Main CodeGraph type: the primary interface for interacting with the code knowledge graph.
 pub struct CodeGraph {
     pub(crate) watcher:Option<codegraph_sync::watcher::FileWatcher>,
@@ -330,8 +339,8 @@ impl CodeGraph {
         Ok(instance)
     }
 
-    /// Rebuild the database from scratch under the write lock, taken before replacing it
-    /// (upstream 9e729910). @param project_root: project to rebuild.
+    /// Rebuild under the write lock taken before replacing the database (upstream 9e729910); the returned
+    /// instance holds it, so call `index_all` (releases even on error) or `close()` before dropping it. @param project_root: project.
     pub fn recreate(project_root: &str) -> Result<CodeGraph> {
         let root = Self::resolve_root(project_root);
         if !is_initialized(&root) {
@@ -359,7 +368,7 @@ impl CodeGraph {
         is_initialized(&Self::resolve_root(project_root))
     }
 
-    /// Close the CodeGraph instance and release resources.
+    /// Close the instance, releasing any rebuild lock it still holds, and free resources.
     pub fn close(mut self) {
         self.unwatch();
         self.file_lock.borrow_mut().release();
@@ -500,14 +509,16 @@ impl CodeGraph {
         self.indexing.get()||self.watcher.as_ref().is_some_and(|w|w.is_syncing())
     }
 
-    /// Index all files; a rebuild lock from `recreate` is already held for this run.
-    /// @param options: index options. @param on_progress: progress callback. @param signal: cancel flag.
+    /// Index all files under the write lock (a `recreate` rebuild lock is already held); the lock is
+    /// released on success, early error and panic alike. @param options: index options. @param on_progress: progress callback. @param signal: cancel flag.
     pub fn index_all(&mut self, options: &IndexOptions, mut on_progress: Option<ProgressFn<'_>>, signal: Option<&AtomicBool>) -> Result<IndexResult> {
         let _guard = self.begin_indexing()?;
         let started = Instant::now();
         if !self.has_rebuild_lock.replace(false) && self.file_lock.borrow_mut().acquire().is_err() {
             return Ok(Self::failed_index_result("Could not acquire file lock - another process may be indexing"));
         }
+        // Held from here: the guard releases on every exit, early `?` included.
+        let _lock_guard = FileLockGuard(&self.file_lock);
 
         // Fast-init: on a COMPLETELY fresh DB, trade crash-durability for speed during the bulk
         // build (journal in memory, no fsync). Safe because the DB is disposable until the index
@@ -538,7 +549,6 @@ impl CodeGraph {
             // normal WAL-mode database file.
             let _ = self.store.conn().execute_batch("PRAGMA synchronous = NORMAL; PRAGMA journal_mode = WAL;");
         }
-        self.file_lock.borrow_mut().release();
         outcome
     }
 
@@ -856,9 +866,8 @@ impl CodeGraph {
         }
         let mut options = options.clone();
         if self.pending_full_reconcile.get() {
-            // `codegraph index` recreates the file, THEN takes the write lock in index_all. A sync
-            // landing in that gap would run a full reconcile of the empty file and hold the lock the
-            // rebuild is about to ask for: step aside and reconcile in full once it is done.
+            // A rebuild holds the write lock until its first `index_all` ends, so this state means
+            // it ended early or was abandoned: step aside for the grace window, then reconcile.
             if self.get_index_state().is_none() && self.is_freshly_recreated() {
                 self.file_lock.borrow_mut().release();
                 return Err(lock_unavailable("A rebuild of this index is in progress; retry when it finishes.".to_string()));
