@@ -81,6 +81,27 @@ const stars = await getStarsLabel();
 						<a href={facts.releases}>Releases</a>
 					</nav>
 				</div>
+				<figure class="video-figure">
+					<video
+						autoplay
+						muted
+						loop
+						playsinline
+						controls
+						preload="metadata"
+						width="1280"
+						height="720"
+						poster={`${base}/video/codegraphV-poster.png`}
+						aria-label="18-second silent codegraphV demo: callers, callees and impact answered from the index"
+					>
+						<source src={`${base}/video/codegraphV.mp4`} type="video/mp4" />
+						<a href={`${base}/video/codegraphV.mp4`}>Watch the 18-second silent demo</a>
+					</video>
+					<figcaption>
+						18-second silent demo — callers, callees and impact from the index, with compact
+						MCP discovery: 1,573 B discovery under a 1,703 B budget.
+					</figcaption>
+				</figure>
 			</section>
 
 			<section class="features" aria-label="How it works">
@@ -243,6 +264,25 @@ const stars = await getStarsLabel();
 				margin-top: 0.6rem;
 				font-family: var(--cgv-font-mono);
 				font-size: 0.9rem;
+			}
+			.video-figure {
+				margin: 2rem 0 0;
+			}
+			.video-figure video {
+				display: block;
+				width: 100%;
+				height: auto;
+				aspect-ratio: 16 / 9;
+				border: 1px solid var(--cgv-line);
+				border-radius: 2px;
+				background: var(--cgv-surface);
+			}
+			.video-figure figcaption {
+				margin-top: 0.6rem;
+				font-family: var(--cgv-font-mono);
+				font-size: 0.85rem;
+				line-height: 1.5;
+				color: var(--cgv-muted);
 			}
 			.text-links a {
 				display: inline-flex;

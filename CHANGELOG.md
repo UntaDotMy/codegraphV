@@ -26,6 +26,15 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Silent 18-second product video on the documentation-site landing hero and
+  in the README, where the poster links to the Pages-hosted MP4: callers,
+  callees and impact answered from the index, with compact MCP discovery
+  labelled in the video (1,573 B discovery under a 1,703 B budget). The
+  Pages deploy workflow now also runs on pushes to `main` that touch
+  `site/**` or the workflow itself, alongside manual dispatch; enabling
+  GitHub Pages remains a separate step, so nothing deploys until Pages is
+  switched on. The code-comment gate now treats media files (video and
+  audio) as non-source, like images, instead of scanning their bytes.
 - Codex CLI can get codegraphV context on your prompt, as Claude Code does (upstream
   CodeGraph 1.6.7). With Codex chosen, `codegraphV install` offers the prompt hook: one
   `UserPromptSubmit` entry in `hooks.json` beside Codex's `config.toml`, running the same
@@ -257,6 +266,13 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   unresolved. Calls outside that scope, a nested local function of
   the name, and a proven local alias declared inside the scope still
   link as before. Reindex to drop previously guessed edges.
+- In TypeScript and JavaScript, a bare call of a name destructured from a
+  namespace import (`const { helper } = NS; helper()`, including an aliased
+  member and a named barrel re-export) now links to the proven exported
+  member, so exact `callees` lists it as a dependency. Ambiguous
+  `export *` members, a `default` read through a star barrel, mutable or
+  defaulted destructuring, shadowed names and unproven sources still
+  abstain instead of guessing.
 - In TypeScript and JavaScript, a default import from a barrel that only
   star-re-exports the module holding the default (`export * from './impl'`,
   then `import Widget from './barrel'`) no longer links to that module's

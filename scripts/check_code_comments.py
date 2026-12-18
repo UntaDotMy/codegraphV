@@ -56,12 +56,14 @@ SPECIAL_SOURCE_NAMES = {
     "vagrantfile": ".rb", "workspace": ".sh", "workspace.bazel": ".sh",
 }
 NON_SOURCE_SUFFIXES = {
-    ".7z", ".a", ".bin", ".bz2", ".class", ".csv", ".dat", ".diff", ".dll",
-    ".dylib", ".err", ".example", ".expected", ".gif", ".golden", ".gz",
-    ".ico", ".jar", ".jpeg", ".jpg", ".json", ".jsonl", ".lock", ".log",
-    ".map", ".o", ".obj", ".out", ".patch", ".pdf", ".png", ".probes",
-    ".pyc", ".pyo", ".sample", ".snap", ".snapshot", ".so", ".svg", ".tar",
-    ".tsv", ".wasm", ".webp", ".xz", ".zip",
+    ".7z", ".a", ".aac", ".avi", ".bin", ".bz2", ".class", ".csv", ".dat",
+    ".diff", ".dll", ".dylib", ".err", ".example", ".expected", ".flac",
+    ".gif", ".golden", ".gz", ".ico", ".jar", ".jpeg", ".jpg", ".json",
+    ".jsonl", ".lock", ".log", ".m4a", ".m4v", ".map", ".mkv", ".mov",
+    ".mp3", ".mp4", ".o", ".obj", ".ogg", ".opus", ".out", ".patch", ".pdf",
+    ".png", ".probes", ".pyc", ".pyo", ".sample", ".snap", ".snapshot",
+    ".so", ".svg", ".tar", ".tsv", ".wasm", ".wav", ".webm", ".webp", ".xz",
+    ".zip",
 }
 DOC_SUFFIXES = {".adoc", ".md", ".mdc", ".mdx", ".rst", ".txt"}
 DOC_BASENAMES = ("readme", "changelog", "contributing", "security", "support")
