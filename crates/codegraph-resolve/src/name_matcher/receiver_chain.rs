@@ -686,6 +686,25 @@ fn callable_property_result(
     None
 }
 
+/// Whether a TS member declaration is a getter or setter, read from source.
+/// @param node: member node; @param ctx: graph context.
+fn is_accessor_member(node: &Node, ctx: &Ctx) -> bool {
+    let Some(source) = ctx.read_file(&node.file_path) else {
+        return false;
+    };
+    let Some(line) = source.lines().nth(node.start_line.saturating_sub(1) as usize) else {
+        return false;
+    };
+    let head = line.split('(').next().unwrap_or_default();
+    let words: Vec<&str> = head
+        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$' || c == '#'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    words
+        .windows(2)
+        .any(|pair| matches!(pair[0], "get" | "set") && pair[1].trim_start_matches('#') == node.name)
+}
+
 /// Type an inner call produces, from its declared return or container element.
 /// @param receiver_expr: receiver text; @param inner: called name; @param r: reference; @param ctx: graph context.
 fn call_result_type(receiver_expr: &str, inner: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<Typed> {
@@ -763,11 +782,9 @@ fn call_result_type(receiver_expr: &str, inner: &str, r: &UnresolvedRef, ctx: &C
             })
             .filter_map(|n| callable_member_return(n).or_else(|| member_type_text(n)))
             .collect();
-        let sig = node.signature.as_deref().unwrap_or_default().trim();
         if overload_returns.len() > 1
             || node.type_parameters.as_ref().is_some_and(|t| !t.is_empty())
-            || sig.starts_with("get ")
-            || sig.starts_with("set ")
+            || is_accessor_member(&node, ctx)
             || (node.is_static == Some(true) && !static_receiver)
         {
             return None;
