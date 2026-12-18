@@ -102,6 +102,19 @@ fn a_proven_import_still_resolves_among_namesakes() {
 }
 
 #[test]
+fn same_directory_namesakes_still_resolve() {
+    let (_dir, cg) = index(&[
+        ("app/a.py", "def compute():\n    return 1\n"),
+        ("app/b.py", "def compute():\n    return 2\n"),
+        ("app/main.py", "def run():\n    return compute()\n"),
+    ]);
+    let targets = call_targets(&cg, &node(&cg, "run", "app/main.py"));
+    assert_eq!(targets.len(), 1);
+    assert!(targets[0].starts_with("app/"));
+    cg.close();
+}
+
+#[test]
 fn the_callers_own_copy_still_resolves() {
     let (_dir, cg) = index(&[
         ("src/app/util.py", "def compute():\n    return 1\n"),

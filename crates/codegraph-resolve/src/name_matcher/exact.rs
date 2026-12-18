@@ -333,7 +333,7 @@ pub fn match_by_exact_name(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> 
         };
         let decisive = is_decisive_same_file_match(&best, r, &candidates, ctx);
         let closest = is_closest_copy();
-        if !decisive && !closest && is_ambiguous_name_guess(pool, margin, proximity) {
+        if !decisive && !closest && is_ambiguous_name_guess(pool, &best, r, margin, proximity) {
             return None;
         }
         let confidence = if decisive {
@@ -355,16 +355,22 @@ fn file_basename(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// A guessed-by-name winner with no score or positional evidence over its namesakes.
-/// @param pool: weighed candidates; @param margin: winner score lead; @param proximity: winner path proximity.
-fn is_ambiguous_name_guess(pool: &[NodeRef], margin: f64, proximity: i64) -> bool {
+/// @param path: file path whose directory segment is returned.
+fn file_dir(path: &str) -> &str {
+    path.rfind('/').map_or("", |i| &path[..i])
+}
+
+/// A far guessed-by-name winner with no score evidence over its namesakes.
+/// @param pool: candidates; @param best: winner; @param r: reference; @param margin: lead; @param proximity: path proximity.
+fn is_ambiguous_name_guess(pool: &[NodeRef], best: &NodeRef, r: &UnresolvedRef, margin: f64, proximity: i64) -> bool {
     let first = &pool[0];
     let overloads = pool.iter().all(|c| c.qualified_name == first.qualified_name && c.file_path == first.file_path);
     let deep_copies = proximity >= 30
         && pool.iter().all(|c| {
             c.qualified_name == first.qualified_name && c.kind == first.kind && file_basename(&c.file_path) == file_basename(&first.file_path)
         });
-    !overloads && !deep_copies && (margin == 0.0 || (proximity < 30 && margin <= 10.0))
+    let same_dir = file_dir(&best.file_path) == file_dir(&r.file_path);
+    !overloads && !deep_copies && !same_dir && (margin == 0.0 || (proximity < 30 && margin <= 10.0))
 }
 
 /// isDecisiveSameFileMatch (name-matcher.ts, cde4cd74): `best` won because it is
