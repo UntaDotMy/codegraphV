@@ -117,6 +117,16 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A bare call or reference with several same-named declarations and no
+  import, qualifier or positional evidence no longer resolves to an
+  arbitrary namesake in an unrelated directory: when the best
+  guessed-by-name candidate ties with another, or leads only by the
+  exported flag from an unrelated file, it stays unresolved instead
+  of asserting a low-confidence edge.
+  Unique names, proven imports and qualified names, decisive same-file
+  definitions, overload sets, the caller's own copy of a duplicated
+  module, same-directory namesakes and nearby namesakes keep resolving
+  as before. Reindex to drop previously guessed edges.
 - Preact, Solid and Vue JSX components that write `class=` and `for=` are
   covered end to end: the component and the calls inside its element stay
   in the graph, with no stand-in name stored (upstream 1.6.6, #3498).
