@@ -46,6 +46,9 @@ Everything runs on your machine. The rewrite keeps:
   `codegraphV_callers`, `codegraphV_callees`, `codegraphV_impact`, `codegraphV_files` and
   `codegraphV_status`, plus `codegraphV_context` (the CLI's `context`). All are listed by
   default; set `CODEGRAPHV_MCP_TOOLS` to a comma list (e.g. `explore,callers`) to list fewer.
+  Discovery stays compact: with no default project every tool advertises `projectPath`
+  and optional numeric/boolean types are omitted, while names, required arguments and
+  enums stay; values are still validated by the server.
 - **The same languages:** TypeScript, JavaScript, Python, Go, Rust, Java, C#, PHP, Ruby, C,
   C++, Objective-C, Swift, Kotlin, Scala, Dart, Svelte, Vue, Astro, Liquid, Pascal/Delphi,
   Lua, Luau, R, CFML, COBOL, VB.NET, Erlang, Solidity, Terraform, Nix, ArkTS and more.

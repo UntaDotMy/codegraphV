@@ -1,5 +1,5 @@
 //! Retrieval presentation shared by the native CLI and MCP server.
-use crate::tools::{number, required, ToolResult};
+use crate::tools::{boolean, number, required, ToolResult};
 use codegraph_core::{
     utils::{validate_path_within_root, ValidateOptions, CONFIG_LEAF_LANGUAGES},
     CodeGraph,
@@ -459,6 +459,7 @@ fn describe_omitted(nodes: &[Node], omitted: &[usize]) -> String {
     text
 }
 
+/// @param cg: open project. @param args: tool arguments.
 pub fn node(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     let Some(symbol) = args["symbol"].as_str().filter(|s| !s.trim().is_empty()) else {
         return if let Some(file) = args["file"].as_str() {
@@ -552,10 +553,10 @@ pub fn node(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
                 out.push('\n');
             }
         }
-        if args["includeCode"].as_bool() == Some(true) && stale {
+        if boolean(args, "includeCode", false) && stale {
             out.push('\n');
             out.push_str(&stale_node_body(cg, n));
-        } else if args["includeCode"].as_bool() == Some(true) {
+        } else if boolean(args, "includeCode", false) {
             if let Some(code) = cg.get_code(&n.id)? {
                 out.push_str(&format!(
                     "\n```{}\n{}\n```\n",
@@ -654,6 +655,7 @@ fn read_source(cg: &CodeGraph, file: &str) -> Option<String> {
     let abs = validate_path_within_root(cg.project_root(), file, ValidateOptions::default())?;
     std::fs::read_to_string(abs).ok()
 }
+/// @param cg: open project. @param file: indexed file. @param args: tool arguments.
 pub fn file_view(cg: &CodeGraph, file: &str, args: &Value) -> Result<ToolResult> {
     let all = cg.get_files()?;
     let want = file
@@ -741,7 +743,7 @@ pub fn file_view(cg: &CodeGraph, file: &str, args: &Value) -> Result<ToolResult>
             )
         }
     );
-    if args["symbolsOnly"] == true || CONFIG_LEAF_LANGUAGES.contains(&f.language.as_str()) {
+    if boolean(&args, "symbolsOnly", false) || CONFIG_LEAF_LANGUAGES.contains(&f.language.as_str()) {
         if CONFIG_LEAF_LANGUAGES.contains(&f.language.as_str()) {
             out.push_str("**Keys (values withheld for safety)**\n");
         }
@@ -1747,6 +1749,7 @@ pub fn explore(
     ));
     Ok(ToolResult::text(out))
 }
+/// @param cg: open project. @param args: tool arguments.
 pub fn files(cg: &CodeGraph, args: &Value) -> Result<String> {
     let mut files = cg.get_files()?;
     if files.is_empty() {
@@ -1772,7 +1775,7 @@ pub fn files(cg: &CodeGraph, args: &Value) -> Result<String> {
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     let format = args["format"].as_str().unwrap_or("tree");
-    let metadata = args["includeMetadata"].as_bool().unwrap_or(true);
+    let metadata = boolean(args, "includeMetadata", true);
     let max_depth = number(args, "maxDepth", usize::MAX, 1, usize::MAX);
     if format == "package" {
         use crate::owning_package::{group_files_by_package, package_group_title, package_listing_title};
@@ -1862,9 +1865,8 @@ pub fn status(cg: &CodeGraph) -> Result<Value> {
     Ok(data)
 }
 
-/// `codegraphV_context`: the CLI's `context` over MCP — the entry points, related symbols and
-/// (unless `includeCode` is false) their source for a task described in words (real-usage report
-/// 0.0.14, finding 11: `context --no-code` answered in under 800 chars, but only on the CLI).
+/// `codegraphV_context`: entry points, related symbols and (unless `includeCode` is false) source for a task.
+/// @param cg: open project. @param args: tool arguments.
 pub fn context(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     let task = match required(args, "task") {
         Ok(task) => task,
@@ -1873,7 +1875,7 @@ pub fn context(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     let options = BuildContextOptions {
         format: Some(ContextFormat::Markdown),
         max_nodes: args.get("maxNodes").map(|_| crate::tools::number(args, "maxNodes", 20, 1, 200)),
-        include_code: Some(args.get("includeCode").and_then(Value::as_bool).unwrap_or(true)),
+        include_code: Some(boolean(args, "includeCode", true)),
         ..Default::default()
     };
     let text = match cg.build_context(&TaskInput::Text(task.to_owned()), &options)? {
