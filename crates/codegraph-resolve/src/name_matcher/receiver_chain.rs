@@ -1616,7 +1616,7 @@ fn declared_param_shadowed(
     );
     let nested = Re::cached(
         &format!(
-            r"(?:\(\s*{var}\b[^)]*\)|\b{var}\b|[(,]\s*{var}\b[^)]*\))\s*(?::[^=,(){}]*)?=>|\bcatch\s*\(\s*{var}\b|\bfor\s*\(\s*(?:const|let|var)\s+{var}\b"
+            r"(?:\(\s*{var}\b[^)]*\)|\b{var}\b|[(,]\s*{var}\b[^)]*\))\s*(?::[^=,(){{}}]*)?=>|\bcatch\s*\(\s*{var}\b|\bfor\s*\(\s*(?:const|let|var)\s+{var}\b"
         ),
         "",
     );
