@@ -31,13 +31,13 @@ test('viewer serves the page and API only with the session token', async () => {
     assert.equal(page.headers.get('x-content-type-options'), 'nosniff');
     const cookie = page.headers.get('set-cookie').split(';')[0];
     const status = await fetch(`${base(viewer)}/api/status`, { headers: { cookie } });
-    assert.equal((await status.json()).status.symbols, 1337);
+    assert.equal((await status.json()).status.nodeCount, 4211);
     const query = await fetch(`${base(viewer)}/api/query`, {
       method: 'POST',
       headers: { cookie, 'content-type': 'application/json', 'x-codegraphv-viewer': '1' },
       body: JSON.stringify({ search: 'connectDaemon' }),
     });
-    assert.equal((await query.json()).results[0].name, 'connectDaemon');
+    assert.equal((await query.json()).results[0].node.name, 'connectDaemon');
   } finally {
     await viewer.close();
   }
@@ -101,6 +101,55 @@ test('viewer rejects foreign host, origin, missing header and traversal', async 
       body: JSON.stringify({ search: 'x'.repeat(20000) }),
     });
     assert.equal(oversized.status, 413);
+  } finally {
+    await viewer.close();
+  }
+});
+
+test('viewer relation returns native shapes and rejects bad kind and body', async () => {
+  const client = createClient({
+    binary: process.execPath,
+    binaryArgs: [join(here, 'fixtures', 'fake-binary.mjs')],
+    projectPath: here,
+  });
+  const viewer = await startViewer({ client, token });
+  const headers = {
+    'x-codegraphv-token': token,
+    'x-codegraphv-viewer': '1',
+    'content-type': 'application/json',
+  };
+  try {
+    const callers = await fetch(`${base(viewer)}/api/relation`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ kind: 'callers', symbol: 'connectDaemon', file: 'src/daemon.mjs' }),
+    });
+    assert.equal(callers.status, 200);
+    assert.equal((await callers.json()).results.callers[0].name, 'main');
+    const impact = await fetch(`${base(viewer)}/api/relation`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ kind: 'impact', symbol: 'connectDaemon' }),
+    });
+    assert.equal((await impact.json()).results.affected[1].name, 'main');
+    for (const body of [
+      JSON.stringify({ kind: 'constructor', symbol: 'x' }),
+      JSON.stringify({ kind: 'toString', symbol: 'x' }),
+      'null',
+      '[]',
+      '"text"',
+    ]) {
+      const bad = await fetch(`${base(viewer)}/api/relation`, { method: 'POST', headers, body });
+      assert.equal(bad.status, 400, `body ${body}`);
+    }
+    const nullQuery = await fetch(`${base(viewer)}/api/query`, { method: 'POST', headers, body: 'null' });
+    assert.equal(nullQuery.status, 400);
+    const badLimit = await fetch(`${base(viewer)}/api/query`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ search: 'x', limit: 'many' }),
+    });
+    assert.equal(badLimit.status, 400);
   } finally {
     await viewer.close();
   }

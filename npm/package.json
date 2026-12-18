@@ -3,22 +3,25 @@
     "codegraphv": "./bin/codegraphv.mjs"
   },
   "description": "JavaScript and TypeScript API plus a loopback viewer for the native codegraphV executable. 100% local.",
+  "devDependencies": {
+    "typescript": "^5.6.3"
+  },
   "engines": {
     "node": ">=20.0.0"
   },
   "exports": {
     ".": {
-      "default": "./src/index.mjs",
-      "types": "./src/index.d.ts"
+      "types": "./src/index.d.ts",
+      "default": "./src/index.mjs"
     },
     "./daemon": {
-      "default": "./src/daemon.mjs",
-      "types": "./src/daemon.d.ts"
+      "types": "./src/daemon.d.ts",
+      "default": "./src/daemon.mjs"
     },
     "./package.json": "./package.json",
     "./viewer": {
-      "default": "./src/viewer.mjs",
-      "types": "./src/viewer.d.ts"
+      "types": "./src/viewer.d.ts",
+      "default": "./src/viewer.mjs"
     }
   },
   "files": [
@@ -26,7 +29,8 @@
     "public",
     "src",
     "README.md",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "LICENSE"
   ],
   "homepage": "https://untadotmy.github.io/codegraphV/",
   "keywords": [
@@ -46,8 +50,10 @@
   },
   "scripts": {
     "pack:check": "npm pack --dry-run",
-    "test": "node --test test/api.test.mjs test/daemon.test.mjs test/viewer.test.mjs"
+    "test": "node --test test/api.test.mjs test/cli.test.mjs test/daemon.test.mjs test/viewer.test.mjs",
+    "typecheck": "tsc --noEmit --strict --target es2022 --module nodenext --moduleResolution nodenext test/types.ts"
   },
   "type": "module",
+  "types": "./src/index.d.ts",
   "version": "0.0.16"
 }

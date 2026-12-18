@@ -20,3 +20,22 @@ package version tracks the native codegraphV release it wraps.
 - Package tests for the API, daemon handshake (including a squatter that must
   never receive the token) and viewer security boundaries, plus a deep-smoke
   script that exercises the installed tarball.
+
+### Fixed
+
+- Viewer and tests now map the native JSON shapes (`query` node/score,
+  status counts and index state, relation lists, impact `affected`) instead
+  of an invented shape; the fake executable answers in native shape.
+- `cycles` returns its parsed JSON when the executable exits 1.
+- Daemon client matches concurrent replies by JSON-RPC id, caps a single
+  message line at 16 MiB, opens the endpoint record with `O_NOFOLLOW`, and
+  refuses an endpoint recorded for a different project.
+- Viewer rejects unknown relation kinds (including prototype names) and
+  non-object JSON bodies with 400.
+- Package exports list `types` first, TypeScript declarations describe the
+  native result shapes, and CI runs a TypeScript check.
+- Tarball now includes `LICENSE`.
+- README states the real binary resolution order: `binary` option, then
+  `CODEGRAPHV_BINARY`, then `PATH`.
+- CLI usage errors exit 2 with usage on stderr; runtime failures exit 1
+  without a stack trace.

@@ -1,15 +1,15 @@
 import type { JsonValue } from './index.js';
 
 export interface DaemonEndpoint {
-  pid: number;
+  pid?: number;
   port: number;
   token: string;
   projectPath: string;
-  version: string;
+  version?: string;
 }
 
 export interface DaemonClient {
-  endpoint: { pid: number; port: number; version: string };
+  endpoint: { pid?: number; port: number; version?: string };
   /** @param method: JSON-RPC method name; @param params: JSON-RPC parameters; */
   request(method: string, params?: Record<string, JsonValue>): Promise<JsonValue>;
   ping(): Promise<JsonValue>;

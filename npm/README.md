@@ -24,11 +24,16 @@ console.log(await client.impact('connectDaemon', { depth: 2 }));
 console.log(await client.explore('how does the daemon authenticate'));
 ```
 
-The executable is resolved from `CODEGRAPHV_BINARY`, the `binary` option, or
-`codegraphV` on `PATH`, in that order. Every call uses an argument vector
+The executable is resolved from the `binary` option first, then
+`CODEGRAPHV_BINARY`, then `codegraphV` on `PATH`. Every call uses an argument vector
 without a shell, a timeout, and an output cap. Failures raise
 `CodegraphVError` with the exit code and captured output. JSON answers are
-returned as parsed values; their shape is the native executable's own JSON.
+returned as parsed values in the native executable's own shape: `query`
+returns `[{ node, score }]`, `status` carries `nodeCount`, `edgeCount`,
+`fileCount` and `index.state`, `callers`/`callees` carry a `callers` or
+`callees` list, and `impact` carries an `affected` list. `cycles` exits 1
+when circular imports exist; the client still returns its parsed
+`{ count, cycles }` answer instead of throwing.
 
 Methods: `version`, `status`, `query`, `explore`, `node`, `files`, `callers`,
 `callees`, `impact`, `implementations`, `cycles`, `context`, `daemonStatus`,
@@ -49,10 +54,13 @@ console.log(await daemon.callTool('codegraphV_search', { query: 'viewer' }));
 daemon.close();
 ```
 
-The endpoint record (`.codegraphV/native-daemon.json`) is trusted only when it
-is a regular file owned by the current user with owner-only permissions. The
-daemon must prove it holds the token with an HMAC challenge before the client
-sends its own proof; the token itself never crosses the wire.
+The endpoint record (`.codegraphV/native-daemon.json`) is opened without
+following symlinks and trusted only when it is a regular file owned by the
+current user with owner-only permissions whose recorded project path matches
+the requested project. The daemon must prove it holds the token with an HMAC
+challenge before the client sends its own proof; the token itself never
+crosses the wire. Concurrent requests are matched to replies by JSON-RPC id,
+and any single daemon message line is capped at 16 MiB.
 
 ## Viewer
 
@@ -85,6 +93,8 @@ impact for a result.
 
 ## Development
 
-`npm test` runs the unit and security tests against a fake executable and a
-fake daemon. `npm pack --dry-run` lists the published file set. See
-`CHANGELOG.md` for package changes.
+`npm test` runs the unit and security tests against a fake executable with
+native-shaped answers and a fake daemon. `npm run typecheck` checks the
+TypeScript declarations through the package exports. `npm pack --dry-run`
+lists the published file set, which includes `LICENSE`. See `CHANGELOG.md`
+for package changes.

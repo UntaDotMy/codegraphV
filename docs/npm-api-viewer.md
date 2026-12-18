@@ -25,8 +25,13 @@ non-loopback socket, and sends no telemetry.
 executable from the `binary` option, `CODEGRAPHV_BINARY`, or `codegraphV` on
 `PATH`. Calls run without a shell, with a timeout and a 16 MiB output cap.
 Inputs are validated before spawning. JSON subcommands return parsed values in
-the native executable's own shape; text subcommands return strings. Failures
-raise `CodegraphVError` carrying exit code, stdout and stderr.
+the native executable's own shape (`query` items carry `node` and `score`,
+relations carry `callers`/`callees`, impact carries `affected`); text
+subcommands return strings. Failures raise `CodegraphVError` carrying exit
+code, stdout and stderr, except `cycles`, whose exit-1 answer is still
+returned as parsed `{ count, cycles }` JSON. The TypeScript declarations
+describe these native shapes and are checked in CI through the package
+exports, with the `types` condition listed first.
 
 Covered subcommands: `version`, `status`, `query`, `explore`, `node`,
 `files`, `callers`, `callees`, `impact`, `implementations`, `cycles`,
@@ -36,12 +41,15 @@ slice.
 
 ## Daemon client
 
-`connectDaemon({ projectPath })` reads `.codegraphV/native-daemon.json`,
-trusting it only when it is a regular file owned by the current user with
-owner-only permissions (Unix). It then runs the native HMAC-SHA256 challenge:
-the daemon proves it holds the token first, the client answers with its own
-proof, and the token never crosses the wire. Requests are newline-delimited
-JSON-RPC (`ping`, `daemon/status`, `tools/call`).
+`connectDaemon({ projectPath })` opens `.codegraphV/native-daemon.json`
+without following symlinks (`O_NOFOLLOW` on Unix), trusting it only when it
+is a regular file owned by the current user with owner-only permissions
+(Unix) whose recorded project path matches the requested project. It then
+runs the native HMAC-SHA256 challenge: the daemon proves it holds the token
+first, the client answers with its own proof, and the token never crosses
+the wire. Requests are newline-delimited JSON-RPC (`ping`, `daemon/status`,
+`tools/call`); concurrent requests are matched to replies by id in any
+order, and a single message line is capped at 16 MiB.
 
 ## Viewer security model
 
@@ -62,13 +70,19 @@ components.
 
 ## Verification
 
-- `npm test`: API behaviour and failure shape against a fake executable,
-  daemon handshake and squatter refusal against a fake daemon, viewer token,
-  Host, Origin, header, traversal and body-cap boundaries.
-- CI (`npm-pr` workflow): tests on Linux with Node 20 and 22 and on Windows
-  with Node 22, then `npm pack`, installation of the tarball into an empty
-  directory, and the deep-smoke script against the installed package. The
-  tarball is uploaded as a workflow artifact for independent deep-testing.
+- `npm test`: API behaviour and failure shape against a fake executable with
+  native-shaped answers (including `cycles` exit 1), daemon handshake,
+  squatter refusal, concurrent id matching, line cap, project mismatch and
+  symlinked-endpoint refusal against a fake daemon, viewer token, Host,
+  Origin, header, traversal, body-cap, bad-kind and non-object-body
+  boundaries, and CLI usage exit codes.
+- `npm run typecheck`: TypeScript declarations checked through the package
+  exports.
+- CI (`npm-pr` workflow): typecheck and tests on Linux with Node 20 and 22
+  and on Windows with Node 22, then `npm pack` with a `LICENSE` presence
+  check, installation of the tarball into an empty directory, and the
+  deep-smoke script against the installed package. The tarball is uploaded
+  as a workflow artifact for independent deep-testing.
 - The root changelog entry and any registry publication are separate,
   explicitly approved steps; this slice changes no existing file.
 

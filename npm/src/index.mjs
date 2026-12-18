@@ -32,6 +32,7 @@ function requireInt(value, label, min, max) {
 /** @param value: text or list of text parts; @param label: field name for the error; */
 function requireTextList(value, label) {
   const parts = Array.isArray(value) ? value : [value];
+  if (parts.length === 0) throw new TypeError(`${label} must not be empty`);
   const checked = [];
   for (const part of parts) checked.push(requireText(part, label));
   return checked;
@@ -224,9 +225,23 @@ export function createClient(options = {}) {
       return runJson(args);
     },
     /** @param cyclesOptions: no options are required; */
-    cycles(cyclesOptions = {}) {
+    async cycles(cyclesOptions = {}) {
       void cyclesOptions;
-      return runJson(['cycles', projectPath, '--json']);
+      try {
+        return await runJson(['cycles', projectPath, '--json']);
+      } catch (error) {
+        if (error instanceof CodegraphVError && error.code === 1 && error.stdout) {
+          try {
+            const parsed = JSON.parse(error.stdout);
+            if (parsed && Number.isInteger(parsed.count) && Array.isArray(parsed.cycles)) {
+              return parsed;
+            }
+          } catch {
+            throw error;
+          }
+        }
+        throw error;
+      }
     },
     /** @param task: task description; @param contextOptions: format, node cap and code toggle; */
     async context(task, contextOptions = {}) {
@@ -239,7 +254,12 @@ export function createClient(options = {}) {
       }
       if (contextOptions.noCode) args.push('--no-code');
       const stdout = await run(args);
-      return format === 'json' ? JSON.parse(stdout) : stdout;
+      if (format !== 'json') return stdout;
+      try {
+        return JSON.parse(stdout);
+      } catch {
+        throw new CodegraphVError('codegraphV context returned non-JSON output', { stdout });
+      }
     },
     /** @param daemonOptions: no options are required; */
     daemonStatus(daemonOptions = {}) {

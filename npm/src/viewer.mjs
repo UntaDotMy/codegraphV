@@ -112,23 +112,30 @@ export async function startViewer(options = {}) {
           return;
         }
         const body = await readJsonBody(request);
+        if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+          sendJson(response, 400, { error: 'request body must be a JSON object' });
+          return;
+        }
         if (url.pathname === '/api/query') {
           sendJson(response, 200, { results: await client.query(body.search, { limit: body.limit ?? 20 }) });
           return;
         }
         if (url.pathname === '/api/relation') {
-          const kinds = { callers: 'callers', callees: 'callees', impact: 'impact' };
-          if (!kinds[body.kind]) {
+          const kinds = new Set(['callers', 'callees', 'impact']);
+          if (!kinds.has(body.kind)) {
             sendJson(response, 400, { error: 'kind must be callers, callees or impact' });
             return;
           }
-          sendJson(response, 200, { results: await client[body.kind](body.symbol, { limit: 50 }) });
+          const relationOptions = body.kind === 'impact' ? { depth: 2 } : { limit: 50 };
+          if (body.file !== undefined) relationOptions.file = body.file;
+          sendJson(response, 200, { results: await client[body.kind](body.symbol, relationOptions) });
           return;
         }
       }
       sendJson(response, 404, { error: 'not found' });
     } catch (error) {
-      sendJson(response, error.status ?? 500, { error: error.message ?? 'viewer error' });
+      const status = error.status ?? (error instanceof TypeError ? 400 : 500);
+      sendJson(response, status, { error: error.message ?? 'viewer error' });
     }
   }
   const server = createServer(onRequest);

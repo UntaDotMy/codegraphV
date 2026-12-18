@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,9 +14,10 @@ function proof(label, nonce) {
   return createHmac('sha256', token).update(`${label}:${nonce}`).digest('hex');
 }
 
-/** @param honest: whether the fake daemon proves the real token; */
-async function fakeDaemon(honest) {
+/** @param honest: whether the fake daemon proves the real token; @param options: reorder, flood and project override; */
+async function fakeDaemon(honest, options = {}) {
   const received = [];
+  const heldReplies = [];
   /** @param socket: connected fake daemon socket; */
   function onSocket(socket) {
     socket.setEncoding('utf8');
@@ -41,14 +42,29 @@ async function fakeDaemon(honest) {
           assert.equal(message.proof, proof('client', 'a'.repeat(64)));
           socket.write('ok\n');
           stage = 2;
+          if (options.flood) socket.write('x'.repeat(17 * 1024 * 1024));
         } else {
           const result = message.method === 'daemon/status' ? { running: true } : { echoed: message.method };
-          socket.write(`${JSON.stringify({ jsonrpc: '2.0', id: message.id, result })}\n`);
+          const reply = `${JSON.stringify({ jsonrpc: '2.0', id: message.id, result })}\n`;
+          if (options.reorder) {
+            heldReplies.push(reply);
+            if (heldReplies.length === 2) {
+              socket.write(heldReplies[1]);
+              socket.write(heldReplies[0]);
+            }
+          } else {
+            socket.write(reply);
+          }
         }
         index = buffer.indexOf('\n');
       }
     }
     socket.on('data', onData);
+    /** @param error: client disconnect noise, ignored; */
+    function onSocketError(error) {
+      void error;
+    }
+    socket.on('error', onSocketError);
   }
   const server = createServer(onSocket);
   /** @param resolvePromise: settles when listening; @param rejectPromise: settles with the failure; */
@@ -62,10 +78,16 @@ async function fakeDaemon(honest) {
   const endpointPath = join(root, '.codegraphV', 'native-daemon.json');
   writeFileSync(
     endpointPath,
-    JSON.stringify({ pid: 123, port: server.address().port, token, projectPath: root, version: '0.0.16' }),
+    JSON.stringify({
+      pid: 123,
+      port: server.address().port,
+      token,
+      projectPath: options.projectPath ?? root,
+      version: '0.0.16',
+    }),
   );
   chmodSync(endpointPath, 0o600);
-  return { server, root, received };
+  return { server, root, received, endpointPath };
 }
 
 /** @param fake: fake daemon record with received lines; */
@@ -94,6 +116,57 @@ test('squatter without the token never receives it', async () => {
   try {
     await assert.rejects(connectDaemon({ projectPath: fake.root }), /identity proof failed/);
     assert.ok(tokenNeverSent(fake));
+  } finally {
+    fake.server.close();
+  }
+});
+
+test('concurrent requests match replies by id out of order', async () => {
+  const fake = await fakeDaemon(true, { reorder: true });
+  try {
+    const daemon = await connectDaemon({ projectPath: fake.root });
+    const [first, second] = await Promise.all([daemon.request('first'), daemon.request('second')]);
+    assert.equal(first.echoed, 'first');
+    assert.equal(second.echoed, 'second');
+    daemon.close();
+  } finally {
+    fake.server.close();
+  }
+});
+
+test('oversized daemon line is rejected', async () => {
+  const fake = await fakeDaemon(true, { flood: true });
+  try {
+    const daemon = await connectDaemon({ projectPath: fake.root });
+    await assert.rejects(daemon.request('ping'), /too large|closed/);
+    daemon.close();
+  } finally {
+    fake.server.close();
+  }
+});
+
+test('endpoint for another project is refused', async () => {
+  const other = mkdtempSync(join(tmpdir(), 'codegraphv-other-'));
+  const fake = await fakeDaemon(true, { projectPath: other });
+  try {
+    await assert.rejects(connectDaemon({ projectPath: fake.root }), /different project/);
+  } finally {
+    fake.server.close();
+  }
+});
+
+test('symlinked endpoint file is refused on Unix', async (t) => {
+  if (process.platform === 'win32') {
+    t.skip('O_NOFOLLOW check applies on Unix');
+    return;
+  }
+  const fake = await fakeDaemon(true);
+  try {
+    const { renameSync } = await import('node:fs');
+    const realPath = `${fake.endpointPath}.real`;
+    renameSync(fake.endpointPath, realPath);
+    symlinkSync(realPath, fake.endpointPath);
+    await assert.rejects(connectDaemon({ projectPath: fake.root }), /opened safely/);
   } finally {
     fake.server.close();
   }

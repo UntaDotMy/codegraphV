@@ -2,30 +2,75 @@
 import { createClient } from '../src/index.mjs';
 import { startViewer } from '../src/viewer.mjs';
 
-const args = process.argv.slice(2);
-const command = args[0] ?? 'help';
-const projectPath = args.includes('--path') ? args[args.indexOf('--path') + 1] : '.';
+const usage = 'usage: codegraphv <viewer|status|query <symbol>|version> [--path <project>] [--port <port>]';
+
+/** @param message: usage problem to report; */
+function usageError(message) {
+  console.error(`codegraphv: ${message}`);
+  console.error(usage);
+  process.exit(2);
+}
+
+/** @param argv: command-line arguments after the program name; */
+function parseArgs(argv) {
+  const parsed = { command: argv[0], positional: [], projectPath: '.', port: 0 };
+  for (let at = 1; at < argv.length; at += 1) {
+    const arg = argv[at];
+    if (arg === '--path' || arg === '--port') {
+      const value = argv[at + 1];
+      if (value === undefined || value.startsWith('--')) usageError(`${arg} needs a value`);
+      at += 1;
+      if (arg === '--path') {
+        parsed.projectPath = value;
+      } else {
+        parsed.port = Number(value);
+        if (!Number.isInteger(parsed.port) || parsed.port < 0 || parsed.port > 65535) {
+          usageError('--port must be an integer between 0 and 65535');
+        }
+      }
+    } else if (arg.startsWith('-')) {
+      usageError(`unknown option ${arg}`);
+    } else {
+      parsed.positional.push(arg);
+    }
+  }
+  return parsed;
+}
 
 /** @param argv: command-line arguments after the program name; */
 async function main(argv) {
-  void argv;
+  const { command, positional, projectPath, port } = parseArgs(argv);
   /** @param command: selected subcommand; */
+  if (command === 'help' || command === '--help' || command === '-h') {
+    console.log(usage);
+    return;
+  }
+  if (command === undefined) usageError('a command is required');
+  if (!['viewer', 'status', 'query', 'version'].includes(command)) {
+    usageError(`unknown command ${command}`);
+  }
+  if (command === 'query' && positional.length !== 1) {
+    usageError('query needs exactly one symbol');
+  }
+  if (command !== 'query' && positional.length > 0) {
+    usageError(`${command} takes no arguments`);
+  }
   if (command === 'viewer') {
-    const portArg = args.includes('--port') ? Number(args[args.indexOf('--port') + 1]) : 0;
-    const viewer = await startViewer({ projectPath, port: portArg });
+    const viewer = await startViewer({ projectPath, port });
     console.log(`codegraphV viewer: ${viewer.url}`);
     console.log('Loopback only. Press Ctrl+C to stop.');
   } else if (command === 'status') {
     console.log(JSON.stringify(await createClient({ projectPath }).status(), null, 2));
   } else if (command === 'query') {
-    const search = args[1];
-    if (!search) throw new Error('usage: codegraphv query <symbol> [--path <project>]');
-    console.log(JSON.stringify(await createClient({ projectPath }).query(search), null, 2));
+    console.log(JSON.stringify(await createClient({ projectPath }).query(positional[0]), null, 2));
   } else if (command === 'version') {
     console.log(await createClient({ projectPath }).version());
-  } else {
-    console.log('usage: codegraphv <viewer|status|query <symbol>|version> [--path <project>] [--port <port>]');
   }
 }
 
-await main(args);
+try {
+  await main(process.argv.slice(2));
+} catch (error) {
+  console.error(`codegraphv: ${error.message ?? error}`);
+  process.exit(1);
+}

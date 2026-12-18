@@ -33,6 +33,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
+      - name: Install dev dependencies
+        working-directory: npm
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: TypeScript check
+        working-directory: npm
+        run: npm run typecheck
       - name: Package tests
         working-directory: npm
         run: npm test
@@ -43,6 +49,7 @@ jobs:
           cd npm
           npm pack --pack-destination ../artifacts
           ls -l ../artifacts
+          tar -tzf ../artifacts/*.tgz | grep -x 'package/LICENSE'
       - name: Deep-test installed tarball
         shell: bash
         run: |
