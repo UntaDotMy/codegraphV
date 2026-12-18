@@ -64,14 +64,6 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- Exact `explore` now asserts the best recorded path for each relevant
-  named source-target pair (at most four pairs, chosen deterministically;
-  same-clause and multi-hop pairs claim the cap first, redundant subpaths
-  are not re-asserted, and dropped pairs are counted in `truncated=`)
-  instead of one global path, and wide traversal also follows recorded
-  `overrides` edges so they stay in the asserted path. Weaker-tier pairs
-  do not flood a stronger pair, and a question with no connecting path
-  keeps the previous answer.
 - A Go local given a chain that starts with `new(T)` or a struct literal
   now has the type the chain returns, not the type its head writes:
   `sub := new(Route).Host("x").Subrouter()` is a `*Router`, so
@@ -174,6 +166,15 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   diffs statefully so embedded headers cannot spoof files or documentation
   credit, requires substantive qualified documentation, and recursively
   scans include, path, module and symlink targets.
+
+- Exact `explore` now asserts the best recorded path for each relevant
+  named source-target pair (at most four pairs, chosen deterministically;
+  same-clause and multi-hop pairs claim the cap first, redundant subpaths
+  are not re-asserted, and dropped pairs are counted in `truncated=`)
+  instead of one global path, and wide traversal also follows recorded
+  `overrides` edges so they stay in the asserted path. Weaker-tier pairs
+  do not flood a stronger pair, and a question with no connecting path
+  keeps the previous answer.
 
 ### Added
 
