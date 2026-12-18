@@ -108,11 +108,13 @@ fn declared_function_type_types_its_parameters() {
         ("src/scene.ts", SCENE),
         ("src/app.tsx", APP),
         ("src/types.ts", TYPES),
+        ("src/barrel.ts", "export type { OnScene } from './types';"),
         (
             "src/use.tsx",
             "\
 import type { Scene } from './scene';
 import type { OnChange, OnScene, OnShape, Second, Drag, Maybe } from './types';
+import type { OnScene as BarrelOnScene } from './barrel';
 type Local = (thing: Scene) => void;
 export const destructured: OnChange = ({ scene, value }) => {
   scene.mutateElement(value);
@@ -153,6 +155,7 @@ export const inline: (thing: Scene) => void = (x) => {
 export const shaped: OnShape = (x) => {
   x.area();
 };
+export const barrel: BarrelOnScene = (x) => { x.mutateElement(1); };
 export const multiline: OnScene =
   (x) => {
     x.mutateElement(1);
@@ -174,6 +177,7 @@ export const multiline: OnScene =
         "optional",
         "local",
         "inline",
+        "barrel",
         "multiline",
     ] {
         c.is(case, fx.callees(case), &["Scene::mutateElement"]);
@@ -345,4 +349,33 @@ export const plain: OnScene = (x) => {
         .map(|n| format!("{} {}", n.qualified_name, n.file_path.replace('\\', "/")))
         .collect();
     assert_eq!(targets, vec!["Scene::mutateElement src/two/scene.ts".to_string()]);
+}
+
+#[test]
+fn tsx_by_name_fallback_sees_ts_methods() {
+    let fx = index(&[
+        (
+            "src/scene.ts",
+            "export class Scene { mutateElement(id: number) { return id; } }",
+        ),
+        (
+            "src/app.tsx",
+            "export class App { mutateElement(id: number) { return -id; } }",
+        ),
+        (
+            "src/types.ts",
+            "import type { Scene } from './scene'; import type { App } from './app'; export type Either = (thing: Scene | App) => void; export type OnScene = (scene: Scene) => void;",
+        ),
+        (
+            "src/use.tsx",
+            "import type { Either, OnScene } from './types'; declare function other(): any; export const named = (scene: any) => { scene.mutateElement(1); }; export const unnamed = (x: any) => { x.mutateElement(1); }; export const either: Either = (x) => { x.mutateElement(1); }; export const reassigned: OnScene = (x) => { x = other(); x.mutateElement(1); }; export const shadowed: OnScene = (x) => { if (other()) { const x = other(); x.mutateElement(1); } };",
+        ),
+    ]);
+    assert_eq!(fx.callees("named"), vec!["Scene::mutateElement"]);
+    for name in ["unnamed", "either"] {
+        assert_eq!(fx.callees(name), Vec::<String>::new(), "{name}");
+    }
+    for name in ["reassigned", "shadowed"] {
+        assert_eq!(fx.callees(name), vec!["other"], "{name}");
+    }
 }

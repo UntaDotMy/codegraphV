@@ -1550,23 +1550,74 @@ fn function_type_params(
     let mut probe = r.clone();
     probe.file_path = file.to_string();
     let pinned = ts_imported_type_file(alias, &probe, ctx);
-    let candidates: Vec<NodeRef> = ctx
-        .get_nodes_by_name(alias)
-        .iter()
-        .filter(|n| {
-            n.kind == NodeKind::TypeAlias
-                && same_language_family(n.language, r.language)
-                && match &pinned {
-                    Some(f) => &n.file_path == f,
-                    None => n.file_path == file,
+    let mut alias_name = alias.to_string();
+    let mut alias_file = pinned.unwrap_or_else(|| file.to_string());
+    let mut decl = None;
+    for _ in 0..4 {
+        let candidates: Vec<NodeRef> = ctx
+            .get_nodes_by_name(&alias_name)
+            .iter()
+            .filter(|n| {
+                n.kind == NodeKind::TypeAlias
+                    && same_language_family(n.language, r.language)
+                    && n.file_path == alias_file
+            })
+            .cloned()
+            .collect();
+        if candidates.len() == 1 {
+            decl = candidates.into_iter().next();
+            break;
+        }
+        if candidates.len() > 1 {
+            return None;
+        }
+        let lines = lines_of(ctx, &alias_file);
+        let mut next = None;
+        for line in lines.iter().take(400) {
+            let Some(m) = re!(
+                r"^\s*export\s+(?:type\s+)?(\*|\{[^}]*\})\s+from\s+['\"]([^'\"]+)['\"]"
+            )
+            .captures(line)
+            else {
+                continue;
+            };
+            let list = m.text(1).unwrap_or("");
+            let original = if list == "*" {
+                Some(alias_name.clone())
+            } else {
+                list.trim_matches(|c| c == '{' || c == '}')
+                    .split(',')
+                    .filter_map(|item| {
+                        let item = item.trim().strip_prefix("type ").map_or(item.trim(), |i| i.trim());
+                        match item.split_once(" as ") {
+                            Some((orig, exported)) if exported.trim() == alias_name => {
+                                Some(orig.trim().to_string())
+                            }
+                            None if item == alias_name => Some(item.to_string()),
+                            _ => None,
+                        }
+                    })
+                    .next()
+            };
+            if let Some(original) = original {
+                if let Some(resolved) =
+                    ctx.resolve_module_file(m.text(2).unwrap_or(""), &alias_file, r.language)
+                {
+                    next = Some((original, resolved));
+                    break;
                 }
-        })
-        .cloned()
-        .collect();
-    if candidates.len() != 1 {
-        return None;
+            }
+        }
+        let Some((original, resolved)) = next else {
+            return None;
+        };
+        alias_name = original;
+        alias_file = resolved;
     }
-    let decl = &candidates[0];
+    let Some(decl) = decl else {
+        return None;
+    };
+    let decl = &decl;
     let lines = lines_of(ctx, &decl.file_path);
     let from = (decl.start_line as usize).saturating_sub(1);
     let to = (decl.end_line as usize).min(lines.len());
@@ -1575,7 +1626,7 @@ fn function_type_params(
     }
     let joined = lines[from..to].join("\n");
     let head = Re::cached(
-        &format!(r"\btype\s+{}\b", escape_regex(alias)),
+        &format!(r"\btype\s+{}\b", escape_regex(&alias_name)),
         "",
     )
     .find(&joined)?;
