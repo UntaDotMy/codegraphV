@@ -153,7 +153,7 @@ fn install_writes_codegraphv_and_leaves_the_originals_entries() {
     assert_eq!(cj["mcpServers"]["codegraphV"]["args"], json!(["serve", "--mcp"]));
     let st: Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
     let allow: Vec<&str> = st["permissions"]["allow"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    assert!(allow.contains(&"mcp__codegraph__*") && allow.contains(&"mcp__codegraphV__*"), "{allow:?}");
+    assert!(allow.contains(&"mcp__codegraph__*") && allow.contains(&"mcp__codegraphV__codegraphV_explore") && !allow.contains(&"mcp__codegraphV__*"), "{allow:?}");
     let hooks: Vec<&str> = st["hooks"]["UserPromptSubmit"]
         .as_array()
         .unwrap()

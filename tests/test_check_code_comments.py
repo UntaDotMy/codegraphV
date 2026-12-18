@@ -83,6 +83,15 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertIn("C003", self.codes(self.scan("sample.js", "const run = x => x;\n")))
         self.assertEqual([], self.scan("sample.js", "run(x);\n"))
 
+    def test_site_source_classification(self):
+        self.assertFalse(CHECKER.is_source(Path("page.mdx")))
+        self.assertEqual([], self.scan("tokens.css", "a {\n\tcolor: var(--cgv-ink);\n}\n"))
+        self.assertIn("C002", self.codes(self.scan("tokens.css", "/* Summary explains logic. */\na { color: red; }\n")))
+        self.assertEqual([], self.scan("sample.mjs", "for (const x of y) {}\nfor (let i = 0; i < 3; i++) {}\nif (!x) {}\nwhile (x < 3) {}\n"))
+        self.assertIn("C003", self.codes(self.scan("sample.js", "class S {\n  if(x) {}\n}\n")))
+        self.assertEqual([], self.scan("sample.mjs", "function f() { return (Math.max(1, 2)); }\n"))
+        self.assertIn("C003", self.codes(self.scan("sample.mjs", "function make() { return (x) => x; }\n")))
+
     def test_yaml_comment(self):
         self.assertIn("C002", self.codes(self.scan("ci.yml", "# Explains the job.\nname: ci\n")))
 
@@ -1546,6 +1555,78 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertNotIn("C003", self.codes(self.scan("lib.rs", after_html_comment)), after_html_comment)
         py_real = "def g(value):\n    \"\"\"Summary.\n\n    @param value: v.\n    \"\"\"\n    pass\n"
         self.assertNotIn("C003", self.codes(self.scan("sample.py", py_real)), py_real)
+
+    def test_param_in_non_rendered_html_earns_no_credit(self):
+        for name, text in (
+            ("lib.rs", "/// <svg><defs><font color=red data-x='y>@param value: v. z='w'>x</font></defs></svg>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <svg><defs><font color=red data-x=    'y>@param value: v.</font></defs></svg>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <script>@param value: v.</script>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <style>@param value: v.</style>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <template>@param value: v.</template>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <title>@param value: v.</title>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <SCRIPT>@param value: v.</SCRIPT>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <script type=\"text/plain\">\n/// @param value: v.\n/// </script>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <span title=\"@param value: v.\">x</span>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <img alt='@param value: v.'>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// @param <script>value</script>: v.\nfn g(value: u8) {}\n"),
+            ("sample.js", "/** <span data-note=\"@param value: v.\">x</span> */\nfunction g(value) {}\n"),
+            ("sample.py", "def g(value):\n    \"\"\"<script>@param value: v.</script>\"\"\"\n    pass\n"),
+            ("lib.rs", "/// <template><template></template>@param value: v.</template>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <div hidden>@param value: v.</div>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <div hidden class=\"x\">@param value: v.</div>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <div style = \"display:none\">@param value: v.</div>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <div hidden=\"hidden\"><div></div>@param value: v.</div>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <span style=\"display:none\">@param value: v.</span>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <span style='display : none !important'>@param value: v.</span>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <div style=\"color:red;display:NONE\"><div></div>@param value: v.</div>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <div hidden>@param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <span style=\"display:none ! important\">@param value: v.</span>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <span style=\"display:/*x*/none\">@param value: v.</span>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <span style=\"display&#58;none\">@param value: v.</span>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <span style=\"display:n\\6fne\">@param value: v.</span>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <span style=\"display:none;display:banana\">@param value: v.</span>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <span style=\"display:none\" style=\"display:block\">@param value: v.</span>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <span style=\"content:'/*';display:none\">@param value: v.</span>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <span style=\"display:none;display:banana()\">@param value: v.</span>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <span style=\"--x:none;display:var(--x)\">@param value: v.</span>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <div hidden style=\"display:revert\">@param value: v.</div>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <div hidden><template></div></template>@param value: v.</div>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <div hidden><script>var s=\"</div>\";</script>@param value: v.</div>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <div hidden style=\"display:block block\">@param value: v.</div>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <span style=\"--X:none;display:var(--X) !important\">@param value: v.</span>\nfn g(value: u8) {}\n"),
+            ("sample.js", "/** <div hidden>@param value: v.</div> */\nfunction g(value) {}\n"),
+            ("sample.py", "def g(value):\n    \"\"\"<span style=\\\"display:none\\\">@param value: v.</span>\"\"\"\n    pass\n"),
+        ):
+            self.assertIn("C003", self.codes(self.scan(name, text)), text)
+        for name, text in (
+            ("lib.rs", "/// <svg><defs><font color=red'>@param value: v.</font></defs></svg>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <svg><defs><font data-x=don't color=red>@param value: v.</font></defs></svg>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <svg><defs><font color=red '>@param value: v.</font></defs></svg>\nfn g(value: u8) {}\n"),
+            ("lib.rs", '/// <svg><defs><font color=red ">@param value: v.</font></defs></svg>\nfn g(value: u8) {}\n'),
+            ("lib.rs", "/// <svg><defs><font color=red ='>@param value: v.</font></defs></svg>\nfn g(value: u8) {}\n"),
+            ("lib.rs", '/// <svg><defs><font color=red \'"> @param value: v.</font></defs></svg>\nfn g(value: u8) {}\n'),
+            ("lib.rs", "/// <div\u00a0hidden>@param value: v.</div>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <div hidden\u00a0>@param value: v.</div>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <div hidden\u000b>@param value: v.</div>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <span>@param value: v.</span>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <a href=\"https://example.invalid\">@param value: v.</a>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// @param <code>value</code>: v.\nfn g(value: u8) {}\n"),
+            ("sample.js", "/** @param {Array<string>} value - v. */\nfunction g(value) {}\n"),
+            ("lib.rs", "/// @param value: a < b and c > d.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <p hidden>text</p> @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <div style=\"display:block\">@param value: v.</div>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <div data-hidden title=\"hidden\">@param value: v.</div>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <div hidden style=\"display:block\">@param value: v.</div>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <span style=\"display:block\" style=\"display:none\">@param value: v.</span>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <span style=\"display:no/**/ne\">@param value: v.</span>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <span style=\"display:none;display:inline flow-root\">@param value: v.</span>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <div hidden style=\"all:initial\">@param value: v.</div>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <div hidden style=\"--x:banana;display:var(--x)\">@param value: v.</div>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <p hidden><div>@param value: v.</div>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <template>x</template> @param value: v.\nfn g(value: u8) {}\n"),
+            ("lib.rs", "fn run() { let x = 1;\u000b\n /// @param value: v.\n let f = |value: u8| value;\n}\n"),
+        ):
+            self.assertEqual([], self.scan(name, text), text)
 
 if __name__ == "__main__":
     unittest.main()

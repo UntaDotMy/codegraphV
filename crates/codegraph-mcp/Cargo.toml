@@ -1,6 +1,6 @@
 [package]
 name = "codegraph-mcp"
-description = "Native CodeGraph MCP protocol and user-facing retrieval tools"
+description = "Native codegraphV MCP protocol and user-facing retrieval tools"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

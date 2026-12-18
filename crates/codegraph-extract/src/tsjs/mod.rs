@@ -255,6 +255,8 @@ pub struct Walker<'t> {
     /// The function of a `module.exports = {…}` member being extracted: the module exports it
     /// (#2966). Mirrors TreeSitterExtractor.exportedMemberFn.
     exported_member_fn: Option<usize>,
+    /// Type-position references already emitted, by (from row, name, line, column).
+    type_refs_seen: HashSet<(u32, String, u32, u32)>,
 }
 
 const MAX_VALUE_REF_NODES: usize = 20_000;
@@ -263,11 +265,8 @@ pub fn extract(file_path: &str, source: &str, language: &str) -> Result<EmitOut,
     extract_with_text(file_path, source, source, language)
 }
 
-/// [`extract`] parsing `source` and reading every text it stores from `as_written`, the file as
-/// written. A preParse that renames at the same length (a reserved word as a JSX name, see
-/// `preparse/jsx_reserved.rs`) gives the grammar names it reads, and nothing it renamed reaches
-/// the graph: the two texts differ only inside the renamed names, so every node's byte range
-/// means the same in both.
+/// [`extract`] parsing `source` while stored text is read from `as_written`, the same-length file text.
+/// @param file_path: path stored on nodes; @param source: text parsed; @param as_written: text stored; @param language: language id.
 pub fn extract_with_text(file_path: &str, source: &str, as_written: &str, language: &str) -> Result<EmitOut, String> {
     if source.len() != as_written.len() {
         return Err(format!("{file_path}: the parsed text and the text as written differ in length"));
@@ -303,6 +302,7 @@ pub fn extract_with_text(file_path: &str, source: &str, as_written: &str, langua
         owns_objects: variant.is_chain() && !util::is_generated_file(file_path) && !util::is_minified_content(file_path, source),
         scope_declarations: HashMap::new(),
         exported_member_fn: None,
+        type_refs_seen: HashSet::new(),
     };
 
     // File node (TreeSitterExtractor.extract): id `file:<path>`, endLine =
