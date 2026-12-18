@@ -161,6 +161,18 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   project method guessed by name; a window value, an own `document`
   parameter and a dependency-injection lookup handed a project class
   keep the previous reading. Reindex to pick up the corrected edges.
+- The code comment gate no longer grants `@param` credit for text that is
+  not rendered as documentation: content of HTML `script`, `style`,
+  `template` (including nested templates), `title`, `iframe`, `noembed`
+  and `noframes` elements; content hidden by the `hidden` attribute
+  (including `hidden="until-found"`), `display: none`,
+  `content-visibility: hidden` or `visibility: hidden`/`collapse`
+  (a descendant that restores `visibility: visible` keeps its credit);
+  SVG `defs` and non-HTML MathML `annotation-xml` content, subject to
+  HTML breakout elements such as `font` with `color`, `face` or `size`;
+  bogus comments and HTML-context CDATA; and `@param` text inside HTML
+  tag attributes. Visible text inside ordinary HTML elements, `xmp`,
+  `plaintext` and `textarea`, and foreign text elements keeps its credit.
 - Express routes registered on an app or router under any name are now
   indexed: `const routes = Router()`,
   `export const usersRouter = express.Router()`, a typed parameter such as
