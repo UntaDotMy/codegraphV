@@ -28,7 +28,7 @@ const stars = await getStarsLabel();
 		<title>codegraphV — Trace code. Query the map.</title>
 		<meta
 			name="description"
-			content="One native Rust binary maps symbols and edges for coding agents. Measured accuracy, stated plainly."
+			content="One native Rust binary maps symbols and edges for coding agents, with compact MCP discovery and measured retrieval accuracy."
 		/>
 		<meta property="og:title" content="codegraphV" />
 		<meta property="og:description" content="Trace code. Query the map." />
@@ -70,7 +70,7 @@ const stars = await getStarsLabel();
 				<h1>Trace code. Query the map.</h1>
 				<p class="lede">
 					One native Rust binary maps symbols and edges for coding agents.
-					No npm, JavaScript API, browser viewer or telemetry.
+					CLI and MCP surfaces run locally with no telemetry.
 				</p>
 				<GraphTrace />
 				<div class="install-row">
@@ -108,7 +108,7 @@ const stars = await getStarsLabel();
 				<p class="section-no">01 — How it works</p>
 				<FeatureRow index="01" title="Parse" text="Tree-sitter symbols and edges, indexed locally in SQLite." />
 				<FeatureRow index="02" title="Query" text="Nine MCP tools answer callers, callees and impact questions." />
-				<FeatureRow index="03" title="Ship" text="One x64 native binary. No Node, npm or telemetry." />
+				<FeatureRow index="03" title="Ship" text="One native binary for Windows, macOS and Linux, with local indexing and no telemetry." />
 			</section>
 
 			<AccuracyMeter />

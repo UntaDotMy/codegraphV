@@ -69,7 +69,7 @@ export default defineConfig({
 					label: 'Guides',
 					items: [
 						{ label: 'Indexing a Project', slug: 'guides/indexing' },
-						{ label: 'No Browser Viewer', slug: 'guides/viewer' },
+						{ label: 'Explore the Graph', slug: 'guides/viewer' },
 						{ label: 'Framework Routes', slug: 'guides/framework-routes' },
 						{ label: 'Affected Tests in CI', slug: 'guides/affected-tests' },
 					],
@@ -80,7 +80,7 @@ export default defineConfig({
 						{ label: 'MCP Server', slug: 'reference/mcp-server' },
 						{ label: 'Integrations', slug: 'reference/integrations' },
 						{ label: 'CLI', slug: 'reference/cli' },
-						{ label: 'API', slug: 'reference/api' },
+						{ label: 'Programmatic Surfaces', slug: 'reference/api' },
 						{ label: 'Languages', slug: 'reference/languages' },
 					],
 				},
