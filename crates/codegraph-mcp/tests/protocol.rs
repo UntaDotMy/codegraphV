@@ -82,8 +82,17 @@ fn no_root_schema_keeps_project_path_compact_on_all_nine_tools() {
             if required.iter().all(|v| v != name) {
                 assert!(
                     name == "line"
-                        || !matches!(property["type"].as_str(), Some("number" | "boolean")),
+                        || name == "column"
+                        || !matches!(
+                            property["type"].as_str(),
+                            Some("number" | "boolean" | "integer")
+                        ),
                     "{}: {name} keeps a compacted type",
+                    definition["name"]
+                );
+                assert!(
+                    property.get("minimum").is_none(),
+                    "{}: {name} keeps a compacted minimum",
                     definition["name"]
                 );
             }
@@ -99,8 +108,8 @@ fn no_root_schema_keeps_project_path_compact_on_all_nine_tools() {
     );
     let compact = serde_json::to_string(&definitions).unwrap();
     assert!(
-        compact.len() <= 1703,
-        "no-root tools compact is {} bytes, over the 1703 budget",
+        compact.len() <= 1724,
+        "no-root tools compact is {} bytes, over the 1724 budget",
         compact.len()
     );
     let indexed = codegraph_mcp::tools::tool_definitions(false);
@@ -116,7 +125,11 @@ fn no_root_schema_keeps_project_path_compact_on_all_nine_tools() {
         .iter()
         .find(|d| d["name"] == "codegraphV_search")
         .unwrap();
-    assert_eq!(search["inputSchema"]["properties"]["limit"]["type"], "number");
+    assert_eq!(search["inputSchema"]["properties"]["limit"], json!({}));
+    assert_eq!(
+        search["inputSchema"]["properties"]["offset"],
+        json!({"type": "integer", "minimum": 0})
+    );
 }
 
 #[test]

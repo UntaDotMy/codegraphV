@@ -37,9 +37,10 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - Numeric MCP tool properties (`limit`, `depth`, `maxFiles` and the like)
-  advertise as bare properties, like the compact `projectPath`, so adding
-  the typed `offset` (integer, minimum 0) keeps the tools list inside its
-  compact size budget; the server still parses and clamps numeric values.
+  advertise as bare properties, like the compact `projectPath`. The indexed
+  `offset` stays typed (integer, minimum 0), while no-root discovery compacts
+  `offset` to a bare property too, keeping that tools list inside its
+  1,724-byte budget; the server still parses and clamps numeric values.
 - The MCP `initialize` envelope no longer carries an inline `serverInfo`
   icon. The base64 SVG icon was optional in MCP and cost 386 o200k / 449
   cl100k tokens in every session (measured 2026-12-16); `serverInfo` now
@@ -57,9 +58,9 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - No-root MCP discovery is more compact: optional numeric and boolean
   property types are no longer advertised when there is no default
   project, while tool names, required arguments, enums and the strict
-  `line`/`column` types stay and the handler still validates values,
+  `column` type stay and the handler still validates values,
   including "true"/"false" boolean strings. The compact no-root tools
-  list falls from 1,902 to 1,703 bytes; indexed discovery is unchanged.
+  list falls from 1,902 to 1,724 bytes.
 
 ### Fixed
 
@@ -77,6 +78,15 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `sub.Path(...)` reaches `Router`'s `Path`. The same holds when the
   chain is broken after its `.`s across lines. A local given the head
   alone (`x := new(T)`, `x := &T{...}`) keeps the written type.
+- Express routes registered on an app or router under any name are now
+  indexed: `const routes = Router()`,
+  `export const usersRouter = express.Router()`, a typed parameter such as
+  `function register(api: Router)`, import aliases, `express-promise-router`,
+  JSDoc types and the forms TypeScript and Babel compile an import to. A
+  receiver the file does not show to be an app or router, such as an HTTP
+  client, a cache or a map, still registers no route, and a registration on
+  a router named like a client is no longer read as a client request.
+  Re-index Express projects after upgrading.
 - Exact `callers`, `callees`, `impact` and `explore` now treat a function
   handed on as a value as registration context rather than dispatch: it is
   not asserted as a call, not listed as a call site and does not extend
@@ -108,6 +118,11 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Upgrade and rollback version probes now retry briefly when the executable
   is busy (`ETXTBSY`), instead of treating a transient freshly written binary
   as broken.
+- Exact `callers`, `callees` and `impact` now assert every distinct
+  same-name definition that is call-linked, instead of one representative
+  per name with the rest counted under `~also`. Distinct definitions in
+  different files are distinct facts; only identical assertion lines are
+  deduplicated, and a same-name call edge (`run -> run`) is asserted.
 - The code comment checker now distinguishes inline Rust closures from
   stored closures across binding, container, field, return, tail and
   storing-call contexts, including typed closure parameters and channel
