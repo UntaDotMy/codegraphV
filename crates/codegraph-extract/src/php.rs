@@ -888,9 +888,8 @@ impl<'t> Walker<'t> {
                 | "require_once_expression"
         ) {
             // phpStaticIncludePath: a string literal, or literals appended to
-            // the file's own directory (upstream #3298); every other dynamic
-            // form (`$_SERVER['DOCUMENT_ROOT'] . '/x'`, `$var`, interpolation)
-            // emits NOTHING.
+            // the file's own directory or to `$_SERVER['DOCUMENT_ROOT']`
+            // (upstream #3298); every other dynamic form emits NOTHING.
             let Some(module_name) = self.php_static_include_path(node) else { return };
             if module_name.is_empty() {
                 return;
@@ -997,7 +996,9 @@ impl<'t> Walker<'t> {
             arg = arg.named_child(0)?;
         }
         if arg.kind() == "binary_expression" {
-            return self.php_directory_include_path(arg);
+            return self
+                .php_directory_include_path(arg)
+                .or_else(|| self.php_document_root_include_path(arg));
         }
         self.php_literal_text(arg).map(str::to_string)
     }
@@ -1022,6 +1023,49 @@ impl<'t> Walker<'t> {
         content.map(|c| self.text(c))
     }
 
+    /// Literals appended after a concat head, as one `/`-led path.
+    /// @param tail concat parts after the head.
+    fn php_concat_rest(&self, tail: &[Node<'t>]) -> Option<String> {
+        let mut rest = String::new();
+        for part in tail {
+            if let Some(literal) = self.php_literal_text(*part) {
+                rest.push_str(literal);
+                continue;
+            }
+            let text = self.text(*part);
+            if text.strip_prefix('\\').unwrap_or(text) == "DIRECTORY_SEPARATOR" {
+                rest.push('/');
+            } else {
+                return None;
+            }
+        }
+        (rest.starts_with('/') && !rest.ends_with('/')).then_some(rest)
+    }
+
+    /// `$_SERVER['DOCUMENT_ROOT'] . '/inc/a.php'` (upstream #3298), kept in that
+    /// written form so resolution can infer or read the configured web root.
+    /// @param expr the include argument concatenation.
+    fn php_document_root_include_path(&mut self, expr: Node<'t>) -> Option<String> {
+        let parts = php_concat_parts(expr, self.src)?;
+        let (head, tail) = parts.split_first()?;
+        if tail.is_empty() {
+            return None;
+        }
+        let squeezed: String = self.text(*head).chars().filter(|c| !is_js_space(*c)).collect();
+        if !matches!(
+            squeezed.as_str(),
+            "$_SERVER['DOCUMENT_ROOT']"
+                | "$_SERVER[\"DOCUMENT_ROOT\"]"
+                | "($_SERVER['DOCUMENT_ROOT'])"
+                | "($_SERVER[\"DOCUMENT_ROOT\"])"
+        ) {
+            return None;
+        }
+        let rest = self.php_concat_rest(tail)?;
+        let whole_segments = rest.split('/').skip(1).all(|seg| !seg.is_empty());
+        whole_segments.then(|| format!("$_SERVER['DOCUMENT_ROOT']{rest}"))
+    }
+
     /// phpDirectoryIncludePath (upstream #3298): `__DIR__ . '/inc/a.php'`,
     /// `dirname(__FILE__) . DIRECTORY_SEPARATOR . 'a.php'` — string literals
     /// (and `DIRECTORY_SEPARATOR`, read as `/`) appended to the including
@@ -1043,22 +1087,7 @@ impl<'t> Walker<'t> {
         if dirname_arg.is_some() && !qualified && self.php_shadows_dirname() {
             return None;
         }
-        let mut rest = String::new();
-        for part in tail {
-            if let Some(literal) = self.php_literal_text(*part) {
-                rest.push_str(literal);
-                continue;
-            }
-            let text = self.text(*part);
-            if text.strip_prefix('\\').unwrap_or(text) == "DIRECTORY_SEPARATOR" {
-                rest.push('/');
-            } else {
-                return None;
-            }
-        }
-        if !rest.starts_with('/') || rest.ends_with('/') {
-            return None;
-        }
+        let rest = self.php_concat_rest(tail)?;
         // `__DIR__` and `dirname(__FILE__)` are the file's directory;
         // `dirname(__DIR__)` is one up; a levels argument climbs that many
         // from `__FILE__` (one more from `__DIR__`). A levels number past u64

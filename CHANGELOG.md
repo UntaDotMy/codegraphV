@@ -33,13 +33,13 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   rows sort before test rows within each relation rank. `files` and
   `impact` take no `limit`, so they take no `offset` either: narrow them
   with `path`/`pattern`/`maxDepth` and `file`/`depth`.
-- PHP web-root inference (upstream #3298): the folder
-  `$_SERVER['DOCUMENT_ROOT']` names is worked out from a project's own
-  includes only on clear evidence (at least three different paths placed on
-  files, at twice any rival folder's count), with the snapshot a later sync
-  compares. This slice ports the inference and its regression cases only;
-  `codegraph.json` `webRoot`, extraction and resolution wiring follow, so
-  such includes still link nothing yet.
+- PHP web-root inference (upstream #3298): an include appended to
+  `$_SERVER['DOCUMENT_ROOT']` now links to its file under the web root
+  `codegraph.json` names with `webRoot`, or under the folder worked out
+  from a project's own includes only on clear evidence (at least three
+  different paths placed on files, at twice any rival folder's count).
+  With neither, such an include abstains and links nothing rather than
+  guessing a relative file. Re-index PHP projects after upgrading.
 
 ### Changed
 
@@ -47,7 +47,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   advertise as bare properties, like the compact `projectPath`. The indexed
   `offset` stays typed (integer, minimum 0), while no-root discovery compacts
   `offset` to a bare property too, keeping that tools list inside its
-  1,724-byte budget; the server still parses and clamps numeric values.
+  1,703-byte budget; the server still parses and clamps numeric values.
 - Release builds now use fat LTO with one codegen unit instead of thin LTO
   with sixteen codegen units, trading longer release build time for a
   smaller binary. Runtime behaviour and output are unchanged.
@@ -66,12 +66,13 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   2026-12-16, the no-root tools list fell from 545 to 491 o200k tokens
   (508 to 454 cl100k). With a default project the advertised schema is
   unchanged.
-- No-root MCP discovery is more compact: optional numeric and boolean
-  property types are no longer advertised when there is no default
-  project, while tool names, required arguments, enums and the strict
-  `column` type stay and the handler still validates values,
-  including "true"/"false" boolean strings. The compact no-root tools
-  list falls from 1,902 to 1,724 bytes.
+- No-root MCP discovery is more compact: optional numeric, boolean and
+  string property types are no longer advertised when there is no default
+  project, while tool names, required arguments and their types, enums,
+  the `offset` property and the strict `column` type stay and the handler
+  still validates values, including "true"/"false" boolean strings. The
+  compact no-root tools list falls from 1,902 to 1,573 bytes, inside its
+  1,703-byte budget.
 
 ### Fixed
 
