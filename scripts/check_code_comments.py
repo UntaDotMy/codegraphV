@@ -2689,13 +2689,8 @@ class _TagMatch:
     """HTML tag match with regex-style groups."""
 
     def __init__(self, source, start, end, slash, name, attrs):
-        """@param source: scanned text.
-        @param start: match start offset.
-        @param end: match end offset.
-        @param slash: closing slash or empty.
-        @param name: tag name.
-        @param attrs: attribute text.
-        """
+        """@param source: text. @param start: start. @param end: end.
+        @param slash: slash. @param name: tag. @param attrs: attributes."""
         self._source, self._start, self._end = source, start, end
         self._groups = (source[start:end], slash, name, attrs)
 
@@ -2716,17 +2711,15 @@ class _TagScanner:
     """HTML tag tokenizer: quotes open only in attribute value position."""
 
     def _parse(self, source, start):
-        """@param source: scanned text.
-        @param start: offset of the opening bracket.
-        """
+        """@param source: scanned text. @param start: bracket offset."""
         index = start + 1
         slash = ""
         if index < len(source) and source[index] == "/":
             slash, index = "/", index + 1
-        if index >= len(source) or not source[index].isalpha():
+        if index >= len(source) or not ("a" <= source[index].lower() <= "z"):
             return None, False
         name_start = index
-        while index < len(source) and not source[index].isspace() and source[index] not in "/>":
+        while index < len(source) and source[index] not in " \t\n\f\r/>":
             index += 1
         name, attrs_start, state = source[name_start:index], index, "before_name"
         while index < len(source):
@@ -2739,7 +2732,7 @@ class _TagScanner:
                 continue
             if char == ">":
                 return _TagMatch(source, start, index + 1, slash, name, source[attrs_start:index]), False
-            if char.isspace():
+            if char in " \t\n\f\r":
                 state = "before_value" if state == "before_value" else "after_name" if state == "name" else "before_name" if state in {"unquoted", "after_quoted"} else state
             elif state == "before_name":
                 state = "before_name" if char == "/" else "name"
@@ -2755,9 +2748,7 @@ class _TagScanner:
         return None, False
 
     def search(self, source, pos=0):
-        """@param source: scanned text.
-        @param pos: search start offset.
-        """
+        """@param source: scanned text. @param pos: start offset."""
         index = source.find("<", pos)
         while index >= 0:
             match, _ = self._parse(source, index)
@@ -2767,9 +2758,7 @@ class _TagScanner:
         return None
 
     def finditer(self, source, pos=0):
-        """@param source: scanned text.
-        @param pos: search start offset.
-        """
+        """@param source: scanned text. @param pos: start offset."""
         index = pos
         while True:
             match = self.search(source, index)
@@ -2779,9 +2768,7 @@ class _TagScanner:
             index = match.end()
 
     def unterminated(self, source, pos=0):
-        """@param source: scanned text.
-        @param pos: search start offset.
-        """
+        """@param source: scanned text. @param pos: start offset."""
         index = source.find("<", pos)
         while index >= 0:
             match, bad = self._parse(source, index)
