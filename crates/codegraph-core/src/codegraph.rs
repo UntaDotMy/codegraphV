@@ -211,6 +211,8 @@ pub struct CodeGraph {
     resolver: std::cell::OnceCell<ReferenceResolver>,
     /// Cross-process write lock (CLI, MCP, git hooks).
     file_lock: RefCell<FileLock>,
+    /// Only `recreate` hands over an acquired lock, for the first `index_all`.
+    has_rebuild_lock: Cell<bool>,
     /// True while an index/sync is on the stack — the port of the in-process index mutex.
     indexing: Cell<bool>,
     /// Set when this instance followed a database replaced on disk (#1902): the next sync that
@@ -237,7 +239,14 @@ fn synth_min_interval() -> Option<Duration> {
 
 impl CodeGraph {
     fn from_store(store: Rc<Store>, project_root: String) -> CodeGraph {
-        let file_lock = FileLock::new(Path::new(&crate::directory::get_code_graph_dir(&project_root)).join("codegraph.lock"));
+        Self::from_store_with_lock(store, project_root, None)
+    }
+
+    /// Build an instance, optionally taking over a lock `recreate` acquired.
+    /// @param store: open store. @param project_root: resolved root. @param rebuild_lock: held lock, if any.
+    fn from_store_with_lock(store: Rc<Store>, project_root: String, rebuild_lock: Option<FileLock>) -> CodeGraph {
+        let has_rebuild_lock = rebuild_lock.is_some();
+        let file_lock = rebuild_lock.unwrap_or_else(|| FileLock::new(Path::new(&crate::directory::get_code_graph_dir(&project_root)).join("codegraph.lock")));
         let orchestrator = Self::wire_layers(&store, &project_root);
         CodeGraph {
             watcher:None,full_syncs:None,watch_readers:std::cell::OnceCell::new(),last_watch_revision:Cell::new(0),
@@ -246,6 +255,7 @@ impl CodeGraph {
             orchestrator,
             resolver: std::cell::OnceCell::new(),
             file_lock: RefCell::new(file_lock),
+            has_rebuild_lock: Cell::new(has_rebuild_lock),
             indexing: Cell::new(false),
             pending_full_reconcile: Cell::new(false),
             last_synthesis_at: Cell::new(None),
@@ -328,14 +338,22 @@ impl CodeGraph {
             return Err(CodeGraphError::other(format!("CodeGraphV not initialized in {root}. Run init() first.")));
         }
         let db_path = database_path(Path::new(&root));
-        if let Err(err) = remove_database_files(&db_path) {
-            return Err(CodeGraphError::other(format!(
+        // Lock before replacing the database (upstream 9e729910): a busy lock
+        // leaves the index untouched; the instance holds it to first index_all.
+        let mut lock = FileLock::new(Path::new(&crate::directory::get_code_graph_dir(&root)).join("codegraph.lock"));
+        if lock.acquire().is_err() {
+            return Err(lock_unavailable("Could not acquire file lock - another process may be indexing".into()));
+        }
+        let rebuilt = remove_database_files(&db_path)
+            .map_err(|err| CodeGraphError::other(format!(
                 "Could not rebuild the index — the database file is in use ({err}). Stop any running CodeGraphV MCP server/daemon for this project and retry, or remove the {} directory and run \"codegraphV init\".",
                 crate::directory::get_code_graph_dir(&root)
-            )));
+            )))
+            .and_then(|()| Store::initialize(&db_path).map_err(CodeGraphError::from));
+        match rebuilt {
+            Ok(store) => Ok(Self::from_store_with_lock(Rc::new(store), root, Some(lock))),
+            Err(err) => { lock.release(); Err(err) }
         }
-        let store = Store::initialize(&db_path)?;
-        Ok(Self::from_store(Rc::new(store), root))
     }
 
     /// Check if a directory has been initialized as a CodeGraph project.
@@ -488,7 +506,9 @@ impl CodeGraph {
     pub fn index_all(&mut self, options: &IndexOptions, mut on_progress: Option<ProgressFn<'_>>, signal: Option<&AtomicBool>) -> Result<IndexResult> {
         let _guard = self.begin_indexing()?;
         let started = Instant::now();
-        if self.file_lock.borrow_mut().acquire().is_err() {
+        // A rebuild lock from `recreate` is already ours; taking it again would
+        // see our own live PID in the lock file and refuse.
+        if !self.has_rebuild_lock.replace(false) && self.file_lock.borrow_mut().acquire().is_err() {
             return Ok(Self::failed_index_result("Could not acquire file lock - another process may be indexing"));
         }
 
