@@ -46,6 +46,10 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The detached-spawn process-group test no longer reads the child's report
+  file before the child has written it: the shell creates the file before
+  `ps` runs, so the test now waits for both reported numbers instead of
+  failing on an empty read.
 - Exact `callers`, `callees`, `impact` and `explore` now treat a function
   handed on as a value as registration context rather than dispatch: it is
   not asserted as a call, not listed as a call site and does not extend
