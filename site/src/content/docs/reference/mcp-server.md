@@ -41,8 +41,10 @@ Each also has a CLI equivalent (`codegraph node` / `query` / `callers` / `callee
 
 In codegraphV, `codegraphV_search`, `codegraphV_callers` and
 `codegraphV_callees` page with `limit` plus `offset` (integer, minimum 0,
-default 0) past the 100-row cap; a truncated text answer names the exact
-next offset, and relation JSON carries `offset` and `nextOffset`.
+default 0 in indexed discovery; bare in compact no-root discovery, where
+the server still parses and clamps it) past the 100-row cap; a truncated
+text answer names the exact next offset, and relation JSON carries
+`offset` and `nextOffset`.
 Non-test caller/callee rows sort before test rows within each relation
 rank. `codegraphV_files` and `codegraphV_impact` take no `limit`, so no
 `offset`: narrow them with `path`/`pattern`/`maxDepth` and

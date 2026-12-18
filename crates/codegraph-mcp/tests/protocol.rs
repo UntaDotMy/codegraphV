@@ -79,13 +79,19 @@ fn no_root_schema_keeps_project_path_compact_on_all_nine_tools() {
         let schema = &definition["inputSchema"];
         let required = schema["required"].as_array().cloned().unwrap_or_default();
         for (name, property) in schema["properties"].as_object().unwrap() {
-            if required.iter().all(|v| v != name) {
+            if required.iter().any(|v| v == name) {
+                assert_eq!(property["type"], "string", "{}: {name}", definition["name"]);
+            } else if name == "column" {
+                assert_eq!(property["type"], "integer", "{}: {name}", definition["name"]);
+            } else {
                 assert!(
-                    name == "line"
-                        || !matches!(property["type"].as_str(), Some("number" | "boolean")),
-                    "{}: {name} keeps a compacted type",
+                    property.get("type").is_none() && property.get("minimum").is_none(),
+                    "{}: {name} keeps a compacted type or bound: {property}",
                     definition["name"]
                 );
+            }
+            if name == "offset" {
+                assert_eq!(property, &json!({}), "{}: offset", definition["name"]);
             }
         }
     }
@@ -112,11 +118,26 @@ fn no_root_schema_keeps_project_path_compact_on_all_nine_tools() {
             definition["name"]
         );
     }
+    for name in ["codegraphV_search", "codegraphV_callers", "codegraphV_callees"] {
+        let tool = indexed.iter().find(|d| d["name"] == name).unwrap();
+        let properties = &tool["inputSchema"]["properties"];
+        assert_eq!(properties["limit"], json!({}), "{name}: limit");
+        assert_eq!(properties["offset"]["type"], "integer", "{name}: offset");
+        assert_eq!(properties["offset"]["minimum"], 0, "{name}: offset");
+    }
     let search = indexed
         .iter()
         .find(|d| d["name"] == "codegraphV_search")
         .unwrap();
-    assert_eq!(search["inputSchema"]["properties"]["limit"]["type"], "number");
+    assert_eq!(search["inputSchema"]["properties"]["kind"]["type"], "string");
+    let indexed_files = indexed
+        .iter()
+        .find(|d| d["name"] == "codegraphV_files")
+        .unwrap();
+    assert_eq!(
+        indexed_files["inputSchema"]["properties"]["format"]["type"],
+        "string"
+    );
 }
 
 #[test]
