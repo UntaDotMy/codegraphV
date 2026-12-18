@@ -82,6 +82,17 @@ try {
     $expected = (Get-Content -LiteralPath "$tmp\SHA256SUMS" | Where-Object { $_ -match "\s\*?$name\.zip$" }) -replace '\s.*$', ''
     $actual = (Get-FileHash -LiteralPath "$tmp\$name.zip" -Algorithm SHA256).Hash.ToLower()
     if (-not $expected -or $expected.ToLower() -ne $actual) { throw "Checksum mismatch for $name.zip; nothing was installed." }
+    if ($env:CODEGRAPHV_SKIP_ATTESTATION -eq '1') {
+        Write-Warning "CODEGRAPHV_SKIP_ATTESTATION=1 set; provenance NOT verified for $name.zip (checksum only)."
+    } else {
+        $ghExe = if ($env:CODEGRAPHV_GH) { $env:CODEGRAPHV_GH } else { 'gh' }
+        $ghCommand = Get-Command $ghExe -ErrorAction SilentlyContinue
+        if (-not $ghCommand) {
+            throw "GitHub CLI (gh) is required to verify the release attestation; nothing was installed. Install gh (https://cli.github.com), or set CODEGRAPHV_SKIP_ATTESTATION=1 to skip provenance verification explicitly."
+        }
+        & $ghCommand.Source attestation verify "$tmp\$name.zip" -R 'UntaDotMy/codegraphV' --signer-workflow 'UntaDotMy/codegraphV/.github/workflows/rust-release.yml'
+        if ($LASTEXITCODE -ne 0) { throw "Attestation verification failed for $name.zip; nothing was installed." }
+    }
     Expand-Archive -LiteralPath "$tmp\$name.zip" -DestinationPath $tmp
 
     $target = Join-Path $dir 'codegraphV.exe'
