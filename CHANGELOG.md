@@ -33,7 +33,8 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Pages deploy workflow now also runs on pushes to `main` that touch
   `site/**` or the workflow itself, alongside manual dispatch; enabling
   GitHub Pages remains a separate step, so nothing deploys until Pages is
-  switched on.
+  switched on. The code-comment gate now treats media files (video and
+  audio) as non-source, like images, instead of scanning their bytes.
 - Codex CLI can get codegraphV context on your prompt, as Claude Code does (upstream
   CodeGraph 1.6.7). With Codex chosen, `codegraphV install` offers the prompt hook: one
   `UserPromptSubmit` entry in `hooks.json` beside Codex's `config.toml`, running the same
