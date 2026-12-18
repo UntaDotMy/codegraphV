@@ -1,10 +1,6 @@
-/**
- * Build-time GitHub star count. Fetched once when the site is built (the GitHub
- * Actions runner has network); falls back to a constant locally / offline so a
- * build never hangs or fails on the network. The result is memoized for the
- * lifetime of the build process, so rendering it on every page is a single API
- * call, not one per page.
- */
+import { facts } from './site-facts';
+
+/** @param n: raw star count to shorten for display. */
 function format(n: number): string {
 	if (n >= 1000) {
 		const k = n / 1000;
@@ -14,15 +10,14 @@ function format(n: number): string {
 	return String(n);
 }
 
+/** @param fallback: label used when the build-time fetch fails. */
 async function fetchStars(fallback: string): Promise<string> {
 	try {
 		const controller = new AbortController();
 		const timeout = setTimeout(() => controller.abort(), 3000);
-		const res = await fetch('https://api.github.com/repos/colbymchenry/codegraph', {
-			headers: {
-				Accept: 'application/vnd.github+json',
-				'User-Agent': 'codegraph-site',
-			},
+		const api = facts.repo.replace('github.com/', 'api.github.com/repos/');
+		const res = await fetch(api, {
+			headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'codegraphV-site' },
 			signal: controller.signal,
 		});
 		clearTimeout(timeout);
@@ -36,7 +31,8 @@ async function fetchStars(fallback: string): Promise<string> {
 
 let cached: Promise<string> | null = null;
 
-export function getStarsLabel(fallback = '22k'): Promise<string> {
+/** @param fallback: label used offline; result is memoized per build. */
+export function getStarsLabel(fallback = '0'): Promise<string> {
 	cached ??= fetchStars(fallback);
 	return cached;
 }

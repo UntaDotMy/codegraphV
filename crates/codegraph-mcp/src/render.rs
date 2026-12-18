@@ -1,5 +1,5 @@
 //! Retrieval presentation shared by the native CLI and MCP server.
-use crate::tools::{number, required, ToolResult};
+use crate::tools::{boolean, number, required, ToolResult};
 use codegraph_core::{
     utils::{validate_path_within_root, ValidateOptions, CONFIG_LEAF_LANGUAGES},
     CodeGraph,
@@ -21,6 +21,7 @@ pub fn lookup(cg: &CodeGraph, symbol: &str) -> Result<Vec<Node>> {
     let go = |file: &str| reader.package_of(file);
     Ok(lookup_symbol_nodes(cg.store().as_ref(), symbol, Some(&go))?.nodes)
 }
+/// @param cg: indexed graph; @param args: query, kind, limit and offset arguments.
 pub fn search(cg: &CodeGraph, args: &Value) -> Result<String> {
     let query = match required(args, "query") {
         Ok(s) => s,
@@ -30,18 +31,28 @@ pub fn search(cg: &CodeGraph, args: &Value) -> Result<String> {
         .as_str()
         .and_then(|s| NodeKind::parse(if s == "type" { "type_alias" } else { s }))
         .map(|k| vec![k]);
-    let results = cg.search_nodes(
+    let limit = number(args, "limit", 10, 1, 100);
+    let offset = number(args, "offset", 0, 0, usize::MAX);
+    let mut results = cg.search_nodes(
         query,
         &SearchOptions {
-            limit: Some(number(args, "limit", 10, 1, 100)),
+            limit: Some(limit + 1),
+            offset: Some(offset),
             kinds,
             ..Default::default()
         },
     )?;
+    let more = results.len() > limit;
+    results.truncate(limit);
     if results.is_empty() {
-        return Ok(format!("No results found for \"{query}\""));
+        return Ok(if offset > 0 {
+            format!("No results at offset {offset} for \"{query}\"; lower the offset.")
+        } else {
+            format!("No results found for \"{query}\"")
+        });
     }
-    let mut out = format!("**Search Results ({} found)**\n\n", results.len());
+    let shown = results.len();
+    let mut out = format!("**Search Results ({shown} found)**\n\n");
     for r in results {
         out.push_str(&format!(
             "**{}** ({})\n{}:{}\n",
@@ -51,6 +62,16 @@ pub fn search(cg: &CodeGraph, args: &Value) -> Result<String> {
             out.push_str(&format!("`{sig}`\n"));
         }
         out.push('\n');
+    }
+    if more {
+        out.push_str(&format!(
+            "Showing {}-{}; pass offset {} for the next page.\n",
+            offset + 1,
+            offset + shown,
+            offset + shown
+        ));
+    } else if offset > 0 {
+        out.push_str(&format!("Showing {}-{}.\n", offset + 1, offset + shown));
     }
     Ok(out)
 }
@@ -105,12 +126,22 @@ fn hop(edge: &Edge) -> String {
             }
         })
 }
-/// @param cg: indexed graph; @param args: symbol and limit arguments; @param callers: incoming direction when true.
+/// @param items: ordered rows; @param offset: rows to skip; @param limit: page size.
+fn page<T>(items: Vec<T>, offset: usize, limit: usize) -> Vec<T> {
+    items.into_iter().skip(offset).take(limit).collect()
+}
+/// @param total: full row count; @param offset: rows skipped; @param shown: rows on this page.
+fn next_offset(total: usize, offset: usize, shown: usize) -> Option<usize> {
+    let next = offset.saturating_add(shown);
+    (next < total).then_some(next)
+}
+/// @param cg: indexed graph; @param args: symbol, limit and offset arguments; @param callers: incoming direction when true.
 pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Value> {
     let symbol = args["symbol"].as_str().unwrap_or("");
     let matches = lookup(cg, symbol)?;
     let grouped = group_definitions(&matches, args["file"].as_str());
     let limit = number(args, "limit", 20, 1, 100);
+    let offset = number(args, "offset", 0, 0, usize::MAX);
     let direction = if callers { "callers" } else { "callees" };
     let mut union = IndexMap::<String, Node>::new();
     let mut union_rank = HashMap::<String, u8>::new();
@@ -153,8 +184,8 @@ pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Valu
             let rank = |edges: &[Edge]| {
                 edges.iter().map(edge_priority).min().unwrap_or(2).min(2)
             };
-            (rank(&a.1), &a.0.file_path, a.0.start_line, &a.0.name, &a.0.id)
-                .cmp(&(rank(&b.1), &b.0.file_path, b.0.start_line, &b.0.name, &b.0.id))
+            (rank(&a.1), codegraph_search::query_utils::is_test_path(&a.0.file_path), &a.0.file_path, a.0.start_line, &a.0.name, &a.0.id)
+                .cmp(&(rank(&b.1), codegraph_search::query_utils::is_test_path(&b.0.file_path), &b.0.file_path, b.0.start_line, &b.0.name, &b.0.id))
         });
         let mut references = Vec::new();
         let mut rows = Vec::new();
@@ -179,19 +210,20 @@ pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Valu
             rows.push(value);
         }
         let total = per_definition.len();
-        let mut definition = json!({"definition":group[0],"overloads":group,"references":references.into_iter().take(limit).collect::<Vec<_>>(),"total":total,"truncated":total>limit});
-        definition[direction] = json!(rows.into_iter().take(limit).collect::<Vec<_>>());
+        let rows = page(rows, offset, limit);
+        let mut definition = json!({"definition":group[0],"overloads":group,"references":page(references, offset, limit),"total":total,"offset":offset,"nextOffset":next_offset(total, offset, rows.len()),"truncated":next_offset(total, offset, rows.len()).is_some()});
+        definition[direction] = json!(rows);
         definitions.push(definition);
     }
     let mut union_nodes: Vec<&Node> = union.values().collect();
     union_nodes.sort_by(|a, b| {
         /// @param n: union row node.
         let rank = |n: &Node| union_rank.get(&n.id).copied().unwrap_or(2).min(2);
-        (rank(a), &a.file_path, a.start_line, &a.name, &a.id)
-            .cmp(&(rank(b), &b.file_path, b.start_line, &b.name, &b.id))
+        (rank(a), codegraph_search::query_utils::is_test_path(&a.file_path), &a.file_path, a.start_line, &a.name, &a.id)
+            .cmp(&(rank(b), codegraph_search::query_utils::is_test_path(&b.file_path), &b.file_path, b.start_line, &b.name, &b.id))
     });
     let mut out_rows = Vec::new();
-    for node in union_nodes.into_iter().take(limit) {
+    for node in page(union_nodes, offset, limit) {
         let mut value = serde_json::to_value(node)?;
         let (mut lines, recursive) = sites.get(&node.id).cloned().unwrap_or_default();
         lines.sort_unstable();
@@ -200,7 +232,7 @@ pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Valu
         value["recursive"] = json!(recursive);
         out_rows.push(value);
     }
-    let mut result = json!({"symbol":symbol,"targets":grouped.groups.iter().map(|g|&g[0]).collect::<Vec<_>>(),"ambiguous":grouped.groups.len()>1,"aggregation":if grouped.groups.len()>1{"union"}else{"definition"},"filteredOut":grouped.filtered_out,"definitions":definitions,"edges":edges.values().collect::<Vec<_>>(),"total":union.len(),"limit":limit,"truncated":union.len()>limit || truncated});
+    let mut result = json!({"symbol":symbol,"targets":grouped.groups.iter().map(|g|&g[0]).collect::<Vec<_>>(),"ambiguous":grouped.groups.len()>1,"aggregation":if grouped.groups.len()>1{"union"}else{"definition"},"filteredOut":grouped.filtered_out,"definitions":definitions,"edges":edges.values().collect::<Vec<_>>(),"total":union.len(),"limit":limit,"offset":offset,"nextOffset":next_offset(union.len(), offset, out_rows.len()),"truncated":next_offset(union.len(), offset, out_rows.len()).is_some() || truncated});
     result[direction] = json!(out_rows);
     Ok(result)
 }
@@ -254,7 +286,7 @@ pub fn drift_notice(cg: &CodeGraph, data: &Value) -> Option<String> {
     })
 }
 
-/// @param cg: indexed graph; @param args: symbol, file and limit arguments; @param callers: incoming direction when true.
+/// @param cg: indexed graph; @param args: symbol, file, limit and offset arguments; @param callers: incoming direction when true.
 pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResult> {
     if let Err(e) = required(args, "symbol") {
         return Ok(ToolResult::text(e.message()));
@@ -317,11 +349,17 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
             let recursive = if row["recursive"] == true { " — calls itself" } else { "" };
             out.push_str(&format!("- {name} ({kind}) - {where_}{recursive}\n"));
         }
-        if definition["total"] == 0 {
+        let total = definition["total"].as_u64().unwrap_or_default() as usize;
+        let offset = definition["offset"].as_u64().unwrap_or_default() as usize;
+        let shown = definition[rows_key].as_array().map_or(0, |a| a.len());
+        if total == 0 {
             out.push_str("No recorded relationships.\n");
-        }
-        if definition["truncated"] == true {
-            out.push_str("More relationships available; increase limit.\n");
+        } else if shown == 0 {
+            out.push_str(&format!("Showing 0 of {total}; offset {offset} is past the end.\n"));
+        } else if let Some(next) = definition["nextOffset"].as_u64() {
+            out.push_str(&format!("Showing {}-{} of {total}; pass offset {next} for the next page.\n", offset + 1, offset + shown));
+        } else if offset > 0 {
+            out.push_str(&format!("Showing {}-{} of {total}.\n", offset + 1, offset + shown));
         }
         out.push('\n');
     }
@@ -459,6 +497,7 @@ fn describe_omitted(nodes: &[Node], omitted: &[usize]) -> String {
     text
 }
 
+/// @param cg: open project. @param args: tool arguments.
 pub fn node(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     let Some(symbol) = args["symbol"].as_str().filter(|s| !s.trim().is_empty()) else {
         return if let Some(file) = args["file"].as_str() {
@@ -552,10 +591,10 @@ pub fn node(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
                 out.push('\n');
             }
         }
-        if args["includeCode"].as_bool() == Some(true) && stale {
+        if boolean(args, "includeCode", false) && stale {
             out.push('\n');
             out.push_str(&stale_node_body(cg, n));
-        } else if args["includeCode"].as_bool() == Some(true) {
+        } else if boolean(args, "includeCode", false) {
             if let Some(code) = cg.get_code(&n.id)? {
                 out.push_str(&format!(
                     "\n```{}\n{}\n```\n",
@@ -654,6 +693,7 @@ fn read_source(cg: &CodeGraph, file: &str) -> Option<String> {
     let abs = validate_path_within_root(cg.project_root(), file, ValidateOptions::default())?;
     std::fs::read_to_string(abs).ok()
 }
+/// @param cg: open project. @param file: indexed file. @param args: tool arguments.
 pub fn file_view(cg: &CodeGraph, file: &str, args: &Value) -> Result<ToolResult> {
     let all = cg.get_files()?;
     let want = file
@@ -741,7 +781,7 @@ pub fn file_view(cg: &CodeGraph, file: &str, args: &Value) -> Result<ToolResult>
             )
         }
     );
-    if args["symbolsOnly"] == true || CONFIG_LEAF_LANGUAGES.contains(&f.language.as_str()) {
+    if boolean(&args, "symbolsOnly", false) || CONFIG_LEAF_LANGUAGES.contains(&f.language.as_str()) {
         if CONFIG_LEAF_LANGUAGES.contains(&f.language.as_str()) {
             out.push_str("**Keys (values withheld for safety)**\n");
         }
@@ -1747,6 +1787,7 @@ pub fn explore(
     ));
     Ok(ToolResult::text(out))
 }
+/// @param cg: open project. @param args: tool arguments.
 pub fn files(cg: &CodeGraph, args: &Value) -> Result<String> {
     let mut files = cg.get_files()?;
     if files.is_empty() {
@@ -1772,7 +1813,7 @@ pub fn files(cg: &CodeGraph, args: &Value) -> Result<String> {
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     let format = args["format"].as_str().unwrap_or("tree");
-    let metadata = args["includeMetadata"].as_bool().unwrap_or(true);
+    let metadata = boolean(args, "includeMetadata", true);
     let max_depth = number(args, "maxDepth", usize::MAX, 1, usize::MAX);
     if format == "package" {
         use crate::owning_package::{group_files_by_package, package_group_title, package_listing_title};
@@ -1824,6 +1865,7 @@ pub fn files(cg: &CodeGraph, args: &Value) -> Result<String> {
     }
     Ok(out)
 }
+/// @param cg: open project.
 pub fn status(cg: &CodeGraph) -> Result<Value> {
     let mut data = serde_json::to_value(cg.get_stats()?)?;
     let build = cg.get_index_build_info();
@@ -1858,13 +1900,16 @@ pub fn status(cg: &CodeGraph) -> Result<Value> {
     let coverage = cg.get_language_coverage()?;
     data["parsedFilesByLanguage"] = json!(coverage.parsed_files_by_language);
     data["unparsedLanguages"] = json!(coverage.unparsed_languages);
+    let pending = cg.get_pending_files();
+    if !pending.is_empty() || cg.get_watcher_degraded_reason().is_some() || cg.is_watcher_recovering() {
+        data["watcher"] = json!({"pendingFiles": pending.iter().map(|p| &p.path).collect::<Vec<_>>(), "degradedReason": cg.get_watcher_degraded_reason(), "recovering": cg.is_watcher_recovering()});
+    }
     data["index"] = json!({"builtWithVersion":build.version,"builtWithExtractionVersion":build.extraction_version,"currentExtractionVersion":codegraph_core::codegraph::EXTRACTION_VERSION,"reindexRecommended":!rebuilding && (cg.is_index_stale() || framework_changes.is_some()),"frameworksChangedSinceIndex":framework_changes.map(|c| json!({"added":c.added,"removed":c.removed})),"state":cg.get_index_state().map(|s|s.as_str()),"pendingRefs":cg.get_pending_reference_count()?,"filesNeedingReindex":health.needs_reindex,"filesWithParseErrors":health.parse_errors,"changedSinceSync":changed});
     Ok(data)
 }
 
-/// `codegraphV_context`: the CLI's `context` over MCP — the entry points, related symbols and
-/// (unless `includeCode` is false) their source for a task described in words (real-usage report
-/// 0.0.14, finding 11: `context --no-code` answered in under 800 chars, but only on the CLI).
+/// `codegraphV_context`: entry points, related symbols and (unless `includeCode` is false) source for a task.
+/// @param cg: open project. @param args: tool arguments.
 pub fn context(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     let task = match required(args, "task") {
         Ok(task) => task,
@@ -1873,7 +1918,7 @@ pub fn context(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     let options = BuildContextOptions {
         format: Some(ContextFormat::Markdown),
         max_nodes: args.get("maxNodes").map(|_| crate::tools::number(args, "maxNodes", 20, 1, 200)),
-        include_code: Some(args.get("includeCode").and_then(Value::as_bool).unwrap_or(true)),
+        include_code: Some(boolean(args, "includeCode", true)),
         ..Default::default()
     };
     let text = match cg.build_context(&TaskInput::Text(task.to_owned()), &options)? {

@@ -1,0 +1,238 @@
+:root {
+	--cgv-font-display: 'Space Grotesk Variable', system-ui, sans-serif;
+	--cgv-font-body: system-ui, -apple-system, 'Segoe UI', sans-serif;
+	--cgv-font-mono: 'JetBrains Mono Variable', ui-monospace, 'SF Mono', Menlo, monospace;
+	--sl-font: var(--cgv-font-body);
+	--sl-font-mono: var(--cgv-font-mono);
+	--cgv-radius: 2px;
+	--cgv-radius-lg: 2px;
+	--cgv-radius-sm: 2px;
+	--cgv-brand-plate: #10201f;
+	--cgv-brand-accent: #2ec4b6;
+	--cgv-brand-accent-hover: #7deddc;
+	--cgv-brand-ink: #e7f2ec;
+	--cgv-brand-copper: #c96f2e;
+	--cgv-brand-on-accent: #10201f;
+}
+
+:root,
+:root[data-theme='light'] {
+	color-scheme: light;
+	--cgv-bg: #f3f2ec;
+	--cgv-surface: #fbfaf6;
+	--cgv-ink: #15211c;
+	--cgv-muted: #3f534a;
+	--cgv-accent: #0e7c6b;
+	--cgv-accent-ink: #ffffff;
+	--cgv-accent-soft: #dcebe4;
+	--cgv-copper: #c25e2e;
+	--cgv-copper-text: #9a4a1e;
+	--cgv-accent-text: #0b6b5c;
+	--cgv-warn: #b45309;
+	--cgv-warn-text: #96400a;
+	--cgv-warn-soft: #f7e8d8;
+	--cgv-line: #c6cabd;
+	--cgv-code-bg: #0e242b;
+	--cgv-code-ink: #e6f2ef;
+	--cgv-shadow: none;
+	--sl-color-accent-low: var(--cgv-accent-soft);
+	--sl-color-accent: var(--cgv-accent);
+	--sl-color-accent-high: #0a5c4f;
+	--sl-color-white: var(--cgv-ink);
+	--sl-color-gray-1: #24352e;
+	--sl-color-gray-2: var(--cgv-muted);
+	--sl-color-gray-3: #3f534a;
+	--sl-color-gray-4: #465c51;
+	--sl-color-gray-5: #98a69b;
+	--sl-color-gray-6: var(--cgv-line);
+	--sl-color-gray-7: #e6e4da;
+	--sl-color-black: var(--cgv-bg);
+	--sl-color-bg: var(--cgv-bg);
+	--sl-color-bg-nav: var(--cgv-bg);
+	--sl-color-bg-sidebar: var(--cgv-bg);
+	--sl-color-bg-inline-code: var(--cgv-accent-soft);
+	--sl-color-bg-accent: var(--cgv-accent);
+	--sl-color-text: var(--cgv-ink);
+	--sl-color-text-accent: var(--cgv-accent-text);
+	--sl-color-text-invert: #ffffff;
+	--sl-color-hairline: var(--cgv-line);
+	--sl-color-hairline-light: var(--cgv-line);
+	--sl-color-hairline-shade: var(--cgv-line);
+}
+
+:root[data-theme='dark'] {
+	color-scheme: dark;
+	--cgv-bg: #08181c;
+	--cgv-surface: #0e242b;
+	--cgv-ink: #e6f2ef;
+	--cgv-muted: #a9c6c0;
+	--cgv-accent: #2dd4bf;
+	--cgv-accent-ink: #08181c;
+	--cgv-accent-soft: #123a3a;
+	--cgv-copper: #e08a5a;
+	--cgv-copper-text: #e08a5a;
+	--cgv-accent-text: #2dd4bf;
+	--cgv-warn: #f5b26b;
+	--cgv-warn-text: #f5b26b;
+	--cgv-warn-soft: #3a2a14;
+	--cgv-line: #21414a;
+	--cgv-code-bg: #061114;
+	--cgv-code-ink: #e6f2ef;
+	--cgv-shadow: none;
+	--sl-color-accent-low: var(--cgv-accent-soft);
+	--sl-color-accent: var(--cgv-accent);
+	--sl-color-accent-high: #7deddc;
+	--sl-color-white: var(--cgv-ink);
+	--sl-color-gray-1: #d3e6e1;
+	--sl-color-gray-2: var(--cgv-muted);
+	--sl-color-gray-3: #8fb0aa;
+	--sl-color-gray-4: #86a8ad;
+	--sl-color-gray-5: #40616a;
+	--sl-color-gray-6: var(--cgv-line);
+	--sl-color-gray-7: #122e36;
+	--sl-color-black: var(--cgv-bg);
+	--sl-color-bg: var(--cgv-bg);
+	--sl-color-bg-nav: var(--cgv-bg);
+	--sl-color-bg-sidebar: var(--cgv-bg);
+	--sl-color-bg-inline-code: var(--cgv-accent-soft);
+	--sl-color-bg-accent: var(--cgv-accent);
+	--sl-color-text: var(--cgv-ink);
+	--sl-color-text-accent: var(--cgv-accent-text);
+	--sl-color-text-invert: #08181c;
+	--sl-color-hairline: var(--cgv-line);
+	--sl-color-hairline-light: var(--cgv-line);
+	--sl-color-hairline-shade: var(--cgv-line);
+}
+
+body {
+	background: var(--cgv-bg);
+	color: var(--cgv-ink);
+	font-family: var(--cgv-font-body);
+	-webkit-font-smoothing: antialiased;
+}
+
+:where(h1, h2, h3, h4, h5) {
+	font-family: var(--cgv-font-display);
+	letter-spacing: -0.015em;
+}
+
+:focus-visible {
+	outline: 3px solid var(--cgv-accent-text);
+	outline-offset: 2px;
+	border-radius: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	*,
+	*::before,
+	*::after {
+		animation: none !important;
+		transition: none !important;
+		scroll-behavior: auto !important;
+	}
+}
+
+header.header {
+	border-bottom: 1px solid var(--cgv-line);
+	background: var(--cgv-bg);
+}
+.header .header {
+	border-bottom: 0;
+}
+button[data-open-modal] {
+	border: 1px solid var(--cgv-line);
+	border-radius: 2px;
+	background: var(--cgv-surface);
+	min-height: 44px;
+}
+#starlight__sidebar,
+.sidebar-pane {
+	border-inline-end: 1px solid var(--cgv-line);
+	background: var(--cgv-bg);
+}
+.sidebar-content details > summary,
+.sidebar-content > ul > li > span,
+.sidebar-content .large {
+	font-family: var(--cgv-font-mono);
+	font-weight: 600;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	font-size: 0.7rem;
+	color: var(--cgv-muted);
+}
+.sidebar-content a {
+	display: flex;
+	align-items: center;
+	min-height: 44px;
+	color: var(--cgv-muted);
+	border-radius: 2px;
+	padding-block: 0.45rem;
+}
+.sidebar-content details > summary {
+	display: flex;
+	align-items: center;
+	min-height: 44px;
+}
+.sidebar-content a:hover {
+	background: var(--cgv-accent-soft);
+	color: var(--cgv-ink);
+}
+.sidebar-content a[aria-current='page'],
+.sidebar-content a[aria-current='page']:hover {
+	background: var(--cgv-accent);
+	color: var(--cgv-accent-ink);
+	font-weight: 700;
+}
+starlight-toc a {
+	display: flex;
+	align-items: center;
+	min-height: 44px;
+	color: var(--cgv-muted);
+	border-radius: 2px;
+}
+starlight-toc a[aria-current='true'] {
+	color: var(--cgv-accent-text);
+	font-weight: 700;
+}
+.pagination-links a {
+	border: 1px solid var(--cgv-line);
+	border-radius: var(--cgv-radius);
+	background: var(--cgv-surface);
+	box-shadow: none;
+}
+.pagination-links a:hover {
+	border-color: var(--cgv-accent);
+}
+.sl-markdown-content :not(pre) > code {
+	border: 1px solid var(--cgv-line);
+	border-radius: 2px;
+	background: var(--cgv-accent-soft);
+	font-size: 0.875em;
+}
+.sl-markdown-content pre {
+	border-radius: var(--cgv-radius-sm);
+}
+.card,
+.starlight-aside {
+	border: 1px solid var(--cgv-line);
+	border-radius: var(--cgv-radius-lg);
+	background: var(--cgv-surface);
+	box-shadow: none;
+}
+.sl-markdown-content hr {
+	border: 0;
+	border-top: 1px solid var(--cgv-line);
+}
+.sl-markdown-content a {
+	color: var(--cgv-accent-text);
+	text-underline-offset: 3px;
+}
+.sl-markdown-content table {
+	display: block;
+	overflow-x: auto;
+}
+@media (min-width: 72rem) {
+	.main-pane {
+		--sl-content-margin-inline: auto;
+	}
+}

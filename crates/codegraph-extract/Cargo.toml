@@ -1,6 +1,6 @@
 [package]
 name = "codegraph-extract"
-description = "Tree-sitter extraction for the CodeGraph knowledge graph (port of src/extraction/*)"
+description = "Tree-sitter extraction for the codegraphV knowledge graph (port of src/extraction/*)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

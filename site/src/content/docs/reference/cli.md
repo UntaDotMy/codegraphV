@@ -1,72 +1,64 @@
 ---
 title: CLI
-description: Every CodeGraph command and the flags it accepts.
+description: Every codegraphV command in the Rust executable.
 ---
 
 ```bash
-codegraph                         # Run interactive installer
-codegraph install                 # Run installer (explicit)
-codegraph uninstall               # Remove CodeGraph from your agents (inverse of install)
-codegraph init [path]             # Initialize a project + build its graph (one step)
-codegraph uninit [path]           # Remove CodeGraph from a project (--force to skip prompt)
-codegraph index [path]            # Full re-index from scratch (--force, --quiet, --verbose)
-codegraph sync [path]             # Incremental update (--quiet)
-codegraph status [path]           # Show statistics (--json)
-codegraph ui [path]               # Open the browser viewer (not released yet — see below)
-codegraph unlock [path]           # Remove a stale lock file that's blocking indexing
-codegraph query <search>          # Search symbols (--kind, --limit, --json)
-codegraph explore <query>         # Relevant symbols' source + call paths in one shot (same output as the codegraph_explore MCP tool)
-codegraph node <symbol|file>      # One symbol's source + callers, or read a file with line numbers (same output as codegraph_node)
-codegraph files [path]            # Show file structure (--format, --filter, --pattern, --max-depth, --json)
-codegraph callers <symbol>        # Find what calls a function/method (--limit, --json)
-codegraph callees <symbol>        # Find what a function/method calls (--limit, --json)
-codegraph impact <symbol>         # Analyze what code is affected by changing a symbol (--depth, --json)
-codegraph affected [files...]     # Find test files affected by changes (see below)
-codegraph daemon                  # Manage background daemons — pick one to stop (alias: daemons)
-codegraph telemetry [on|off]      # Show or change anonymous usage telemetry
-codegraph upgrade [version]       # Update to the latest release (--check, --force)
-codegraph version                 # Print the installed version (also -v, --version)
-codegraph help [command]          # Show help, optionally for one command
+codegraphV init [path]          # index a project
+codegraphV index / sync         # rebuild / reconcile changed files
+codegraphV uninit               # delete the project's .codegraphV/ index
+codegraphV status               # index status
+codegraphV explore "<query>"    # relevant source plus call paths
+codegraphV query <name>         # search symbols (alias: search)
+codegraphV node <symbol>        # one symbol or indexed file
+codegraphV files                # list tracked files
+codegraphV callers <symbol>     # what calls a function
+codegraphV callees <symbol>     # what a function calls
+codegraphV impact <symbol>      # what a change would affect
+codegraphV implementations <t>  # types implementing a trait/interface/class
+codegraphV cycles [path]        # circular imports (exit 1 when any exist)
+codegraphV affected <files...>  # dependent source and test files
+codegraphV context "<task>"     # build task context from the graph
+codegraphV install              # connect coding agents
+codegraphV uninstall            # remove agent config, then the binary
+codegraphV upgrade [version]    # update (--check, --force, --rollback)
+codegraphV migrate              # move over from the original codegraph
+codegraphV serve --mcp          # the MCP server agents run
+codegraphV daemon [--stop]      # show or stop the background server
+codegraphV unlock               # remove a stale database lock
+codegraphV version              # print the installed version
 ```
 
-The MCP server (`codegraph serve --mcp`) is launched automatically by your agent — you don't run it by hand. See [MCP Server](/codegraph/reference/mcp-server/).
+`codegraphV <command> --help` lists each command's options. There is no
+`ui`, `web` or `telemetry` command in codegraphV.
 
-## init, index, and sync
+## Auto-sync on reads
 
-`codegraph init` creates the local `.codegraph/` directory **and** builds the full graph in one step. (The old `-i`/`--index` flag is now a no-op, accepted only so existing scripts don't break.) After that the file watcher keeps the graph current automatically — `index` (a full rebuild from scratch) and `sync` (an incremental update) are only needed when the watcher is disabled or you're scripting against the index outside an agent session.
+`query`, `explore`, `node`, `callers`, `callees` and `impact` check for
+changed files and auto-sync before answering when the index is stale.
+`CODEGRAPHV_NO_AUTO_SYNC=1` opts out and prints a stale-answer warning; a
+failed auto-sync also warns. `files` and `status` stay read-only, and
+`context`, `affected`, `implementations` and `cycles` read the index as it
+is, so run `codegraphV sync` first when those must include recent edits.
 
-## Query commands
+## Exact output
 
-`query`, `callers`, `callees`, and `impact` all accept `--json` for machine-readable output.
+`query`, `callers`, `callees`, `impact` and `explore` accept `--exact` for
+compact labelled facts: a `!exact` header, `S` symbol and `E` edge
+assertions, `P[...]` path assertions and `~`-prefixed context lines that
+assert nothing. Exact relations default to a limit of 100. A function
+handed on as a value is registration context, not dispatch, and a
+synthesized hop without proven function-value identity stays context.
 
-```bash
-codegraph query UserService --kind class --limit 10
-codegraph callers handleRequest --json
-codegraph impact AuthMiddleware --depth 3
-```
+## Pagination
 
-`explore` and `node` are the CLI faces of the `codegraph_explore` and `codegraph_node` MCP tools — same output — so subagents and non-MCP harnesses can reach the graph from a shell.
-
-## affected
-
-Traces import dependencies transitively to find which test files are affected by changed source files. See [Affected Tests in CI](/codegraph/guides/affected-tests/) for options and a CI example.
-
-## ui
-
-:::note[Not released yet]
-The viewer isn't in a CodeGraph release yet: `codegraph ui` arrives in an upcoming release. This page describes it ahead of that.
-:::
-
-`codegraph ui` opens the [browser viewer](/codegraph/guides/viewer/) for a project you have already indexed: callers on the left, the symbol's source in the middle, and what it calls on the right at the height of the line that calls it.
-
-```bash
-codegraph ui                     # the project you're standing in
-codegraph ui ~/code/my-app       # a project indexed elsewhere
-codegraph ui --port 8080         # pin a port (fails if it's taken)
-codegraph ui --no-open           # just print the URL (headless boxes, SSH)
-codegraph ui --read-only         # refuse every write, including saved trails
-```
-
-Without `--port` it takes 4747, or the next free port. `CODEGRAPH_BROWSER=<command>` chooses which browser opens; `CODEGRAPH_BROWSER=none` never opens one. `codegraph web` is an alias.
-
-The viewer listens on `127.0.0.1` only: it opens an index that already exists, never creates one, never changes your graph or a line of your code, and sends nothing anywhere. The one thing it writes is a trail you asked it to save, under `.codegraph/ui/trails/`; `--read-only` refuses even that.
+`query`, `callers` and `callees` page with `--limit` plus `--offset`
+(default 0) past the 100-row cap; a truncated answer names the exact
+next offset, and relation JSON carries `offset` and `nextOffset`.
+Non-test caller/callee rows sort before test rows within each relation
+rank. `files` and `impact` take no `--limit`, so no `--offset`: narrow
+them with `--pattern`/`--max-depth` and `--file`/`--depth`. Exact
+`callers`, `callees` and `impact` answers assert one representative
+definition per name and count other call-linked same-name definitions
+under `~also n=`; pass `--expand` with `--exact` to assert every
+same-name definition instead.
