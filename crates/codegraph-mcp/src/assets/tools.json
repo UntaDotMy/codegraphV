@@ -10,8 +10,10 @@
         "kind": {
           "type": "string"
         },
-        "limit": {
-          "type": "number"
+        "limit": {},
+        "offset": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "required": [
@@ -30,8 +32,10 @@
         "file": {
           "type": "string"
         },
-        "limit": {
-          "type": "number"
+        "limit": {},
+        "offset": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "required": [
@@ -50,8 +54,10 @@
         "file": {
           "type": "string"
         },
-        "limit": {
-          "type": "number"
+        "limit": {},
+        "offset": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "required": [
@@ -70,9 +76,7 @@
         "file": {
           "type": "string"
         },
-        "depth": {
-          "type": "number"
-        }
+        "depth": {}
       },
       "required": [
         "symbol"
@@ -93,18 +97,12 @@
         "file": {
           "type": "string"
         },
-        "offset": {
-          "type": "number"
-        },
-        "limit": {
-          "type": "number"
-        },
+        "offset": {},
+        "limit": {},
         "symbolsOnly": {
           "type": "boolean"
         },
-        "line": {
-          "type": "number"
-        }
+        "line": {}
       }
     }
   },
@@ -116,9 +114,7 @@
         "query": {
           "type": "string"
         },
-        "maxFiles": {
-          "type": "number"
-        },
+        "maxFiles": {},
         "column": {
           "type": "integer"
         },
@@ -163,9 +159,7 @@
         "includeMetadata": {
           "type": "boolean"
         },
-        "maxDepth": {
-          "type": "number"
-        }
+        "maxDepth": {}
       }
     }
   },
@@ -180,9 +174,7 @@
         "includeCode": {
           "type": "boolean"
         },
-        "maxNodes": {
-          "type": "number"
-        }
+        "maxNodes": {}
       },
       "required": [
         "task"

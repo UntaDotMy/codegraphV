@@ -69,16 +69,6 @@ fn is_unproven_fnref_call(e: &Value) -> bool {
 fn is_dispatch_edge(e: &Value) -> bool {
     is_call_kind(e["kind"].as_str().unwrap_or_default()) && !is_unproven_fnref_call(e)
 }
-/// @param e: serialized graph edge.
-fn dispatch_tier(e: &Value) -> u8 {
-    if e["metadata"]["fnRef"].as_bool() != Some(true) {
-        0
-    } else if e["metadata"]["fnRefIdentity"].as_str() == Some("proven") {
-        1
-    } else {
-        2
-    }
-}
 /// @param kind: edge kind; @param metadata: edge metadata, when present.
 fn is_asserted_call(kind: &str, metadata: Option<&Metadata>) -> bool {
     is_call_kind(kind) && !is_unproven_fnref_metadata(metadata)
@@ -108,19 +98,6 @@ fn is_assertion_kind(kind: &str) -> bool {
 /// Edge label asserted in exact facts: instantiating a type is a call.
 fn edge_label(kind: &str) -> &str {
     if kind == "instantiates" { "calls" } else { kind }
-}
-fn is_test_path(path: &str) -> bool {
-    path.split('/').any(|seg| {
-        matches!(seg, "test" | "tests" | "__tests__" | "spec" | "fixture" | "fixtures")
-            || seg.starts_with("test_")
-            || seg.contains("_test.")
-            || seg.contains(".test.")
-            || seg.contains(".spec.")
-    })
-}
-/// Representative rank: non-test first, then path, then line.
-fn rep_rank(path: &str, line: u64) -> (bool, &str, u64) {
-    (is_test_path(path), path, line)
 }
 
 /// `query --exact`: status-minimum exact-name definitions. Absent is the
@@ -159,7 +136,7 @@ pub fn query(cg: &CodeGraph, search: &str, _limit: usize, kind: Option<NodeKind>
     Ok(out)
 }
 
-/// @param cg: indexed graph; @param args: symbol and limit arguments; @param callers: incoming direction when true.
+/// @param cg: indexed graph; @param args: symbol, limit and offset arguments; @param callers: incoming direction when true.
 pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResult> {
     let class = if callers { "callers" } else { "callees" };
     let data = relation_data(cg, args, callers)?;
@@ -183,51 +160,6 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
         .filter(|e| is_dispatch_edge(e))
         .filter_map(|e| Some((e["source"].as_str()?, e["target"].as_str()?)))
         .collect();
-    let rows_key0 = if callers { "callers" } else { "callees" };
-    let mut rep_id: HashMap<String, String> = HashMap::new();
-    let mut rep_best: HashMap<String, (u8, bool, String, u64)> = HashMap::new();
-    let mut also_ids: HashSet<String> = HashSet::new();
-    for def in data["definitions"].as_array().unwrap() {
-        let target_ids: HashSet<&str> = def["overloads"].as_array().into_iter().flatten().filter_map(|n| n["id"].as_str()).collect();
-        for row in def[rows_key0].as_array().into_iter().flatten() {
-            let row_id = row["id"].as_str().unwrap_or_default();
-            let tier = edges
-                .iter()
-                .filter(|e| {
-                    let (src, dst) = (e["source"].as_str().unwrap_or_default(), e["target"].as_str().unwrap_or_default());
-                    is_dispatch_edge(e)
-                        && if callers {
-                            src == row_id && target_ids.contains(dst)
-                        } else {
-                            dst == row_id && target_ids.contains(src)
-                        }
-                })
-                .map(|e| dispatch_tier(e))
-                .min();
-            let Some(tier) = tier else { continue };
-            if !is_assertion_kind(row["kind"].as_str().unwrap_or_default()) {
-                continue;
-            }
-            let name = row["name"].as_str().unwrap_or_default().to_string();
-            let rank = rep_rank(
-                row["filePath"].as_str().unwrap_or_default(),
-                row["startLine"].as_u64().unwrap_or_default(),
-            );
-            let rank = (tier, rank.0, rank.1.to_string(), rank.2);
-            match rep_best.get(&name) {
-                Some(best) if *best <= rank => {
-                    also_ids.insert(row_id.to_string());
-                }
-                _ => {
-                    if let Some(old) = rep_id.insert(name.clone(), row_id.to_string()) {
-                        also_ids.insert(old);
-                    }
-                    also_ids.remove(row_id);
-                    rep_best.insert(name, rank);
-                }
-            }
-        }
-    }
     let mut body = String::new();
     let mut n_facts = 0usize;
     let mut truncated = 0usize;
@@ -238,8 +170,9 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
         body.push_str(&value_target(&def["definition"]));
         body.push('\n');
         if def["truncated"] == true {
+            let offset = def["offset"].as_u64().unwrap_or_default() as usize;
             truncated += (def["total"].as_u64().unwrap_or_default() as usize)
-                .saturating_sub(def[if callers { "callers" } else { "callees" }].as_array().map_or(0, |a| a.len()));
+                .saturating_sub(offset + def[if callers { "callers" } else { "callees" }].as_array().map_or(0, |a| a.len()));
         }
         let target_ids: HashSet<&str> = def["overloads"].as_array().into_iter().flatten().filter_map(|n| n["id"].as_str()).collect();
         let rows_key = if callers { "callers" } else { "callees" };
@@ -253,20 +186,14 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
                     && if callers { src == row_id && target_ids.contains(dst) } else { dst == row_id && target_ids.contains(src) }
             });
             if seen_s.insert(row_id.into()) {
-                if call_linked
-                    && is_assertion_kind(row["kind"].as_str().unwrap_or_default())
-                    && rep_id.get(row["name"].as_str().unwrap_or_default()).map(String::as_str)
-                        == Some(row_id)
-                {
+                if call_linked && is_assertion_kind(row["kind"].as_str().unwrap_or_default()) {
                     let line = value_s(row);
                     if seen_s_line.insert(line.clone()) {
                         body.push_str(&line);
                         body.push('\n');
                         n_facts += 1;
                     }
-                } else if !also_ids.contains(row_id) {
-                    // Non-representative same-name definitions are counted
-                    // in ~also, not listed again as context.
+                } else {
                     body.push_str(&value_context(row));
                     body.push('\n');
                 }
@@ -313,9 +240,6 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
                 }
             }
         }
-    }
-    if !also_ids.is_empty() {
-        body.push_str(&format!("~also n={}\n", also_ids.len()));
     }
     Ok(ToolResult::text(
         format!("{}{body}", header(class, n_facts, truncated)).trim_end().to_string(),
@@ -397,49 +321,6 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
         .max()
         .unwrap_or(0)
         .min(requested_depth);
-    let mut rep_id: HashMap<String, String> = HashMap::new();
-    let mut rep_best: HashMap<String, (u8, bool, String, u64)> = HashMap::new();
-    let mut also_ids: HashSet<String> = HashSet::new();
-    for n in &affected {
-        let id = n["id"].as_str().unwrap_or_default();
-        let Some(&d) = depth.get(id) else { continue };
-        if d == 0 || d > max_depth || target_ids.contains(id) {
-            continue;
-        }
-        if !is_assertion_kind(n["kind"].as_str().unwrap_or_default()) {
-            continue;
-        }
-        let name = n["name"].as_str().unwrap_or_default().to_string();
-        let tier = edges
-            .iter()
-            .filter(|e| {
-                e["source"].as_str() == Some(id)
-                    && is_dispatch_edge(e)
-                    && e["target"].as_str().is_some_and(|dst| {
-                        depth.get(dst).is_some_and(|&dd| dd < d)
-                    })
-            })
-            .map(|e| dispatch_tier(e))
-            .min()
-            .unwrap_or(2);
-        let rank = rep_rank(
-            n["filePath"].as_str().unwrap_or_default(),
-            n["startLine"].as_u64().unwrap_or_default(),
-        );
-        let rank = (tier, rank.0, rank.1.to_string(), rank.2);
-        match rep_best.get(&name) {
-            Some(best) if *best <= rank => {
-                also_ids.insert(id.to_string());
-            }
-            _ => {
-                if let Some(old) = rep_id.insert(name.clone(), id.to_string()) {
-                    also_ids.insert(old);
-                }
-                also_ids.remove(id);
-                rep_best.insert(name, rank);
-            }
-        }
-    }
     let mut asserted: HashSet<&str> = HashSet::new();
     let mut seen_s_line: HashSet<String> = HashSet::new();
     let mut seen_e: HashSet<String> = HashSet::new();
@@ -456,11 +337,7 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
         body.push_str(&format!("~depth {d}\n"));
         for row in rows {
             let id = row["id"].as_str().unwrap_or_default();
-            if asserted.insert(id)
-                && is_assertion_kind(row["kind"].as_str().unwrap_or_default())
-                && rep_id.get(row["name"].as_str().unwrap_or_default()).map(String::as_str)
-                    == Some(id)
-            {
+            if asserted.insert(id) && is_assertion_kind(row["kind"].as_str().unwrap_or_default()) {
                 let line = value_s(row);
                 if seen_s_line.insert(line.clone()) {
                     body.push_str(&line);
@@ -480,7 +357,6 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
                 if src == id
                     && is_dispatch_edge(e)
                     && depth.get(dst).is_some_and(|&dd| dd + 1 <= requested_depth)
-                    && name_of(src) != name_of(dst)
                 {
                     let line = format!("E {} -calls-> {}", name_of(src), name_of(dst));
                     if seen_e.insert(line.clone()) {
@@ -502,9 +378,6 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     }
     if context > 0 {
         body.push_str(&format!("~context n={context}\n"));
-    }
-    if !also_ids.is_empty() {
-        body.push_str(&format!("~also n={}\n", also_ids.len()));
     }
     let truncated = usize::from(data["truncated"] == true);
     Ok(ToolResult::text(
