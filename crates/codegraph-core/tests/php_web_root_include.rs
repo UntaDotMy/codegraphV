@@ -223,3 +223,26 @@ fn sync_follows_an_inferred_root_that_moves() {
     cg.sync(&IndexOptions::default(), None).unwrap();
     assert_eq!(import_edges_of(&cg), Vec::<String>::new());
 }
+
+#[test]
+fn index_between_web_root_edit_and_sync_still_follows_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for (rel, content) in [
+        ("codegraph.json", "{\"webRoot\": \"public\"}\n"),
+        ("public/index.php", "<?php\nrequire $_SERVER['DOCUMENT_ROOT'] . '/inc/a.php';\n"),
+        ("public/inc/a.php", "<?php\n$a = 1;\n"),
+        ("inc/a.php", "<?php\n$a = 9;\n"),
+    ] {
+        let abs = root.join(rel);
+        fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        fs::write(abs, content).unwrap();
+    }
+    let mut cg = CodeGraph::init_and_index(root.to_str().unwrap(), None).unwrap();
+    assert_eq!(import_edges_of(&cg), ["public/index.php -> public/inc/a.php"]);
+    fs::write(root.join("codegraph.json"), "{\"webRoot\": \".\"}\n").unwrap();
+    cg.index_all(&IndexOptions::default(), None, None).unwrap();
+    assert_eq!(import_edges_of(&cg), ["public/index.php -> inc/a.php"]);
+    cg.sync(&IndexOptions::default(), None).unwrap();
+    assert_eq!(import_edges_of(&cg), ["public/index.php -> inc/a.php"]);
+}

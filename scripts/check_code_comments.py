@@ -5,6 +5,7 @@ import argparse
 import ast
 import bisect
 import fnmatch
+import html
 import io
 import json
 import re
@@ -146,7 +147,7 @@ def canonical_suffix(path):
         return SUFFIX_ALIASES.get(suffix, suffix)
     if path.is_file():
         try:
-            first = path.read_text(errors="ignore").splitlines()[0]
+            first = _split_lines(path.read_text(errors="ignore"))[0]
         except (IndexError, OSError):
             return suffix
         if re.search(r"\bpython[\d.]*\b", first):
@@ -176,7 +177,7 @@ def is_source(path):
     if suffix in DOC_SUFFIXES or suffix in NON_SOURCE_SUFFIXES:
         if path.is_file():
             try:
-                first = path.read_text(errors="ignore").lstrip("\ufeff").splitlines()[0]
+                first = _split_lines(path.read_text(errors="ignore").lstrip("\ufeff"))[0]
             except (IndexError, OSError):
                 return False
             return first.startswith("#!")
@@ -188,7 +189,7 @@ def is_source(path):
     if not path.is_file():
         return False
     try:
-        first = path.read_text(errors="ignore").splitlines()[0]
+        first = _split_lines(path.read_text(errors="ignore"))[0]
     except (IndexError, OSError):
         return False
     return bool(re.match(r"#!.*\b(?:ba|z|k)?sh\b|#!.*\bpython[\d.]*\b|#!.*\b(?:node|deno|bun|pwsh|powershell)\b|#!.*\bruby\b|#!.*\bperl\b|#!.*\bphp\b", first))
@@ -437,7 +438,7 @@ def mask_python_strings(lines):
                         chars[index] = " "
     except (IndentationError, SyntaxError, tokenize.TokenError):
         return mask_multiline(lines, ".py")
-    return "".join(chars).splitlines()
+    return _split_lines("".join(chars))
 
 
 def mask_block_comments(lines, suffix):
@@ -1076,7 +1077,7 @@ def check_block_comments(path, lines, changed, original=None):
             if not re.search(r"\b(function|class|interface|type|const|let|var|export|fn|func|def)\b|^\s*\w+\s*\([^)]*\)\s*(?::[^;{]+)?\{", following, re.M) or re.search(r"\b(?:const|let|var)\s+\w+\s*=\s*\d", following):
                 doc_block = False
         if not doc_block and intersects(start, end, changed):
-            body_lines = [line.strip().lstrip("*").strip() for line in match.group(0)[2:-2].splitlines()]
+            body_lines = [line.strip().lstrip("*").strip() for line in _split_lines(match.group(0)[2:-2])]
             body_lines = [line for line in body_lines if line]
             if not body_lines or not all(allowed_directive(line) for line in body_lines):
                 findings.append(Finding(str(path), start, "C002", "summary or explanatory block comment is prohibited"))
@@ -1096,7 +1097,7 @@ def check_block_comments(path, lines, changed, original=None):
             end = text.count("\n", 0, match.end()) + 1
             if end - start + 1 > 2 and intersects(start, end, changed):
                 findings.append(Finding(str(path), start, "C001", "comment block exceeds two lines"))
-            body_lines = [line.strip() for line in match.group(0)[2:-2].splitlines() if line.strip()]
+            body_lines = [line.strip() for line in _split_lines(match.group(0)[2:-2]) if line.strip()]
             if intersects(start, end, changed) and not all(allowed_directive(line) for line in body_lines):
                 findings.append(Finding(str(path), start, "C002", "summary or explanatory block comment is prohibited"))
     if canonical_suffix(path) == ".py":
@@ -1995,7 +1996,7 @@ def rust_closure_doc(lines, string_code, code, offsets, pos, names):
         start_line = bisect.bisect_right(offsets, match.start())
         end_line = bisect.bisect_right(offsets, match.end() - 1)
         candidates.append((match.end(), match.start(), match.group(0), (start_line, end_line, match.start())))
-    string_lines = string_code.splitlines()
+    string_lines = _split_lines(string_code)
     for line_index, string_line in enumerate(string_lines):
         marker = string_line.find("///")
         if marker > 0 and string_line[marker + 3:marker + 4] != "/" and string_line[:marker].rstrip().endswith(("{", "}", ";", ",", "(", "[")) and "@param" in string_line[marker:] and offsets[line_index] + len(lines[line_index]) <= pos:
@@ -2238,7 +2239,7 @@ def shell_params(lines, start, end, suffix, column=0, end_column=None, code_line
     kept = []
     heredocs = []
     in_single = False
-    for line, code_line in zip(text.splitlines(), code_text.splitlines()):
+    for line, code_line in zip(_split_lines(text), _split_lines(code_text)):
         if heredocs:
             delimiter, quoted = heredocs[0]
             if line.strip().lstrip("-").strip() == delimiter:
@@ -2684,6 +2685,105 @@ def find_functions(path, lines, code_lines=None):
     return functions
 
 
+def _split_lines(text):
+    """@param text: source text."""
+    parts = re.split(r"\r\n|\r|\n", text)
+    return parts[:-1] if parts and parts[-1] == "" else parts
+
+
+class _TagMatch:
+    """HTML tag match with regex-style groups."""
+
+    def __init__(self, source, start, end, slash, name, attrs):
+        """@param source: text. @param start: start. @param end: end.
+        @param slash: slash. @param name: tag. @param attrs: attributes."""
+        self._source, self._start, self._end = source, start, end
+        self._groups = (source[start:end], slash, name, attrs)
+
+    def group(self, index=0):
+        """@param index: group index."""
+        return self._groups[index]
+
+    def start(self, index=0):
+        """@param index: group index."""
+        return self._start if index == 0 else self._start + self._groups[0].find(self._groups[index])
+
+    def end(self, index=0):
+        """@param index: group index."""
+        return self._end if index == 0 else self.start(index) + len(self._groups[index])
+
+
+class _TagScanner:
+    """HTML tag tokenizer: quotes open only in attribute value position."""
+
+    def _parse(self, source, start):
+        """@param source: scanned text. @param start: bracket offset."""
+        index = start + 1
+        slash = ""
+        if index < len(source) and source[index] == "/":
+            slash, index = "/", index + 1
+        if index >= len(source) or not ("a" <= source[index].lower() <= "z"):
+            return None, False
+        name_start = index
+        while index < len(source) and source[index] not in " \t\n\f\r/>":
+            index += 1
+        name, attrs_start, state = source[name_start:index], index, "before_name"
+        while index < len(source):
+            char = source[index]
+            if state == "before_value" and char in "\"'":
+                close = source.find(char, index + 1)
+                if close < 0:
+                    return None, True
+                index, state = close + 1, "after_quoted"
+                continue
+            if char == ">":
+                return _TagMatch(source, start, index + 1, slash, name, source[attrs_start:index]), False
+            if char in " \t\n\f\r":
+                state = "before_value" if state == "before_value" else "after_name" if state == "name" else "before_name" if state in {"unquoted", "after_quoted"} else state
+            elif state == "before_name":
+                state = "before_name" if char == "/" else "name"
+            elif state == "name":
+                state = "before_value" if char == "=" else "before_name" if char == "/" else "name"
+            elif state == "after_name":
+                state = "before_value" if char == "=" else "name"
+            elif state == "before_value":
+                state = "unquoted"
+            elif state == "after_quoted":
+                state = "before_name" if char == "/" else "name"
+            index += 1
+        return None, False
+
+    def search(self, source, pos=0):
+        """@param source: scanned text. @param pos: start offset."""
+        index = source.find("<", pos)
+        while index >= 0:
+            match, _ = self._parse(source, index)
+            if match:
+                return match
+            index = source.find("<", index + 1)
+        return None
+
+    def finditer(self, source, pos=0):
+        """@param source: scanned text. @param pos: start offset."""
+        index = pos
+        while True:
+            match = self.search(source, index)
+            if not match:
+                return
+            yield match
+            index = match.end()
+
+    def unterminated(self, source, pos=0):
+        """@param source: scanned text. @param pos: start offset."""
+        index = source.find("<", pos)
+        while index >= 0:
+            match, bad = self._parse(source, index)
+            if bad:
+                return index
+            index = source.find("<", (match.end() if match else index + 1))
+        return None
+
+
 def mask_doc_code(doc):
     """@param doc: documentation comment text."""
     lines = doc.split("\n")
@@ -2763,14 +2863,575 @@ def mask_doc_code(doc):
         group = 2 if match.group(2) is not None else 4
         body = match.group(group) or ""
         name = re.fullmatch(r"\[?\*{0,2}(?:r#)?(?:\$?[_$]*[^\W\d_][\w$\u0300-\u036f]*|\$?\d+|\$@|\$\*|\$|_)(?:=[^\]\s]*)?\*?\]?", body.strip())
-        if name and re.search(r"@param[ \t]+$", text[:match.start()]):
+        tag = (match.group(1) or match.group(3)).lower()
+        if name and tag in {"code", "pre"} and re.search(r"@param[ \t]+$", text[:match.start()]):
             return " " * (match.start(group) - match.start()) + body + " " * (match.end() - match.end(group))
         return re.sub(r"[^\n]", " ", match.group(0))
     def mask_comment(match):
         """@param match: HTML comment match."""
         return re.sub(r"[^\n]", " ", match.group(0))
-    text = re.sub(r"<!--(.*?)-->|<!--(.*)", mask_comment, text, flags=re.S)
-    text = re.sub(r"<(code|pre)\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>(.*?)</\1\s*>|<(code|pre)\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>(.*)", mask_html, text, flags=re.S | re.I)
+    def mask_comment_keep_raw(match):
+        """@param match: HTML comment match."""
+        def keep(match):
+            """@param match: comment character match."""
+            return match.group(0) if match.group(0).startswith("<") else " "
+        return re.sub(r"</(?:script|style|title|textarea)\s*>|[^\n]", keep, match.group(0), flags=re.I)
+    def mask_comments(source):
+        """@param source: documentation text."""
+        out, index = [], 0
+        for match in re.finditer(r"<!--->|<!-->|<!--(.*?)--!?>|<!--(.*)|<!\[CDATA\[.*?\]\]>|<!\[CDATA\[.*?>|<\?.*?>|<![^>]*>|</[^A-Za-z][^>]*>", source, flags=re.S):
+            if match.start() < index:
+                continue
+            before = re.sub(r"\"[^\"]*\"|'[^']*'", " ", "".join(out) + source[index:match.start()]).lower()
+            plain = re.search(r"<plaintext(?=[\s/>])", before)
+            if plain and before.rfind("<", 0, plain.start()) <= before.rfind(">", 0, plain.start()) and not re.search(r"<(script|style|title|textarea|xmp|template|svg|math)(?=[\s/>])[^>]*>(?!.*</\1(?:\s[^>]*)?/?>)", before[:plain.start()], flags=re.S):
+                continue
+            if match.group(0).startswith("<![CDATA["):
+                stack = []
+                for tag in re.finditer(r"<(/?)(svg|math|foreignobject|annotation-xml|text|mtext|mi|mo|mn|ms|tspan|textpath|defs)(?=[\s/>])[^>]*?(/?)>", before):
+                    if tag.group(1):
+                        for pos in range(len(stack) - 1, -1, -1):
+                            if stack[pos] == tag.group(2):
+                                del stack[pos:]; break
+                    elif not tag.group(3):
+                        stack.append(tag.group(2))
+                foreign = any(name in {"svg", "math"} for name in stack) and any(name in {"text", "mtext", "mi", "mo", "mn", "ms"} for name in stack[max(pos for pos, name in enumerate(stack) if name in {"svg", "math"}):]) if any(name in {"svg", "math"} for name in stack) else False
+                if re.search(r"<(?:text|mtext)(?=[\s/>])[^>]*>.*?<(span|div|p|b|i|a|blockquote|pre|ul|ol|li|table|form|h1|h2|h3|h4|h5|h6|section|article|header|footer|nav|main|figure|figcaption|dl|dt|dd|fieldset|address|hr|br|font|center|listing|menu|dir|search|summary|details|dialog)(?=[\s/>])", before):
+                    foreign = False
+                if "annotation-xml" in stack and not re.search(r"<annotation-xml[^>]*(?<![-\w])encoding\s*=\s*(?:\"(?:text/html|application/xhtml\+xml)\"|'(?:text/html|application/xhtml\+xml)'|(?:text/html|application/xhtml\+xml))(?=[\s/>])", html.unescape(source[:match.start()]).lower()):
+                    foreign = False
+                    end_whole = True
+                else:
+                    end_whole = False
+                foreign = foreign and not ("defs" in stack and "svg" in stack and "mtext" not in stack) and not re.search(r"<mtext(?=[\s/>])[^>]*>\s*<([A-Za-z][^\s/>]*)[^>]*>(?!.*</\1\s*>)", before) and not any(name in {"foreignobject", "annotation-xml"} for name in stack[max(pos for pos, name in enumerate(stack) if name in {"svg", "math"}):]) and any(name in {"text", "mtext", "tspan", "textpath"} for name in stack)
+                if foreign:
+                    continue
+                end = match.end() if end_whole or ("defs" in stack and "svg" in stack and "mtext" not in stack) or foreign or (any(name in {"svg", "math"} for name in stack) and not any(name in {"foreignobject", "annotation-xml"} for name in stack) and not re.search(r"<mtext(?=[\s/>])[^>]*>\s*<([A-Za-z][^\s/>]*)[^>]*>(?!.*</\1\s*>)", before)) else source.find(">", match.start()) + 1
+                out.append(source[index:match.start()]); out.append(re.sub(r"[^\n]", " ", source[match.start():end])); index = end; continue
+            if any((re.search(r"<" + raw + r"(?=[\s/>])[^>]*>(?!.*</" + raw + r"(?:\s[^>]*)?/?>)", before, flags=re.S)) for raw in ("script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes")):
+                continue
+            out.append(source[index:match.start()]); out.append(mask_comment_keep_raw(match)); index = match.end()
+        out.append(source[index:])
+        return "".join(out)
+    text = mask_comments(text)
+    def non_rendered(tag, attrs, inherited=None):
+        """@param tag: element name. @param attrs: attribute text. @param inherited: inherited custom properties."""
+        if tag in {"script", "style", "template", "title", "iframe", "noembed", "noframes"}:
+            return True
+        def css_unescape(value):
+            """@param value: CSS identifier text."""
+            def repl(match):
+                """@param match: CSS escape match."""
+                if match.group(1):
+                    point = int(match.group(1), 16)
+                    char = chr(point) if 0 < point <= 0x10FFFF and not 0xD800 <= point <= 0xDFFF else "\ufffd"
+                else:
+                    char = match.group(2)
+                return "\ue000" if char in " \t\n\r\f!;:()[]{},\"'/*" else char
+            return re.sub(r"\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[ \t\n\r\f])?|(.))", repl, value, flags=re.S)
+        def declarations(value):
+            """@param value: style attribute text."""
+            out, buf, quote, depth, index = [], [], None, 0, 0
+            while index < len(value):
+                char = value[index]
+                if quote:
+                    buf.append(char)
+                    if char == "\\" and index + 1 < len(value):
+                        buf.append(value[index + 1]); index += 1
+                    elif char == quote:
+                        quote = None
+                elif value.startswith("/*", index):
+                    close = value.find("*/", index + 2)
+                    buf.append(" ")
+                    index = len(value) if close < 0 else close + 1
+                elif char in "\"'":
+                    quote = char; buf.append(char)
+                elif char == "\\" and index + 1 < len(value):
+                    buf.append(value[index:index + 2]); index += 1
+                elif char == "(":
+                    depth += 1; buf.append(char)
+                elif char == ")":
+                    depth = max(0, depth - 1); buf.append(char)
+                elif char == ";" and not depth:
+                    out.append("".join(buf)); buf = []
+                else:
+                    buf.append(char)
+                index += 1
+            out.append("".join(buf))
+            return out
+        hidden, display, seen, custom, until_found, visibility, css_vis = False, None, set(), {name: (val, False) for name, (val, _) in (inherited or {}).items()}, False, None, None
+        for attr in re.finditer(r"(?:^|(?<=[ \t\n\f\r /]))([A-Za-z_:][\w:.-]*)(?=[ \t\n\f\r=/>]|$)(?:[ \t\n\f\r]*=[ \t\n\f\r]*(?:\"([^\"]*)\"|'([^']*)'|([^ \t\n\f\r\"'=<>`]+)))?", attrs):
+            name = attr.group(1).lower()
+            if name in seen:
+                continue
+            seen.add(name)
+            if name == "hidden":
+                hidden = True
+                val = next((group for group in attr.groups()[1:] if group is not None), "")
+                until_found = html.unescape(val).lower() == "until-found"
+            if name != "style":
+                continue
+            value = next((group for group in attr.groups()[1:] if group is not None), "")
+            parsed = []
+            for declaration in declarations(html.unescape(value)):
+                prop, sep, val = declaration.partition(":")
+                if sep:
+                    name = css_unescape(prop.strip(" \t\n\r\f"))
+                    parsed.append((name if name.startswith("--") else name.lower(), val.strip(" \t\n\r\f")))
+            for prop, val in parsed:
+                if prop.startswith("--"):
+                    clean = css_unescape(val)
+                    imp = bool(re.search(r"![ \t\n\r\f]*important$", clean, flags=re.I))
+                    clean = re.sub(r"![ \t\n\r\f]*important$", "", clean, flags=re.I).strip(" \t\n\r\f")
+                    if clean.lower() in {"inherit", "unset"} and prop in (inherited or {}):
+                        custom[prop] = (inherited or {})[prop]
+                    elif clean.lower() in {"inherit", "unset"}:
+                        custom[prop] = ("initial", imp)
+                    elif prop not in custom or imp or not custom[prop][1]:
+                        custom[prop] = (clean, imp)
+            graph = {name: set(re.findall(r"var\(\s*(--[\w-]+)", val[0], flags=re.I)) for name, val in custom.items()}
+            def reaches(start, target, seen):
+                """@param start: property name. @param target: property name. @param seen: visited names."""
+                return target in graph.get(start, set()) or any(dep not in seen and reaches(dep, target, seen | {dep}) for dep in graph.get(start, set()))
+            cyclic = {name for name in graph if reaches(name, name, {name})}
+            def resolve(val, seen=()):
+                """@param val: display value. @param seen: custom properties in use."""
+                out, index = [], 0
+                while True:
+                    match = re.search(r"var\(", val[index:], flags=re.I)
+                    if not match:
+                        out.append(val[index:]); return "".join(out)
+                    start = index + match.start()
+                    out.append(val[index:start])
+                    depth, scan = 1, start + 4
+                    while scan < len(val) and depth:
+                        depth += (val[scan] == "(") - (val[scan] == ")")
+                        scan += 1
+                    inner = val[start + 4:scan - 1] if depth == 0 else val[start + 4:]
+                    name, sep, fallback = inner.partition(",")
+                    name = css_unescape(name.strip(" \t\n\r\f"))
+                    if name in seen or name in cyclic or custom.get(name, ("",))[0].lower() == "initial":
+                        result = "\ue000"
+                    elif name in custom:
+                        result = resolve(custom[name][0], seen + (name,))
+                    elif sep:
+                        result = resolve(fallback.strip(" \t\n\r\f"), seen)
+                    else:
+                        result = "\ue000" if seen else "initial"
+                    if "\ue000" in result and sep and name not in seen:
+                        result = resolve(fallback.strip(" \t\n\r\f"), seen)
+                    out.append(result)
+                    index = scan
+            for prop, raw in parsed:
+                if prop not in {"display", "all", "content-visibility", "visibility"}:
+                    continue
+                val = css_unescape(raw)
+                important = bool(re.search(r"![ \t\n\r\f]*important$", val, flags=re.I))
+                val = re.sub(r"![ \t\n\r\f]*important$", "", val, flags=re.I).strip(" \t\n\r\f")
+                known_env = {"safe-area-inset-top", "safe-area-inset-right", "safe-area-inset-bottom", "safe-area-inset-left", "safe-area-max-inset-top", "safe-area-max-inset-right", "safe-area-max-inset-bottom", "safe-area-max-inset-left", "titlebar-area-x", "titlebar-area-y", "titlebar-area-width", "titlebar-area-height", "keyboard-inset-top", "keyboard-inset-right", "keyboard-inset-bottom", "keyboard-inset-left", "keyboard-inset-width", "keyboard-inset-height"}
+                if re.search(r"var\((?!\s*--[\w-])|env\(\s*(?![-_a-zA-Z])", val, flags=re.I):
+                    continue
+                env = re.fullmatch(r"env\(\s*([\w-]+)\s*(?:,(.*))?\)", val, flags=re.S | re.I)
+                if env:
+                    val = env.group(2).strip(" \t\n\r\f") if env.group(2) is not None and env.group(1) not in known_env else "initial"
+                had_var = bool(re.search(r"var\(", val, flags=re.I))
+                val = css_unescape(resolve(val)).lower().strip(" \t\n\r\f")
+                env = re.fullmatch(r"env\(\s*([\w-]+)\s*(?:,(.*))?\)", val, flags=re.S)
+                if env:
+                    val = env.group(2).strip(" \t\n\r\f") if env.group(2) is not None and env.group(1) not in known_env else "initial"
+                tokens = val.split()
+                if prop == "visibility" and val in {"visible", "hidden", "collapse", "initial", "unset", "inherit", "revert", "revert-layer"}:
+                    if css_vis is None or important or not css_vis[1]:
+                        css_vis = (val, important)
+                    continue
+                if prop == "content-visibility" and val in {"visible", "hidden", "auto", "initial", "unset", "inherit", "revert", "revert-layer"}:
+                    if visibility is None or important or not visibility[1]:
+                        visibility = ("visible" if val in {"initial", "unset", "inherit"} else "revert" if val.startswith("revert") else val, important)
+                    continue
+                valid = {"none", "block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid", "contents", "flow-root", "list-item", "table", "inline-table", "table-caption", "table-cell", "table-column", "table-column-group", "table-footer-group", "table-header-group", "table-row", "table-row-group", "ruby", "ruby-base", "ruby-text", "ruby-base-container", "ruby-text-container", "inline-list-item", "run-in", "-webkit-box", "-webkit-inline-box", "-moz-box", "-moz-inline-box", "-ms-flexbox", "-ms-inline-flexbox", "math", "inherit", "initial", "unset", "revert", "revert-layer"}
+                outside, inside = {"block", "inline", "run-in"}, {"flow", "flow-root", "table", "flex", "grid", "ruby"}
+                grammar = len(tokens) == 1 and tokens[0] in valid | {"flow"} or len(tokens) == 2 and (len(set(tokens) & outside) == 1 and len(set(tokens) & (inside | {"list-item"})) == 1 or set(tokens) <= {"flow", "flow-root", "list-item"} and "list-item" in tokens) or len(tokens) == 3 and len(set(tokens) & outside) == 1 and len(set(tokens) & {"flow", "flow-root"}) == 1 and "list-item" in tokens
+                if prop == "all":
+                    if val not in {"initial", "inherit", "unset", "revert", "revert-layer"}:
+                        if not had_var:
+                            continue
+                        val = "initial"
+                    else:
+                        val = "revert" if val.startswith("revert") else "initial"
+                    if visibility is None or important or not visibility[1]:
+                        visibility = (val, important)
+                        css_vis = (val, important) if val in {"initial", "unset", "inherit", "revert", "revert-layer"} else css_vis
+                elif not grammar:
+                    if had_var:
+                        val = "initial"
+                    else:
+                        continue
+                if prop == "content-visibility":
+                    if val in {"visible", "hidden", "auto"} and (visibility is None or important or not visibility[1]):
+                        visibility = (val, important)
+                        css_vis = (val, important) if val in {"initial", "unset", "inherit", "revert", "revert-layer"} else css_vis
+                    continue
+                if display is None or important or not display[1]:
+                    display = (val, important)
+        return bool(css_vis and css_vis[0] in {"hidden", "collapse"}) or bool(display and display[0] == "none") or bool(visibility and visibility[0] == "hidden") or bool(until_found and visibility and visibility[0] == "revert") or (hidden and ((until_found and not (visibility and visibility[0] in {"visible", "auto", "initial"})) or (not until_found and (display is None or display[0].startswith("revert")))))
+    def mask_non_rendered(source):
+        """@param source: documentation text."""
+        tag_re = _TagScanner()
+        def keep_encoding(m):
+            """@param m: attribute match."""
+            return m.group(0) if m.group(0).lower().startswith("encoding") else " "
+        def css_escape(m):
+            """@param m: CSS escape match."""
+            return chr(int(m.group(1), 16))
+        void = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
+        raw = {"script", "style", "template", "title", "textarea", "xmp", "iframe", "noembed", "noframes", "plaintext"}
+        out, index, stack = [], 0, []
+        while True:
+            match = tag_re.search(source, index)
+            if not match:
+                out.append(source[index:])
+                return "".join(out)
+            tag = match.group(2).lower()
+            inherited = {}
+            for _, props in stack:
+                inherited.update(props)
+            names = [name for name, _ in stack]
+            svg_defs = "svg" in names and "defs" in names and (("foreignobject" not in names) or max(pos for pos,name in enumerate(names) if name=="svg") > max(pos for pos,name in enumerate(names) if name=="foreignobject")) and max(pos for pos, name in enumerate(names) if name == "svg") < max(pos for pos, name in enumerate(names) if name == "defs")
+            ann = list(re.finditer(r"<annotation-xml([^>]*)>", source[:match.start()], flags=re.I))
+            # @param m: Regex match.
+            enc = re.search(r"(?:^|\s)encoding\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.sub(r"[A-Za-z_:][\w:.-]*\s*=\s*(?:\"[^\"]*\"|'[^']*')", lambda m: m.group(0) if m.group(0).lower().startswith("encoding") else " ", ann[-1].group(1)), flags=re.I) if ann else None
+            annotation_html = bool(enc and html.unescape(enc.group(1)[1:-1] if enc.group(1)[:1] in "\"'" else enc.group(1)).strip("\"'").lower() in {"text/html", "application/xhtml+xml"})
+            integration = any(name in {"foreignobject", "mtext"} for name in names) or ("annotation-xml" in names and annotation_html)
+            if not match.group(1) and tag in {"xmp", "plaintext", "textarea"} and ((any(name in {"svg", "math"} for name in names) and not integration) or svg_defs):
+                close = re.search(r"</" + tag + r"(?:\s[^>]*)?/?>", source[match.end():], flags=re.I)
+                end = match.end() + close.end() if close else len(source)
+                out.append(source[index:match.start()]); out.append(re.sub(r"[^\n]", " ", source[match.start():end])); index = end; continue
+            if not match.group(1) and tag in {"xmp", "plaintext", "textarea"} and (not any(name in {"svg", "math"} for name in names) or integration) and not svg_defs and not non_rendered(tag, match.group(3), inherited):
+                close = re.search(r"</" + tag + r"(?:\s[^>]*)?/?>", source[match.end():], flags=re.I)
+                end = len(source) if tag == "plaintext" else match.end() + close.end() if close else len(source)
+                out.append(source[index:end]); index = end; continue
+            if not match.group(1) and not bool(re.search(r"(?:\s|\"|')/>$|^<[A-Za-z][^\s/>]*/>$", match.group(0))) and ((tag == "defs" and any(name == "svg" for name, _ in stack) and not (any(name == "foreignobject" for name, _ in stack) and max(pos for pos,(name,_) in enumerate(stack) if name=="svg") < max(pos for pos,(name,_) in enumerate(stack) if name=="foreignobject"))) or (tag == "annotation-xml" and any(name == "math" for name, _ in stack) and (not any(name in {"mtext", "mi", "mo", "mn", "ms", "annotation-xml"} for name, _ in stack) or max(pos for pos,(name,_) in enumerate(stack) if name=="math") > max(pos for pos,(name,_) in enumerate(stack) if name in {"mtext", "mi", "mo", "mn", "ms", "annotation-xml"})) and (not (enc2 := re.search(r"(?<![-\w])encoding\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.sub(r"[A-Za-z_:][\w:.-]*\s*=\s*(?:\"[^\"]*\"|'[^']*')", keep_encoding, match.group(3)), flags=re.I)) or html.unescape(enc2.group(1).strip("\"'")).lower() not in {"text/html", "application/xhtml+xml"}))):
+                depth, scan, end, nested = 1, match.end(), len(source), []
+                while True:
+                    inner = tag_re.search(source, scan)
+                    if not inner:
+                        break
+                    scan = inner.end()
+                    if inner.group(1) and inner.group(2).lower() in [n for n, _ in stack] + ["svg", "math"] and inner.group(2).lower() not in nested and depth == 1 and not any(name in {"foreignobject", "mtext"} for name in nested):
+                        end = inner.start(); break
+                    if not inner.group(1):
+                        nested.append(inner.group(2).lower())
+                    elif inner.group(2).lower() in nested:
+                        nested.remove(inner.group(2).lower())
+                    if inner.group(2).lower() == tag and (inner.group(1) or not bool(re.search(r"(?:\s|\"|')/>$|^<[A-Za-z][^\s/>]*/>$", inner.group(0)))):
+                        depth += -1 if inner.group(1) else 1
+                        if not depth:
+                            end = inner.end(); break
+                segment = source[match.start():end]
+                def font_attrs(attrs):
+                    """@param attrs: font attribute text."""
+                    pos, names = 0, []
+                    while pos < len(attrs):
+                        while pos < len(attrs) and attrs[pos] in " \t\n\f\r/":
+                            pos += 1
+                        match = re.match(r"=(?=[ \t\n\f\r/=>]|$)|=?[^ \t\n\f\r/=>]+", attrs[pos:])
+                        if not match:
+                            break
+                        names.append(match.group(0).lower()); pos += match.end()
+                        while pos < len(attrs) and attrs[pos] in " \t\n\f\r":
+                            pos += 1
+                        if pos < len(attrs) and attrs[pos] == "=":
+                            pos += 1
+                            while pos < len(attrs) and attrs[pos] in " \t\n\f\r":
+                                pos += 1
+                            if pos < len(attrs) and attrs[pos] in "\"'":
+                                quote = attrs[pos]; pos += 1
+                                while pos < len(attrs) and attrs[pos] != quote:
+                                    pos += 1
+                                pos += 1
+                            else:
+                                while pos < len(attrs) and attrs[pos] not in " \t\n\f\r>":
+                                    pos += 1
+                    return names
+                breakout = next((m for m in tag_re.finditer(segment) if not m.group(1) and m.group(2).lower() in {"b","big","blockquote","body","br","center","code","dd","div","dl","dt","em","embed","font","h1","h2","h3","h4","h5","h6","head","hr","i","img","li","listing","menu","meta","nobr","ol","p","pre","ruby","s","small","span","strong","strike","sub","sup","table","tt","u","ul","var"} and (m.group(2).lower() != "font" or any(name in {"color","face","size"} for name in font_attrs(m.group(3))))), None)
+                out.append(source[index:match.start()])
+                if breakout:
+                    out.append(re.sub(r"[^\n]", " ", segment[:breakout.start()]) + mask_non_rendered(segment[breakout.start():]))
+                else:
+                    out.append(re.sub(r"[^\n]", " ", segment))
+                index = end; continue
+            if match.group(1):
+                for pos in range(len(stack) - 1, -1, -1):
+                    if stack[pos][0] == tag:
+                        del stack[pos:]; break
+            if match.group(1) or tag in void or (bool(re.search(r"(?:\s|\"|')/>$|^<[A-Za-z][^\s/>]*/>$", match.group(0))) and any(name in {"svg", "math"} for name, _ in stack)) or not non_rendered(tag, match.group(3), inherited):
+                if not match.group(1) and tag not in void and not bool(re.search(r"(?:\s|\"|')/>$|^<[A-Za-z][^\s/>]*/>$", match.group(0))):
+                    if stack and ((tag == "li" and stack[-1][0] == "li") or (tag in {"dt", "dd"} and stack[-1][0] in {"dt", "dd"}) or (tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and stack[-1][0] in {"h1", "h2", "h3", "h4", "h5", "h6"}) or stack[-1][0] == "p"):
+                        stack.pop()
+                    style = re.search(r"(?:^|[ \t\n\f\r /])style(?=[ \t\n\f\r=/>]|$)[ \t\n\f\r]*=[ \t\n\f\r]*(?:\"([^\"]*)\"|'([^']*)'|([^ \t\n\f\r>]+))", match.group(3), flags=re.I)
+                    props = {}
+                    if style:
+                        css = re.sub(r"/\*.*?\*/", " ", html.unescape(next(g for g in style.groups() if g is not None)), flags=re.S)
+                        for name, val in re.findall(r"(--[\w\\-]+)\s*:\s*([^;]+)", css):
+                            # @param m: CSS escape match.
+                            # @param m: CSS escape match.
+                            name = re.sub(r"\\([0-9a-fA-F]{1,6})[ \t]?", lambda m: chr(int(m.group(1), 16)), name)
+                            # @param m: CSS escape match.
+                            val = re.sub(r"\\(.)", r"\1", re.sub(r"\\([0-9a-fA-F]{1,6})[ \t]?", lambda m: chr(int(m.group(1), 16)), val))
+                            imp = bool(re.search(r"!\s*important$", val.strip(), flags=re.I))
+                            val = re.sub(r"!\s*important$", "", val.strip(), flags=re.I).strip()
+                            if name not in props or imp or not props[name][1]:
+                                props[name] = (val, imp)
+                    for name in list(props):
+                        val, imp = props[name]
+                        if val.lower() in {"inherit", "unset"}:
+                            props[name] = inherited.get(name, ("initial", imp))
+                        else:
+                            for _ in range(8):
+                                # @param m: var match.
+                                sub = re.sub(r"var\(\s*(--[\w-]+)\s*(?:,([^)]*))?\)", lambda m: (props.get(m.group(1), inherited.get(m.group(1), ((m.group(2) or "initial").strip(), False)))[0]), val, flags=re.I)
+                                if sub == val:
+                                    break
+                                val = sub
+                            props[name] = (val, imp)
+                    stack.append((tag, props))
+                out.append(source[index:match.end()])
+                index = match.end()
+                continue
+            depth, end, scan, list_depth, button_depth, script_escape, seen_start, scope_depth, inner_counts = 1, len(source), match.end(), 0, 0, 0, 0, [], {}
+            if tag == "plaintext":
+                out.append(source[index:match.start()]); out.append(re.sub(r"[^\n]", " ", source[match.start():])); return "".join(out)
+            while True:
+                inner = tag_re.search(source, scan)
+                if not inner:
+                    break
+                name = inner.group(2).lower()
+                if not inner.group(1) and name in raw and name != tag and tag not in {"script", "style", "title", "textarea", "iframe", "noembed", "noframes"}:
+                    def skip_raw(raw_name, pos):
+                        """@param raw_name: raw element name. @param pos: scan position."""
+                        if raw_name == "plaintext":
+                            return len(source)
+                        nested, escape = 1, 0
+                        while True:
+                            close = tag_re.search(source, pos)
+                            if raw_name == "script" and close:
+                                for token in re.finditer(r"<!--|-->", source[pos:close.start()]):
+                                    escape = 1 if token.group(0) == "<!--" and escape == 0 else 0 if token.group(0) == "-->" else escape
+                            if not close:
+                                return len(source)
+                            pos = close.end()
+                            close_name = close.group(2).lower()
+                            if not close.group(1) and close_name in raw and close_name != raw_name and raw_name == "template":
+                                pos = skip_raw(close_name, pos)
+                                continue
+                            if raw_name == "script" and not close.group(1) and close_name == "script" and escape == 1:
+                                escape = 2
+                                continue
+                            if raw_name == "script" and close.group(1) and close_name == "script" and escape == 2:
+                                escape = 1
+                                continue
+                            if close_name != raw_name:
+                                continue
+                            if close.group(1):
+                                nested -= 1
+                                if not nested:
+                                    return pos
+                            elif raw_name == "template":
+                                nested += 1
+                    scan = skip_raw(name, inner.end())
+                    continue
+                if tag == "script":
+                    for token in re.finditer(r"<!--|-->", source[scan:inner.start()]):
+                        script_escape = 1 if token.group(0) == "<!--" and script_escape == 0 else 0 if token.group(0) == "-->" else script_escape
+                if tag == "script" and not inner.group(1) and name == "script" and script_escape == 1:
+                    script_escape = 0 if "-->" in source[inner.start():inner.end()] else 2
+                    scan = inner.end()
+                    continue
+                if tag == "script" and inner.group(1) and name == "script" and script_escape == 2:
+                    script_escape = 1
+                    scan = inner.end()
+                    continue
+                if tag == "script" and script_escape == 1 and "-->" in source[scan:inner.start()]:
+                    script_escape = 0
+                if not inner.group(1) and (not scope_depth and (tag != "p" or not button_depth)) and ((tag == "p" and name in {"address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "center", "dialog", "dir", "header", "hgroup", "hr", "listing", "main", "menu", "nav", "ol", "p", "pre", "search", "section", "summary", "table", "ul", "xmp"}) or (tag == "li" and name == "li" and not list_depth) or (tag in {"dt", "dd"} and name in {"dt", "dd"}) or (tag in {"td", "th"} and name in {"td", "th", "tr"}) or (tag in {"thead", "tbody", "tfoot", "tr", "td", "th", "caption", "colgroup"} and name in {"thead", "tbody", "tfoot", "caption", "colgroup", "tr"}) or (tag == "option" and name in {"option", "optgroup"}) or (tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and name in {"h1", "h2", "h3", "h4", "h5", "h6"} and not seen_start) or (tag == "tr" and name == "tr") or (tag in {"a", "button"} and name == tag)):
+                    end = inner.start()
+                    break
+                if tag == "li" and inner.group(1) and name in {"ul", "ol", "menu"} and not list_depth and depth == 1:
+                    end = inner.start(); break
+                if tag == "li" and name in {"ul", "ol", "menu"}:
+                    if inner.group(1) and depth > 1:
+                        depth -= 1
+                    list_depth = max(0, list_depth + (-1 if inner.group(1) else 1))
+                if tag == "li" and name == "li" and not inner.group(1) and list_depth:
+                    depth += 1
+                if name == "button":
+                    button_depth = max(0, button_depth + (-1 if inner.group(1) else 1))
+                if name in {"applet", "caption", "marquee", "object", "table", "td", "th", "template", "svg", "math", "annotation-xml"} and name != tag:
+                    if inner.group(1):
+                        for pos in range(len(scope_depth) - 1, -1, -1):
+                            if scope_depth[pos] == name:
+                                del scope_depth[pos:]; break
+                    else:
+                        scope_depth.append(name)
+                if inner.group(1):
+                    seen_start = max(0, seen_start - 1)
+                elif name not in void:
+                    seen_start += 1
+                scan = inner.end()
+                if not inner.group(1) and name not in void and not (inner.group(0).endswith("/>") and name in {"math", "svg", "foreignobject", "mtext", "mi", "mo", "mn", "ms", "annotation-xml", "defs"}):
+                    inner_counts[name] = inner_counts.get(name, 0) + 1
+                if inner.group(1) and name != tag and not scope_depth and name in [n for n, _ in stack] and not inner_counts.get(name):
+                    end = inner.start(); break
+                if inner.group(1) and inner_counts.get(name):
+                    inner_counts[name] -= 1
+                if inner.group(1):
+                    pass
+                if name != tag or scope_depth:
+                    continue
+                if inner.group(1):
+                    depth -= 1
+                    if not depth:
+                        end = inner.end()
+                        break
+                elif tag not in {"script", "style", "title", "p", "li", "dt", "dd", "tr", "td", "th", "option", "h1", "h2", "h3", "h4", "h5", "h6", "a", "button", "form"}:
+                    depth += 1
+            out.append(source[index:match.start()])
+            segment = source[match.start():end]
+            if re.search(r"(?<!content-)visibility\s*:", re.sub(r"\\([0-9a-fA-F]{1,6})[ \t]?", css_escape, html.unescape(match.group(3))), flags=re.I) and non_rendered(tag, match.group(3), inherited) and not non_rendered(tag, re.sub(r"(?<!content-)visibility\s*:[^;'\"]*;?", "", re.sub(r"\\([0-9a-fA-F]{1,6})[ \t]?", css_escape, html.unescape(match.group(3))), flags=re.I), inherited) and tag not in {"script", "style", "template", "title", "iframe", "noembed", "noframes"}:
+                parts, pos = [], match.end() - match.start()
+                parent_custom = dict(inherited)
+                for name, val in re.findall(r"(--[\w\\-]+)\s*:\s*([^;]+)", html.unescape(match.group(3))):
+                    # @param m: CSS escape match.
+                    name = re.sub(r"\\([0-9a-fA-F]{1,6})[ \t]?", lambda m: chr(int(m.group(1), 16)), name)
+                    imp = bool(re.search(r"!\s*important$", val.strip().strip(chr(34)+chr(39)), flags=re.I))
+                    val = re.sub(r"!\s*important$", "", val.strip().strip(chr(34)+chr(39)), flags=re.I).strip()
+                    if name not in parent_custom or imp or not parent_custom[name][1]:
+                        parent_custom[name] = (val, imp)
+                found = False
+                base_custom = dict(parent_custom)
+                for child in tag_re.finditer(segment, pos):
+                    parent_custom = dict(base_custom)
+                    if child.start() < pos or child.group(1):
+                        continue
+                    style = re.search(r"(?:^|[ \t\n\f\r /])style(?=[ \t\n\f\r=/>]|$)[ \t\n\f\r]*=[ \t\n\f\r]*(?:\"([^\"]*)\"|'([^']*)'|([^ \t\n\f\r>]+))", child.group(3), flags=re.I)
+                    if not style:
+                        continue
+                    css = re.sub(r"/\*.*?\*/", " ", html.unescape(next(g for g in style.groups() if g is not None)), flags=re.S)
+                    open_mids = []
+                    for mid in tag_re.finditer(segment[pos:child.start()]):
+                        if mid.group(1):
+                            for pos2 in range(len(open_mids) - 1, -1, -1):
+                                if open_mids[pos2].group(2).lower() == mid.group(2).lower():
+                                    del open_mids[pos2:]; break
+                        elif bool(re.search(r"(?:\s|\"|')/>$|^<[A-Za-z][^\s/>]*/>$", mid.group(0))):
+                            pass
+                        else:
+                            if open_mids and ((open_mids[-1].group(2).lower() == "p" and mid.group(2).lower() in {"div", "p", "section", "article", "ul", "ol", "table", "form", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6"}) or (open_mids[-1].group(2).lower() == "li" and mid.group(2).lower() == "li") or (open_mids[-1].group(2).lower() in {"dt", "dd"} and mid.group(2).lower() in {"dt", "dd"}) or (open_mids[-1].group(2).lower() in {"h1", "h2", "h3", "h4", "h5", "h6"} and mid.group(2).lower() in {"h1", "h2", "h3", "h4", "h5", "h6"}) or (open_mids[-1].group(2).lower() in {"td", "th"} and mid.group(2).lower() in {"td", "th", "tr"}) or (open_mids[-1].group(2).lower() in {"a", "button"} and mid.group(2).lower() == open_mids[-1].group(2).lower())):
+                                open_mids.pop()
+                            open_mids.append(mid)
+                    for mid in open_mids:
+                        for name, val in re.findall(r"(--[\w\\-]+)\s*:\s*([^;]+)", mid.group(3).replace("&#47;", "/").replace("&#x2f;", "/").replace("&sol;", "/")):
+                            # @param m: CSS escape match.
+                            name = re.sub(r"\\([0-9a-fA-F]{1,6})[ \t]?", lambda m: chr(int(m.group(1), 16)), name)
+                            # @param m: CSS escape match.
+                            val = re.sub(r"\\(.)", r"\1", re.sub(r"\\([0-9a-fA-F]{1,6})[ \t]?", lambda m: chr(int(m.group(1), 16)), html.unescape(val)))
+                            name = re.sub(r"\\(.)", r"\1", name)
+                            imp = bool(re.search(r"!\s*important$", val.strip(), flags=re.I))
+                            val = re.sub(r"!\s*important$", "", val.strip(), flags=re.I).strip()
+                            if name not in parent_custom or imp or not parent_custom[name][1]:
+                                parent_custom[name] = (val.strip().strip(chr(34)+chr(39)), imp)
+                    vis, vis_imp = None, False
+                    # @param m: CSS escape match.
+                    css = re.sub(r"\\(.)", r"\1", re.sub(r"\\([0-9a-fA-F]{1,6})[ \t]?", lambda m: chr(int(m.group(1), 16)), css))
+                    for decl in css.split(";"):
+                        if ":" in decl and decl.split(":", 1)[0].strip().lower() == "visibility":
+                            imp = bool(re.search(r"!\s*important$", decl.strip(), flags=re.I))
+                            if vis is None or imp or not vis_imp:
+                                vis, vis_imp = re.sub(r"!\s*important$", "", decl.split(":", 1)[1].strip(), flags=re.I).strip().lower(), imp
+                    if vis:
+                        var = re.match(r"var\(\s*(--[\w-]+)\s*(?:,\s*(.*))?\)$", vis)
+                        if var:
+                            own = dict(parent_custom)
+                            for name, val in re.findall(r"(--[\w-]+)\s*:\s*([^;]+)", css):
+                                imp = bool(re.search(r"!\s*important$", val.strip(), flags=re.I))
+                                val = re.sub(r"!\s*important$", "", val.strip(), flags=re.I).strip()
+                                if name not in own or imp or not own[name][1]:
+                                    own[name] = (val, imp)
+                            vis = own.get(var.group(1), ((var.group(2) or "").strip().rstrip(")"), False))[0].lower()
+                            for _ in range(8):
+                                inner_var = re.match(r"var\(\s*(--[\w-]+)\s*(?:,\s*(.*))?\)$", vis)
+                                if not inner_var:
+                                    break
+                                vis = own.get(inner_var.group(1), ((inner_var.group(2) or "").strip().rstrip(")"), False))[0].lower()
+                    if vis not in {"visible", "initial"}:
+                        continue
+                    blocked, seq_custom = False, dict(base_custom)
+                    for mid in open_mids:
+                        if (mid.group(2).lower() in {"svg", "math"} and not (any(name in {"mtext", "foreignobject"} for name in [m.group(2).lower() for m in open_mids]) or ("annotation-xml" in [m.group(2).lower() for m in open_mids] and "math" in [m.group(2).lower() for m in open_mids]))) or mid.group(2).lower() in {"iframe", "template", "plaintext", "script", "style", "title", "textarea", "xmp"} or (mid.group(2).lower() == "defs" and any(m.group(2).lower() == "svg" for m in open_mids) and not any(m.group(2).lower() == "foreignobject" for m in open_mids)) or (mid.group(2).lower() == "annotation-xml" and not re.search(r"(?:^|\s)encoding\s*=\s*(?:\"(?:text/html|application/xhtml\+xml)\"|'(?:text/html|application/xhtml\+xml)'|(?:text/html|application/xhtml\+xml))(?=[\s/>]|$)", re.sub(r"\w[\w:.-]*\s*=\s*(?:\"[^\"]*\"|'[^']*')", keep_encoding, mid.group(3).replace("&#47;", "/").replace("&#x2f;", "/").replace("&sol;", "/")), flags=re.I)) or (non_rendered(mid.group(2).lower(), mid.group(3), seq_custom) and not (re.search(r"(?<!content-)visibility\s*:\s*(hidden|collapse)", mid.group(3), flags=re.I) and not non_rendered(mid.group(2).lower(), re.sub(r"(?<!content-)visibility\s*:[^;'\"]*;?", "", mid.group(3), flags=re.I), seq_custom))):
+                            blocked = True; break
+                        for name, val in re.findall(r"(--[\w-]+)\s*:\s*([^;]+)", mid.group(3).replace("&#47;", "/").replace("&#x2f;", "/").replace("&sol;", "/")):
+                            seq_custom[name] = (val.strip().strip(chr(34)+chr(39)), False)
+                    if blocked:
+                        continue
+                    depth, vend, scan_pos = 1, child.end() if child.group(2).lower() in void or bool(re.search(r"(?:\s|\"|')/>$|^<[A-Za-z][^\s/>]*/>$", child.group(0))) else len(segment), child.end()
+                    while True:
+                        inner = tag_re.search(segment, scan_pos)
+                        if not inner:
+                            break
+                        scan_pos = inner.end()
+                        if not inner.group(1) and inner.group(2).lower() in {"template", "script", "style", "title", "textarea", "xmp"}:
+                            raw_close = re.search(r"</" + inner.group(2).lower() + r"(?:\s[^>]*)?/?>", segment[scan_pos:], flags=re.I)
+                            scan_pos = scan_pos + raw_close.end() if raw_close else len(segment)
+                            continue
+                        child_tag, inner_tag = child.group(2).lower(), inner.group(2).lower()
+                        if not inner.group(1) and inner_tag in {"div", "p", "section", "article", "ul", "ol", "table", "form", "blockquote", "pre", "address", "aside", "details", "dialog", "dl", "fieldset", "figure", "footer", "header", "main", "menu", "nav", "search", "summary", "xmp", "center"} and any(m.group(2).lower() == "p" for m in open_mids):
+                            vend = inner.start(); break
+                        if not inner.group(1) and ((child_tag == "p" and inner_tag in {"div", "p", "section", "article", "ul", "ol", "table", "form", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "address", "aside", "details", "dialog", "dl", "fieldset", "figcaption", "figure", "footer", "header", "hgroup", "hr", "listing", "main", "menu", "nav", "search", "summary", "xmp", "center", "dir"}) or (child_tag == "li" and inner_tag == "li") or (child_tag in {"dt", "dd"} and inner_tag in {"dt", "dd"}) or (child_tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and inner_tag in {"h1", "h2", "h3", "h4", "h5", "h6"}) or (child_tag in {"a", "button"} and inner_tag == child_tag) or (child_tag == "option" and inner_tag in {"option", "optgroup"}) or (child_tag in {"td", "th"} and inner_tag in {"td", "th", "tr", "caption", "colgroup", "thead", "tbody", "tfoot"}) or (child_tag == "tr" and inner_tag == "tr") or (child_tag in {"thead", "tbody", "tfoot"} and inner_tag in {"thead", "tbody", "tfoot"})):
+                            vend = inner.start(); break
+                        if inner.group(1) and (inner_tag in {"table", "select", "ul", "ol", "menu", "dl", "div", "foreignobject", "annotation-xml", "math", "svg"} or inner_tag in [m.group(2).lower() for m in open_mids]):
+                            vend = inner.start(); break
+                        if inner_tag != child_tag:
+                            continue
+                        depth += -1 if inner.group(1) else 1
+                        if not depth:
+                            vend = inner.end(); break
+                    parts.append(re.sub(r"[^\n]", " ", segment[pos:child.start()]))
+                    child_segment = segment[child.start():vend]
+                    parts.append(re.sub(r"[^\n]", " ", child_segment) if non_rendered(child.group(2).lower(), child.group(3), parent_custom) else mask_non_rendered(child_segment))
+                    pos, found = vend, True
+                if found:
+                    parts.append(re.sub(r"[^\n]", " ", segment[pos:]))
+                    out.append(re.sub(r"[^\n]", " ", segment[:match.end() - match.start()]) + "".join(parts)); index = end; continue
+            out.append(re.sub(r"[^\n]", " ", segment))
+            index = end
+    text = mask_non_rendered(text)
+    def mask_tags(source):
+        """@param source: documentation text."""
+        scanner, out, index = _TagScanner(), [], 0
+        for match in scanner.finditer(source):
+            if match.start() < index:
+                continue
+            out.append(source[index:match.start()])
+            if not match.group(1) and match.group(2).lower() in {"code", "pre"} and not match.group(0).rstrip().endswith("/>"):
+                close = next((item for item in scanner.finditer(source, match.end()) if item.group(1) and item.group(2).lower() == match.group(2).lower()), None)
+                end = close.end() if close else len(source)
+                body = source[match.end():close.start() if close else len(source)]
+                name = re.fullmatch(r"\[?\*{0,2}(?:r#)?(?:\$?[_$]*[^\W\d_][\w$\u0300-\u036f]*|\$?\d+|\$@|\$\*|\$|_)(?:=[^\]\s]*)?\*?\]?", body.strip())
+                if name and re.search(r"@param[ \t]+$", source[:match.start()]):
+                    out.append(" " * (match.end() - match.start()) + body + " " * (end - match.end() - len(body)))
+                else:
+                    out.append(re.sub(r"[^\n]", " ", source[match.start():end]))
+                index = end
+            else:
+                out.append(re.sub(r"[^\n]", " ", match.group(0)))
+                index = match.end()
+        bad = scanner.unterminated(source, index)
+        if bad is not None:
+            out.append(source[index:bad]); out.append(re.sub(r"[^\n]", " ", source[bad:])); index = len(source)
+        out.append(source[index:])
+        return "".join(out)
+    text = mask_tags(text)
+
     out = []
     index = 0
     while index < len(text):
@@ -2890,7 +3551,7 @@ def parse_diff_details(text):
     line_number = 0
     remaining_old = 0
     remaining_new = 0
-    for line in text.splitlines():
+    for line in _split_lines(text):
         if remaining_old > 0 or remaining_new > 0:
             if line.startswith("\\"):
                 continue
@@ -2981,7 +3642,7 @@ def scan_file(path, changed, suffix_override=None):
             normalized.append(marks[char])
         else:
             normalized.append(char)
-    lines = "".join(normalized).splitlines()
+    lines = _split_lines("".join(normalized))
     suffix = suffix_override or canonical_suffix(path)
     masked = mask_python_strings(lines) if suffix == ".py" else mask_multiline(lines, suffix)
     code_lines = mask_line_comments(mask_block_comments(masked, suffix), suffix)
@@ -3157,7 +3818,7 @@ def include_declarations(path):
             normalized.append(marks[char])
         else:
             normalized.append(char)
-    lines = "".join(normalized).splitlines()
+    lines = _split_lines("".join(normalized))
     masked = mask_multiline(lines, ".rs")
     code = "\n".join(mask_line_comments(mask_block_comments(masked, ".rs"), ".rs"))
     original = "\n".join(lines)

@@ -630,9 +630,17 @@ impl CodeGraph {
 
         if result.success {
             self.stamp_python_root_fingerprint(None);
-            self.stamp_php_web_roots(None);
             self.stamp_workspace_fingerprint(None);
             let (aliases, go, cargo, php) = self.resolver().context().refresh_module_configuration();
+            let snapshot = self.resolver().get_php_web_root_snapshot();
+            let php_moved = self.store.get_metadata("module_php_web_root_config")?.is_some_and(|old| old != php)
+                || self.store.get_metadata(PHP_WEB_ROOTS_METADATA_KEY)?.is_some_and(|old| self.resolver().php_web_roots_moved(&old, &snapshot));
+            if php_moved {
+                self.resolver().clear_caches();
+                self.orchestrator.resurrect_resolution_edges_for_language(Language::Php)?;
+                self.resolve_references_batched(on_progress, true)?;
+            }
+            self.stamp_php_web_roots(Some(snapshot));
             self.store.set_metadata("module_alias_config", &aliases)?;
             self.store.set_metadata("module_go_config", &go)?;
             self.store.set_metadata("module_cargo_config", &cargo)?;

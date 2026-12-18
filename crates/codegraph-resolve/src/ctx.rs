@@ -1259,6 +1259,7 @@ impl Ctx {
         // content memos. Read the manifests as they are now.
         self.file_cache.borrow_mut().clear();
         self.file_lines_cache.borrow_mut().clear();
+        codegraph_extract::scan::config::clear_project_config_cache();
         self.clear_module_memos();
         *self.project_aliases.borrow_mut() = None;
         self.dir_aliases.borrow_mut().clear();
