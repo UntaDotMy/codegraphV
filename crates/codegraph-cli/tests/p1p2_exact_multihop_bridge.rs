@@ -1,6 +1,5 @@
-//! Exact explore bridge: with no directed path between the two named
-//! symbols, one bridge over one or two unnamed intermediates asserts only
-//! recorded call/instantiation edges, never an invented directed path.
+//! Exact explore bridge: no directed path, one bridge over one or two
+//! unnamed intermediates, recorded call/instantiation edges only.
 use std::path::Path;
 use std::process::{Command, Output};
 
