@@ -24,6 +24,14 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Rebuilding an index now takes the write lock before replacing the database
+  (upstream 9e729910): when another process is indexing, the rebuild refuses
+  and the existing index is left untouched instead of being deleted under the
+  other writer. The rebuilt instance holds the lock until its first full
+  index finishes — including when that index fails early — or it is closed.
+
 ### Added
 
 - Silent 18-second product video on the documentation-site landing hero and
