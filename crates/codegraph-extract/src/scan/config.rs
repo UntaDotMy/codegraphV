@@ -31,6 +31,8 @@ pub struct ParsedConfig {
     pub deprioritize: Vec<String>,
     /// First-party source forced into the index despite `.gitignore`.
     pub include: Vec<String>,
+    /// PHP web root relative to the project root; `""` is the root, none when unset/invalid.
+    pub web_root: Option<String>,
 }
 
 static CACHE: OnceLock<Mutex<HashMap<String, (SystemTime, Arc<ParsedConfig>)>>> = OnceLock::new();
@@ -102,6 +104,39 @@ fn extract_pattern_list(parsed: &Value, file: &Path, key: &str) -> Vec<String> {
     out
 }
 
+/// The validated `webRoot`: a folder inside the project, relative to its root.
+/// @param parsed parsed config value; @param file config file path for warnings.
+fn extract_web_root(parsed: &Value, file: &Path) -> Option<String> {
+    let raw = parsed.get("webRoot")?;
+    let hint = "must be a folder relative to the project root, like \"public\", or \".\" for the root itself";
+    let text = raw.as_str().map(js_trim).unwrap_or("");
+    if text.is_empty() {
+        warn(&format!("Ignoring \"webRoot\" in {PROJECT_CONFIG_FILENAME}: it {hint}"), file);
+        return None;
+    }
+    let slashed = text.replace('\\', "/");
+    let drive = slashed.as_bytes().get(1) == Some(&b':')
+        && slashed.as_bytes()[0].is_ascii_alphabetic();
+    if slashed.starts_with('/') || drive {
+        warn(&format!("Ignoring \"webRoot\" in {PROJECT_CONFIG_FILENAME}: \"{text}\" is an absolute path; it {hint}"), file);
+        return None;
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for part in slashed.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.pop().is_none() {
+                    warn(&format!("Ignoring \"webRoot\" in {PROJECT_CONFIG_FILENAME}: \"{text}\" is outside the project; it {hint}"), file);
+                    return None;
+                }
+            }
+            _ => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
+}
+
 /// Read + parse a `codegraph.json` once. Every failure mode degrades to the
 /// zero-config default.
 fn parse_config(file: &Path) -> ParsedConfig {
@@ -127,6 +162,7 @@ fn parse_config(file: &Path) -> ParsedConfig {
         exclude: extract_pattern_list(&parsed, file, "exclude"),
         include: extract_pattern_list(&parsed, file, "include"),
         deprioritize: extract_pattern_list(&parsed, file, "deprioritize"),
+        web_root: extract_web_root(&parsed, file),
     }
 }
 
@@ -179,6 +215,12 @@ pub fn load_deprioritize_patterns(root_dir: &Path) -> Vec<String> {
 /// `include` patterns: first-party source forced into the index.
 pub fn load_include_patterns(root_dir: &Path) -> Vec<String> {
     load_parsed_config(root_dir).include.clone()
+}
+
+/// The PHP `webRoot` folder relative to the project root, when one is set.
+/// @param root_dir project root directory.
+pub fn load_web_root(root_dir: &Path) -> Option<String> {
+    load_parsed_config(root_dir).web_root.clone()
 }
 
 /// Forget cached config (after rewriting it in a test).
@@ -269,6 +311,40 @@ mod tests {
         clear_project_config_cache();
         assert_eq!(*load_parsed_config(&root), ParsedConfig::default());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn web_root_is_validated_and_normalized() {
+        let root = temp_root("webroot");
+        for (value, expected) in [
+            (r#""public""#, Some("public")),
+            (r#""./public/""#, Some("public")),
+            (r#"" web ""#, Some("web")),
+            (r#""site\\htdocs""#, Some("site/htdocs")),
+            (r#""site//htdocs/""#, Some("site/htdocs")),
+            (r#""old/../public""#, Some("public")),
+            (r#"".""#, Some("")),
+            (r#""./""#, Some("")),
+            ("\"\"", None),
+            (r#""   ""#, None),
+            ("42", None),
+            ("null", None),
+            (r#"["public"]"#, None),
+            (r#""/var/www/html""#, None),
+            (r#""C:\\inetpub\\wwwroot""#, None),
+            (r#""c:public""#, None),
+            (r#""../site""#, None),
+            (r#""public/../..""#, None),
+        ] {
+            std::fs::write(root.join(PROJECT_CONFIG_FILENAME), format!(r#"{{"webRoot":{value}}}"#)).unwrap();
+            clear_project_config_cache();
+            assert_eq!(load_web_root(&root).as_deref(), expected, "webRoot {value}");
+        }
+        std::fs::write(root.join(PROJECT_CONFIG_FILENAME), r#"{"exclude":["vendor/"]}"#).unwrap();
+        clear_project_config_cache();
+        assert_eq!(load_web_root(&root), None);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(load_web_root(&root), None);
     }
 
     #[test]

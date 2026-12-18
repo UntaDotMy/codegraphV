@@ -1254,7 +1254,7 @@ impl Ctx {
     /// Re-read effective module configuration, including inherited aliases. Fingerprints
     /// contain only resolution inputs, so unrelated compiler flags/dependency bumps do not
     /// reopen references. Per-directory memoization shares ancestor reads within this pass.
-    pub fn refresh_module_configuration(&self) -> (String, String, String) {
+    pub fn refresh_module_configuration(&self) -> (String, String, String, String) {
         // A config-only sync changes no source file, so nothing else may have dropped the
         // content memos. Read the manifests as they are now.
         self.file_cache.borrow_mut().clear();
@@ -1320,10 +1320,13 @@ impl Ctx {
                 manifests.insert(path, fields);
             }
         }
+        let php_web_root = codegraph_extract::scan::config::load_web_root(std::path::Path::new(&self.project_root))
+            .map_or_else(|| "absent".to_string(), |root| format!("webRoot={root}"));
         (
             serde_json::to_string(&(aliases, folder_mains)).unwrap(),
             serde_json::to_string(&modules).unwrap(),
             serde_json::to_string(&manifests).unwrap(),
+            php_web_root,
         )
     }
 

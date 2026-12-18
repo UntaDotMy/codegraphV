@@ -57,7 +57,11 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   from a project's own includes only on clear evidence (at least three
   different paths placed on files, at twice any rival folder's count).
   With neither, such an include abstains and links nothing rather than
-  guessing a relative file. Re-index PHP projects after upgrading.
+  guessing a relative file. `webRoot` is validated (`"./public/"`,
+  `"site\\htdocs"` and `"."` read as `public`, `site/htdocs` and the
+  project root; an absolute, escaping or non-string value warns and
+  counts as unset), and a sync follows a `webRoot` edit and an inferred
+  root that moves. Re-index PHP projects after upgrading.
 
 ### Security
 
