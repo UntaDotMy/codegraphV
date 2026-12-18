@@ -171,10 +171,21 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (Sigstore's transparency log can fail an upload with a 500 for a
   while; 2026-12-11: three release attempts lost to it), and the
   last try fails the job, so a release never ships without its
-  attestation. The installers still check
-  `SHA256SUMS` only and do not yet verify attestations themselves.
-  Workflow and documentation change only; no program behaviour
-  change.
+  attestation. Workflow and documentation change only; no program
+  behaviour change.
+- The installers (`install-rust.sh` / `install-rust.ps1`) now verify
+  the release archive's GitHub artifact attestation with
+  `gh attestation verify`, pinned to this repository's release
+  workflow, after the `SHA256SUMS` check and before extracting
+  anything. Without `gh`, or when verification fails, nothing is
+  installed and an existing install is untouched (fail closed); the
+  explicit `CODEGRAPHV_SKIP_ATTESTATION=1` override proceeds with a
+  warning and still checks the checksum, and `CODEGRAPHV_GH` names
+  the GitHub CLI to use. `codegraphV upgrade` and auto-upgrade
+  re-run the same installer, so they inherit the gate: without
+  `gh`, upgrades stop until it is installed or the override is set.
+  Installer tests stub `gh` and cover the pinned arguments, a
+  failing verification, a missing `gh`, and the override.
 
 ### Changed
 

@@ -104,7 +104,8 @@ curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-r
 ```
 
 Both scripts download the release archive for your platform, check it against the release's
-`SHA256SUMS`, and delete their temporary files.
+`SHA256SUMS`, verify its build-provenance attestation (below), and delete their temporary
+files. The GitHub CLI (`gh`) is required for that verification.
 Release archives cover Windows x64, macOS x64 (Intel) and Linux x64 only.
 There is no release archive for Apple Silicon Macs or Linux arm64 yet:
 `install-rust.sh` stops on those platforms and prints the command to build
@@ -116,7 +117,8 @@ previous executable if activation fails.
   PATH.
 - **macOS / Linux:** the binary goes in `~/.local/bin`.
 - **Options:** set `CODEGRAPHV_VERSION` (for example `v0.0.16`) to pin a version, or
-  `CODEGRAPHV_INSTALL_DIR` to pick the folder.
+  `CODEGRAPHV_INSTALL_DIR` to pick the folder. `CODEGRAPHV_GH` names the GitHub CLI to
+  verify with (default: `gh` on PATH).
 
 **Verify provenance manually.** Release archives and `SHA256SUMS` carry a GitHub artifact
 attestation (SLSA build provenance) created by the release workflow before publishing;
@@ -127,8 +129,15 @@ archive before installing it, pinning both the repository and the signer workflo
 gh attestation verify <file> -R UntaDotMy/codegraphV --signer-workflow UntaDotMy/codegraphV/.github/workflows/rust-release.yml
 ```
 
-The installers do not yet verify attestations themselves — they check `SHA256SUMS` only —
-so until that enforcement lands, the manual command above is the provenance check.
+The installers enforce this themselves: after the checksum check and before extracting
+anything, they run the same `gh attestation verify` command, pinned to this repository's
+release workflow. Without `gh`, or when verification fails, nothing is installed (fail
+closed) and any existing install is left untouched. The only way past is the explicit
+override `CODEGRAPHV_SKIP_ATTESTATION=1`, which prints a warning and still checks
+`SHA256SUMS`; use it only when provenance cannot be verified and the risk is accepted
+deliberately. Because `codegraphV upgrade` and auto-upgrade re-run the same installer,
+they inherit the same gate: on a machine without `gh`, upgrades stop until `gh` is
+installed or the override is set in the environment.
 
 Then connect your agents and index a project:
 
