@@ -46,6 +46,31 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A background daemon now exits once the project it serves is gone (upstream
+  `96abf099`): a removed git worktree or deleted project folder no longer keeps
+  its watcher, index and endpoint record alive until the last client leaves
+  and the idle timeout passes. The daemon checks every 5 seconds and exits
+  after the project has stayed gone for 30 seconds, so a folder that comes
+  back inside that grace period — a network share that dropped out for a
+  moment — keeps it running. Gone means the project folder or its
+  data folder (`.codegraphV/` by default) no longer exists, or its endpoint record
+  (`native-daemon.json`) is gone or names another daemon; the last is the
+  Windows case, where the open database keeps the data folder from being
+  deleted with the rest of the folder but the record goes with it. A record
+  caught mid-write, and read failures other than a missing path, count as
+  present. `CODEGRAPHV_DAEMON_ROOT_CHECK_MS` (default 5000, `0` turns the
+  check off) and `CODEGRAPHV_DAEMON_ROOT_GRACE_MS` (default 30000) tune it;
+  values above a day are capped at a day, and unparsable values keep the
+  default. A daemon that finds another has taken its project over leaves that
+  one's endpoint record alone on its way out.
+- Objective-C++ files (`.mm`) are read as two languages: the file still
+  maps to Objective-C, and C++ written outside `@interface` /
+  `@implementation` blocks is read as C++, so an out-of-line method such
+  as `int Counter::increment() { … }` keeps its class and its callers, a
+  namespace or class is no longer a function named after its keyword, and
+  a brace initializer no longer nests every later definition inside its
+  function. Plain `.m` files read as before. Re-index projects with
+  `.mm` files after upgrading. (#3505)
 - Rebuilding an index now takes the write lock before replacing the database
   (upstream 9e729910): when another process is indexing, the rebuild refuses
   and the existing index is left untouched instead of being deleted under the

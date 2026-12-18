@@ -455,7 +455,10 @@ deliberately not advanced on its own.
 - **Between sessions:** when a session starts, it first catches up on edits made while no
   session was running, so the first answer is already current.
 - **Several sessions on one project:** they share one background server per project
-  (`codegraphV daemon` shows or stops it). It exits on its own once no session uses it.
+  (`codegraphV daemon` shows or stops it). It exits on its own once no session uses it,
+  and also once the project folder it serves has been gone for 30 seconds (checked every
+  5 seconds), so a removed worktree does not keep its watcher and index alive; a folder
+  back inside that grace period keeps it running.
 - **When the agent goes away:** its server notices within about 5 seconds and exits, even if
   the agent was killed or something else still holds its input open.
 - **Turning it off:** set `CODEGRAPHV_NO_WATCH=1`, then run `codegraphV sync` by hand.
@@ -542,6 +545,8 @@ come with character pages and a source hash that detects edits between pages.
 | `CODEGRAPHV_GUARD=0` | the Claude search guard allows everything |
 | `CODEGRAPHV_NO_WATCH=1` | no file watching in MCP sessions |
 | `CODEGRAPHV_DAEMON=0` | each session runs its own server instead of the shared one |
+| `CODEGRAPHV_DAEMON_ROOT_CHECK_MS` | how often (ms) a daemon checks its project folder is still there (default 5000, `0` = never, capped at a day) |
+| `CODEGRAPHV_DAEMON_ROOT_GRACE_MS` | how long (ms) the project must stay gone before its daemon exits (default 30000, capped at a day) |
 | `CODEGRAPHV_PPID_POLL_MS` | how often (ms) a server checks that its agent is still there (default 5000, `0` = never) |
 | `CODEGRAPHV_DIR` | the per-project folder name (default `.codegraphV`) |
 | `CODEGRAPHV_PARSE_WORKERS` / `CODEGRAPHV_RESOLVE_WORKERS` | thread counts for indexing (default: parsing uses every hardware thread, resolving one per physical core) |
