@@ -3022,10 +3022,10 @@ def mask_doc_code(doc):
                         if not depth:
                             end = inner.end(); break
                 segment = source[match.start():end]
-                breakout = re.search(r"<(div|p|span|blockquote|pre|ul|ol|li|table|form|h1|h2|h3|h4|h5|h6|section|article|header|footer|nav|main|figure|dl|fieldset|address|font|center|menu|search|summary|details|dialog)(?=[\s/>])", segment, flags=re.I)
+                breakout = re.search(r"<(div|p|span|b|em|strong|i|a|br|code|small|sub|sup|blockquote|pre|ul|ol|li|table|form|h1|h2|h3|h4|h5|h6|section|article|header|footer|nav|main|figure|dl|fieldset|address|font|center|menu|search|summary|details|dialog)(?=[\s/>])", segment, flags=re.I)
                 out.append(source[index:match.start()])
                 if breakout and not any(name in {"div", "span", "section"} for name, _ in stack):
-                    out.append(re.sub(r"[^\n]", " ", segment[:breakout.start()]) + segment[breakout.start():])
+                    out.append(re.sub(r"[^\n]", " ", segment[:breakout.start()]) + mask_non_rendered(segment[breakout.start():]))
                 else:
                     out.append(re.sub(r"[^\n]", " ", segment))
                 index = end; continue
@@ -3122,7 +3122,7 @@ def mask_doc_code(doc):
                     continue
                 if tag == "script" and script_escape == 1 and "-->" in source[scan:inner.start()]:
                     script_escape = 0
-                if not inner.group(1) and (not scope_depth and (tag != "p" or not button_depth)) and ((tag == "p" and name in {"address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "center", "dialog", "dir", "header", "hgroup", "hr", "listing", "main", "menu", "nav", "ol", "p", "pre", "search", "section", "summary", "table", "ul", "xmp"}) or (tag == "li" and name == "li" and not list_depth) or (tag in {"dt", "dd"} and name in {"dt", "dd"}) or (tag in {"td", "th"} and name in {"td", "th", "tr"}) or (tag == "option" and name in {"option", "optgroup"}) or (tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and name in {"h1", "h2", "h3", "h4", "h5", "h6"} and not seen_start) or (tag == "tr" and name == "tr") or (tag in {"a", "button"} and name == tag)):
+                if not inner.group(1) and (not scope_depth and (tag != "p" or not button_depth)) and ((tag == "p" and name in {"address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "center", "dialog", "dir", "header", "hgroup", "hr", "listing", "main", "menu", "nav", "ol", "p", "pre", "search", "section", "summary", "table", "ul", "xmp"}) or (tag == "li" and name == "li" and not list_depth) or (tag in {"dt", "dd"} and name in {"dt", "dd"}) or (tag in {"td", "th"} and name in {"td", "th", "tr"}) or (tag in {"thead", "tbody", "tfoot"} and name in {"thead", "tbody", "tfoot"}) or (tag == "option" and name in {"option", "optgroup"}) or (tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and name in {"h1", "h2", "h3", "h4", "h5", "h6"} and not seen_start) or (tag == "tr" and name == "tr") or (tag in {"a", "button"} and name == tag)):
                     end = inner.start()
                     break
                 if tag == "li" and inner.group(1) and name in {"ul", "ol", "menu"} and not list_depth and depth == 1:
@@ -3154,7 +3154,7 @@ def mask_doc_code(doc):
                 if inner.group(1) and inner_counts.get(name):
                     inner_counts[name] -= 1
                 if inner.group(1):
-                    inner_counts = {k: v for k, v in inner_counts.items() if k == name}
+                    inner_counts = inner_counts if name in inner_counts else {}
                 if name != tag or scope_depth:
                     continue
                 if inner.group(1):
