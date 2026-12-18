@@ -1,7 +1,7 @@
 [registry]
 version = 1
 generated = "2026-12-18"
-base_commit = "09ea53c0c8392052e235d20a81832b0b5068ae6c"
+base_commit = "413682be1d5c89027d09d18ee38288d30ee31566"
 scope = "docs/**/*.md"
 document_count = 77
 status_values = ["current", "reference", "historical", "needs-review", "deprecated"]
