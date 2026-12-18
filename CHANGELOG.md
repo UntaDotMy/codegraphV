@@ -28,7 +28,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Native arm64 release archives for Windows, macOS (Apple Silicon) and Linux,
   alongside the existing x64 archives: six platforms in total, each built and
-  tested on a native runner (`windows-11-arm`, `macos-14`, `ubuntu-22.04-arm`).
+  tested on a native runner (`windows-11-arm`, `macos-26`, `ubuntu-22.04-arm`).
   `install-rust.sh` no longer refuses Linux or macOS arm64, and
   `install-rust.ps1` selects the archive for the native Windows architecture
   (including an x64 PowerShell running on arm64 Windows) instead of always
