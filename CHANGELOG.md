@@ -22,7 +22,28 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Caller, callee and search results paginate past the 100-row limit cap:
+  the MCP `codegraphV_callers`/`codegraphV_callees`/`codegraphV_search`
+  tools and the `callers`/`callees`/`query` CLI commands accept
+  `offset`/`--offset` (default 0), text answers name the exact next offset
+  (`Showing 1-100 of 106; pass offset 100 for the next page.`), relation
+  JSON answers carry `offset` and `nextOffset`, and non-test caller/callee
+  rows sort before test rows within each relation rank. `files` and
+  `impact` take no `limit`, so they take no `offset` either: narrow them
+  with `path`/`pattern`/`maxDepth` and `file`/`depth`.
+
 ### Changed
+
+- Numeric MCP tool properties (`limit`, `depth`, `maxFiles` and the like)
+  advertise as bare properties, like the compact `projectPath`. The indexed
+  `offset` stays typed (integer, minimum 0), while no-root discovery compacts
+  `offset` to a bare property too, keeping that tools list inside its
+  1,724-byte budget; the server still parses and clamps numeric values.
+- Release builds now use fat LTO with one codegen unit instead of thin LTO
+  with sixteen codegen units, trading longer release build time for a
+  smaller binary. Runtime behaviour and output are unchanged.
 
 - The MCP `initialize` envelope no longer carries an inline `serverInfo`
   icon. The base64 SVG icon was optional in MCP and cost 386 o200k / 449
@@ -38,9 +59,30 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   2026-12-16, the no-root tools list fell from 545 to 491 o200k tokens
   (508 to 454 cl100k). With a default project the advertised schema is
   unchanged.
+- No-root MCP discovery is more compact: optional numeric and boolean
+  property types are no longer advertised when there is no default
+  project, while tool names, required arguments, enums and the strict
+  `column` type stay and the handler still validates values,
+  including "true"/"false" boolean strings. The compact no-root tools
+  list falls from 1,902 to 1,724 bytes.
 
 ### Fixed
 
+- A Go local given a chain that starts with `new(T)` or a struct literal
+  now has the type the chain returns, not the type its head writes:
+  `sub := new(Route).Host("x").Subrouter()` is a `*Router`, so
+  `sub.Path(...)` reaches `Router`'s `Path`. The same holds when the
+  chain is broken after its `.`s across lines. A local given the head
+  alone (`x := new(T)`, `x := &T{...}`) keeps the written type.
+- Express routes registered on an app or router under any name are now
+  indexed: `const routes = Router()`,
+  `export const usersRouter = express.Router()`, a typed parameter such as
+  `function register(api: Router)`, import aliases, `express-promise-router`,
+  JSDoc types and the forms TypeScript and Babel compile an import to. A
+  receiver the file does not show to be an app or router, such as an HTTP
+  client, a cache or a map, still registers no route, and a registration on
+  a router named like a client is no longer read as a client request.
+  Re-index Express projects after upgrading.
 - Exact `callers`, `callees`, `impact` and `explore` now treat a function
   handed on as a value as registration context rather than dispatch: it is
   not asserted as a call, not listed as a call site and does not extend
@@ -59,6 +101,16 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   duplicate definitions and inherited members stay unproven, and
   registration itself is still never asserted as a call. Reindex to pick
   up proven identity on existing projects.
+- A linked git worktree below the indexed root is no longer indexed as
+  duplicate code. The filesystem walk used when git cannot list the root
+  (for example a plain folder of repositories, with a worktree beside its
+  repository) now skips a folder whose `.git` file points into a
+  repository's `.git/worktrees/`, and the watcher and scoped sync judge
+  paths inside one out of scope from their first event. An ordinary
+  nested repository, a submodule checkout, a path named by `include` in
+  `codegraph.json`, and the root itself when run inside a worktree stay
+  indexed; files of a worktree an earlier version indexed leave the
+  index at the next full sync.
 - The code comment checker no longer credits `@param` examples written
   inside Markdown code spans or fenced code blocks in documentation,
   including multi-token fence info strings after prose mentions, spaced
@@ -72,6 +124,11 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Upgrade and rollback version probes now retry briefly when the executable
   is busy (`ETXTBSY`), instead of treating a transient freshly written binary
   as broken.
+- Exact `callers`, `callees` and `impact` now assert every distinct
+  same-name definition that is call-linked, instead of one representative
+  per name with the rest counted under `~also`. Distinct definitions in
+  different files are distinct facts; only identical assertion lines are
+  deduplicated, and a same-name call edge (`run -> run`) is asserted.
 - The code comment checker now distinguishes inline Rust closures from
   stored closures across binding, container, field, return, tail and
   storing-call contexts, including typed closure parameters and channel
