@@ -2060,8 +2060,22 @@ fn match_by_method_name(
         .filter(|m| m.language == r.language)
         .cloned()
         .collect();
+    let script_sibling = match r.language {
+        Language::TypeScript => Some(Language::Tsx),
+        Language::Tsx => Some(Language::TypeScript),
+        Language::JavaScript => Some(Language::Jsx),
+        Language::Jsx => Some(Language::JavaScript),
+        _ => None,
+    };
     let mut target: Vec<NodeRef> = if !same_language.is_empty() {
-        same_language
+        match script_sibling {
+            Some(sibling) => methods
+                .iter()
+                .filter(|m| m.language == r.language || m.language == sibling)
+                .cloned()
+                .collect(),
+            None => same_language,
+        }
     } else {
         methods
     };

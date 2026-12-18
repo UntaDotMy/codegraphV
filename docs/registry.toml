@@ -3,7 +3,7 @@ version = 1
 generated = "2026-12-18"
 base_commit = "413682be1d5c89027d09d18ee38288d30ee31566"
 scope = "docs/**/*.md"
-document_count = 77
+document_count = 78
 status_values = ["current", "reference", "historical", "needs-review", "deprecated"]
 owner_values = ["documentation", "engineering", "testing", "design", "release", "security", "devops"]
 
@@ -69,6 +69,7 @@ documents = [
   { path = "docs/design/swift-kernel-port-checklist.md", category = "design", owner = "engineering", reviewer = "documentation", status = "reference", review_cadence_days = 90, last_reviewed = "", next_review = "2027-03-18" },
   { path = "docs/design/telemetry.md", category = "design", owner = "engineering", reviewer = "documentation", status = "reference", review_cadence_days = 90, last_reviewed = "", next_review = "2027-03-18" },
   { path = "docs/design/template-markup-parser.md", category = "design", owner = "engineering", reviewer = "documentation", status = "reference", review_cadence_days = 90, last_reviewed = "", next_review = "2027-03-18" },
+  { path = "docs/design/typescript-declared-function-parameters.md", category = "design", owner = "engineering", reviewer = "documentation", status = "current", review_cadence_days = 90, last_reviewed = "2026-12-18", next_review = "2027-03-18" },
   { path = "docs/design/typescript-type-references.md", category = "design", owner = "engineering", reviewer = "documentation", status = "needs-review", review_cadence_days = 30, last_reviewed = "", next_review = "2027-01-17" },
   { path = "docs/design/value-reference-edges-playbook.md", category = "design", owner = "engineering", reviewer = "documentation", status = "needs-review", review_cadence_days = 30, last_reviewed = "", next_review = "2027-01-17" },
   { path = "docs/design/value-reference-edges.md", category = "design", owner = "engineering", reviewer = "documentation", status = "reference", review_cadence_days = 90, last_reviewed = "", next_review = "2027-03-18" },
