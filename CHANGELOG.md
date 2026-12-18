@@ -101,6 +101,16 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   duplicate definitions and inherited members stay unproven, and
   registration itself is still never asserted as a call. Reindex to pick
   up proven identity on existing projects.
+- A linked git worktree below the indexed root is no longer indexed as
+  duplicate code. The filesystem walk used when git cannot list the root
+  (for example a plain folder of repositories, with a worktree beside its
+  repository) now skips a folder whose `.git` file points into a
+  repository's `.git/worktrees/`, and the watcher and scoped sync judge
+  paths inside one out of scope from their first event. An ordinary
+  nested repository, a submodule checkout, a path named by `include` in
+  `codegraph.json`, and the root itself when run inside a worktree stay
+  indexed; files of a worktree an earlier version indexed leave the
+  index at the next full sync.
 - The code comment checker no longer credits `@param` examples written
   inside Markdown code spans or fenced code blocks in documentation,
   including multi-token fence info strings after prose mentions, spaced
