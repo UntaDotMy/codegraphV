@@ -1,0 +1,13 @@
+---
+import { accuracy, facts } from '../lib/site-facts';
+
+/** @param exact: also state the exact-pass count. */
+interface Props {
+	exact?: boolean;
+}
+const { exact = false } = Astro.props;
+const [recall, precision, completeness] = accuracy;
+---
+
+recall {recall.value.toFixed(4)}, precision {precision.value.toFixed(4)},
+completeness {completeness.value.toFixed(4)}{exact && <>, exact pass {facts.exactPass}</>}

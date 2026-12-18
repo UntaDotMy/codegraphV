@@ -1,7 +1,7 @@
 # Changelog
 
 All notable changes to codegraphV are documented here. codegraphV is the Rust
-rewrite of CodeGraph by Colby McHenry (see the credit in
+rewrite of the original CodeGraph project (see the credit in
 [`README.md`](README.md)); this repository is
 [UntaDotMy/codegraphV](https://github.com/UntaDotMy/codegraphV). Each codegraphV
 release also ships as a
@@ -10,9 +10,11 @@ release also ships as a
 (v0.0.1 through v0.0.16 so far), which is where most people will look.
 
 The `[Unreleased]` section below collects changes for the next codegraphV
-release. The numbered entries after it (starting at `[1.6.2]`) are the
-inherited history of the original CodeGraph project, kept unchanged for
-provenance: those version numbers are upstream's, not codegraphV releases.
+release, followed by an inherited `Fixes` subsection that predates the
+codegraphV v0.0.16 tag. The numbered entries after it (starting at
+`[1.6.2]`) are the inherited history of the original CodeGraph project,
+kept for provenance: those version numbers are upstream's, not codegraphV
+releases.
 
 Each release opens with a short **Highlights** list — the handful of things most
 users will notice — followed by the full notes.
@@ -24,6 +26,86 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Codex CLI can get codegraphV context on your prompt, as Claude Code does (upstream
+  CodeGraph 1.6.7). With Codex chosen, `codegraphV install` offers the prompt hook: one
+  `UserPromptSubmit` entry in `hooks.json` beside Codex's `config.toml`, running the same
+  `codegraphV prompt-hook`. Codex runs a new hook only after you review it with `/hooks`;
+  your other hooks are kept, an entry already there is never rewritten, a refresh neither
+  adds nor removes it, and `codegraphV uninstall` removes only this one. No `hooks.json`
+  is created beside hooks declared in `config.toml`.
+- MCP staleness notices now split pending edits the way upstream does: a banner naming
+  pending files the response references (matched as whole paths) and a compact footer for
+  pending files elsewhere, with whole-index degraded/recovering banners; `codegraphV_status`
+  carries pending and degraded state inline instead. `CODEGRAPHV_WATCH_DEBOUNCE_MS` tunes
+  the file-watcher quiet window (default 2000ms, accepted 100–60000ms).
+- Exact `callers`, `callees` and `impact` assert one representative
+  definition per name (direct calls before proven function values,
+  non-test paths first, then path and line) and count the other
+  call-linked same-name definitions under `~also n=`, instead of
+  asserting every same-name definition by default. `--expand` (exact
+  answers only, or `"expand": true` in exact MCP arguments) asserts
+  every same-name definition on demand; relation answers still page
+  with `--limit`/`--offset`. A same-name definition that is not
+  call-linked stays context and is not counted under `~also`; call-site
+  `~at` lines still print for every call-linked definition, and impact
+  name-pair edges join distinct names only.
+- Approved codegraphV logo: V-trace mark with two edges, three nodes and a
+  copper diamond node, in `assets/logo/` (mark, dark, mono, lockup,
+  favicon and app-icon variants; usage in `assets/logo/README.md`). The
+  README header uses the light lockup and a transparent dark lockup, and
+  the documentation site uses the same mark in its header and footer,
+  the new favicon and app icon, PNG apple-touch and manifest icons
+  (180, 192 and 512 pixels), a web app manifest, and brand tokens
+  matching the logo palette. The landing hero leads with product
+  advantages; measured accuracy and its limits stay stated in the
+  accuracy section below it. GitHub Pages remains disabled and deploy
+  stays manual-only.
+
+- Site ledger redesign: paper, ink and one teal accent with rust reserved
+  for the failed accuracy gate; full-width headline, trace sheet pairing
+  this site's own import graph with its edge ledger, one primary install
+  action with text links for the rest, radius tokens capped at 2px, no
+  decorative shadow or gradient fill (hatched comparison fills excepted),
+  copy feedback announced to screen readers, and 44px docs navigation
+  targets. Gate checks now reject capsule radius, decorative shadow and
+  gradient fills.
+
+- Site comparison illustration for MCP discovery bytes, discovery token
+  estimates and GT accuracy against the 1.0 gate, each stage labelled by
+  version and measurement date; unmerged slice figures are marked as such.
+  GitHub Pages remains disabled and deploy stays manual-only.
+
+- Documentation-site identity corrected to codegraphV
+  (untadotmy.github.io/codegraphV, UntaDotMy/codegraphV links and star
+  count, native install command instead of the upstream npm package).
+  GitHub Pages is not enabled yet and the site deploy workflow is
+  manual-only, so merging site changes never triggers a deploy.
+
+- CLI `--exact` surface for `query`, `callers`, `callees`, `impact` and
+  `explore`: a `!exact` header with compact labelled `S` symbol and `E` edge
+  assertions, `P[...]` path assertions and `~`-prefixed context lines that
+  assert nothing. The default human-readable output is unchanged. Exact
+  `query` is a status-minimum surface (canonical kind and path lines, or
+  `n=0` when the exact name is absent), exact relations default to a limit
+  of 100, and exact `explore` resolves exact-name symbols anywhere in a long
+  question and asserts the shortest recorded call/instantiation path between
+  a named pair.
+- Exact MCP session profile: `CODEGRAPHV_MCP_EXACT=1` makes the MCP
+  `search`, `callers`, `callees`, `impact` and `explore` tools answer in the
+  compact exact grammar without changing the advertised tool schema or the
+  `initialize` envelope. Exact sessions stay in-process so the profile cannot
+  leak to other clients through a shared daemon; the default MCP surface is
+  unchanged.
+- `SECURITY.md` with supported-version and vulnerability-reporting guidance,
+  and a documentation index in `docs/README.md` separating canonical user
+  documentation from internal, historical and upstream-reference material.
+- Code comment gate: new or changed comment blocks are limited to two
+  lines, summary `//` comments are prohibited, every named parameter
+  requires `@param`, and documentation is mandatory in the same change.
+  Checked on pull-request diffs by the `Code comment gate` workflow, which
+  is advisory at server level until a repository ruleset requires the
+  `code-comments` check; see `docs/code-comment-standard.md` and
+  `CONTRIBUTING.md`.
 - Caller, callee and search results paginate past the 100-row limit cap:
   the MCP `codegraphV_callers`/`codegraphV_callees`/`codegraphV_search`
   tools and the `callers`/`callees`/`query` CLI commands accept
@@ -33,25 +115,82 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   rows sort before test rows within each relation rank. `files` and
   `impact` take no `limit`, so they take no `offset` either: narrow them
   with `path`/`pattern`/`maxDepth` and `file`/`depth`.
-
 - A documentation registry at `docs/registry.toml` lists each Markdown
   file under `docs/` with its category, owner, reviewer, status and
   review dates. Owner and reviewer are roles, not people; an empty
   `last_reviewed` means no review is recorded in the document itself,
   and `next_review` is a proposal from the generated date plus the
   entry's review cadence.
+- PHP web-root inference (upstream #3298): an include appended to
+  `$_SERVER['DOCUMENT_ROOT']` now links to its file under the web root
+  `codegraph.json` names with `webRoot`, or under the folder worked out
+  from a project's own includes only on clear evidence (at least three
+  different paths placed on files, at twice any rival folder's count).
+  With neither, such an include abstains and links nothing rather than
+  guessing a relative file. `webRoot` is validated (`"./public/"`,
+  `"site\\htdocs"` and `"."` read as `public`, `site/htdocs` and the
+  project root; an absolute, escaping or non-string value warns and
+  counts as unset), and a sync follows a `webRoot` edit and an inferred
+  root that moves. Re-index PHP projects after upgrading.
+
+### Security
+
+- On a computer shared with other users, an agent session now proves the
+  background daemon it connects to holds that project's daemon token before
+  sending it anything, and the token itself no longer crosses the loopback
+  connection from this version's sessions. An endpoint record that is a link, belongs to another user, or
+  is readable by group or others (Unix) is refused and the session is served
+  in-process instead, so another user can no longer stand in for the daemon
+  to read the session's queries or feed it made-up answers (upstream 1.6.4).
 
 ### Changed
+
+- Function-value identity is now proven for a unique same-file getter
+  accessor registration with no setter and no rebinding in the file.
+  Duplicate or overloaded definitions, setter pairs, rebinding, and
+  inherited members still abstain and stay unproven.
+- CLI reads auto-sync before answering: `query`, `explore`, `node`,
+  `callers`, `callees` and `impact` check for changed files and sync
+  (blocking) first when the index is stale. `CODEGRAPHV_NO_AUTO_SYNC=1`
+  opts out and prints a stale-answer warning on stderr instead; a failed
+  auto-sync also warns rather than answering silently from a stale index.
+  `files` and `status` stay read-only, so `status` still reports staleness
+  and a migrated index is not modified by listing it.
+- Exact answers use canonical kind names (for example class, struct,
+  interface, trait, protocol, enum, type alias and union collapse to `type`),
+  one representative `S` line per name in relations and impact with the rest
+  counted as context, call-site lines only for `~at` context, and every call
+  edge inside the depth-2 impact set. Instantiation is asserted as a call
+  edge in exact mode.
+- TypeScript and Java receiver-type propagation: a call on a value whose
+  type is known from a call result, property or getter, container element,
+  local-from-return, `for-of` element, optional parameter or cast now
+  resolves against that propagated type, validated on the type rather than
+  guessed from the name alone. Reindex to pick up the new edges on existing
+  projects.
+- Documentation now states the current accuracy limitation plainly:
+  measured recall 0.7262, precision 0.7993 and completeness 0.7632, below
+  the 1.0 gate. The site content, `BUNDLING.md` and `TELEMETRY.md` describe
+  codegraphV (one Rust executable, x64 release archives, no telemetry)
+  instead of the original project's npm, bundled-runtime and telemetry
+  behaviour.
 
 - Numeric MCP tool properties (`limit`, `depth`, `maxFiles` and the like)
   advertise as bare properties, like the compact `projectPath`. The indexed
   `offset` stays typed (integer, minimum 0), while no-root discovery compacts
   `offset` to a bare property too, keeping that tools list inside its
-  1,724-byte budget; the server still parses and clamps numeric values.
+  1,703-byte budget; the server still parses and clamps numeric values.
 - Release builds now use fat LTO with one codegen unit instead of thin LTO
   with sixteen codegen units, trading longer release build time for a
   smaller binary. Runtime behaviour and output are unchanged.
-
+- The installer's default auto-allow grant is now the single explore tool,
+  `mcp__codegraphV__codegraphV_explore`, for Claude Code and Qwen Code,
+  instead of every codegraphV tool (`mcp__codegraphV__*` in Claude Code, the
+  whole-server `mcp__codegraphV` rule in Qwen Code). Other codegraphV tools
+  now ask first unless allowed by hand. A refresh narrows the old broad
+  grant an earlier install wrote, while preserving an opt-out and any
+  entries added by hand; `--no-permissions` and uninstall remove the grant
+  as before.
 - The MCP `initialize` envelope no longer carries an inline `serverInfo`
   icon. The base64 SVG icon was optional in MCP and cost 386 o200k / 449
   cl100k tokens in every session (measured 2026-12-16); `serverInfo` now
@@ -66,12 +205,13 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   2026-12-16, the no-root tools list fell from 545 to 491 o200k tokens
   (508 to 454 cl100k). With a default project the advertised schema is
   unchanged.
-- No-root MCP discovery is more compact: optional numeric and boolean
-  property types are no longer advertised when there is no default
-  project, while tool names, required arguments, enums and the strict
-  `column` type stay and the handler still validates values,
-  including "true"/"false" boolean strings. The compact no-root tools
-  list falls from 1,902 to 1,724 bytes.
+- No-root MCP discovery is more compact: optional numeric, boolean and
+  string property types are no longer advertised when there is no default
+  project, while tool names, required arguments and their types, enums,
+  the `offset` property and the strict `column` type stay and the handler
+  still validates values, including "true"/"false" boolean strings. The
+  compact no-root tools list falls from 1,902 to 1,573 bytes, inside its
+  1,703-byte budget.
 
 ### Fixed
 
@@ -83,12 +223,75 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   receiver whose type the project does not declare still links nothing.
   Re-index Java projects after upgrading.
 
+- In TypeScript and JavaScript, a default import from a barrel that only
+  star-re-exports the module holding the default (`export * from './impl'`,
+  then `import Widget from './barrel'`) no longer links to that module's
+  default export, which `export *` never forwards. The same holds for
+  `import { default as Widget }`, a namespace read of `NS.default`, and a
+  barrel of barrels. A named `export { default } from`, the barrel's own
+  default export, and named exports through the star still link, so
+  `callers` and `impact` no longer list a default import through a star
+  barrel as a use of the forwarded module's default.
+- A bare call or reference with several same-named declarations and no
+  import, qualifier or positional evidence no longer resolves to an
+  arbitrary namesake in an unrelated directory: when the best
+  guessed-by-name candidate ties with another, or leads only by the
+  exported flag from an unrelated file, it stays unresolved instead
+  of asserting a low-confidence edge.
+  Unique names, proven imports and qualified names, decisive same-file
+  definitions, overload sets, the caller's own copy of a duplicated
+  module, same-directory namesakes and nearby namesakes keep resolving
+  as before. Reindex to drop previously guessed edges.
+- Preact, Solid and Vue JSX components that write `class=` and `for=` are
+  covered end to end: the component and the calls inside its element stay
+  in the graph, with no stand-in name stored (upstream 1.6.6, #3498).
+- The detached-spawn process-group test no longer reads the child's report
+  file before the child has written it: the shell creates the file before
+  `ps` runs, so the test now waits for both reported numbers instead of
+  failing on an empty read.
+- Exact `impact` on a container target (for example a class) seeds the
+  contained children at depth 0, so callers of a contained method are
+  asserted at their real depth instead of falling back to context even
+  though the call edge exists in the graph.
 - A Go local given a chain that starts with `new(T)` or a struct literal
   now has the type the chain returns, not the type its head writes:
   `sub := new(Route).Host("x").Subrouter()` is a `*Router`, so
   `sub.Path(...)` reaches `Router`'s `Path`. The same holds when the
   chain is broken after its `.`s across lines. A local given the head
   alone (`x := new(T)`, `x := &T{...}`) keeps the written type.
+- TypeScript type-position references are emitted once per occurrence: a
+  return type is no longer walked again as a plain annotation, and a type
+  alias member's types are not duplicated by the alias value walk. A name
+  bound by a local type parameter (function, method, class, interface, type
+  alias, generic function type, mapped type or `infer`) no longer becomes a
+  reference to a same-name definition, while real, imported and qualified
+  types still link, and constraint and default types of a type parameter
+  (`<T extends Real, U = Real>`) are now recorded. Reindex to pick this up.
+- TypeScript receiver propagation now reads a function-typed property
+  member (`make: () => Shape` on an interface or type alias, inherited
+  included) and a plain type alias (`type Api = Maker`), so a local set
+  from such a call, and a chain through it, resolves on the member's
+  declared return type instead of dropping the hop. Members that say no
+  one type — overloads with different returns, generic members,
+  accessors, and statics called on an instance — abstain rather than
+  pick a return. A local holding a proven outside value (a library
+  import's call result, a DOM value reached in one or more steps, or a
+  factory returning a type no project file declares) now calls no
+  project method guessed by name; a window value, an own `document`
+  parameter and a dependency-injection lookup handed a project class
+  keep the previous reading. Reindex to pick up the corrected edges.
+- The code comment gate no longer grants `@param` credit for text that is
+  not rendered as documentation: content of HTML `script`, `style`,
+  `template` (including nested templates), `title`, `iframe`, `noembed`
+  and `noframes` elements; content hidden by the `hidden` attribute
+  (including `hidden="until-found"`), `display: none`,
+  `content-visibility: hidden` or `visibility: hidden`/`collapse`
+  (a descendant that restores `visibility: visible` keeps its credit);
+  SVG `defs` and non-HTML MathML `annotation-xml` content, subject to
+  HTML breakout elements such as `font` with `color`, `face` or `size`;
+  bogus comments and HTML-context CDATA; and `@param` text inside HTML
+  tag attributes. Visible text inside ordinary HTML elements, `xmp`,
+  `plaintext` and `textarea`, and foreign text elements keeps its credit.
 - Express routes registered on an app or router under any name are now
   indexed: `const routes = Router()`,
   `export const usersRouter = express.Router()`, a typed parameter such as
@@ -112,7 +315,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   registration reference; fallback resolution stays unproven, so exact
   surfaces keep those hops as context. A unique same-file `this.member`
   registration now records proven identity, so a synthesized dispatch hop
-  matched to that registration is asserted in exact mode; accessor reads,
+  matched to that registration is asserted in exact mode; non-unique accessor reads,
   duplicate definitions and inherited members stay unproven, and
   registration itself is still never asserted as a call. Reindex to pick
   up proven identity on existing projects.
@@ -136,14 +339,17 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   after thematic breaks and closing fences), HTML `<code>`/`<pre>`
   elements and HTML comments, or an escaped `\@param`, while a real
   `@param` whose description mentions code keeps its credit.
+- In TypeScript and JavaScript, a method call on a value that is only
+  named like a class, like `ky.create()` beside `class Ky`, no longer
+  links to that class's static method, which an instance cannot reach
+  (upstream 1.6.6). The class itself, an alias with a different name,
+  and an instance method of the same name still link; a namesake holder
+  such as `const ky = Ky` does not link, which is the fail-closed side
+  of the rule. `callers` and `impact` no longer list the value's call
+  as a use of the static method.
 - Upgrade and rollback version probes now retry briefly when the executable
   is busy (`ETXTBSY`), instead of treating a transient freshly written binary
   as broken.
-- Exact `callers`, `callees` and `impact` now assert every distinct
-  same-name definition that is call-linked, instead of one representative
-  per name with the rest counted under `~also`. Distinct definitions in
-  different files are distinct facts; only identical assertion lines are
-  deduplicated, and a same-name call edge (`run -> run`) is asserted.
 - The code comment checker now distinguishes inline Rust closures from
   stored closures across binding, container, field, return, tail and
   storing-call contexts, including typed closure parameters and channel
@@ -196,15 +402,19 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   credit, requires substantive qualified documentation, and recursively
   scans include, path, module and symlink targets.
 
-### Added
+- Exact `explore` now asserts the best recorded path for each relevant
+  named source-target pair (at most four pairs, chosen deterministically;
+  same-clause and multi-hop pairs claim the cap first, redundant subpaths
+  are not re-asserted, and dropped pairs are counted in `truncated=`)
+  instead of one global path, and wide traversal also follows recorded
+  `overrides` edges so they stay in the asserted path. Weaker-tier pairs
+  do not flood a stronger pair, and a question with no connecting path
+  keeps the previous answer.
 
-- Code comment gate: new or changed comment blocks are limited to two
-  lines, summary `//` comments are prohibited, every named parameter
-  requires `@param`, and documentation is mandatory in the same change.
-  Checked on pull-request diffs by the `Code comment gate` workflow, which
-  is advisory at server level until a repository ruleset requires the
-  `code-comments` check; see `docs/code-comment-standard.md` and
-  `CONTRIBUTING.md`.
+The `Fixes` entries below are inherited from the original project's
+changelog. They predate the codegraphV v0.0.16 tag and are retained for
+provenance; they are not changes made since v0.0.16 and must not be read
+as part of the codegraphV `[Unreleased]` list above.
 
 ### Fixes
 

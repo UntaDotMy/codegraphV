@@ -1207,7 +1207,9 @@ mod tests {
         for _ in 0..200 {
             if let Ok(read) = std::fs::read_to_string(&out) {
                 text = read;
-                break;
+                if text.split_whitespace().count() >= 2 {
+                    break;
+                }
             }
             std::thread::sleep(Duration::from_millis(10));
         }
