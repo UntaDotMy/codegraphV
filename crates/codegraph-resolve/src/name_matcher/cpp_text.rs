@@ -112,8 +112,48 @@ pub fn cpp_template_arguments_end(text: &str, at: usize) -> isize {
     cpp_template_arguments_end_chars(&chars, at)
 }
 
-/// `cppParenListIn`: the text between the parentheses of `name(...)` found at or after
-/// UTF-16 `column` of `text`.
+/// @param bytes — the text as bytes; @param at — its opening double quote.
+/// @returns the index just past the quoted literal, or at its line's end when it never closes.
+fn double_quoted_end(bytes: &[u8], at: usize) -> usize {
+    if bytes[at..].starts_with(b"\"\"\"") {
+        let mut i = at + 3;
+        while i + 2 < bytes.len() {
+            if bytes[i..].starts_with(b"\"\"\"") {
+                let mut slashes = 0;
+                while slashes < i && bytes[i - 1 - slashes] == b'\\' {
+                    slashes += 1;
+                }
+                if slashes % 2 == 0 {
+                    return i + 3;
+                }
+            }
+            i += 1;
+        }
+        return bytes.len();
+    }
+    let mut i = at + 1;
+    while i < bytes.len() && bytes[i] != b'"' && bytes[i] != b'\n' {
+        i += if bytes[i] == b'\\' { 2 } else { 1 };
+    }
+    if i < bytes.len() && bytes[i] == b'"' { i + 1 } else { i.min(bytes.len()) }
+}
+
+/// @param bytes — the text as bytes; @param at — a single quote that may open a character literal.
+/// @returns the index just past the literal, or `None` when the quote opens none.
+fn char_literal_end(bytes: &[u8], at: usize) -> Option<usize> {
+    let mut i = at + 1;
+    if bytes.get(i) == Some(&b'\\') {
+        i += 2;
+    } else if matches!(bytes.get(i), Some(b) if *b != b'\'' && *b != b'\n') {
+        i += 1;
+    } else {
+        return None;
+    }
+    (bytes.get(i) == Some(&b'\'')).then_some(i + 1)
+}
+
+/// @param text — the source text; @param column — the UTF-16 column to search from; @param name — the called name.
+/// @returns the text between the parentheses of `name(...)` found at or after `column`.
 pub fn cpp_paren_list_in(text: &str, column: usize, name: &str) -> Option<String> {
     let from = utf16_byte_index(text, column);
     let rest = &text[from..];
@@ -122,27 +162,50 @@ pub fn cpp_paren_list_in(text: &str, column: usize, name: &str) -> Option<String
     let open = from + m.end() - 1;
     let bytes = text.as_bytes();
     let mut depth = 0i64;
-    for (i, &b) in bytes.iter().enumerate().skip(open) {
-        if b == b'(' {
-            depth += 1;
-        } else if b == b')' {
-            depth -= 1;
-            if depth == 0 {
-                return Some(text[open + 1..i].to_string());
+    let mut i = open;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                i = double_quoted_end(bytes, i);
+                continue;
             }
+            b'\'' => {
+                if let Some(end) = char_literal_end(bytes, i) {
+                    i = end;
+                    continue;
+                }
+            }
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(text[open + 1..i].to_string());
+                }
+            }
+            _ => {}
         }
+        i += 1;
     }
     None
 }
 
-/// `cppParenListAfter`: the parameter/argument list of `name(...)` at `file:line` (1-based) from
-/// UTF-16 `column`, looking at most a dozen lines ahead.
+/// @param file — the source file; @param line — its 1-based line; @param column — the UTF-16 column; @param name — the called name; @param ctx — the index.
+/// @returns the parameter/argument list of `name(...)` there, widening past a dozen lines for a text block.
 pub fn cpp_paren_list_after(file: &str, line: u32, column: u32, name: &str, ctx: &Ctx) -> Option<String> {
     let lines = lines_of(ctx, file);
     let start = (line as usize).saturating_sub(1).min(lines.len());
-    let end = (line as usize + 11).min(lines.len());
-    let text = if start < end { lines[start..end].join("\n") } else { String::new() };
-    cpp_paren_list_in(&text, column as usize, name)
+    let mut span = 11usize;
+    loop {
+        let end = (line as usize + span).min(lines.len());
+        let text = if start < end { lines[start..end].join("\n") } else { String::new() };
+        if let Some(list) = cpp_paren_list_in(&text, column as usize, name) {
+            return Some(list);
+        }
+        if end >= lines.len() || span >= 3072 || !text.contains("\"\"\"") {
+            return None;
+        }
+        span *= 4;
+    }
 }
 
 /// `cppWithoutComments`: `text` with line and block comments replaced by a space.

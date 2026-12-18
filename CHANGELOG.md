@@ -215,6 +215,14 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- In Java, a text block passed to an overloaded method now picks the
+  `String` overload: quotes, commas and parentheses in the block's body no
+  longer split or truncate the argument list, and a block joined with `+`
+  or written beside another argument counts as one `String`. A private
+  `String` overload in another file still does not take the call, and a
+  receiver whose type the project does not declare still links nothing.
+  Re-index Java projects after upgrading.
+
 - In TypeScript and JavaScript, a default import from a barrel that only
   star-re-exports the module holding the default (`export * from './impl'`,
   then `import Widget from './barrel'`) no longer links to that module's
