@@ -238,6 +238,7 @@ fn synth_min_interval() -> Option<Duration> {
 }
 
 impl CodeGraph {
+    /// @param store: open store. @param project_root: resolved root.
     fn from_store(store: Rc<Store>, project_root: String) -> CodeGraph {
         Self::from_store_with_lock(store, project_root, None)
     }
@@ -329,17 +330,14 @@ impl CodeGraph {
         Ok(instance)
     }
 
-    /// Rebuild the project's database from scratch and return a fresh, empty instance — the "same
-    /// result as a fresh init" semantics `codegraph index` documents. Discards the existing
-    /// database (and its `-wal`/`-shm` sidecars) rather than deleting every row (#1067).
+    /// Rebuild the database from scratch under the write lock, taken before replacing it
+    /// (upstream 9e729910). @param project_root: project to rebuild.
     pub fn recreate(project_root: &str) -> Result<CodeGraph> {
         let root = Self::resolve_root(project_root);
         if !is_initialized(&root) {
             return Err(CodeGraphError::other(format!("CodeGraphV not initialized in {root}. Run init() first.")));
         }
         let db_path = database_path(Path::new(&root));
-        // Lock before replacing the database (upstream 9e729910): a busy lock
-        // leaves the index untouched; the instance holds it to first index_all.
         let mut lock = FileLock::new(Path::new(&crate::directory::get_code_graph_dir(&root)).join("codegraph.lock"));
         if lock.acquire().is_err() {
             return Err(lock_unavailable("Could not acquire file lock - another process may be indexing".into()));
@@ -502,12 +500,11 @@ impl CodeGraph {
         self.indexing.get()||self.watcher.as_ref().is_some_and(|w|w.is_syncing())
     }
 
-    /// Index all files in the project.
+    /// Index all files; a rebuild lock from `recreate` is already held for this run.
+    /// @param options: index options. @param on_progress: progress callback. @param signal: cancel flag.
     pub fn index_all(&mut self, options: &IndexOptions, mut on_progress: Option<ProgressFn<'_>>, signal: Option<&AtomicBool>) -> Result<IndexResult> {
         let _guard = self.begin_indexing()?;
         let started = Instant::now();
-        // A rebuild lock from `recreate` is already ours; taking it again would
-        // see our own live PID in the lock file and refuse.
         if !self.has_rebuild_lock.replace(false) && self.file_lock.borrow_mut().acquire().is_err() {
             return Ok(Self::failed_index_result("Could not acquire file lock - another process may be indexing"));
         }
