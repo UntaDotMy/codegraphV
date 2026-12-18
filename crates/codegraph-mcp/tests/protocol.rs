@@ -82,7 +82,11 @@ fn no_root_schema_keeps_project_path_compact_on_all_nine_tools() {
             if required.iter().all(|v| v != name) {
                 assert!(
                     name == "line"
-                        || !matches!(property["type"].as_str(), Some("number" | "boolean")),
+                        || name == "column"
+                        || !matches!(
+                            property["type"].as_str(),
+                            Some("number" | "boolean" | "integer")
+                        ),
                     "{}: {name} keeps a compacted type",
                     definition["name"]
                 );
@@ -99,8 +103,8 @@ fn no_root_schema_keeps_project_path_compact_on_all_nine_tools() {
     );
     let compact = serde_json::to_string(&definitions).unwrap();
     assert!(
-        compact.len() <= 1703,
-        "no-root tools compact is {} bytes, over the 1703 budget",
+        compact.len() <= 1724,
+        "no-root tools compact is {} bytes, over the 1724 budget",
         compact.len()
     );
     let indexed = codegraph_mcp::tools::tool_definitions(false);

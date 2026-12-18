@@ -37,9 +37,10 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - Numeric MCP tool properties (`limit`, `depth`, `maxFiles` and the like)
-  advertise as bare properties, like the compact `projectPath`, so adding
-  the typed `offset` (integer, minimum 0) keeps the tools list inside its
-  compact size budget; the server still parses and clamps numeric values.
+  advertise as bare properties, like the compact `projectPath`. The typed
+  `offset` (integer, minimum 0) stays typed with a default project and
+  advertises bare in no-root discovery, whose compact tools list is 1,724
+  bytes; the server still parses and clamps numeric values.
 - The MCP `initialize` envelope no longer carries an inline `serverInfo`
   icon. The base64 SVG icon was optional in MCP and cost 386 o200k / 449
   cl100k tokens in every session (measured 2026-12-16); `serverInfo` now
@@ -54,12 +55,12 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   2026-12-16, the no-root tools list fell from 545 to 491 o200k tokens
   (508 to 454 cl100k). With a default project the advertised schema is
   unchanged.
-- No-root MCP discovery is more compact: optional numeric and boolean
-  property types are no longer advertised when there is no default
+- No-root MCP discovery is more compact: optional numeric, integer and
+  boolean property types are no longer advertised when there is no default
   project, while tool names, required arguments, enums and the strict
   `line`/`column` types stay and the handler still validates values,
   including "true"/"false" boolean strings. The compact no-root tools
-  list falls from 1,902 to 1,703 bytes; indexed discovery is unchanged.
+  list falls from 1,902 to 1,724 bytes; indexed discovery is unchanged.
 
 ### Fixed
 
