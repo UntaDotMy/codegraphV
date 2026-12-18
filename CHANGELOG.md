@@ -75,6 +75,14 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- In Java, a text block passed to an overloaded method now picks the
+  `String` overload: quotes, commas and parentheses in the block's body no
+  longer split or truncate the argument list, and a block joined with `+`
+  or written beside another argument counts as one `String`. A private
+  `String` overload in another file still does not take the call, and a
+  receiver whose type the project does not declare still links nothing.
+  Re-index Java projects after upgrading.
+
 - A Go local given a chain that starts with `new(T)` or a struct literal
   now has the type the chain returns, not the type its head writes:
   `sub := new(Route).Host("x").Subrouter()` is a `*Router`, so

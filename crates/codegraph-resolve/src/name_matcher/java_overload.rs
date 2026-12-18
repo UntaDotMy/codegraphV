@@ -398,8 +398,85 @@ fn java_called_type(arg: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<String> {
     overloads.iter().all(|n| n.return_type.as_deref() == Some(returned.as_str())).then(|| java_bare_type(&returned))
 }
 
-/// `javaArgumentType`: the static type of a Java argument where its text alone says; a lambda or a
-/// method reference is [`JAVA_FUNCTION_VALUE`] (a lambda with its parameter count after it).
+/// @param rest — the text after a text block's opening delimiter.
+/// @returns the index just past its closing delimiter, or `None` when it never closes.
+fn java_text_block_end(rest: &str) -> Option<usize> {
+    let bytes = rest.as_bytes();
+    let mut i = 0;
+    while i + 2 < bytes.len() {
+        if bytes[i..].starts_with(b"\"\"\"") {
+            let mut slashes = 0;
+            while slashes < i && bytes[i - 1 - slashes] == b'\\' {
+                slashes += 1;
+            }
+            if slashes % 2 == 0 {
+                return Some(i + 3);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// @param bytes — the argument list as bytes; @param at — its opening quote.
+/// @returns the index just past the quoted literal, or at its line's end when it never closes.
+fn java_quoted_end(bytes: &[u8], at: usize) -> usize {
+    let quote = bytes[at];
+    let mut i = at + 1;
+    while i < bytes.len() && bytes[i] != quote && bytes[i] != b'\n' {
+        i += if bytes[i] == b'\\' { 2 } else { 1 };
+    }
+    if i < bytes.len() && bytes[i] == quote { i + 1 } else { i.min(bytes.len()) }
+}
+
+/// @param written — a call's written argument list, text blocks included.
+/// @returns `written` with each text block replaced by `""`, so its commas split nothing.
+fn java_without_text_blocks(written: &str) -> String {
+    let bytes = written.as_bytes();
+    let mut out = String::with_capacity(written.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if written[i..].starts_with("//") || written[i..].starts_with("/*") {
+            let end = if written[i..].starts_with("//") {
+                match written[i..].find('\n') {
+                    Some(n) => i + n,
+                    None => bytes.len(),
+                }
+            } else {
+                match written[i + 2..].find("*/") {
+                    Some(n) => i + 2 + n + 2,
+                    None => bytes.len(),
+                }
+            };
+            out.push_str(&written[i..end]);
+            i = end;
+            continue;
+        }
+        if written[i..].starts_with("\"\"\"") {
+            let rest = &written[i + 3..];
+            if rest.trim_start_matches([' ', '\t', '\r']).starts_with('\n') {
+                if let Some(end) = java_text_block_end(rest) {
+                    out.push_str("\"\"");
+                    i += 3 + end;
+                    continue;
+                }
+            }
+        }
+        if bytes[i] == b'"' || bytes[i] == b'\'' {
+            let end = java_quoted_end(bytes, i);
+            out.push_str(&written[i..end]);
+            i = end;
+            continue;
+        }
+        let step = written[i..].chars().next().map_or(1, char::len_utf8);
+        out.push_str(&written[i..i + step]);
+        i += step;
+    }
+    out
+}
+
+/// @param arg — one written argument; @param r — the call reference; @param ctx — the index.
+/// @returns the argument's static type where its text says, a function value for a lambda or reference.
 fn java_argument_type(arg: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<String> {
     if let Some(l) = re!(r"^(?:\(([^()]*)\)|[A-Za-z_$][\w$]*)\s*->").captures(arg) {
         let count = match l.text(1) {
@@ -413,6 +490,9 @@ fn java_argument_type(arg: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<String>
         return Some(JAVA_FUNCTION_VALUE.to_string());
     }
     let lit = |t: &str| Some(t.to_string());
+    if re!(r#"^"""[ \t]*\r?\n[\s\S]*"""(?:\s*\+[\s\S]*)?$"#).is_match(arg) {
+        return lit("String");
+    }
     if re!(r#"^"(?:[^"\\]|\\.)*"(?:\s*\+[\s\S]*)?$"#).is_match(arg) {
         return lit("String");
     }
@@ -551,10 +631,11 @@ fn java_argument_fit(arg: &str, param: &str, ctx: &Ctx) -> f64 {
     refused(param)
 }
 
-/// `javaOverloadsFitting`: of one class's overloads of a method, those a call's arguments fit, best
-/// first; a private one only from its own file. `None` when a signature can't be read or none fits.
+/// @param overloads — one class's overloads; @param written — the call's arguments; @param r — the call; @param ctx — the index.
+/// @returns the overloads the arguments fit, best first, or `None` when none fits or a signature is unreadable.
 pub fn java_overloads_fitting(overloads: &[NodeRef], written: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<Vec<NodeRef>> {
-    let args: Vec<String> = if written.trim().is_empty() { Vec::new() } else { split_cpp_top_level(written) };
+    let masked = java_without_text_blocks(written);
+    let args: Vec<String> = if masked.trim().is_empty() { Vec::new() } else { split_cpp_top_level(&masked) };
     let mut counted: Vec<(NodeRef, Rc<Vec<JavaParameter>>)> = Vec::new();
     for n in overloads {
         let params = java_overload_parameters(n, ctx)?;
