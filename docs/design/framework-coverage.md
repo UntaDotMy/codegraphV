@@ -484,8 +484,12 @@ Each of these cost real debugging time; they are not hypothetical.
    `config.get('extensions', {})` beside its routers, and none may become a
    route. Upstream validated it on Express's own repository (51 more routes),
    firebase-tools (17), the MCP SDK (2) and a private backend (24): every added
-   route read, none wrong, none lost. Not read yet: a router made in another
-   file and imported under another name, the value of a wrapper
+   route read, none wrong, none lost. Regression coverage is
+   `crates/codegraph-resolve/tests/express_router_names.rs` and
+   `crates/codegraph-core/tests/express_router_names.rs`, ported from
+   upstream's `__tests__/express-router-names.test.ts`. Not read yet: a
+   router made in another file and imported under another name, the value
+   of a wrapper
    (`addAsync(express())`) or of a chain (`Router().use(auth)`), and the other
    frameworks this reader sees by the two names only (`new Hono()`,
    `fastify()`, h3's `createRouter()`). A file that builds an Elysia app is no
