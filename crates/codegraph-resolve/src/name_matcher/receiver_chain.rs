@@ -508,6 +508,9 @@ fn variable_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<Typed> {
         if let Tri::Value(t) = ts_local_propagated_type(name, r, ctx) {
             return Some(t);
         }
+        if let Tri::Value(t) = declared_function_param_type(name, r, ctx) {
+            return Some(t);
+        }
     }
     // A capitalized name that is a declared type: a static receiver.
     if re!(r"^[A-Z]").is_match(name)
@@ -1325,6 +1328,616 @@ fn promise_element(typed: &Typed) -> Option<Typed> {
     Typed::new(&elem, &typed.file)
 }
 
+/// End index just past the bracket matching the one at `start`.
+/// @param text: source text; @param start: opening bracket index.
+fn bracket_end(text: &str, start: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let open = *bytes.get(start)? as char;
+    let close = match open {
+        '(' => ')',
+        '[' => ']',
+        '{' => '}',
+        '<' => '>',
+        _ => return None,
+    };
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (i, c) in text[start..].char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '\'' | '"' | '`' => quote = Some(c),
+            _ if c == open => depth += 1,
+            _ if c == close => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(start + i + c.len_utf8());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Split on any of `seps` at bracket depth zero, `=>` never a bracket.
+/// @param text: source text; @param seps: separator characters.
+fn split_declared(text: &str, seps: &[char]) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    for (k, &(i, c)) in chars.iter().enumerate() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '\'' | '"' | '`' => quote = Some(c),
+            '(' | '[' | '{' | '<' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            '>' => {
+                if !(k > 0 && chars[k - 1].1 == '=') {
+                    depth -= 1;
+                }
+            }
+            _ if depth == 0 && seps.contains(&c) => {
+                parts.push(text[start..i].to_string());
+                start = i + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    parts.push(text[start..].to_string());
+    parts
+}
+
+/// Index of `want` at bracket depth zero, or none.
+/// @param text: source text; @param want: character sought.
+fn top_level_at(text: &str, want: char) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    for (k, &(i, c)) in chars.iter().enumerate() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '\'' | '"' | '`' => quote = Some(c),
+            '(' | '[' | '{' | '<' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            '>' => {
+                if !(k > 0 && chars[k - 1].1 == '=') {
+                    depth -= 1;
+                }
+            }
+            _ if depth == 0 && c == want => {
+                if want == '=' {
+                    let prev = if k > 0 { chars[k - 1].1 } else { ' ' };
+                    let next = chars.get(k + 1).map(|&(_, c)| c).unwrap_or(' ');
+                    if prev == '=' || prev == '!' || prev == '<' || prev == '>'
+                        || next == '=' || next == '>'
+                    {
+                        continue;
+                    }
+                }
+                return Some(i);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The identifier at the start of `text`, and the rest after it.
+/// @param text: source text.
+fn leading_ident(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim_start();
+    let end = text
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+        .unwrap_or(text.len());
+    if end == 0 || text[..end].chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some((&text[..end], &text[end..]))
+}
+
+/// Type-parameter names in a `<...>` list body.
+/// @param text: list body without the angle brackets.
+fn type_param_names(text: &str) -> Vec<String> {
+    split_declared(text, &[','])
+        .iter()
+        .filter_map(|part| {
+            let mut rest = part.trim();
+            for kw in ["const ", "in ", "out "] {
+                if let Some(r) = rest.strip_prefix(kw) {
+                    rest = r.trim_start();
+                }
+            }
+            leading_ident(rest).map(|(name, _)| name.to_string())
+        })
+        .collect()
+}
+
+/// Parameters of a function type, its file, and its type parameters.
+/// @param text: declared type; @param file: file it is written in; @param r: reference; @param ctx: graph context; @param depth: alias hops.
+fn function_type_params(
+    text: &str,
+    file: &str,
+    r: &UnresolvedRef,
+    ctx: &Ctx,
+    depth: u32,
+) -> Option<(Vec<String>, String, Vec<String>)> {
+    if depth > 3 {
+        return None;
+    }
+    let mut text = text.trim().trim_end_matches(';').trim();
+    let union: Vec<String> = split_declared(text, &['|'])
+        .into_iter()
+        .map(|p| p.trim().to_string())
+        .filter(|p| !matches!(p.as_str(), "null" | "undefined" | "void" | ""))
+        .collect();
+    if union.len() != 1 {
+        return None;
+    }
+    let owned = union.into_iter().next().unwrap();
+    text = &owned;
+    if split_declared(text, &['&']).len() > 1 {
+        return None;
+    }
+    if let Some(rest) = text.strip_prefix('<') {
+        let end = bracket_end(text, 0)?;
+        let names = type_param_names(&text[1..end - 1]);
+        let (params, file, mut inner) =
+            function_type_params(rest[end - 1..].trim_start(), file, r, ctx, depth)?;
+        inner.extend(names);
+        return Some((params, file, inner));
+    }
+    if text.starts_with('(') {
+        let end = bracket_end(text, 0)?;
+        let rest = text[end..].trim_start();
+        if let Some(ret) = rest.strip_prefix("=>") {
+            if ret.trim().is_empty() {
+                return None;
+            }
+            let mut params = split_declared(&text[1..end - 1], &[',']);
+            if params.len() == 1 && params[0].trim().is_empty() {
+                params.clear();
+            }
+            if params
+                .first()
+                .is_some_and(|p| leading_ident(p).is_some_and(|(n, _)| n == "this"))
+            {
+                params.remove(0);
+            }
+            return Some((params, file.to_string(), Vec::new()));
+        }
+        if rest.is_empty() {
+            return function_type_params(&text[1..end - 1], file, r, ctx, depth);
+        }
+        return None;
+    }
+    let (alias, rest) = leading_ident(text)?;
+    let rest = rest.trim();
+    if !rest.is_empty() && !(rest.starts_with('<') && bracket_end(rest, 0) == Some(rest.len())) {
+        return None;
+    }
+    let mut probe = r.clone();
+    probe.file_path = file.to_string();
+    let pinned = ts_imported_type_file(alias, &probe, ctx);
+    let (mut alias_name, mut alias_file) = match import_alias_original(alias, &probe, ctx) {
+        Some((original, imported)) => (original, imported),
+        None => (alias.to_string(), pinned.unwrap_or_else(|| file.to_string())),
+    };
+    let mut decl = None;
+    for _ in 0..4 {
+        let candidates: Vec<NodeRef> = ctx
+            .get_nodes_by_name(&alias_name)
+            .iter()
+            .filter(|n| {
+                n.kind == NodeKind::TypeAlias
+                    && same_language_family(n.language, r.language)
+                    && n.file_path == alias_file
+            })
+            .cloned()
+            .collect();
+        if candidates.len() == 1 {
+            decl = candidates.into_iter().next();
+            break;
+        }
+        if candidates.len() > 1 {
+            return None;
+        }
+        let lines = lines_of(ctx, &alias_file);
+        let mut next = None;
+        for line in lines.iter().take(400) {
+            let Some(m) = re!(
+                r#"^\s*export\s+(?:type\s+)?(\*|\{[^}]*\})\s+from\s+['"]([^'"]+)['"]"#
+            )
+            .captures(line)
+            else {
+                continue;
+            };
+            let list = m.text(1).unwrap_or("");
+            let original = if list == "*" {
+                Some(alias_name.clone())
+            } else {
+                list.trim_matches(|c| c == '{' || c == '}')
+                    .split(',')
+                    .filter_map(|item| {
+                        let item = item.trim().strip_prefix("type ").map_or(item.trim(), |i| i.trim());
+                        match item.split_once(" as ") {
+                            Some((orig, exported)) if exported.trim() == alias_name => {
+                                Some(orig.trim().to_string())
+                            }
+                            None if item == alias_name => Some(item.to_string()),
+                            _ => None,
+                        }
+                    })
+                    .next()
+            };
+            if let Some(original) = original {
+                if let Some(resolved) =
+                    ctx.resolve_module_file(m.text(2).unwrap_or(""), &alias_file, r.language)
+                {
+                    next = Some((original, resolved));
+                    break;
+                }
+            }
+        }
+        let Some((original, resolved)) = next else {
+            return None;
+        };
+        alias_name = original;
+        alias_file = resolved;
+    }
+    let Some(decl) = decl else {
+        return None;
+    };
+    let decl = &decl;
+    let lines = lines_of(ctx, &decl.file_path);
+    let from = (decl.start_line as usize).saturating_sub(1);
+    let to = (decl.end_line as usize).min(lines.len());
+    if from >= to || to - from > 80 {
+        return None;
+    }
+    let joined = lines[from..to].join("\n");
+    let head = Re::cached(
+        &format!(r"\btype\s+{}\b", escape_regex(&alias_name)),
+        "",
+    )
+    .find(&joined)?;
+    let after = &joined[head.end()..];
+    let eq = top_level_at(after, '=')?;
+    let mut names = Vec::new();
+    let generics = after[..eq].trim();
+    if generics.starts_with('<') {
+        let end = bracket_end(generics, 0)?;
+        names = type_param_names(&generics[1..end - 1]);
+    } else if !generics.is_empty() {
+        return None;
+    }
+    let (params, file, mut inner) =
+        function_type_params(&after[eq + 1..], &decl.file_path, r, ctx, depth + 1)?;
+    inner.extend(names);
+    Some((params, file, inner))
+}
+
+/// Whether a later binding shadows or reassigns the parameter.
+/// @param name: parameter; @param lines: file lines; @param from: body line and column; @param call_idx: call line; @param r: reference.
+fn declared_param_shadowed(
+    name: &str,
+    lines: &[String],
+    from: (usize, usize),
+    call_idx: usize,
+    r: &UnresolvedRef,
+) -> bool {
+    let (from, from_col) = from;
+    let var = escape_regex(name);
+    let reassign = Re::cached(
+        &format!(r"(?<![\w$.]){var}\b\s*(?:[+\-*/%&|^]?=(?![=>])|\+\+|--)"),
+        "",
+    );
+    let declare = Re::cached(
+        &format!(r"\b(?:const|let|var)\s+(?:{var}\b|\{{[^}}]*\b{var}\b|\[[^\]]*\b{var}\b)"),
+        "",
+    );
+    let nested = Re::cached(
+        &format!(
+            r"(?:\(\s*{var}\b[^)]*\)|\b{var}\b|[(,]\s*{var}\b[^)]*\))\s*(?::[^=,(){{}}]*)?=>|\bcatch\s*\(\s*{var}\b|\bfor\s*\(\s*(?:const|let|var)\s+{var}\b"
+        ),
+        "",
+    );
+    /// @param idx: line index; @param upto: byte column.
+    let depth_at = |idx: usize, upto: usize| -> i32 {
+        let mut depth = 0i32;
+        for (n, line) in lines[from..idx].iter().enumerate() {
+            let text = if n == 0 {
+                &line[from_col.min(line.len())..]
+            } else {
+                line
+            };
+            depth += text.matches('{').count() as i32 - text.matches('}').count() as i32;
+        }
+        let line = &lines[idx];
+        let mut pos = upto.min(line.len());
+        while pos > 0 && !line.is_char_boundary(pos) {
+            pos -= 1;
+        }
+        depth + line[..pos].matches('{').count() as i32
+            - line[..pos].matches('}').count() as i32
+    };
+    let call_depth = depth_at(call_idx, r.column as usize);
+    for idx in from..=call_idx.min(lines.len().saturating_sub(1)) {
+        let line = &lines[idx];
+        if line.len() > 10_000 || !line.contains(name) {
+            continue;
+        }
+        let limit = if idx == call_idx {
+            (r.column as usize).min(line.len())
+        } else {
+            line.len()
+        };
+        let mut end = limit;
+        while end > 0 && !line.is_char_boundary(end) {
+            end -= 1;
+        }
+        let begin = if idx == from { from_col.min(end) } else { 0 };
+        let text = &line[begin..end];
+        if reassign.is_match(text) || nested.is_match(text) {
+            return true;
+        }
+        if let Some(m) = declare.find(text) {
+            if depth_at(idx, begin + m.start()) <= call_depth {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Type a declared function type gives one of its parameters.
+/// @param name: receiver; @param r: reference; @param ctx: graph context.
+fn declared_function_param_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Typed> {
+    if !matches!(r.language, Language::TypeScript | Language::Tsx) {
+        return Tri::Undefined;
+    }
+    let Some(caller) = ctx.node_by_id(&r.from_node_id) else {
+        return Tri::Undefined;
+    };
+    if caller.kind != NodeKind::Function || caller.file_path != r.file_path {
+        return Tri::Undefined;
+    }
+    let lines = lines_of(ctx, &r.file_path);
+    if lines.is_empty() {
+        return Tri::Undefined;
+    }
+    let start = (caller.start_line as usize).saturating_sub(1);
+    let call_idx = (r.line as usize).saturating_sub(1).min(lines.len() - 1);
+    if start > call_idx || call_idx - start > 600 {
+        return Tri::Undefined;
+    }
+    let decl_start = start.saturating_sub(12);
+    let decl_end = (start + 60).min(call_idx + 1);
+    let joined = lines[decl_start..decl_end].join("\n");
+    let head = Re::cached(
+        &format!(
+            r"\b(?:const|let|var)\s+{}\b",
+            escape_regex(&caller.name)
+        ),
+        "g",
+    );
+    let mut chosen = None;
+    for m in head.captures_iter(&joined) {
+        let Some(m) = m.get(0) else { continue };
+        if decl_start + joined[..m.start()].matches('\n').count() <= start {
+            chosen = Some(m);
+        }
+    }
+    let Some(head) = chosen else {
+        return Tri::Undefined;
+    };
+    let after_name = &joined[head.end()..];
+    let Some(eq) = top_level_at(after_name, '=') else {
+        return Tri::Undefined;
+    };
+    let annotation = after_name[..eq].trim();
+    let Some(declared) = annotation.strip_prefix(':') else {
+        return Tri::Undefined;
+    };
+    let value = after_name[eq + 1..].trim_start();
+    let value = value.strip_prefix("async ").map_or(value, |v| v.trim_start());
+    let value = if let Some(rest) = value.strip_prefix("function") {
+        let rest = rest.trim_start().strip_prefix('*').map_or(rest.trim_start(), |v| v.trim_start());
+        match leading_ident(rest) {
+            Some((_, tail)) => tail.trim_start(),
+            None => rest,
+        }
+    } else {
+        value
+    };
+    let (params_text, params_end) = if value.starts_with('(') {
+        let Some(end) = bracket_end(value, 0) else {
+            return Tri::Undefined;
+        };
+        let consumed = (joined.len() - value.len() + end).min(joined.len());
+        let before = &joined[..consumed];
+        let line = decl_start + before.matches('\n').count();
+        let col = consumed - before.rfind('\n').map_or(0, |i| i + 1);
+        (value[1..end - 1].to_string(), (line, col))
+    } else {
+        match leading_ident(value) {
+            Some((ident, tail)) if tail.trim_start().starts_with("=>") => {
+                let consumed = joined.len() - value.len() + ident.len();
+                let before = &joined[..consumed.min(joined.len())];
+                let line = decl_start + before.matches('\n').count();
+                let col = consumed - before.rfind('\n').map_or(0, |i| i + 1);
+                (ident.to_string(), (line, col))
+            }
+            _ => return Tri::Undefined,
+        }
+    };
+    let mut binding: Option<(usize, Option<String>)> = None;
+    for (index, param) in split_declared(&params_text, &[',']).iter().enumerate() {
+        let param = param.trim();
+        if param.is_empty() {
+            continue;
+        }
+        if let Some(rest) = param.strip_prefix("...") {
+            if rest.contains(name) {
+                return Tri::Undefined;
+            }
+            continue;
+        }
+        if param.starts_with('{') {
+            let Some(end) = bracket_end(param, 0) else {
+                return Tri::Undefined;
+            };
+            if param[end..].trim_start().starts_with(':') {
+                return Tri::Undefined;
+            }
+            for member in split_declared(&param[1..end - 1], &[',']) {
+                let member = member.trim();
+                if member.starts_with("...") {
+                    if member.contains(name) {
+                        return Tri::Undefined;
+                    }
+                    continue;
+                }
+                let Some((key, rest)) = leading_ident(member) else {
+                    continue;
+                };
+                let rest = rest.trim_start();
+                let local = if let Some(renamed) = rest.strip_prefix(':') {
+                    match leading_ident(renamed) {
+                        Some((local, _)) => local,
+                        None => continue,
+                    }
+                } else {
+                    key
+                };
+                if local == name {
+                    binding = Some((index, Some(key.to_string())));
+                }
+            }
+        } else if param.starts_with('[') {
+            if param.contains(name) {
+                return Tri::Undefined;
+            }
+        } else if let Some((ident, rest)) = leading_ident(param) {
+            if ident == name {
+                if rest.trim_start().starts_with(':') {
+                    return Tri::Undefined;
+                }
+                binding = Some((index, None));
+            }
+        }
+    }
+    if params_end.0 + 2 < start {
+        return Tri::Undefined;
+    }
+    let Some((index, property)) = binding else {
+        return Tri::Undefined;
+    };
+    if declared_param_shadowed(name, &lines, params_end, call_idx, r) {
+        return Tri::Undefined;
+    }
+    let Some((fn_params, fn_file, type_params)) =
+        function_type_params(declared, &r.file_path, r, ctx, 0)
+    else {
+        return Tri::Undefined;
+    };
+    let Some(fn_param) = fn_params.get(index) else {
+        return Tri::Undefined;
+    };
+    let fn_param = fn_param.trim();
+    if fn_param.starts_with("...") {
+        return Tri::Undefined;
+    }
+    let Some(colon) = top_level_at(fn_param, ':') else {
+        return Tri::Undefined;
+    };
+    let mut type_text = fn_param[colon + 1..].trim().to_string();
+    if let Some(key) = &property {
+        let object = type_text.trim();
+        if !object.starts_with('{') || bracket_end(object, 0) != Some(object.len()) {
+            return Tri::Undefined;
+        }
+        let mut found = None;
+        for member in split_declared(&object[1..object.len() - 1], &[';', ',']) {
+            let member = member.trim().strip_prefix("readonly ").map_or(member.trim(), |m| m.trim_start());
+            let Some((member_key, rest)) = leading_ident(member) else {
+                continue;
+            };
+            if member_key != key {
+                continue;
+            }
+            let rest = rest.trim_start().strip_prefix('?').map_or(rest.trim_start(), |m| m.trim_start());
+            let Some(prop) = rest.strip_prefix(':') else {
+                return Tri::Undefined;
+            };
+            found = Some(prop.trim().to_string());
+        }
+        let Some(prop) = found else {
+            return Tri::Undefined;
+        };
+        type_text = prop;
+    }
+    let cleaned = match clean_type_text(&type_text) {
+        Some(c) => c,
+        None => return Tri::Undefined,
+    };
+    if type_params.iter().any(|tp| {
+        Re::cached(&format!(r"\b{}\b", escape_regex(tp)), "").is_match(&cleaned)
+    }) {
+        return Tri::Undefined;
+    }
+    let Some((head, tail)) = leading_ident(&cleaned) else {
+        return Tri::Undefined;
+    };
+    if tail.trim_start().starts_with('.') {
+        return Tri::Undefined;
+    }
+    let mut probe = r.clone();
+    probe.file_path = fn_file.clone();
+    if let Some((original, file)) = import_alias_original(head, &probe, ctx) {
+        return match Typed::new(&format!("{original}{tail}"), &file) {
+            Some(t) => Tri::Value(t),
+            None => Tri::Undefined,
+        };
+    }
+    let file = ts_imported_type_file(head, &probe, ctx).unwrap_or(fn_file);
+    match Typed::new(&cleaned, &file) {
+        Some(t) => Tri::Value(t),
+        None => Tri::Undefined,
+    }
+}
+
 /// Resolve a call on a TS/JS local set from a call or element value.
 /// @param receiver: local name; @param method: called name; @param r: reference; @param ctx: graph context.
 pub fn match_ts_local_propagated_call(
@@ -1339,6 +1952,10 @@ pub fn match_ts_local_propagated_call(
     match ts_local_propagated_type(receiver, r, ctx) {
         Tri::Value(typed) => resolve_on_typed(&typed, method, r, ctx),
         Tri::Null => Tri::Null,
-        Tri::Undefined => Tri::Undefined,
+        Tri::Undefined => match declared_function_param_type(receiver, r, ctx) {
+            Tri::Value(typed) => resolve_on_typed(&typed, method, r, ctx),
+            Tri::Null => Tri::Null,
+            Tri::Undefined => Tri::Undefined,
+        },
     }
 }

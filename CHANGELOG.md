@@ -259,6 +259,21 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- In TypeScript, a parameter with no annotation of its own now takes the
+  type its function's declared type gives it: `const onChange: OnChange =
+  ({ scene }) => scene.mutateElement(…)` with `type OnChange = (props:
+  { scene: Scene }) => void` links `Scene::mutateElement`, not a
+  same-named method on another class, and the same holds for a plain
+  parameter, an inline function type, a local alias and an alias
+  re-exported through a barrel. The by-name fallback in a `.tsx` file
+  now also sees same-named methods in `.ts` files (and the reverse, and
+  `.jsx`/`.js`), so an unnamed receiver abstains instead of taking the
+  one method of its own file kind, while a receiver named for the other
+  kind's class still links it. A union,
+  `any`/`unknown`, a type parameter, a named props type, a callable
+  interface, a package type, and a shadowed or reassigned parameter
+  abstain as before. Re-index TypeScript projects after upgrading.
+
 - In Java, a text block passed to an overloaded method now picks the
   `String` overload: quotes, commas and parentheses in the block's body no
   longer split or truncate the argument list, and a block joined with `+`
