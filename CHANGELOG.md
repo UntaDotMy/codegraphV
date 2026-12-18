@@ -41,6 +41,12 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A Go local given a chain that starts with `new(T)` or a struct literal
+  now has the type the chain returns, not the type its head writes:
+  `sub := new(Route).Host("x").Subrouter()` is a `*Router`, so
+  `sub.Path(...)` reaches `Router`'s `Path`. The same holds when the
+  chain is broken after its `.`s across lines. A local given the head
+  alone (`x := new(T)`, `x := &T{...}`) keeps the written type.
 - Exact `callers`, `callees`, `impact` and `explore` now treat a function
   handed on as a value as registration context rather than dispatch: it is
   not asserted as a call, not listed as a call site and does not extend
