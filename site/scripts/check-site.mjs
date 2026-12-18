@@ -1,16 +1,19 @@
-/** Gate checks: contrast pairs, token literals, accuracy single source, node gaps, radius gate. */
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 const root = new URL('..', import.meta.url).pathname;
+/** @param p: site-relative file path. */
 const read = (p) => readFileSync(join(root, p), 'utf8');
 let failures = 0;
+/** @param msg: failure message. */
 const fail = (msg) => { failures++; console.error(`FAIL ${msg}`); };
 
 /** @param hex: sRGB hex colour. */
 function luminance(hex) {
-	const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
-		.map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+	/** @param i: hex pair offset. */
+	const raw = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+	/** @param v: sRGB channel value. */
+	const c = raw.map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
 	return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
 }
 /** @param a: foreground hex; @param b: background hex. */
@@ -30,7 +33,6 @@ const brand = vars(tokensCss.split(":root[data-theme='light']")[0]);
 const light = { ...brand, ...vars(tokensCss.split(":root[data-theme='dark']")[0]) };
 const dark = { ...brand, ...vars(tokensCss.split(":root[data-theme='dark']")[1]) };
 
-// Every small-text foreground on the background it actually sits on.
 const pairs = [
 	['--cgv-ink', '--cgv-bg'], ['--cgv-ink', '--cgv-surface'],
 	['--cgv-ink', '--cgv-accent-soft'], ['--cgv-muted', '--cgv-bg'],
@@ -70,14 +72,13 @@ function walk(dir) {
 	});
 }
 const allSources = [...walk('src'), ...walk('public'), 'astro.config.mjs', 'README.md'];
+/** @param f: candidate source path. */
 const sources = allSources.filter((f) => /\.(astro|ts|css|md|mjs|svg|webmanifest)$/.test(f));
 const brandValues = new Set(Object.values(brand));
 for (const file of sources) {
 	if (file === 'src/styles/tokens.css') continue;
 	for (const m of read(file).matchAll(/#[0-9a-fA-F]{6}\b/g)) {
 		const hex = m[0].toLowerCase();
-		/* Static brand assets, Expressive Code config and meta theme-color
-		   cannot read CSS variables; their values must match brand tokens. */
 		const brandAssets = ['public/favicon.svg', 'public/favicon-16.svg',
 			'public/app-icon.svg', 'public/site.webmanifest'];
 		const allowed = (brandAssets.includes(file) && brandValues.has(hex))
@@ -88,13 +89,13 @@ for (const file of sources) {
 }
 
 const facts = read('src/lib/site-facts.ts');
+/** @param m: accuracy value match. */
 const accuracyValues = [...facts.matchAll(/value: (0\.\d{4})/g)].map((m) => m[1]);
 const exactPass = facts.match(/exactPass: '([\d/]+)'/)[1];
 for (const file of sources) {
 	if (file === 'src/lib/site-facts.ts') continue;
 	const text = read(file);
 	for (const m of text.matchAll(/\b0\.\d{4}\b|\b\d{3,}\/\d{3,}\b/g)) {
-		// README cannot import facts; its numbers must equal the single source.
 		const synced = file === 'README.md' && (accuracyValues.includes(m[0]) || m[0] === exactPass);
 		if (!synced) fail(`hardcoded accuracy ${m[0]} in ${file}; use AccuracyFacts/site-facts`);
 	}
@@ -104,8 +105,8 @@ for (const file of sources) {
 }
 
 const trace = read('src/components/GraphTrace.astro');
-const nodes = [...trace.matchAll(/<rect x="(\d+)" y="(\d+)" width="(\d+)" height="36"/g)]
-	.map((m) => ({ x: +m[1], y: +m[2], w: +m[3], h: 36 }));
+/** @param m: GraphTrace rect match. */
+const nodes = [...trace.matchAll(/<rect x="(\d+)" y="(\d+)" width="(\d+)" height="36"/g)].map((m) => ({ x: +m[1], y: +m[2], w: +m[3], h: 36 }));
 for (let i = 0; i < nodes.length; i++) {
 	for (let j = i + 1; j < nodes.length; j++) {
 		const a = nodes[i]; const b = nodes[j];
@@ -120,7 +121,9 @@ for (const needle of ["['index.astro', 'site-facts.ts']", 'M320 78 L320 258',
 	'InstallBar and site-facts.ts', 'Edges shown']) {
 	if (!trace.includes(needle)) fail(`GraphTrace missing ${needle}`);
 }
-for (const file of sources.filter((f) => /\.(astro|css)$/.test(f))) {
+/** @param f: candidate source path. */
+const styleSources = sources.filter((f) => /\.(astro|css)$/.test(f));
+for (const file of styleSources) {
 	const text = read(file);
 	if (/border-radius:\s*999px/.test(text)) fail(`capsule radius 999px in ${file}`);
 	if (/\b(pill|badge|chip)\b/i.test(text)) fail(`pill/badge/chip naming in ${file}`);

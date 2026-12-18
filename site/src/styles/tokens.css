@@ -1,4 +1,3 @@
-/* Ledger tokens: paper, ink and one teal accent; rust is reserved for the failed gate. */
 :root {
 	--cgv-font-display: 'Space Grotesk Variable', system-ui, sans-serif;
 	--cgv-font-body: system-ui, -apple-system, 'Segoe UI', sans-serif;
@@ -8,7 +7,6 @@
 	--cgv-radius: 2px;
 	--cgv-radius-lg: 2px;
 	--cgv-radius-sm: 2px;
-	/* Fixed brand plate: logo, install bar and favicon share these values. */
 	--cgv-brand-plate: #10201f;
 	--cgv-brand-accent: #2ec4b6;
 	--cgv-brand-accent-hover: #7deddc;
@@ -134,7 +132,6 @@ body {
 	}
 }
 
-/* Docs chrome: square search, square sidebar state, teal code surfaces. */
 header.header {
 	border-bottom: 1px solid var(--cgv-line);
 	background: var(--cgv-bg);

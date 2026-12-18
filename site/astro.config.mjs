@@ -2,8 +2,6 @@
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 
-/* Project page on GitHub Pages: https://untadotmy.github.io/codegraphV/
-   `site` + `base` make every internal link resolve under the base prefix. */
 const base = '/codegraphV';
 export default defineConfig({
 	site: 'https://untadotmy.github.io',

@@ -62,7 +62,7 @@ NON_SOURCE_SUFFIXES = {
     ".pyc", ".pyo", ".sample", ".snap", ".snapshot", ".so", ".svg", ".tar",
     ".tsv", ".wasm", ".webp", ".xz", ".zip",
 }
-DOC_SUFFIXES = {".adoc", ".md", ".mdc", ".rst", ".txt"}
+DOC_SUFFIXES = {".adoc", ".md", ".mdc", ".mdx", ".rst", ".txt"}
 DOC_BASENAMES = ("readme", "changelog", "contributing", "security", "support")
 UNQUALIFIED_DOC_DIRS = {"build", "dist", "fixtures", "generated", "node_modules", "target", "vendor"}
 HASH_SUFFIXES = {".ex", ".exs", ".ps1", ".py", ".rb", ".sh", ".toml", ".yaml", ".yml"}
@@ -2071,6 +2071,8 @@ def declaration_patterns(suffix):
             re.compile(r"^\s*(?:public|private|protected|static|readonly|override)*\s*#?([^\W\d_][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?\("),
             re.compile(r"(?:^\s*|[{;},]\s*)(?:(?:public|private|protected|static|abstract|async|get|set|override|readonly)\s+)*\*?\s*#?(constructor|[^\W\d_][\w$]*|\[[^\]]+\]|\"[^\"]+\"|\'[^\']+\'|\d+)\s*(?:<[^>{}]*>)?\s*\("),
         ]
+    if suffix == ".css":
+        return []
     if suffix in {".sh", ".ps1"}:
         return [
             re.compile(r"(?:^\s*|[;{]\s*)(function)\s*(?:\{|\()"),
@@ -2470,6 +2472,15 @@ def find_functions(path, lines, code_lines=None):
                 parts.extend(code_lines[index + 1:end_line])
                 parts.append(code_lines[end_line][:end_col])
                 params_text = "\n".join(parts)
+            if suffix in {".js", ".jsx", ".ts", ".tsx"} and match.group(1) in {"for", "if", "while"}:
+                params = params_text.strip()
+                if match.group(1) == "for" and (params.startswith(("const ", "let ", "var ")) or ";" in params or re.search(r"\s+(?:of|in)\s+", params)):
+                    continue
+                if match.group(1) in {"if", "while"} and params and not re.fullmatch(r"(?:\.\.\.)?[A-Za-z_$][\w$]*(?:\s*:\s*[^,=]+)?(?:\s*=\s*[^,]+)?(?:\s*,\s*(?:\.\.\.)?[A-Za-z_$][\w$]*(?:\s*:\s*[^,=]+)?(?:\s*=\s*[^,]+)?)*", params):
+                    continue
+            if suffix in {".js", ".jsx", ".ts", ".tsx"} and match.group(1) == "return":
+                if not code_lines[end_line][end_col + 1:].lstrip().startswith("=>"):
+                    continue
             if suffix in {".js", ".jsx", ".ts", ".tsx"} and pattern is patterns[-1]:
                 rest = "\n".join(code_lines[end_line:end_line + 3])[end_col:]
                 if "{" not in rest.split(";", 1)[0] and not re.match(r"\)?\s*:\s*[^;{}]+[;}]", rest):

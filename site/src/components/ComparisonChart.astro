@@ -1,6 +1,7 @@
 ---
 import { comparison } from '../lib/site-facts';
 
+/** @param value: measured value. @param max: scale maximum. */
 const pct = (value: number, max: number) => Math.max(2, (value / max) * 100);
 ---
 

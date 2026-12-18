@@ -5,12 +5,16 @@ interface Props {
 	label: string;
 }
 const { command, label } = Astro.props;
+/** @param part: command segment. */
+const escapeSegment = (part: string) => part.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 const parts = command.split('/');
+let segmentsHtml = '';
+for (let i = 0; i < parts.length; i++) segmentsHtml += (i > 0 ? '/<wbr />' : '') + escapeSegment(parts[i]);
 ---
 
 <div class="cgv-install" data-command={command}>
 	<span class="label">{label}</span>
-	<code tabindex="0">{parts.map((part, i) => <>{i > 0 && <>/<wbr /></>}{part}</>)}</code>
+	<code tabindex="0" set:html={segmentsHtml}></code>
 	<button type="button" aria-label={`Copy install command for ${label}`}>
 		<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
 			<rect x="9" y="9" width="11" height="11" rx="2" />
@@ -28,7 +32,8 @@ const parts = command.split('/');
 			try {
 				await navigator.clipboard.writeText(wrap.getAttribute('data-command') || '');
 				if (text) text.textContent = 'Copied';
-				setTimeout(() => text && (text.textContent = 'Copy'), 1600);
+				const restore = () => { if (text !== null) text.textContent = 'Copy'; };
+				setTimeout(restore, 1600);
 			} catch {
 				if (text) text.textContent = 'Select text';
 			}
