@@ -52,6 +52,8 @@ $testTempBase = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $testRoot = Join-Path $testTempBase ('codegraphV-install-test-[literal]-' + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $testRoot | Out-Null
 
+# @param Uri - download URL the installer asked for.
+# @param OutFile - local file the stand-in writes.
 function Invoke-WebRequest {
     param([string]$Uri, [string]$OutFile)
     if ($Uri.EndsWith('/SHA256SUMS')) {

@@ -1,13 +1,4 @@
 #!/bin/sh
-# Install codegraphV (the Rust rewrite of codegraph) from a GitHub Release
-# (Linux and macOS, each in x64 and arm64).
-#
-#   curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.sh | sh
-#
-# Options:
-#   CODEGRAPHV_VERSION      release tag to install, for example v0.0.2 (default: latest)
-#   CODEGRAPHV_INSTALL_DIR  where codegraphV goes (default: ~/.local/bin)
-# The download is checked against the release's SHA256SUMS; temporary files are deleted.
 set -eu
 repo=UntaDotMy/codegraphV
 
@@ -21,9 +12,6 @@ case "$(uname -m)" in
   arm64 | aarch64) arch=arm64 ;;
   *) echo "Unsupported CPU $(uname -m)." >&2; exit 1 ;;
 esac
-# Every $os-$arch pair above has a release archive from the next release on. An older
-# release without one fails closed below: the archive or its SHA256SUMS entry is
-# missing and nothing is installed, never a different architecture's binary.
 
 # Try curl, then wget: a host can have curl installed but blocked from the release host.
 fetch() {

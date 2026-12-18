@@ -30,12 +30,8 @@ pub fn installer_url(windows: bool) -> String {
     format!("https://raw.githubusercontent.com/{REPO}/{INSTALLER_BRANCH}/{file}")
 }
 
-/// The release-archive platform for an OS/architecture pair, or `None` when no archive
-/// exists for it. The updater refuses `None` before running any installer, so an
-/// unsupported machine never downloads another architecture's binary. The archive name
-/// is `codegraphV-<tag>-<platform>` (`.zip` on Windows, `.tar.gz` elsewhere).
-/// @param os - `std::env::consts::OS` value (`windows`, `linux`, `macos`, ...).
-/// @param arch - `std::env::consts::ARCH` value (`x86_64`, `aarch64`, ...).
+/// Release-archive platform (`codegraphV-<tag>-<platform>`) for an OS/architecture pair; `None` fails closed.
+/// @param os - `std::env::consts::OS` value. @param arch - `std::env::consts::ARCH` value.
 pub fn release_platform(os: &str, arch: &str) -> Option<&'static str> {
     match (os, arch) {
         ("windows", "x86_64") => Some("windows-x64"),
@@ -1011,11 +1007,7 @@ mod tests {
         }
     }
 
-    /// The installer an upgrade runs is always the branch releases are cut from: a stale
-    /// branch would serve an installer missing later fixes, and an old tag's own script
-    /// may select the wrong architecture. It is pinned to the target release by
-    /// `CODEGRAPHV_VERSION`, and fails closed when that release has no archive for the
-    /// platform.
+    /// The installer an upgrade runs is the current branch script, pinned by `CODEGRAPHV_VERSION`.
     #[test]
     fn installer_url_falls_back_to_the_main_branch() {
         assert_eq!(installer_url(false), "https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.sh");

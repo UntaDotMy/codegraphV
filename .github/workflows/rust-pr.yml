@@ -5,11 +5,6 @@
 # not gates yet: the existing formatting baseline still differs (audit A29), and adding them
 # here would make every PR red for pre-existing debt instead of the change under review.
 #
-# No macOS x64 leg. `macos-15-intel` repeatedly went 15 minutes without a runner and was
-# cancelled with no steps started (PR #31, 2026-11-19), which left every PR blocked on
-# capacity rather than on its change. The release workflow still builds the macOS x64
-# archive, so that code is validated there, at release time. Every arm64 platform has a
-# native test leg here: Linux, Windows and Apple Silicon.
 name: Rust PR
 
 on:

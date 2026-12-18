@@ -100,8 +100,9 @@ pub fn windows_powershell() -> Command {
     c
 }
 
+/// Runs the current installer pinned to `tag`; an old tag's script may select the wrong architecture.
+/// @param tag - target release tag. @param dir - folder the running binary lives in.
 fn run_installer(tag: &str, dir: &Path) -> std::io::Result<bool> {
-    // Fail closed on a platform with no release archive, before any download.
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     if codegraph_installer::upgrade::release_platform(os, arch).is_none() {
         eprintln!(
@@ -110,11 +111,6 @@ fn run_installer(tag: &str, dir: &Path) -> std::io::Result<bool> {
         );
         return Ok(false);
     }
-    // Always the current installer, pinned to the target tag: an old tag's own script
-    // may not know this architecture (the pre-arm64 Windows script hard-coded x64), and
-    // a failed install must never fall through to a second script. The current script
-    // verifies the target release's SHA256SUMS entry and attestation, and fails closed
-    // when that release has no archive for this platform.
     let url = installer_url(cfg!(windows));
     let mut command = if cfg!(windows) {
         let mut c = windows_powershell();

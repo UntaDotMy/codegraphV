@@ -4,11 +4,6 @@
 # (or a manual run naming one) does the same, then publishes the archives with SHA256SUMS.
 # It never publishes to npm; the upstream `release.yml` is the TypeScript package's flow.
 #
-# A release waits on every leg and publishes only the complete six-archive set:
-# Windows, Linux and macOS, each in x64 and arm64, built and tested on native runners
-# (macOS x64 on `macos-15-intel`, Apple Silicon on `macos-15`). A missing, extra or
-# duplicate archive, or a failed test or build leg, stops the release: nothing ships
-# with a silently incomplete platform set.
 name: Rust release
 
 on:
@@ -121,8 +116,6 @@ jobs:
           if-no-files-found: error
 
   release:
-    # Fail closed: the default `needs` gate runs this only when every test and build leg
-    # succeeded, and the checksum step refuses anything but the exact six-archive set.
     needs: [test, build]
     if: ${{ startsWith(inputs.tag || github.ref_name, 'v') }}
     runs-on: ubuntu-22.04

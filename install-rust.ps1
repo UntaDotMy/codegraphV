@@ -1,12 +1,3 @@
-# Install codegraphV (the Rust rewrite of codegraph) from a GitHub Release (Windows x64 and arm64).
-#
-#   irm https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.ps1 | iex
-#
-# Options (environment variables, so the one-liner above can use them too):
-#   CODEGRAPHV_VERSION      release tag to install, for example v0.0.2 (default: latest)
-#   CODEGRAPHV_INSTALL_DIR  where codegraphV.exe goes (default: %LOCALAPPDATA%\codegraphV\bin)
-# The download is checked against the release's SHA256SUMS, and the temporary files are
-# deleted afterwards. The install folder is added to your user PATH.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $repo = 'UntaDotMy/codegraphV'
@@ -25,14 +16,8 @@ function Get-LatestTag {
         (Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -Headers @{ 'User-Agent' = 'codegraphV-install' }).tag_name
     } catch {}
 }
-# The native architecture, never the emulated one: an x64 PowerShell on arm64 Windows
-# reports PROCESSOR_ARCHITECTURE=AMD64 with PROCESSOR_ARCHITEW6432=ARM64, and must get
-# the arm64 archive. Anything else fails closed instead of downloading a wrong binary.
 function Get-ReleaseArch {
-    param(
-        [string]$Architecture = $env:PROCESSOR_ARCHITECTURE,
-        [string]$Wow64Architecture = $env:PROCESSOR_ARCHITEW6432
-    )
+    param([string]$Architecture = $env:PROCESSOR_ARCHITECTURE, [string]$Wow64Architecture = $env:PROCESSOR_ARCHITEW6432)
     $native = if ($Wow64Architecture) { $Wow64Architecture } else { $Architecture }
     switch ("$native".ToUpperInvariant()) {
         'AMD64' { return 'x64' }

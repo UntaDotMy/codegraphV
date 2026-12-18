@@ -183,8 +183,6 @@ else
   failures=$((failures + 1))
 fi
 
-# A whole arm64 install from a local release, and a release whose SHA256SUMS lacks the
-# archive entry: the first installs the arm64 binary, the second installs nothing.
 mkdir -p "$work/release-arm64/codegraphV-v0.0.13-linux-arm64"
 printf '#!/bin/sh\necho "codegraphV 0.0.13"\n' > "$work/release-arm64/codegraphV-v0.0.13-linux-arm64/codegraphV"
 chmod +x "$work/release-arm64/codegraphV-v0.0.13-linux-arm64/codegraphV"
