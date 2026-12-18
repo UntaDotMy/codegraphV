@@ -3022,7 +3022,7 @@ def mask_doc_code(doc):
                         if not depth:
                             end = inner.end(); break
                 segment = source[match.start():end]
-                breakout = next((m for m in tag_re.finditer(segment) if not m.group(1) and m.group(2).lower() in {"b","big","blockquote","body","br","center","code","dd","div","dl","dt","em","embed","font","h1","h2","h3","h4","h5","h6","head","hr","i","img","li","listing","menu","meta","nobr","ol","p","pre","ruby","s","small","span","strong","strike","sub","sup","table","tt","u","ul","var"} and (m.group(2).lower() != "font" or any(a.group(1).lower() in {"color","face","size"} for a in re.finditer(r"([A-Za-z][\w:.-]*)(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]*))?", m.group(3))))), None)
+                breakout = next((m for m in tag_re.finditer(segment) if not m.group(1) and m.group(2).lower() in {"b","big","blockquote","body","br","center","code","dd","div","dl","dt","em","embed","font","h1","h2","h3","h4","h5","h6","head","hr","i","img","li","listing","menu","meta","nobr","ol","p","pre","ruby","s","small","span","strong","strike","sub","sup","table","tt","u","ul","var"} and (m.group(2).lower() != "font" or any(a.group(1).lower() in {"color","face","size"} for a in re.finditer(r"(?:^|[\s/])([A-Za-z][\w:.-]*)(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]*))?(?=[\s/>]|$)", m.group(3))))), None)
                 out.append(source[index:match.start()])
                 if breakout:
                     out.append(re.sub(r"[^\n]", " ", segment[:breakout.start()]) + mask_non_rendered(segment[breakout.start():]))
