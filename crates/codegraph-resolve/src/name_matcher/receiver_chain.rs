@@ -1286,7 +1286,10 @@ fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Typ
                             return Tri::Value(t);
                         }
                     }
-                    if idx != call_idx {
+                    let binding_before_call = idx != call_idx
+                        || m.get(0).map(|g| g.start()).unwrap_or(usize::MAX)
+                            < r.column as usize;
+                    if binding_before_call {
                         if outside_call(recv, inner, line, r, ctx) {
                             return Tri::Null;
                         }
