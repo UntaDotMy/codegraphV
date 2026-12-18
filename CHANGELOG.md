@@ -230,6 +230,28 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   interface, a package type, and a shadowed or reassigned parameter
   abstain as before. Re-index TypeScript projects after upgrading.
 
+- In Java, a text block passed to an overloaded method now picks the
+  `String` overload: quotes, commas and parentheses in the block's body no
+  longer split or truncate the argument list, and a block joined with `+`
+  or written beside another argument counts as one `String`. A private
+  `String` overload in another file still does not take the call, and a
+  receiver whose type the project does not declare still links nothing.
+  Re-index Java projects after upgrading.
+
+- In Lua and Luau, a bare call whose name is a parameter of the calling
+  function (or of a function enclosing it) no longer links to a
+  same-named module function, import or alias: the call runs the
+  parameter value, whose identity is not proven, so it stays
+  unresolved. Calls outside that scope, a nested local function of
+  the name, and a proven local alias declared inside the scope still
+  link as before. Reindex to drop previously guessed edges.
+- In TypeScript and JavaScript, a bare call of a name destructured from a
+  namespace import (`const { helper } = NS; helper()`, including an aliased
+  member and a named barrel re-export) now links to the proven exported
+  member, so exact `callees` lists it as a dependency. Ambiguous
+  `export *` members, a `default` read through a star barrel, mutable or
+  defaulted destructuring, shadowed names and unproven sources still
+  abstain instead of guessing.
 - In TypeScript and JavaScript, a default import from a barrel that only
   star-re-exports the module holding the default (`export * from './impl'`,
   then `import Widget from './barrel'`) no longer links to that module's
