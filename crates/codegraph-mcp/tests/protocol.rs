@@ -90,6 +90,11 @@ fn no_root_schema_keeps_project_path_compact_on_all_nine_tools() {
                     "{}: {name} keeps a compacted type",
                     definition["name"]
                 );
+                assert!(
+                    property.get("minimum").is_none(),
+                    "{}: {name} keeps a compacted minimum",
+                    definition["name"]
+                );
             }
         }
     }
@@ -122,10 +127,9 @@ fn no_root_schema_keeps_project_path_compact_on_all_nine_tools() {
         .unwrap();
     assert_eq!(search["inputSchema"]["properties"]["limit"], json!({}));
     assert_eq!(
-        search["inputSchema"]["properties"]["offset"]["type"],
-        "integer"
+        search["inputSchema"]["properties"]["offset"],
+        json!({"type": "integer", "minimum": 0})
     );
-    assert_eq!(search["inputSchema"]["properties"]["offset"]["minimum"], 0);
 }
 
 #[test]
