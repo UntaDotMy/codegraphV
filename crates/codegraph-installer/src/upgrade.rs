@@ -30,15 +30,18 @@ pub fn installer_url(windows: bool) -> String {
     format!("https://raw.githubusercontent.com/{REPO}/{INSTALLER_BRANCH}/{file}")
 }
 
-/// The same script from the release being installed, so a pinned upgrade does not run a
-/// script that has since changed on the branch. `None` for a tag that cannot appear in a URL.
-pub fn installer_url_for_tag(tag: &str, windows: bool) -> Option<String> {
-    let tag = tag.trim();
-    if tag.is_empty() || !tag.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) {
-        return None;
+/// Release-archive platform (`codegraphV-<tag>-<platform>`) for an OS/architecture pair; `None` fails closed.
+/// @param os - `std::env::consts::OS` value. @param arch - `std::env::consts::ARCH` value.
+pub fn release_platform(os: &str, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
+        ("windows", "x86_64") => Some("windows-x64"),
+        ("windows", "aarch64") => Some("windows-arm64"),
+        ("linux", "x86_64") => Some("linux-x64"),
+        ("linux", "aarch64") => Some("linux-arm64"),
+        ("macos", "x86_64") => Some("macos-x64"),
+        ("macos", "aarch64") => Some("macos-arm64"),
+        _ => None,
     }
-    let file = if windows { "install-rust.ps1" } else { "install-rust.sh" };
-    Some(format!("https://raw.githubusercontent.com/{REPO}/{tag}/{file}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -982,22 +985,29 @@ mod tests {
     }
 
     #[test]
-    fn installer_url_pins_to_the_release_and_rejects_unsafe_tags() {
-        assert_eq!(
-            installer_url_for_tag("v1.2.3", false).as_deref(),
-            Some("https://raw.githubusercontent.com/UntaDotMy/codegraphV/v1.2.3/install-rust.sh")
-        );
-        assert_eq!(
-            installer_url_for_tag("v1.2.3", true).as_deref(),
-            Some("https://raw.githubusercontent.com/UntaDotMy/codegraphV/v1.2.3/install-rust.ps1")
-        );
-        for bad in ["", "v1.2.3; rm -rf /", "v1.2.3$(x)", "v1.2.3/../main"] {
-            assert!(installer_url_for_tag(bad, false).is_none(), "{bad}");
+    fn release_platform_covers_exactly_the_six_archives() {
+        for (os, arch, platform) in [
+            ("windows", "x86_64", "windows-x64"),
+            ("windows", "aarch64", "windows-arm64"),
+            ("linux", "x86_64", "linux-x64"),
+            ("linux", "aarch64", "linux-arm64"),
+            ("macos", "x86_64", "macos-x64"),
+            ("macos", "aarch64", "macos-arm64"),
+        ] {
+            assert_eq!(release_platform(os, arch), Some(platform), "{os}/{arch}");
+        }
+        for (os, arch) in [
+            ("windows", "x86"),
+            ("linux", "arm"),
+            ("macos", "powerpc"),
+            ("freebsd", "x86_64"),
+            ("", ""),
+        ] {
+            assert_eq!(release_platform(os, arch), None, "{os}/{arch}");
         }
     }
 
-    /// The fallback a release without its own script uses is the branch releases are cut from:
-    /// a stale branch would serve an installer missing later fixes.
+    /// The installer an upgrade runs is the current branch script, pinned by `CODEGRAPHV_VERSION`.
     #[test]
     fn installer_url_falls_back_to_the_main_branch() {
         assert_eq!(installer_url(false), "https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.sh");
