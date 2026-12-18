@@ -928,6 +928,8 @@ impl ReferenceResolver {
         self.gate_language(Some(forwarded_ref), r)
     }
 
+    /// @param r: the reference to resolve through the strategy chain.
+    /// @returns the resolved reference, or None when every strategy abstains.
     fn resolve_one_inner(&self, r: &UnresolvedRef) -> Option<ResolvedRef> {
         let ctx = &*self.ctx;
         // A Java/Kotlin import names a declaration by its qualified name, whichever JVM language
