@@ -37,10 +37,11 @@ jobs:
       - name: Verify runner architecture
         shell: bash
         run: |
-          echo "runner: ${{ matrix.os }} ${{ matrix.name }} $(uname -s) $(uname -m)"
+          native="${PROCESSOR_ARCHITEW6432:-${PROCESSOR_ARCHITECTURE:-$(uname -m)}}"
+          echo "runner: ${{ matrix.os }} ${{ matrix.name }} $(uname -s) $(uname -m) native=$native"
           case "${{ matrix.name }}" in
-            *-arm64) case "$(uname -m)" in arm64|aarch64) ;; *) echo "expected arm64 runner, got $(uname -m)"; exit 1 ;; esac ;;
-            *-x64) case "$(uname -m)" in x86_64|amd64) ;; *) echo "expected x64 runner, got $(uname -m)"; exit 1 ;; esac ;;
+            *-arm64) case "$native" in ARM64|arm64|aarch64) ;; *) echo "expected arm64 runner, got $native"; exit 1 ;; esac ;;
+            *-x64) case "$native" in AMD64|x86_64|amd64) ;; *) echo "expected x64 runner, got $native"; exit 1 ;; esac ;;
             *) echo "unknown platform ${{ matrix.name }}"; exit 1 ;;
           esac
       - uses: actions/checkout@v7
