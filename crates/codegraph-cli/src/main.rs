@@ -73,6 +73,10 @@ struct Symbol {
     /// Compact labelled exact facts (!exact header, S/E lines, ~ context).
     #[arg(long)]
     exact: bool,
+    /// Assert every same-name definition instead of one representative
+    /// plus a `~also` count (exact answers only).
+    #[arg(long, requires = "exact")]
+    expand: bool,
 }
 #[derive(Subcommand)]
 enum Command {
@@ -226,6 +230,10 @@ enum Command {
         /// Compact labelled exact facts grouped by ~depth, with E edges.
         #[arg(long)]
         exact: bool,
+        /// Assert every same-name definition instead of one representative
+        /// plus a `~also` count (exact answers only).
+        #[arg(long, requires = "exact")]
+        expand: bool,
     },
     /// List the types that implement or extend a trait, interface or class.
     Implementations {
@@ -1160,8 +1168,9 @@ fn run() -> Result<()> {
             depth,
             json: as_json,
             exact,
+            expand,
         } => {
-            let args = json!({"symbol":symbol,"file":file,"depth":depth});
+            let args = json!({"symbol":symbol,"file":file,"depth":depth,"expand":expand});
             ensure_fresh(&project)?;
             let cg = open_read_only(&project, true)?;
             if exact {
@@ -1587,7 +1596,7 @@ fn symbol_command(s: Symbol, callers: bool) -> Result<()> {
     // An exact answer must not silently cap at the human-surface default.
     let limit = s.limit.unwrap_or(if s.exact { 100 } else { 20 });
     if s.exact {
-        let args = json!({"symbol":s.symbol,"file":s.file,"limit":limit,"offset":s.offset.unwrap_or(0)});
+        let args = json!({"symbol":s.symbol,"file":s.file,"limit":limit,"offset":s.offset.unwrap_or(0),"expand":s.expand});
         let missing = print_answer(&codegraph_mcp::exact::relations(&cg, &args, callers)?);
         cg.close();
         if missing {
