@@ -26,6 +26,14 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Objective-C++ files (`.mm`) are read as two languages: the file still
+  maps to Objective-C, and C++ written outside `@interface` /
+  `@implementation` blocks is read as C++, so an out-of-line method such
+  as `int Counter::increment() { … }` keeps its class and its callers, a
+  namespace or class is no longer a function named after its keyword, and
+  a brace initializer no longer nests every later definition inside its
+  function. Plain `.m` files read as before. Re-index projects with
+  `.mm` files after upgrading. (#3505)
 - Rebuilding an index now takes the write lock before replacing the database
   (upstream 9e729910): when another process is indexing, the rebuild refuses
   and the existing index is left untouched instead of being deleted under the
