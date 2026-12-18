@@ -1,5 +1,5 @@
 //! Per-pair exact explore paths: the best recorded path for every
-//! relevant named source-target pair, capped deterministically.
+//! relevant named source-target pair under a deterministic cap.
 use crate::exact::{
     best_proximity, edge_label, named_symbols, node_s, question_tokens, shortest_call_path,
     NamedSymbol, Result,
