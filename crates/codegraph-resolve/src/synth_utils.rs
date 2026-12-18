@@ -68,7 +68,7 @@ fn kept_by_line(
     if nodes.len() < KEEP_FROM_NODES {
         return enclosing_scan(nodes, line, accept);
     }
-    // @param kept: cached answers by node list.
+    /// @param kept: cached answers by node list.
     let answer = |kept: &mut HashMap<usize, KeptByLine>| kept_answer(kept, nodes, line, accept);
     cache.with_borrow_mut(answer)
 }
