@@ -199,6 +199,15 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   credit, requires substantive qualified documentation, and recursively
   scans include, path, module and symlink targets.
 
+- Exact `explore` now asserts the best recorded path for each relevant
+  named source-target pair (at most four pairs, chosen deterministically;
+  same-clause and multi-hop pairs claim the cap first, redundant subpaths
+  are not re-asserted, and dropped pairs are counted in `truncated=`)
+  instead of one global path, and wide traversal also follows recorded
+  `overrides` edges so they stay in the asserted path. Weaker-tier pairs
+  do not flood a stronger pair, and a question with no connecting path
+  keeps the previous answer.
+
 ### Added
 
 - Code comment gate: new or changed comment blocks are limited to two
