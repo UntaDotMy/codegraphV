@@ -159,7 +159,7 @@ pub fn query(cg: &CodeGraph, search: &str, _limit: usize, kind: Option<NodeKind>
     Ok(out)
 }
 
-/// @param cg: indexed graph; @param args: symbol and limit arguments; @param callers: incoming direction when true.
+/// @param cg: indexed graph; @param args: symbol, limit and offset arguments; @param callers: incoming direction when true.
 pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResult> {
     let class = if callers { "callers" } else { "callees" };
     let data = relation_data(cg, args, callers)?;
@@ -238,8 +238,9 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
         body.push_str(&value_target(&def["definition"]));
         body.push('\n');
         if def["truncated"] == true {
+            let offset = def["offset"].as_u64().unwrap_or_default() as usize;
             truncated += (def["total"].as_u64().unwrap_or_default() as usize)
-                .saturating_sub(def[if callers { "callers" } else { "callees" }].as_array().map_or(0, |a| a.len()));
+                .saturating_sub(offset + def[if callers { "callers" } else { "callees" }].as_array().map_or(0, |a| a.len()));
         }
         let target_ids: HashSet<&str> = def["overloads"].as_array().into_iter().flatten().filter_map(|n| n["id"].as_str()).collect();
         let rows_key = if callers { "callers" } else { "callees" };
