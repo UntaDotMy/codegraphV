@@ -1620,6 +1620,7 @@ fn declared_param_shadowed(
         ),
         "",
     );
+    /// @param idx: line index; @param upto: byte column.
     let depth_at = |idx: usize, upto: usize| -> i32 {
         let mut depth = 0i32;
         for (n, line) in lines[from..idx].iter().enumerate() {

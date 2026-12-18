@@ -1,9 +1,5 @@
-//! A parameter typed by its function's declared type calls that type's
-//! method (upstream 9d798f01): `const onChange: OnChange = ({ scene }) =>
-//! scene.mutateElement()` with `type OnChange = (props: { scene: Scene })
-//! => void` links `Scene::mutateElement`, not a same-named method on
-//! another class. Ambiguous, `any`/`unknown`, shadowed and reassigned
-//! parameters abstain.
+//! A parameter typed by its function's declared type calls that type's method (upstream 9d798f01).
+//! Ambiguous, `any`/`unknown`, shadowed and reassigned parameters abstain.
 use codegraph_core::CodeGraph;
 use codegraph_types::EdgeKind;
 use std::fs;
@@ -13,6 +9,8 @@ struct Fixture {
     _root: tempfile::TempDir,
 }
 
+/// Index fixture files in a temporary project.
+/// @param files: relative paths and contents.
 fn index(files: &[(&str, &str)]) -> Fixture {
     let root = tempfile::tempdir().unwrap();
     for (relative, content) in files {
