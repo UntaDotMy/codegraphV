@@ -85,7 +85,7 @@ fn no_root_schema_keeps_project_path_compact_on_all_nine_tools() {
                         || name == "column"
                         || !matches!(
                             property["type"].as_str(),
-                            Some("number" | "boolean" | "integer")
+                            Some("number" | "boolean" | "integer" | "string")
                         ),
                     "{}: {name} keeps a compacted type",
                     definition["name"]
@@ -106,10 +106,17 @@ fn no_root_schema_keeps_project_path_compact_on_all_nine_tools() {
         files["inputSchema"]["properties"]["format"]["enum"],
         json!(["tree", "flat", "grouped", "package"])
     );
+    let search = definitions
+        .iter()
+        .find(|d| d["name"] == "codegraphV_search")
+        .unwrap();
+    assert_eq!(search["inputSchema"]["required"], json!(["query"]));
+    assert_eq!(search["inputSchema"]["properties"]["query"]["type"], "string");
+    assert_eq!(search["inputSchema"]["properties"]["offset"], json!({}));
     let compact = serde_json::to_string(&definitions).unwrap();
     assert!(
-        compact.len() <= 1724,
-        "no-root tools compact is {} bytes, over the 1724 budget",
+        compact.len() <= 1703,
+        "no-root tools compact is {} bytes, over the 1703 budget",
         compact.len()
     );
     let indexed = codegraph_mcp::tools::tool_definitions(false);
