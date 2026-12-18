@@ -12,13 +12,13 @@ const assets = new Map([
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
 ]);
 
-/** @param expected session token. @param given token supplied by the request. */
+/** @param expected: session token; @param given: token supplied by the request; */
 function tokenMatches(expected, given) {
   if (typeof given !== 'string' || given.length !== expected.length) return false;
   return timingSafeEqual(Buffer.from(expected), Buffer.from(given));
 }
 
-/** @param request incoming HTTP request. */
+/** @param request: incoming HTTP request; */
 function cookieToken(request) {
   const header = request.headers.cookie ?? '';
   for (const part of header.split(';')) {
@@ -28,14 +28,14 @@ function cookieToken(request) {
   return null;
 }
 
-/** @param response HTTP response. @param status status code. @param body JSON value to send. */
+/** @param response: HTTP response; @param status: status code; @param body: JSON value to send; */
 function sendJson(response, status, body) {
   const text = JSON.stringify(body);
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
   response.end(text);
 }
 
-/** @param request incoming HTTP request. */
+/** @param request: incoming HTTP request; */
 async function readJsonBody(request) {
   const chunks = [];
   let size = 0;
@@ -51,7 +51,7 @@ async function readJsonBody(request) {
   }
 }
 
-/** @param options client or project settings, port and session token. */
+/** @param options: client or project settings, port and session token; */
 export async function startViewer(options = {}) {
   const client = options.client ?? createClient(options);
   const token = options.token ?? randomBytes(32).toString('hex');
@@ -63,7 +63,8 @@ export async function startViewer(options = {}) {
     throw new TypeError('port must be an integer between 0 and 65535');
   }
 
-  const server = createServer(async (request, response) => {
+  /** @param request: incoming HTTP request; @param response: HTTP response to write; */
+  async function onRequest(request, response) {
     const port = server.address().port;
     response.setHeader(
       'content-security-policy',
@@ -129,21 +130,29 @@ export async function startViewer(options = {}) {
     } catch (error) {
       sendJson(response, error.status ?? 500, { error: error.message ?? 'viewer error' });
     }
-  });
+  }
+  const server = createServer(onRequest);
 
-  await new Promise((resolvePromise, rejectPromise) => {
+  /** @param resolvePromise: settles when listening; @param rejectPromise: settles with the failure; */
+  function listenExecutor(resolvePromise, rejectPromise) {
     server.once('error', rejectPromise);
     server.listen(requestedPort, '127.0.0.1', resolvePromise);
-  });
+  }
+  await new Promise(listenExecutor);
   const port = server.address().port;
   return {
     host: '127.0.0.1',
     port,
     url: `http://127.0.0.1:${port}/?token=${token}`,
-    /** @param closeOptions no options are required. */
+    /** @param closeOptions: no options are required; */
     close(closeOptions = {}) {
       void closeOptions;
-      return new Promise((resolvePromise) => server.close(resolvePromise));
+      /** @param resolvePromise: settles when closed; @param rejectPromise: settles with the failure; */
+      function closeExecutor(resolvePromise, rejectPromise) {
+        void rejectPromise;
+        server.close(resolvePromise);
+      }
+      return new Promise(closeExecutor);
     },
   };
 }

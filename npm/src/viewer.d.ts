@@ -13,4 +13,5 @@ export interface Viewer {
   close(): Promise<void>;
 }
 
+/** @param options: viewer settings; */
 export declare function startViewer(options?: ViewerOptions): Promise<Viewer>;

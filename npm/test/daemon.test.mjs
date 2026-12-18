@@ -9,19 +9,21 @@ import { connectDaemon } from '../src/daemon.mjs';
 
 const token = 'test-token-0123456789abcdef0123456789abcdef';
 
-/** @param label proof direction. @param nonce peer challenge. */
+/** @param label: proof direction; @param nonce: peer challenge; */
 function proof(label, nonce) {
   return createHmac('sha256', token).update(`${label}:${nonce}`).digest('hex');
 }
 
-/** @param honest whether the fake daemon proves the real token. */
+/** @param honest: whether the fake daemon proves the real token; */
 async function fakeDaemon(honest) {
   const received = [];
-  const server = createServer((socket) => {
+  /** @param socket: connected fake daemon socket; */
+  function onSocket(socket) {
     socket.setEncoding('utf8');
     let buffer = '';
     let stage = 0;
-    socket.on('data', (chunk) => {
+    /** @param chunk: text received from the client; */
+    function onData(chunk) {
       buffer += chunk;
       let index = buffer.indexOf('\n');
       while (index >= 0) {
@@ -44,9 +46,16 @@ async function fakeDaemon(honest) {
         }
         index = buffer.indexOf('\n');
       }
-    });
-  });
-  await new Promise((resolvePromise) => server.listen(0, '127.0.0.1', resolvePromise));
+    }
+    socket.on('data', onData);
+  }
+  const server = createServer(onSocket);
+  /** @param resolvePromise: settles when listening; @param rejectPromise: settles with the failure; */
+  function listenExecutor(resolvePromise, rejectPromise) {
+    void rejectPromise;
+    server.listen(0, '127.0.0.1', resolvePromise);
+  }
+  await new Promise(listenExecutor);
   const root = mkdtempSync(join(tmpdir(), 'codegraphv-daemon-'));
   mkdirSync(join(root, '.codegraphV'));
   const endpointPath = join(root, '.codegraphV', 'native-daemon.json');
@@ -58,6 +67,14 @@ async function fakeDaemon(honest) {
   return { server, root, received };
 }
 
+/** @param fake: fake daemon record with received lines; */
+function tokenNeverSent(fake) {
+  for (const line of fake.received) {
+    if (line.includes(token)) return false;
+  }
+  return true;
+}
+
 test('daemon handshake, status and tool call', async () => {
   const fake = await fakeDaemon(true);
   try {
@@ -65,7 +82,7 @@ test('daemon handshake, status and tool call', async () => {
     assert.equal((await daemon.status()).running, true);
     assert.equal((await daemon.callTool('codegraphV_search', { query: 'x' })).echoed, 'tools/call');
     daemon.close();
-    assert.ok(fake.received.every((line) => !line.includes(token)));
+    assert.ok(tokenNeverSent(fake));
   } finally {
     fake.server.close();
   }
@@ -75,7 +92,7 @@ test('squatter without the token never receives it', async () => {
   const fake = await fakeDaemon(false);
   try {
     await assert.rejects(connectDaemon({ projectPath: fake.root }), /identity proof failed/);
-    assert.ok(fake.received.every((line) => !line.includes(token)));
+    assert.ok(tokenNeverSent(fake));
   } finally {
     fake.server.close();
   }

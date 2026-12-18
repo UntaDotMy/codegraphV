@@ -9,7 +9,7 @@ import { startViewer } from '../src/viewer.mjs';
 const here = dirname(fileURLToPath(import.meta.url));
 const token = 'viewer-test-token-0123456789abcdef0123';
 
-/** @param viewer running viewer handle. */
+/** @param viewer: running viewer handle; */
 function base(viewer) {
   return `http://127.0.0.1:${viewer.port}`;
 }
@@ -51,17 +51,26 @@ test('viewer rejects foreign host, origin, missing header and traversal', async 
   });
   const viewer = await startViewer({ client, token });
   try {
-    const foreignHostStatus = await new Promise((resolvePromise, rejectPromise) => {
+    /** @param resolvePromise: settles with the status code; @param rejectPromise: settles with the failure; */
+    function foreignHostExecutor(resolvePromise, rejectPromise) {
+      /** @param res: HTTP response from the viewer; */
+      function onResponse(res) {
+        res.resume();
+        /** @param chunk: final response chunk, unused; */
+        function onEnd(chunk) {
+          void chunk;
+          resolvePromise(res.statusCode);
+        }
+        res.on('end', onEnd);
+      }
       const req = request(
         { host: '127.0.0.1', port: viewer.port, path: `/?token=${token}`, headers: { host: 'evil.example' } },
-        (res) => {
-          res.resume();
-          res.on('end', () => resolvePromise(res.statusCode));
-        },
+        onResponse,
       );
       req.on('error', rejectPromise);
       req.end();
-    });
+    }
+    const foreignHostStatus = await new Promise(foreignHostExecutor);
     assert.equal(foreignHostStatus, 403);
     const foreignOrigin = await fetch(`${base(viewer)}/api/query`, {
       method: 'POST',

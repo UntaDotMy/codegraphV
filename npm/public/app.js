@@ -5,12 +5,12 @@ const resultsEl = document.querySelector('#results');
 const formEl = document.querySelector('#search-form');
 const searchEl = document.querySelector('#search');
 
-/** @param value value to render as text. */
+/** @param value: value to render as text; */
 function text(value) {
   return value === null || value === undefined ? '' : String(value);
 }
 
-/** @param path API path. @param body JSON request body, when posting. */
+/** @param path: API path; @param body: JSON request body, when posting; */
 async function api(path, body) {
   const response = await fetch(path, {
     method: body === undefined ? 'GET' : 'POST',
@@ -22,7 +22,7 @@ async function api(path, body) {
   return data;
 }
 
-/** @param status index status object from the API. */
+/** @param status: index status object from the API; */
 function renderStatus(status) {
   statusEl.replaceChildren();
   const entries = status && typeof status === 'object' ? Object.entries(status).slice(0, 8) : [['State', status]];
@@ -37,20 +37,20 @@ function renderStatus(status) {
   }
 }
 
-/** @param item one result record from the index. */
+/** @param item: one result record from the index; */
 function rowTitle(item) {
   if (!item || typeof item !== 'object') return text(item);
   return text(item.name || item.symbol || item.title || item.file || item.path || JSON.stringify(item));
 }
 
-/** @param item one result record from the index. */
+/** @param item: one result record from the index; */
 function rowMeta(item) {
   if (!item || typeof item !== 'object') return '';
   const parts = [item.kind, item.file || item.path, item.line ? `line ${item.line}` : '', item.language];
   return parts.filter(Boolean).map(text).join('  ·  ');
 }
 
-/** @param results result value returned by the API. @param heading label for this result set. */
+/** @param results: result value returned by the API; @param heading: label for this result set; */
 function renderResults(results, heading) {
   resultsEl.replaceChildren();
   const list = Array.isArray(results) ? results : results && Array.isArray(results.results) ? results.results : null;
@@ -100,7 +100,7 @@ function renderResults(results, heading) {
   }
 }
 
-/** @param event form submit event. */
+/** @param event: form submit event; */
 async function onSearch(event) {
   event.preventDefault();
   const search = searchEl.value.trim();
@@ -115,17 +115,22 @@ async function onSearch(event) {
 }
 
 formEl.addEventListener('submit', onSearch);
-api('/api/status')
-  .then((data) => {
-    projectEl.textContent = data.projectPath;
-    renderStatus(data.status);
-    const initial = new URLSearchParams(location.search).get('q');
-    if (initial) {
-      searchEl.value = initial;
-      formEl.requestSubmit();
-    }
-  })
-  .catch((error) => {
-    projectEl.textContent = 'Status unavailable';
-    messageEl.textContent = error.message;
-  });
+
+/** @param data: status payload from the API; */
+function onStatus(data) {
+  projectEl.textContent = data.projectPath;
+  renderStatus(data.status);
+  const initial = new URLSearchParams(location.search).get('q');
+  if (initial) {
+    searchEl.value = initial;
+    formEl.requestSubmit();
+  }
+}
+
+/** @param error: status request failure; */
+function onStatusError(error) {
+  projectEl.textContent = 'Status unavailable';
+  messageEl.textContent = error.message;
+}
+
+api('/api/status').then(onStatus).catch(onStatusError);

@@ -4,23 +4,23 @@ import { connect as netConnect } from 'node:net';
 import { join, resolve } from 'node:path';
 import { CodegraphVError } from './index.mjs';
 
-/** @param token shared daemon secret. @param label proof direction. @param nonce peer challenge. */
+/** @param token: shared daemon secret; @param label: proof direction; @param nonce: peer challenge; */
 function proof(token, label, nonce) {
   return createHmac('sha256', token).update(`${label}:${nonce}`).digest('hex');
 }
 
-/** @param expected locally computed proof. @param given proof received from the peer. */
+/** @param expected: locally computed proof; @param given: proof received from the peer; */
 function proofMatches(expected, given) {
   if (typeof given !== 'string' || given.length !== expected.length) return false;
   return timingSafeEqual(Buffer.from(expected), Buffer.from(given));
 }
 
-/** @param value candidate nonce text. */
+/** @param value: candidate nonce text; */
 function validNonce(value) {
   return typeof value === 'string' && /^[0-9a-fA-F]{64}$/.test(value);
 }
 
-/** @param projectPath indexed project root. */
+/** @param projectPath: indexed project root; */
 export function readDaemonEndpoint(projectPath) {
   const root = resolve(projectPath ?? '.');
   const path = join(root, '.codegraphV', 'native-daemon.json');
@@ -46,7 +46,7 @@ export function readDaemonEndpoint(projectPath) {
   return endpoint;
 }
 
-/** @param options project path and handshake timeout. */
+/** @param options: project path and handshake timeout; */
 export async function connectDaemon(options = {}) {
   const endpoint = readDaemonEndpoint(options.projectPath);
   const timeoutMs = options.timeoutMs ?? 5000;
@@ -57,12 +57,13 @@ export async function connectDaemon(options = {}) {
   socket.setEncoding('utf8');
   let buffer = '';
   const waiters = [];
-  /** @param line one newline-delimited message from the daemon. */
+  /** @param line: one newline-delimited message from the daemon; */
   function deliver(line) {
     const waiter = waiters.shift();
     if (waiter) waiter.resolve(line);
   }
-  socket.on('data', (chunk) => {
+  /** @param chunk: text received from the daemon socket; */
+  function onData(chunk) {
     buffer += chunk;
     let index = buffer.indexOf('\n');
     while (index >= 0) {
@@ -71,35 +72,53 @@ export async function connectDaemon(options = {}) {
       if (line.trim() !== '') deliver(line);
       index = buffer.indexOf('\n');
     }
-  });
-  /** @param error socket failure to pass to pending readers. */
+  }
+  socket.on('data', onData);
+  /** @param error: socket failure to pass to pending readers; */
   function failAll(error) {
     while (waiters.length > 0) waiters.shift().reject(error);
   }
   socket.on('error', failAll);
-  socket.on('close', () => failAll(new CodegraphVError('daemon connection closed')));
+    /** @param hadError: whether the socket closed after an error; */
+  function onClose(hadError) {
+    void hadError;
+    failAll(new CodegraphVError('daemon connection closed'));
+  }
+  socket.on('close', onClose);
 
-  /** @param waitMs longest wait for one line. */
+  /** @param waitMs: longest wait for one line; */
   function nextLine(waitMs) {
-    return new Promise((resolvePromise, rejectPromise) => {
+    /** @param resolvePromise: settles with one line; @param rejectPromise: settles with the failure; */
+    function executor(resolvePromise, rejectPromise) {
       const waiter = { resolve: resolvePromise, reject: rejectPromise };
       waiters.push(waiter);
-      setTimeout(() => {
+      /** @param timer: timeout handle, unused; */
+      function onTimeout(timer) {
+        void timer;
         const at = waiters.indexOf(waiter);
         if (at >= 0) {
           waiters.splice(at, 1);
           rejectPromise(new CodegraphVError('daemon response timed out'));
         }
-      }, waitMs).unref();
-    });
+      }
+      setTimeout(onTimeout, waitMs).unref();
+    }
+    return new Promise(executor);
   }
 
   try {
-    await new Promise((resolvePromise, rejectPromise) => {
+    /** @param resolvePromise: settles when connected; @param rejectPromise: settles with the failure; */
+    function connectExecutor(resolvePromise, rejectPromise) {
       socket.once('connect', resolvePromise);
       socket.once('error', rejectPromise);
-      setTimeout(() => rejectPromise(new CodegraphVError('daemon connect timed out')), timeoutMs).unref();
-    });
+      /** @param timer: timeout handle, unused; */
+      function onConnectTimeout(timer) {
+        void timer;
+        rejectPromise(new CodegraphVError('daemon connect timed out'));
+      }
+      setTimeout(onConnectTimeout, timeoutMs).unref();
+    }
+    await new Promise(connectExecutor);
     const challenge = randomBytes(32).toString('hex');
     socket.write(`${JSON.stringify({ challenge, version: '0.0.16' })}\n`);
     const reply = JSON.parse(await nextLine(timeoutMs));
@@ -116,7 +135,7 @@ export async function connectDaemon(options = {}) {
   }
 
   let nextId = 1;
-  /** @param method JSON-RPC method name. @param params JSON-RPC parameters object. */
+  /** @param method: JSON-RPC method name; @param params: JSON-RPC parameters object; */
   async function request(method, params) {
     const id = nextId;
     nextId += 1;
@@ -134,22 +153,22 @@ export async function connectDaemon(options = {}) {
   return {
     endpoint: { pid: endpoint.pid, port: endpoint.port, version: endpoint.version },
     request,
-    /** @param callOptions no options are required. */
+    /** @param callOptions: no options are required; */
     ping(callOptions = {}) {
       void callOptions;
       return request('ping');
     },
-    /** @param callOptions no options are required. */
+    /** @param callOptions: no options are required; */
     status(callOptions = {}) {
       void callOptions;
       return request('daemon/status');
     },
-    /** @param name MCP tool name. @param args MCP tool arguments object. */
+    /** @param name: MCP tool name; @param args: MCP tool arguments object; */
     callTool(name, args = {}) {
       if (typeof name !== 'string' || name.trim() === '') throw new TypeError('name must be a non-empty string');
       return request('tools/call', { name, arguments: args });
     },
-    /** @param callOptions no options are required. */
+    /** @param callOptions: no options are required; */
     close(callOptions = {}) {
       void callOptions;
       socket.end();
