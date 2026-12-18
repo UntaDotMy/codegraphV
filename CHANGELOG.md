@@ -43,11 +43,16 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Function-value identity is now proven for a unique same-file getter
+  accessor registration with no setter and no rebinding in the file.
+  Duplicate or overloaded definitions, setter pairs, rebinding, and
+  inherited members still abstain and stay unproven.
+
 - Numeric MCP tool properties (`limit`, `depth`, `maxFiles` and the like)
   advertise as bare properties, like the compact `projectPath`. The indexed
   `offset` stays typed (integer, minimum 0), while no-root discovery compacts
   `offset` to a bare property too, keeping that tools list inside its
-  1,724-byte budget; the server still parses and clamps numeric values.
+  1,703-byte budget; the server still parses and clamps numeric values.
 - Release builds now use fat LTO with one codegen unit instead of thin LTO
   with sixteen codegen units, trading longer release build time for a
   smaller binary. Runtime behaviour and output are unchanged.
@@ -66,15 +71,20 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   2026-12-16, the no-root tools list fell from 545 to 491 o200k tokens
   (508 to 454 cl100k). With a default project the advertised schema is
   unchanged.
-- No-root MCP discovery is more compact: optional numeric and boolean
-  property types are no longer advertised when there is no default
-  project, while tool names, required arguments, enums and the strict
-  `column` type stay and the handler still validates values,
-  including "true"/"false" boolean strings. The compact no-root tools
-  list falls from 1,902 to 1,724 bytes.
+- No-root MCP discovery is more compact: optional numeric, boolean and
+  string property types are no longer advertised when there is no default
+  project, while tool names, required arguments and their types, enums,
+  the `offset` property and the strict `column` type stay and the handler
+  still validates values, including "true"/"false" boolean strings. The
+  compact no-root tools list falls from 1,902 to 1,573 bytes, inside its
+  1,703-byte budget.
 
 ### Fixed
 
+- The detached-spawn process-group test no longer reads the child's report
+  file before the child has written it: the shell creates the file before
+  `ps` runs, so the test now waits for both reported numbers instead of
+  failing on an empty read.
 - A Go local given a chain that starts with `new(T)` or a struct literal
   now has the type the chain returns, not the type its head writes:
   `sub := new(Route).Host("x").Subrouter()` is a `*Router`, so
@@ -104,7 +114,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   registration reference; fallback resolution stays unproven, so exact
   surfaces keep those hops as context. A unique same-file `this.member`
   registration now records proven identity, so a synthesized dispatch hop
-  matched to that registration is asserted in exact mode; accessor reads,
+  matched to that registration is asserted in exact mode; non-unique accessor reads,
   duplicate definitions and inherited members stay unproven, and
   registration itself is still never asserted as a call. Reindex to pick
   up proven identity on existing projects.

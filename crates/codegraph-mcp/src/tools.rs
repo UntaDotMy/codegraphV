@@ -112,7 +112,7 @@ pub fn tool_definitions(require_project: bool) -> Vec<Value> {
                 for (name, property) in properties {
                     let compact_type = name != "line"
                         && (name == "offset"
-                            || matches!(property["type"].as_str(), Some("number" | "boolean")));
+                            || matches!(property["type"].as_str(), Some("number" | "boolean" | "string")));
                     if compact_type && !required.contains(name) {
                         if let Some(property) = property.as_object_mut() {
                             property.remove("type");
