@@ -24,6 +24,14 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Rebuilding an index now takes the write lock before replacing the database
+  (upstream 9e729910): when another process is indexing, the rebuild refuses
+  and the existing index is left untouched instead of being deleted under the
+  other writer. The rebuilt instance holds the lock until its first full
+  index finishes — including when that index fails early — or it is closed.
+
 ### Added
 
 - Binary size and memory budget gate in the Rust PR workflow
@@ -36,17 +44,6 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   52,128 KiB, n=3 each); the proposed budget tiers in
   `docs/benchmarks/binary-memory-budget.md` are pending owner
   decision.
-
-### Fixed
-
-- Rebuilding an index now takes the write lock before replacing the database
-  (upstream 9e729910): when another process is indexing, the rebuild refuses
-  and the existing index is left untouched instead of being deleted under the
-  other writer. The rebuilt instance holds the lock until its first full
-  index finishes — including when that index fails early — or it is closed.
-
-### Added
-
 - Silent 18-second product video on the documentation-site landing hero and
   in the README, where the poster links to the Pages-hosted MP4: callers,
   callees and impact answered from the index, with compact MCP discovery
@@ -271,6 +268,21 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   1,703-byte budget.
 
 ### Fixed
+
+- In TypeScript, a parameter with no annotation of its own now takes the
+  type its function's declared type gives it: `const onChange: OnChange =
+  ({ scene }) => scene.mutateElement(…)` with `type OnChange = (props:
+  { scene: Scene }) => void` links `Scene::mutateElement`, not a
+  same-named method on another class, and the same holds for a plain
+  parameter, an inline function type, a local alias and an alias
+  re-exported through a barrel. The by-name fallback in a `.tsx` file
+  now also sees same-named methods in `.ts` files (and the reverse, and
+  `.jsx`/`.js`), so an unnamed receiver abstains instead of taking the
+  one method of its own file kind, while a receiver named for the other
+  kind's class still links it. A union,
+  `any`/`unknown`, a type parameter, a named props type, a callable
+  interface, a package type, and a shadowed or reassigned parameter
+  abstain as before. Re-index TypeScript projects after upgrading.
 
 - In Java, a text block passed to an overloaded method now picks the
   `String` overload: quotes, commas and parentheses in the block's body no
