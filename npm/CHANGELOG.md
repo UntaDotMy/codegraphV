@@ -20,6 +20,10 @@ package version tracks the native codegraphV release it wraps.
 - Package tests for the API, daemon handshake (including a squatter that must
   never receive the token) and viewer security boundaries, plus a deep-smoke
   script that exercises the installed tarball.
+- Version contract check in CI: `npm/package.json` version must equal the
+  root `Cargo.toml` workspace version (both `0.0.16`), a `Cargo.toml`
+  change triggers the npm workflow, and CI fails if `private: true` is
+  removed before a registry release is approved.
 
 ### Fixed
 

@@ -8,7 +8,10 @@ This package is a thin, zero-dependency wrapper. It does not bundle the native
 executable and it does not reimplement the index. Install codegraphV first,
 index a project with `codegraphV init`, then use this package from Node 20 or
 newer. The package is marked `private` until the first registry release is
-approved, so nothing here can be published by accident.
+approved, so nothing here can be published by accident. Its version tracks
+the native codegraphV release it wraps: `npm/package.json` must equal the
+root `Cargo.toml` workspace version (`0.0.16`), and CI fails when they
+differ or when `private` is removed early.
 
 ## API
 

@@ -7,6 +7,7 @@ on:
       - "npm/**"
       - "docs/npm-api-viewer.md"
       - ".github/workflows/npm-pr.yml"
+      - "Cargo.toml"
 
 permissions:
   contents: read
@@ -33,6 +34,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
+      # Version contract: the package version tracks the native release it
+      # wraps, so it must equal the Cargo workspace version, and the package
+      # stays private until a registry release is approved.
+      - name: Version contract
+        shell: bash
+        run: |
+          node <<'NODE'
+          const fs = require('fs');
+          const pkg = JSON.parse(fs.readFileSync('npm/package.json', 'utf8'));
+          const cargo = fs.readFileSync('Cargo.toml', 'utf8');
+          const section = cargo.match(/\[workspace\.package\]([\s\S]*?)(?:\n\[|$)/);
+          const native = section && section[1].match(/^version\s*=\s*"([^"]+)"/m);
+          if (!native) { console.error('workspace.package version not found in Cargo.toml'); process.exit(1); }
+          console.log(`npm package ${pkg.version}; native workspace ${native[1]}`);
+          if (pkg.private !== true) { console.error('npm package must stay private until a registry release is approved'); process.exit(1); }
+          if (pkg.version !== native[1]) { console.error('version contract broken: npm/package.json version must equal Cargo.toml workspace.package version'); process.exit(1); }
+          NODE
       - name: Install dev dependencies
         working-directory: npm
         run: npm install --ignore-scripts --no-audit --no-fund

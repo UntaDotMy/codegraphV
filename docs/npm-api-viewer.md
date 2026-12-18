@@ -13,8 +13,15 @@ non-loopback socket, and sends no telemetry.
 ## Package identity
 
 - Name: `codegraphv`, version tracking the native release (`0.0.16`).
+- Version contract: `npm/package.json` `version` must equal the
+  `[workspace.package]` version in the root `Cargo.toml` (both `0.0.16`
+  today, the latest native release). The npm PR workflow fails when they
+  differ, and a `Cargo.toml` change triggers that workflow, so a native
+  version bump cannot silently leave the package behind. The package
+  version moves only together with the native workspace version.
 - `private: true` until a registry release is explicitly approved; the
-  tarball is the testable artifact in the meantime.
+  tarball is the testable artifact in the meantime. CI also fails if
+  `private` is removed before that approval.
 - Entry points: `codegraphv` (API), `codegraphv/daemon`, `codegraphv/viewer`,
   plus the `codegraphv` command for `viewer`, `status`, `query` and `version`.
 - Node 20 or newer. No runtime dependencies.
