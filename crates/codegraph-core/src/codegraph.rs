@@ -195,6 +195,15 @@ impl Drop for IndexingGuard<'_> {
     }
 }
 
+/// Releases the cross-process write lock on drop, on every exit path.
+struct FileLockGuard<'a>(&'a RefCell<FileLock>);
+
+impl Drop for FileLockGuard<'_> {
+    fn drop(&mut self) {
+        self.0.borrow_mut().release();
+    }
+}
+
 /// Main CodeGraph type: the primary interface for interacting with the code knowledge graph.
 pub struct CodeGraph {
     pub(crate) watcher:Option<codegraph_sync::watcher::FileWatcher>,
@@ -211,6 +220,8 @@ pub struct CodeGraph {
     resolver: std::cell::OnceCell<ReferenceResolver>,
     /// Cross-process write lock (CLI, MCP, git hooks).
     file_lock: RefCell<FileLock>,
+    /// Only `recreate` hands over an acquired lock, for the first `index_all`.
+    has_rebuild_lock: Cell<bool>,
     /// True while an index/sync is on the stack — the port of the in-process index mutex.
     indexing: Cell<bool>,
     /// Set when this instance followed a database replaced on disk (#1902): the next sync that
@@ -236,8 +247,16 @@ fn synth_min_interval() -> Option<Duration> {
 }
 
 impl CodeGraph {
+    /// @param store: open store. @param project_root: resolved root.
     fn from_store(store: Rc<Store>, project_root: String) -> CodeGraph {
-        let file_lock = FileLock::new(Path::new(&crate::directory::get_code_graph_dir(&project_root)).join("codegraph.lock"));
+        Self::from_store_with_lock(store, project_root, None)
+    }
+
+    /// Build an instance, optionally taking over a lock `recreate` acquired.
+    /// @param store: open store. @param project_root: resolved root. @param rebuild_lock: held lock, if any.
+    fn from_store_with_lock(store: Rc<Store>, project_root: String, rebuild_lock: Option<FileLock>) -> CodeGraph {
+        let has_rebuild_lock = rebuild_lock.is_some();
+        let file_lock = rebuild_lock.unwrap_or_else(|| FileLock::new(Path::new(&crate::directory::get_code_graph_dir(&project_root)).join("codegraph.lock")));
         let orchestrator = Self::wire_layers(&store, &project_root);
         CodeGraph {
             watcher:None,full_syncs:None,watch_readers:std::cell::OnceCell::new(),last_watch_revision:Cell::new(0),
@@ -246,6 +265,7 @@ impl CodeGraph {
             orchestrator,
             resolver: std::cell::OnceCell::new(),
             file_lock: RefCell::new(file_lock),
+            has_rebuild_lock: Cell::new(has_rebuild_lock),
             indexing: Cell::new(false),
             pending_full_reconcile: Cell::new(false),
             last_synthesis_at: Cell::new(None),
@@ -319,23 +339,28 @@ impl CodeGraph {
         Ok(instance)
     }
 
-    /// Rebuild the project's database from scratch and return a fresh, empty instance — the "same
-    /// result as a fresh init" semantics `codegraph index` documents. Discards the existing
-    /// database (and its `-wal`/`-shm` sidecars) rather than deleting every row (#1067).
+    /// Rebuild under the write lock taken before replacing the database (upstream 9e729910); the returned
+    /// instance holds it, so call `index_all` (releases even on error) or `close()` before dropping it. @param project_root: project.
     pub fn recreate(project_root: &str) -> Result<CodeGraph> {
         let root = Self::resolve_root(project_root);
         if !is_initialized(&root) {
             return Err(CodeGraphError::other(format!("CodeGraphV not initialized in {root}. Run init() first.")));
         }
         let db_path = database_path(Path::new(&root));
-        if let Err(err) = remove_database_files(&db_path) {
-            return Err(CodeGraphError::other(format!(
+        let mut lock = FileLock::new(Path::new(&crate::directory::get_code_graph_dir(&root)).join("codegraph.lock"));
+        if lock.acquire().is_err() {
+            return Err(lock_unavailable("Could not acquire file lock - another process may be indexing".into()));
+        }
+        let rebuilt = remove_database_files(&db_path)
+            .map_err(|err| CodeGraphError::other(format!(
                 "Could not rebuild the index — the database file is in use ({err}). Stop any running CodeGraphV MCP server/daemon for this project and retry, or remove the {} directory and run \"codegraphV init\".",
                 crate::directory::get_code_graph_dir(&root)
-            )));
+            )))
+            .and_then(|()| Store::initialize(&db_path).map_err(CodeGraphError::from));
+        match rebuilt {
+            Ok(store) => Ok(Self::from_store_with_lock(Rc::new(store), root, Some(lock))),
+            Err(err) => { lock.release(); Err(err) }
         }
-        let store = Store::initialize(&db_path)?;
-        Ok(Self::from_store(Rc::new(store), root))
     }
 
     /// Check if a directory has been initialized as a CodeGraph project.
@@ -343,7 +368,7 @@ impl CodeGraph {
         is_initialized(&Self::resolve_root(project_root))
     }
 
-    /// Close the CodeGraph instance and release resources.
+    /// Close the instance, releasing any rebuild lock it still holds, and free resources.
     pub fn close(mut self) {
         self.unwatch();
         self.file_lock.borrow_mut().release();
@@ -484,13 +509,15 @@ impl CodeGraph {
         self.indexing.get()||self.watcher.as_ref().is_some_and(|w|w.is_syncing())
     }
 
-    /// Index all files in the project.
+    /// Index all files under the write lock (a `recreate` rebuild lock is already held); the lock is
+    /// released on success, early error and panic alike. @param options: index options. @param on_progress: progress callback. @param signal: cancel flag.
     pub fn index_all(&mut self, options: &IndexOptions, mut on_progress: Option<ProgressFn<'_>>, signal: Option<&AtomicBool>) -> Result<IndexResult> {
         let _guard = self.begin_indexing()?;
         let started = Instant::now();
-        if self.file_lock.borrow_mut().acquire().is_err() {
+        if !self.has_rebuild_lock.replace(false) && self.file_lock.borrow_mut().acquire().is_err() {
             return Ok(Self::failed_index_result("Could not acquire file lock - another process may be indexing"));
         }
+        let _lock_guard = FileLockGuard(&self.file_lock);
 
         // Fast-init: on a COMPLETELY fresh DB, trade crash-durability for speed during the bulk
         // build (journal in memory, no fsync). Safe because the DB is disposable until the index
@@ -521,7 +548,6 @@ impl CodeGraph {
             // normal WAL-mode database file.
             let _ = self.store.conn().execute_batch("PRAGMA synchronous = NORMAL; PRAGMA journal_mode = WAL;");
         }
-        self.file_lock.borrow_mut().release();
         outcome
     }
 
@@ -820,8 +846,8 @@ impl CodeGraph {
         Ok(stats)
     }
 
-    /// Sync with the current file state (incremental update). Errors with
-    /// [`CodeGraphError::LockUnavailable`] if the cross-process write lock is unavailable.
+    /// Sync incrementally; errors with [`CodeGraphError::LockUnavailable`] when the write lock is held or a
+    /// freshly recreated database is still in its grace window. @param options: sync options. @param on_progress: progress callback.
     pub fn sync(&mut self, options: &IndexOptions, mut on_progress: Option<ProgressFn<'_>>) -> Result<SyncResult> {
         if self.indexing.get() {
             return Err(CodeGraphError::other("An index or sync is already running on this CodeGraphV instance"));
@@ -839,9 +865,6 @@ impl CodeGraph {
         }
         let mut options = options.clone();
         if self.pending_full_reconcile.get() {
-            // `codegraph index` recreates the file, THEN takes the write lock in index_all. A sync
-            // landing in that gap would run a full reconcile of the empty file and hold the lock the
-            // rebuild is about to ask for: step aside and reconcile in full once it is done.
             if self.get_index_state().is_none() && self.is_freshly_recreated() {
                 self.file_lock.borrow_mut().release();
                 return Err(lock_unavailable("A rebuild of this index is in progress; retry when it finishes.".to_string()));
