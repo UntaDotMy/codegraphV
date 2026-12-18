@@ -351,11 +351,6 @@ pub fn match_by_exact_name(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> 
     None
 }
 
-/// @param path: file path whose final segment is returned.
-fn file_basename(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
-}
-
 /// @param path: file path whose directory segment is returned.
 fn file_dir(path: &str) -> &str {
     path.rfind('/').map_or("", |i| &path[..i])

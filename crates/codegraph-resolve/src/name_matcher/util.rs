@@ -344,7 +344,9 @@ pub(crate) fn shared_dir_depth(file_path1: &str, file_path2: &str) -> usize {
     a.iter().zip(&b).take_while(|(x, y)| x == y).count()
 }
 
-fn file_basename(file_path: &str) -> &str {
+/// Final path segment of a file path.
+/// @param file_path: path whose basename is returned.
+pub(crate) fn file_basename(file_path: &str) -> &str {
     file_path.rsplit('/').next().unwrap_or(file_path)
 }
 
