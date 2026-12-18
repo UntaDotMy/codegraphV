@@ -2685,6 +2685,112 @@ def find_functions(path, lines, code_lines=None):
     return functions
 
 
+class _TagMatch:
+    """HTML tag match with regex-style groups."""
+
+    def __init__(self, source, start, end, slash, name, attrs):
+        """@param source: scanned text.
+        @param start: match start offset.
+        @param end: match end offset.
+        @param slash: closing slash or empty.
+        @param name: tag name.
+        @param attrs: attribute text.
+        """
+        self._source, self._start, self._end = source, start, end
+        self._groups = (source[start:end], slash, name, attrs)
+
+    def group(self, index=0):
+        """@param index: group index."""
+        return self._groups[index]
+
+    def start(self, index=0):
+        """@param index: group index."""
+        return self._start if index == 0 else self._start + self._groups[0].find(self._groups[index])
+
+    def end(self, index=0):
+        """@param index: group index."""
+        return self._end if index == 0 else self.start(index) + len(self._groups[index])
+
+
+class _TagScanner:
+    """HTML tag tokenizer: quotes open only in attribute value position."""
+
+    def _parse(self, source, start):
+        """@param source: scanned text.
+        @param start: offset of the opening bracket.
+        """
+        index = start + 1
+        slash = ""
+        if index < len(source) and source[index] == "/":
+            slash, index = "/", index + 1
+        if index >= len(source) or not source[index].isalpha():
+            return None, False
+        name_start = index
+        while index < len(source) and not source[index].isspace() and source[index] not in "/>":
+            index += 1
+        name, attrs_start, state = source[name_start:index], index, "before_name"
+        while index < len(source):
+            char = source[index]
+            if state == "before_value" and char in "\"'":
+                close = source.find(char, index + 1)
+                if close < 0:
+                    return None, True
+                index, state = close + 1, "after_quoted"
+                continue
+            if char == ">":
+                return _TagMatch(source, start, index + 1, slash, name, source[attrs_start:index]), False
+            if char.isspace():
+                state = "before_value" if state == "before_value" else "after_name" if state == "name" else "before_name" if state in {"unquoted", "after_quoted"} else state
+            elif state == "before_name":
+                state = "before_name" if char == "/" else "name"
+            elif state == "name":
+                state = "before_value" if char == "=" else "before_name" if char == "/" else "name"
+            elif state == "after_name":
+                state = "before_value" if char == "=" else "name"
+            elif state == "before_value":
+                state = "unquoted"
+            elif state == "after_quoted":
+                state = "before_name" if char == "/" else "name"
+            index += 1
+        return None, False
+
+    def search(self, source, pos=0):
+        """@param source: scanned text.
+        @param pos: search start offset.
+        """
+        index = source.find("<", pos)
+        while index >= 0:
+            match, _ = self._parse(source, index)
+            if match:
+                return match
+            index = source.find("<", index + 1)
+        return None
+
+    def finditer(self, source, pos=0):
+        """@param source: scanned text.
+        @param pos: search start offset.
+        """
+        index = pos
+        while True:
+            match = self.search(source, index)
+            if not match:
+                return
+            yield match
+            index = match.end()
+
+    def unterminated(self, source, pos=0):
+        """@param source: scanned text.
+        @param pos: search start offset.
+        """
+        index = source.find("<", pos)
+        while index >= 0:
+            match, bad = self._parse(source, index)
+            if bad:
+                return index
+            index = source.find("<", (match.end() if match else index + 1))
+        return None
+
+
 def mask_doc_code(doc):
     """@param doc: documentation comment text."""
     lines = doc.split("\n")
@@ -2977,7 +3083,7 @@ def mask_doc_code(doc):
         return bool(css_vis and css_vis[0] in {"hidden", "collapse"}) or bool(display and display[0] == "none") or bool(visibility and visibility[0] == "hidden") or bool(until_found and visibility and visibility[0] == "revert") or (hidden and ((until_found and not (visibility and visibility[0] in {"visible", "auto", "initial"})) or (not until_found and (display is None or display[0].startswith("revert")))))
     def mask_non_rendered(source):
         """@param source: documentation text."""
-        tag_re = re.compile(r"<(/?)([A-Za-z][^\s/>]*)((?:[^>\"\']|\"[^\"]*\"|'[^']*'|(?<![=\s])'(?=[^']*>)|(?<!=\s)(?<!=\s\s)(?<!=\s\s\s)(?<=\s)'(?=[^\s\'\">]*>|\s)|(?<![=\s])\"(?=[^\"]*>)|(?<!=\s)(?<!=\s\s)(?<!=\s\s\s)(?<=\s)\"(?=[^\s\">']*>|\s))*)>", re.S)
+        tag_re = _TagScanner()
         def keep_encoding(m):
             """@param m: attribute match."""
             return m.group(0) if m.group(0).lower().startswith("encoding") else " "
@@ -3306,8 +3412,33 @@ def mask_doc_code(doc):
             out.append(re.sub(r"[^\n]", " ", segment))
             index = end
     text = mask_non_rendered(text)
-    text = re.sub(r"<(code|pre)\b(?:[^>\"']|\"[^\"]*\"|'[^']*'|(?<![=\s])'(?=[^']*>)|(?<!=\s)(?<!=\s\s)(?<!=\s\s\s)(?<=\s)'(?=[^\s\'\">]*>|\s)|(?<![=\s])\"(?=[^\"]*>)|(?<!=\s)(?<!=\s\s)(?<!=\s\s\s)(?<=\s)\"(?=[^\s\">']*>|\s))*>(.*?)</\1\s*>|<(code|pre)\b(?:[^>\"']|\"[^\"]*\"|'[^']*'|(?<![=\s])'(?=[^']*>)|(?<!=\s)(?<!=\s\s)(?<!=\s\s\s)(?<=\s)'(?=[^\s\'\">]*>|\s)|(?<![=\s])\"(?=[^\"]*>)|(?<!=\s)(?<!=\s\s)(?<!=\s\s\s)(?<=\s)\"(?=[^\s\">']*>|\s))*>(.*)", mask_html, text, flags=re.S | re.I)
-    text = re.sub(r"</?[A-Za-z][A-Za-z0-9-]*(?:[^>\"']|\"[^\"]*\"|'[^']*'|(?<![=\s])'(?=[^']*>)|(?<!=\s)(?<!=\s\s)(?<!=\s\s\s)(?<=\s)'(?=[^\s\'\">]*>|\s)|(?<![=\s])\"(?=[^\"]*>)|(?<!=\s)(?<!=\s\s)(?<!=\s\s\s)(?<=\s)\"(?=[^\s\">']*>|\s))*>", mask_comment, text)
+    def mask_tags(source):
+        """@param source: documentation text."""
+        scanner, out, index = _TagScanner(), [], 0
+        for match in scanner.finditer(source):
+            if match.start() < index:
+                continue
+            out.append(source[index:match.start()])
+            if not match.group(1) and match.group(2).lower() in {"code", "pre"} and not match.group(0).rstrip().endswith("/>"):
+                close = next((item for item in scanner.finditer(source, match.end()) if item.group(1) and item.group(2).lower() == match.group(2).lower()), None)
+                end = close.end() if close else len(source)
+                body = source[match.end():close.start() if close else len(source)]
+                name = re.fullmatch(r"\[?\*{0,2}(?:r#)?(?:\$?[_$]*[^\W\d_][\w$\u0300-\u036f]*|\$?\d+|\$@|\$\*|\$|_)(?:=[^\]\s]*)?\*?\]?", body.strip())
+                if name and re.search(r"@param[ \t]+$", source[:match.start()]):
+                    out.append(" " * (match.end() - match.start()) + body + " " * (end - match.end() - len(body)))
+                else:
+                    out.append(re.sub(r"[^\n]", " ", source[match.start():end]))
+                index = end
+            else:
+                out.append(re.sub(r"[^\n]", " ", match.group(0)))
+                index = match.end()
+        bad = scanner.unterminated(source, index)
+        if bad is not None:
+            out.append(source[index:bad]); out.append(re.sub(r"[^\n]", " ", source[bad:])); index = len(source)
+        out.append(source[index:])
+        return "".join(out)
+    text = mask_tags(text)
+
     out = []
     index = 0
     while index < len(text):
