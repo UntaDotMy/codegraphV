@@ -12,7 +12,7 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 fn s_line(name: &str, kind: &str, path: &str, line: u64) -> String {
     format!("S {name} {} {path}:{line}", canonical_kind(kind))
 }
-fn node_s(n: &Node) -> String {
+pub(crate) fn node_s(n: &Node) -> String {
     s_line(&n.name, n.kind.as_str(), &n.file_path, n.start_line as u64)
 }
 fn value_s(v: &Value) -> String {
@@ -69,9 +69,39 @@ fn is_unproven_fnref_call(e: &Value) -> bool {
 fn is_dispatch_edge(e: &Value) -> bool {
     is_call_kind(e["kind"].as_str().unwrap_or_default()) && !is_unproven_fnref_call(e)
 }
+/// @param e: serialized graph edge.
+fn dispatch_tier(e: &Value) -> u8 {
+    if e["metadata"]["fnRef"].as_bool() != Some(true) {
+        0
+    } else if e["metadata"]["fnRefIdentity"].as_str() == Some("proven") {
+        1
+    } else {
+        2
+    }
+}
 /// @param kind: edge kind; @param metadata: edge metadata, when present.
 fn is_asserted_call(kind: &str, metadata: Option<&Metadata>) -> bool {
     is_call_kind(kind) && !is_unproven_fnref_metadata(metadata)
+}
+/// @param kind: edge kind; @param metadata: edge metadata, when present; @param wide: follow context edges when true; @param overrides: follow recorded overrides edges when true.
+pub(crate) fn follow_edge(
+    kind: &str,
+    metadata: Option<&Metadata>,
+    wide: bool,
+    overrides: bool,
+) -> bool {
+    is_asserted_call(kind, metadata)
+        || (wide
+            && (matches!(
+                kind,
+                "references"
+                    | "type_of"
+                    | "returns"
+                    | "extends"
+                    | "implements"
+                    | "decorates"
+                    | "navigates"
+            ) || (overrides && kind == "overrides")))
 }
 /// Container kinds whose contained children share the container's
 /// impact depth. Mirrors `is_impact_container` in the graph traversal
@@ -96,8 +126,21 @@ fn is_assertion_kind(kind: &str) -> bool {
     matches!(canonical_kind(kind), "function" | "method" | "type" | "macro")
 }
 /// Edge label asserted in exact facts: instantiating a type is a call.
-fn edge_label(kind: &str) -> &str {
+pub(crate) fn edge_label(kind: &str) -> &str {
     if kind == "instantiates" { "calls" } else { kind }
+}
+fn is_test_path(path: &str) -> bool {
+    path.split('/').any(|seg| {
+        matches!(seg, "test" | "tests" | "__tests__" | "spec" | "fixture" | "fixtures")
+            || seg.starts_with("test_")
+            || seg.contains("_test.")
+            || seg.contains(".test.")
+            || seg.contains(".spec.")
+    })
+}
+/// Representative rank: non-test first, then path, then line.
+fn rep_rank(path: &str, line: u64) -> (bool, &str, u64) {
+    (is_test_path(path), path, line)
 }
 
 /// `query --exact`: status-minimum exact-name definitions. Absent is the
@@ -136,7 +179,7 @@ pub fn query(cg: &CodeGraph, search: &str, _limit: usize, kind: Option<NodeKind>
     Ok(out)
 }
 
-/// @param cg: indexed graph; @param args: symbol, limit and offset arguments; @param callers: incoming direction when true.
+/// @param cg: indexed graph; @param args: symbol and limit arguments; @param callers: incoming direction when true.
 pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResult> {
     let class = if callers { "callers" } else { "callees" };
     let data = relation_data(cg, args, callers)?;
@@ -160,6 +203,51 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
         .filter(|e| is_dispatch_edge(e))
         .filter_map(|e| Some((e["source"].as_str()?, e["target"].as_str()?)))
         .collect();
+    let rows_key0 = if callers { "callers" } else { "callees" };
+    let mut rep_id: HashMap<String, String> = HashMap::new();
+    let mut rep_best: HashMap<String, (u8, bool, String, u64)> = HashMap::new();
+    let mut also_ids: HashSet<String> = HashSet::new();
+    for def in data["definitions"].as_array().unwrap() {
+        let target_ids: HashSet<&str> = def["overloads"].as_array().into_iter().flatten().filter_map(|n| n["id"].as_str()).collect();
+        for row in def[rows_key0].as_array().into_iter().flatten() {
+            let row_id = row["id"].as_str().unwrap_or_default();
+            let tier = edges
+                .iter()
+                .filter(|e| {
+                    let (src, dst) = (e["source"].as_str().unwrap_or_default(), e["target"].as_str().unwrap_or_default());
+                    is_dispatch_edge(e)
+                        && if callers {
+                            src == row_id && target_ids.contains(dst)
+                        } else {
+                            dst == row_id && target_ids.contains(src)
+                        }
+                })
+                .map(|e| dispatch_tier(e))
+                .min();
+            let Some(tier) = tier else { continue };
+            if !is_assertion_kind(row["kind"].as_str().unwrap_or_default()) {
+                continue;
+            }
+            let name = row["name"].as_str().unwrap_or_default().to_string();
+            let rank = rep_rank(
+                row["filePath"].as_str().unwrap_or_default(),
+                row["startLine"].as_u64().unwrap_or_default(),
+            );
+            let rank = (tier, rank.0, rank.1.to_string(), rank.2);
+            match rep_best.get(&name) {
+                Some(best) if *best <= rank => {
+                    also_ids.insert(row_id.to_string());
+                }
+                _ => {
+                    if let Some(old) = rep_id.insert(name.clone(), row_id.to_string()) {
+                        also_ids.insert(old);
+                    }
+                    also_ids.remove(row_id);
+                    rep_best.insert(name, rank);
+                }
+            }
+        }
+    }
     let mut body = String::new();
     let mut n_facts = 0usize;
     let mut truncated = 0usize;
@@ -170,9 +258,8 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
         body.push_str(&value_target(&def["definition"]));
         body.push('\n');
         if def["truncated"] == true {
-            let offset = def["offset"].as_u64().unwrap_or_default() as usize;
             truncated += (def["total"].as_u64().unwrap_or_default() as usize)
-                .saturating_sub(offset + def[if callers { "callers" } else { "callees" }].as_array().map_or(0, |a| a.len()));
+                .saturating_sub(def[if callers { "callers" } else { "callees" }].as_array().map_or(0, |a| a.len()));
         }
         let target_ids: HashSet<&str> = def["overloads"].as_array().into_iter().flatten().filter_map(|n| n["id"].as_str()).collect();
         let rows_key = if callers { "callers" } else { "callees" };
@@ -186,14 +273,20 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
                     && if callers { src == row_id && target_ids.contains(dst) } else { dst == row_id && target_ids.contains(src) }
             });
             if seen_s.insert(row_id.into()) {
-                if call_linked && is_assertion_kind(row["kind"].as_str().unwrap_or_default()) {
+                if call_linked
+                    && is_assertion_kind(row["kind"].as_str().unwrap_or_default())
+                    && rep_id.get(row["name"].as_str().unwrap_or_default()).map(String::as_str)
+                        == Some(row_id)
+                {
                     let line = value_s(row);
                     if seen_s_line.insert(line.clone()) {
                         body.push_str(&line);
                         body.push('\n');
                         n_facts += 1;
                     }
-                } else {
+                } else if !also_ids.contains(row_id) {
+                    // Non-representative same-name definitions are counted
+                    // in ~also, not listed again as context.
                     body.push_str(&value_context(row));
                     body.push('\n');
                 }
@@ -240,6 +333,9 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
                 }
             }
         }
+    }
+    if !also_ids.is_empty() {
+        body.push_str(&format!("~also n={}\n", also_ids.len()));
     }
     Ok(ToolResult::text(
         format!("{}{body}", header(class, n_facts, truncated)).trim_end().to_string(),
@@ -321,6 +417,49 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
         .max()
         .unwrap_or(0)
         .min(requested_depth);
+    let mut rep_id: HashMap<String, String> = HashMap::new();
+    let mut rep_best: HashMap<String, (u8, bool, String, u64)> = HashMap::new();
+    let mut also_ids: HashSet<String> = HashSet::new();
+    for n in &affected {
+        let id = n["id"].as_str().unwrap_or_default();
+        let Some(&d) = depth.get(id) else { continue };
+        if d == 0 || d > max_depth || target_ids.contains(id) {
+            continue;
+        }
+        if !is_assertion_kind(n["kind"].as_str().unwrap_or_default()) {
+            continue;
+        }
+        let name = n["name"].as_str().unwrap_or_default().to_string();
+        let tier = edges
+            .iter()
+            .filter(|e| {
+                e["source"].as_str() == Some(id)
+                    && is_dispatch_edge(e)
+                    && e["target"].as_str().is_some_and(|dst| {
+                        depth.get(dst).is_some_and(|&dd| dd < d)
+                    })
+            })
+            .map(|e| dispatch_tier(e))
+            .min()
+            .unwrap_or(2);
+        let rank = rep_rank(
+            n["filePath"].as_str().unwrap_or_default(),
+            n["startLine"].as_u64().unwrap_or_default(),
+        );
+        let rank = (tier, rank.0, rank.1.to_string(), rank.2);
+        match rep_best.get(&name) {
+            Some(best) if *best <= rank => {
+                also_ids.insert(id.to_string());
+            }
+            _ => {
+                if let Some(old) = rep_id.insert(name.clone(), id.to_string()) {
+                    also_ids.insert(old);
+                }
+                also_ids.remove(id);
+                rep_best.insert(name, rank);
+            }
+        }
+    }
     let mut asserted: HashSet<&str> = HashSet::new();
     let mut seen_s_line: HashSet<String> = HashSet::new();
     let mut seen_e: HashSet<String> = HashSet::new();
@@ -337,7 +476,11 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
         body.push_str(&format!("~depth {d}\n"));
         for row in rows {
             let id = row["id"].as_str().unwrap_or_default();
-            if asserted.insert(id) && is_assertion_kind(row["kind"].as_str().unwrap_or_default()) {
+            if asserted.insert(id)
+                && is_assertion_kind(row["kind"].as_str().unwrap_or_default())
+                && rep_id.get(row["name"].as_str().unwrap_or_default()).map(String::as_str)
+                    == Some(id)
+            {
                 let line = value_s(row);
                 if seen_s_line.insert(line.clone()) {
                     body.push_str(&line);
@@ -357,6 +500,7 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
                 if src == id
                     && is_dispatch_edge(e)
                     && depth.get(dst).is_some_and(|&dd| dd + 1 <= requested_depth)
+                    && name_of(src) != name_of(dst)
                 {
                     let line = format!("E {} -calls-> {}", name_of(src), name_of(dst));
                     if seen_e.insert(line.clone()) {
@@ -379,6 +523,9 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     if context > 0 {
         body.push_str(&format!("~context n={context}\n"));
     }
+    if !also_ids.is_empty() {
+        body.push_str(&format!("~also n={}\n", also_ids.len()));
+    }
     let truncated = usize::from(data["truncated"] == true);
     Ok(ToolResult::text(
         format!("{}{body}", header("impact", n_facts, truncated)).trim_end().to_string(),
@@ -387,12 +534,12 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
 
 /// One exact-name symbol mentioned in an explore question, with every
 /// definition the graph holds for that name (overloads included).
-struct NamedSymbol {
-    name: String,
-    nodes: Vec<Node>,
-    precise: bool,
-    occurrences: usize,
-    first: usize,
+pub(crate) struct NamedSymbol {
+    pub(crate) name: String,
+    pub(crate) nodes: Vec<Node>,
+    pub(crate) precise: bool,
+    pub(crate) occurrences: usize,
+    pub(crate) first: usize,
 }
 
 fn is_endpoint_kind(kind: &str) -> bool {
@@ -430,7 +577,7 @@ fn proximity(path: &str, other: &str) -> usize {
         .take_while(|(a, b)| a == b)
         .count()
 }
-fn best_proximity(path: &str, others: &[Node]) -> usize {
+pub(crate) fn best_proximity(path: &str, others: &[Node]) -> usize {
     others.iter().map(|n| proximity(path, &n.file_path)).max().unwrap_or(0)
 }
 
@@ -438,7 +585,7 @@ fn best_proximity(path: &str, others: &[Node]) -> usize {
 /// their last segment added as its own token. No small token cap: a long
 /// natural-language question names its second symbol late, and dropping
 /// it was the Lane B long-query failure.
-fn question_tokens(query: &str) -> Vec<String> {
+pub(crate) fn question_tokens(query: &str) -> Vec<String> {
     let chars: Vec<char> = query.chars().collect();
     let ident_start = |c: char| c.is_alphabetic() || c == '_' || c == '$';
     let ident_char = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
@@ -496,7 +643,7 @@ fn precise_token(token: &str) -> bool {
             .any(|(a, b)| a.is_lowercase() && b.is_uppercase())
 }
 
-fn named_symbols(cg: &CodeGraph, query: &str) -> Result<Vec<NamedSymbol>> {
+pub(crate) fn named_symbols(cg: &CodeGraph, query: &str) -> Result<Vec<NamedSymbol>> {
     let tokens = question_tokens(query);
     let mut order: Vec<String> = Vec::new();
     let mut stats: HashMap<String, (usize, usize)> = HashMap::new(); // first, count
@@ -542,12 +689,13 @@ fn named_symbols(cg: &CodeGraph, query: &str) -> Result<Vec<NamedSymbol>> {
     Ok(named)
 }
 
-/// @param cg: indexed graph; @param sources: starting definitions; @param targets: target definition ids; @param wide: follow context edges when true.
-fn shortest_call_path(
+/// @param cg: indexed graph; @param sources: starting definitions; @param targets: target definition ids; @param wide: follow context edges when true; @param overrides: follow recorded overrides edges when true.
+pub(crate) fn shortest_call_path(
     cg: &CodeGraph,
     sources: &[Node],
     targets: &HashSet<String>,
     wide: bool,
+    overrides: bool,
 ) -> Result<Option<Vec<(Node, Option<String>)>>> {
     const MAX_DEPTH: usize = 12;
     const VISIT_CAP: usize = 20_000;
@@ -579,18 +727,7 @@ fn shortest_call_path(
         let mut next: Vec<(Node, String)> = Vec::new();
         for edge in cg.get_outgoing_edges(&id)? {
             let kind = edge.kind.as_str();
-            let follow = is_asserted_call(kind, edge.metadata.as_ref())
-                || (wide
-                    && matches!(
-                        kind,
-                        "references"
-                            | "type_of"
-                            | "returns"
-                            | "extends"
-                            | "implements"
-                            | "decorates"
-                            | "navigates"
-                    ));
+            let follow = follow_edge(kind, edge.metadata.as_ref(), wide, overrides);
             if !follow || parent.contains_key(&edge.target) {
                 continue;
             }
@@ -610,7 +747,8 @@ fn shortest_call_path(
             let rank = |kind: &str| match kind {
                 "calls" => 0,
                 "instantiates" => 1,
-                _ => 2,
+                "overrides" => 2,
+                _ => 3,
             };
             (rank(&a.1), &a.0.name, &a.0.file_path, a.0.start_line, &a.0.id)
                 .cmp(&(rank(&b.1), &b.0.name, &b.0.file_path, b.0.start_line, &b.0.id))
@@ -677,7 +815,7 @@ pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
                                         .cmp(&(&y.file_path, y.start_line, &y.id))
                                 })
                         });
-                        if let Some(path) = shortest_call_path(cg, &sources, &targets, wide)? {
+                        if let Some(path) = shortest_call_path(cg, &sources, &targets, wide, false)? {
                             if tier_best.as_ref().is_none_or(|p| path.len() < p.len()) {
                                 tier_best = Some(path);
                             }
@@ -846,5 +984,19 @@ pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
         Ok(format!("!exact explore n={n_facts} truncated={truncated}\n{body}"))
     } else {
         Ok(format!("!exact explore n={n_facts}\n{body}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::follow_edge;
+
+    #[test]
+    fn overrides_only_followed_in_wide_traversal_when_enabled() {
+        assert!(!follow_edge("overrides", None, false, true));
+        assert!(!follow_edge("overrides", None, true, false));
+        assert!(follow_edge("overrides", None, true, true));
+        assert!(follow_edge("calls", None, false, false));
+        assert!(!follow_edge("contains", None, true, true));
     }
 }
