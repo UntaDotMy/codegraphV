@@ -9,6 +9,7 @@ const projectPath = args.includes('--path') ? args[args.indexOf('--path') + 1] :
 /** @param argv: command-line arguments after the program name; */
 async function main(argv) {
   void argv;
+  /** @param command: selected subcommand; */
   if (command === 'viewer') {
     const portArg = args.includes('--port') ? Number(args[args.indexOf('--port') + 1]) : 0;
     const viewer = await startViewer({ projectPath, port: portArg });

@@ -90,6 +90,7 @@ export function createClient(options = {}) {
     function executor(resolvePromise, rejectPromise) {
       /** @param error: process failure, when any; @param stdout: captured standard output; @param stderr: captured standard error; */
       function onDone(error, stdout, stderr) {
+        /** @param error: process failure, when any; */
         if (error) {
           rejectPromise(
             new CodegraphVError(

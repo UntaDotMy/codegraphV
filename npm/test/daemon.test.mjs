@@ -31,6 +31,7 @@ async function fakeDaemon(honest) {
         buffer = buffer.slice(index + 1);
         received.push(line);
         const message = JSON.parse(line);
+        /** @param stage: handshake stage; */
         if (stage === 0) {
           const nonce = 'a'.repeat(64);
           const serverProof = honest ? proof('server', message.challenge) : 'f'.repeat(64);

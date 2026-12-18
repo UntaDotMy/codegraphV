@@ -121,6 +121,7 @@ function onStatus(data) {
   projectEl.textContent = data.projectPath;
   renderStatus(data.status);
   const initial = new URLSearchParams(location.search).get('q');
+  /** @param initial: initial search text from the URL; */
   if (initial) {
     searchEl.value = initial;
     formEl.requestSubmit();

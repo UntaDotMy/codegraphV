@@ -6,10 +6,12 @@ const symbol = args[1] ?? '';
 /** @param argv: command-line arguments after the program name; */
 function main(argv) {
   void argv;
+  /** @param symbol: symbol argument; */
   if (symbol === 'BOOM') {
     console.error('index exploded');
     process.exit(3);
   }
+  /** @param command: subcommand argument; */
   if (command === 'version') {
     console.log('codegraphV 0.0.16');
   } else if (command === 'status') {
