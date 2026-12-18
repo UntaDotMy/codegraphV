@@ -670,12 +670,12 @@ fn pi_sibling_extension_survives_install_and_uninstall() {
 #[test]
 fn codex_prompt_hook_round_trips_without_touching_siblings_or_refresh() {
     let dir = tempfile::tempdir().unwrap();
-    let env = env(&dir);
-    let hooks = env.home.join(".codex/hooks.json");
+    let first_env = env(&dir);
+    let hooks = first_env.home.join(".codex/hooks.json");
     fs::create_dir_all(hooks.parent().unwrap()).unwrap();
     let sibling = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"stop-hook"}]}]},"custom":true}"#;
     fs::write(&hooks, sibling).unwrap();
-    let result = env.apply("codex", Location::Global, InstallOptions { prompt_hook: Some(true), ..InstallOptions::default() }, false).unwrap();
+    let result = first_env.apply("codex", Location::Global, InstallOptions { prompt_hook: Some(true), ..InstallOptions::default() }, false).unwrap();
     assert!(result.notes.iter().any(|n| n.contains("/hooks")), "{result:?}");
     let data: serde_json::Value = serde_json::from_str(&fs::read_to_string(&hooks).unwrap()).unwrap();
     assert_eq!(data["custom"], true);
@@ -685,13 +685,13 @@ fn codex_prompt_hook_round_trips_without_touching_siblings_or_refresh() {
     assert!(entry["commandWindows"].as_str().unwrap().ends_with("codegraphV.exe\" prompt-hook"), "{entry}");
     assert_eq!(entry["timeout"], 60);
     assert_eq!(entry["additionalContextLimit"], 10000);
-    assert!(env.configured("codex", Location::Global));
+    assert!(first_env.configured("codex", Location::Global));
     let first = fs::read_to_string(&hooks).unwrap();
-    env.apply("codex", Location::Global, InstallOptions { prompt_hook: Some(true), ..InstallOptions::default() }, false).unwrap();
+    first_env.apply("codex", Location::Global, InstallOptions { prompt_hook: Some(true), ..InstallOptions::default() }, false).unwrap();
     assert_eq!(fs::read_to_string(&hooks).unwrap(), first, "existing entry is never rewritten");
-    env.apply("codex", Location::Global, InstallOptions { prompt_hook: None, ..InstallOptions::default() }, false).unwrap();
+    first_env.apply("codex", Location::Global, InstallOptions { prompt_hook: None, ..InstallOptions::default() }, false).unwrap();
     assert_eq!(fs::read_to_string(&hooks).unwrap(), first, "refresh preserves the hook");
-    env.apply("codex", Location::Global, InstallOptions { prompt_hook: Some(false), ..InstallOptions::default() }, false).unwrap();
+    first_env.apply("codex", Location::Global, InstallOptions { prompt_hook: Some(false), ..InstallOptions::default() }, false).unwrap();
     let data: serde_json::Value = serde_json::from_str(&fs::read_to_string(&hooks).unwrap()).unwrap();
     assert!(data["hooks"].get("UserPromptSubmit").is_none(), "{data}");
     assert_eq!(data["hooks"]["Stop"][0]["hooks"][0]["command"], "stop-hook");
@@ -709,11 +709,11 @@ fn codex_prompt_hook_round_trips_without_touching_siblings_or_refresh() {
 fn codex_prompt_hook_leaves_malformed_and_toml_hooks_alone() {
     let hook = InstallOptions { prompt_hook: Some(true), ..InstallOptions::default() };
     let dir = tempfile::tempdir().unwrap();
-    let env = env(&dir);
-    let hooks = env.home.join(".codex/hooks.json");
+    let first_env = env(&dir);
+    let hooks = first_env.home.join(".codex/hooks.json");
     fs::create_dir_all(hooks.parent().unwrap()).unwrap();
     fs::write(&hooks, "not json").unwrap();
-    let result = env.apply("codex", Location::Global, hook, false).unwrap();
+    let result = first_env.apply("codex", Location::Global, hook, false).unwrap();
     assert!(result.notes.iter().any(|n| n.contains("not a hooks file")), "{result:?}");
     assert_eq!(fs::read_to_string(&hooks).unwrap(), "not json");
     let dir2 = tempfile::tempdir().unwrap();
