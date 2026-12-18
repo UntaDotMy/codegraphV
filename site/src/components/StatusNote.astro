@@ -1,0 +1,23 @@
+---
+/** @param tone: neutral fact or warning state. */
+interface Props {
+	tone?: 'neutral' | 'warn';
+}
+const { tone = 'neutral' } = Astro.props;
+---
+
+<span class:list={['cgv-status-note', tone]}><slot /></span>
+
+<style>
+	.cgv-status-note {
+		font-family: var(--cgv-font-mono);
+		font-size: 0.85rem;
+		font-weight: 600;
+		color: var(--cgv-ink);
+		white-space: nowrap;
+	}
+	.cgv-status-note.warn {
+		color: var(--cgv-warn-text);
+		font-weight: 700;
+	}
+	</style>

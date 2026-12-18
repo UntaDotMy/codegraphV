@@ -1,6 +1,6 @@
 [package]
 name = "codegraph-resolve"
-description = "Reference resolution for the CodeGraph knowledge graph (port of src/resolution/*)"
+description = "Reference resolution for the codegraphV knowledge graph (port of src/resolution/*)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

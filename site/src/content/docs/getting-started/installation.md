@@ -1,70 +1,64 @@
 ---
 title: Installation
-description: Install CodeGraph and configure your AI coding agents.
+description: Install codegraphV and configure AI coding agents.
 ---
 
-## 1. Run the installer
+## Install the executable
 
-```bash
-npx @colbymchenry/codegraph
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.ps1 | iex
 ```
 
-The installer will:
-
-- Ask which agent(s) to configure — auto-detecting installed ones from **Claude Code**, **Cursor**, **Codex CLI**, **opencode**, **Hermes Agent**, **Gemini CLI**, **Antigravity IDE**, and **Kiro**.
-- Prompt to install `codegraph` on your `PATH` (so agents can launch the MCP server).
-- Ask whether configs apply to all your projects or just this one.
-- Write each chosen agent's MCP server config, plus a small marker-fenced CodeGraph section in the agent's instructions file (`CLAUDE.md` / `AGENTS.md` / `GEMINI.md`). Cursor and Kiro get the MCP config only. Removed cleanly by `codegraph uninstall`.
-- Set up auto-allow permissions when Claude Code is one of the targets.
-
-The installer **wires up your agents only — it does not index your code.** After it finishes, build each project's graph yourself with `codegraph init` (step 3 below).
-
-## Non-interactive (scripting / CI)
+macOS / Linux:
 
 ```bash
-codegraph install --yes                              # auto-detect agents, install global
-codegraph install --target=cursor,claude --yes       # explicit target list
-codegraph install --target=auto --location=local     # detected agents, project-local
-codegraph install --print-config codex               # print snippet, no file writes
+curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.sh | sh
 ```
 
-| Flag | Values | Default |
-|---|---|---|
-| `--target` | `auto`, `all`, `none`, or csv (`claude,cursor,…`) | prompt |
-| `--location` | `global`, `local` | prompt |
-| `--yes` | (boolean) | prompt every step |
-| `--no-permissions` | (boolean) skip Claude auto-allow list | permissions on |
-| `--print-config <id>` | dump snippet for one agent and exit | — |
-
-## 2. Restart your agent
-
-Restart your agent (Claude Code / Cursor / Codex CLI / opencode / Hermes Agent / Gemini CLI / Antigravity IDE / Kiro) for the MCP server to load.
-
-## 3. Initialize projects
-
-```bash
-cd your-project
-codegraph init
-```
-
-`codegraph init` creates the local `.codegraph/` directory and builds the full graph in the same step — one command. A single global `codegraph install` covers every project; you run `codegraph init` once per project.
+Both scripts download the release archive, check it against the release
+`SHA256SUMS` and delete their temporary files. Set `CODEGRAPHV_VERSION`
+(for example `v0.0.16`) to pin a version, or `CODEGRAPHV_INSTALL_DIR` to
+choose the folder. On Windows the binary goes in
+`%LOCALAPPDATA%\codegraphV\bin` and is added to the user PATH; on macOS and
+Linux it goes in `~/.local/bin`.
 
 ## Supported platforms
 
-Every release ships a self-contained build (bundled Node runtime — nothing to compile) for all three desktop OSes, on both x64 and arm64:
-
-| Platform | Architectures | Install |
+| Platform | Release archive | Notes |
 |---|---|---|
-| Windows | x64, arm64 | PowerShell installer or npm |
-| macOS | x64, arm64 | shell installer or npm |
-| Linux | x64, arm64 | shell installer or npm |
+| Windows x64 | Yes | PowerShell installer |
+| macOS x64 (Intel) | Yes | Shell installer |
+| Linux x64 | Yes | Shell installer |
+| Apple Silicon (macOS arm64) | No | Build from source |
+| Linux arm64 | No | Build from source |
 
-## Uninstall
+Build from source with `cargo build --release -p codegraph-cli`.
 
-Changed your mind? One command removes CodeGraph from every agent it configured:
+## Connect agents and index
 
 ```bash
-codegraph uninstall
+codegraphV install          # detect agents, write MCP config (asks first)
+cd your-project
+codegraphV init             # build .codegraphV/ for this project
 ```
 
-This reverses the installer — stripping CodeGraph's MCP server config, instructions, and permissions from each configured agent. Your project indexes (`.codegraph/`) are left untouched; remove those per-project with `codegraph uninit`. Use `--target` to remove from specific agents, or `--yes` to run non-interactively.
+Restart the agent once after `install`. Non-interactive forms include
+`codegraphV install --yes`, `--target <name>` and
+`--print-config <name>`; run `codegraphV install --help` for the full list.
+
+## Upgrade and uninstall
+
+```bash
+codegraphV upgrade              # latest release
+codegraphV upgrade v0.0.16      # a specific version
+codegraphV upgrade --check      # report only
+codegraphV upgrade --rollback   # restore the kept previous binary
+codegraphV uninstall            # remove agent config, then the binary
+codegraphV uninstall --keep-cli # remove agent config only
+codegraphV uninit               # inside a project: delete its index
+```
+
+Uninstall leaves project `.codegraphV/` indexes untouched; remove one with
+`codegraphV uninit` inside that project.

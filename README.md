@@ -1,20 +1,31 @@
 <div align="center">
 
-# codegraphV
+<h1>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo/lockup-dark-transparent.svg">
+  <img alt="codegraphV" src="assets/logo/lockup-light.svg" width="320" height="68">
+</picture>
+</h1>
 
-**A full rewrite in Rust of [CodeGraph](https://github.com/colbymchenry/codegraph) by [Colby McHenry](https://github.com/colbymchenry).**
+**A full rewrite in Rust of the original [CodeGraph](https://github.com/colbymchenry/codegraph) project.**
 One native executable: indexer, CLI and MCP server. No Node.js, no npm, no telemetry.
+
+Current release: **v0.0.16** (14 December 2026). Release archives are x64 only:
+Windows x64, macOS x64 (Intel) and Linux x64. Apple Silicon and Linux arm64
+build from source (see [Install](#install)).
 
 Windows · macOS · Linux · MIT
 
 </div>
 
-> **Credit where it is due.** CodeGraph was designed and built by Colby McHenry
-> ([colbymchenry/codegraph](https://github.com/colbymchenry/codegraph), MIT). The ideas, the
+> **Credit where it is due.** The original CodeGraph project
+> ([colbymchenry/codegraph](https://github.com/colbymchenry/codegraph), MIT) supplied the ideas, the
 > graph model, the MCP tools, the language extractors and the framework resolvers are all his
 > work. This project ports that TypeScript engine to Rust line by line and checks the result
-> against it: on the parity repos the Rust engine builds the **same graph** (same files, nodes
-> and edges) as the TypeScript engine it was ported from (v1.6.2). If you want the original,
+> against it: on the parity repos checked, the Rust engine builds the **same graph** (same files,
+> nodes and edges) as the TypeScript engine it was ported from (v1.6.2). That parity result is
+> not a claim of perfect retrieval accuracy on every repository; see
+> [Accuracy limitation](#accuracy-limitation). If you want the original,
 > with its website, npm package and browser viewer, use
 > [colbymchenry/codegraph](https://github.com/colbymchenry/codegraph). The original README is
 > kept at [`docs/upstream-README.md`](docs/upstream-README.md).
@@ -88,15 +99,17 @@ curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-r
 
 Both scripts download the release archive for your platform, check it against the release's
 `SHA256SUMS`, and delete their temporary files.
-There is no release archive for Apple Silicon Macs yet: `install-rust.sh` stops and prints the
-command to build from source.
+Release archives cover Windows x64, macOS x64 (Intel) and Linux x64 only.
+There is no release archive for Apple Silicon Macs or Linux arm64 yet:
+`install-rust.sh` stops on those platforms and prints the command to build
+from source.
 The Windows installer stages the replacement before switching executables and restores the
 previous executable if activation fails.
 
 - **Windows:** the binary goes in `%LOCALAPPDATA%\codegraphV\bin`, which is added to your user
   PATH.
 - **macOS / Linux:** the binary goes in `~/.local/bin`.
-- **Options:** set `CODEGRAPHV_VERSION` (for example `v0.0.2`) to pin a version, or
+- **Options:** set `CODEGRAPHV_VERSION` (for example `v0.0.16`) to pin a version, or
   `CODEGRAPHV_INSTALL_DIR` to pick the folder.
 
 Then connect your agents and index a project:
@@ -208,7 +221,7 @@ binary). Do not delete any .codegraphV/ folders unless I ask; if I want an index
 
 ```bash
 codegraphV upgrade              # latest release (re-runs the installer script, then refreshes agent config)
-codegraphV upgrade v0.0.2       # a specific version
+codegraphV upgrade v0.0.16      # a specific version
 codegraphV upgrade --check      # only report whether an update exists
 
 codegraphV uninstall            # remove agent config, then the codegraphV binary and its PATH entry
@@ -217,8 +230,11 @@ codegraphV uninit               # inside a project: delete its .codegraphV/ inde
 ```
 
 While an MCP session runs, the server checks GitHub at most once a day for a newer release
-and tells the agent when one exists. It never upgrades by itself. Turn the check off with
-`CODEGRAPHV_NO_UPDATE_CHECK=1` (or `DO_NOT_TRACK=1`).
+and tells the agent when one exists. It does not upgrade by itself unless
+`CODEGRAPHV_AUTO_UPGRADE=1` is set (opt-in seamless auto-upgrade). Turn the check off with
+`CODEGRAPHV_NO_UPDATE_CHECK=1` (or `DO_NOT_TRACK=1`). The installer keeps the previous
+binary as `codegraphV.prev`; `codegraphV upgrade --rollback` restores that verified
+previous binary and stops auto-upgrade reinstalling the version rolled back from.
 
 An upgrade does not end open agent sessions. Each session's MCP process keeps its connection to
 the agent; the project's daemon notices the new binary and leaves between two requests (after a
@@ -229,6 +245,16 @@ writes the sha256 of the binary it checked against the release's `SHA256SUMS` to
 sha256. A binary copied in by hand, with the file unchanged, is taken as before. The daemon of
 the version you upgrade from does the check, so upgrading from a release without it moves
 sessions without the check.
+
+## Accuracy limitation
+
+Retrieval accuracy is **below the project's 1.0 gate**. The latest measured
+figures available for this audit are recall **0.7262**, precision **0.7993**
+and completeness **0.7632**. codegraphV therefore does not claim perfect or
+1.0 accuracy: answers can miss relevant symbols or edges, and important
+conclusions should be checked against the source. The older benchmark tables
+below measure narrower questions on named repositories and releases; a
+recall of 1.00 in one of those tables is not the current accuracy-gate result.
 
 ## Benchmarks
 
@@ -398,9 +424,14 @@ deliberately not advanced on its own.
 - **When the agent goes away:** its server notices within about 5 seconds and exits, even if
   the agent was killed or something else still holds its input open.
 - **Turning it off:** set `CODEGRAPHV_NO_WATCH=1`, then run `codegraphV sync` by hand.
-- **The CLI:** `codegraphV explore`, `node` and `files` answer from the index as it is, as
-  the original's CLI does. While an agent session runs, its server keeps the index current;
-  otherwise run `codegraphV sync` after editing.
+- **The CLI:** `query`, `explore`, `node`, `callers`, `callees` and `impact` check for
+  changed files and auto-sync (blocking) before answering when the index is stale.
+  `CODEGRAPHV_NO_AUTO_SYNC=1` opts out and prints a stale-answer warning instead; a
+  failed auto-sync also warns rather than answering silently from a stale index.
+  `files` and `status` stay read-only and report the index as it is (`status` reports
+  staleness); `context`, `affected`, `implementations` and `cycles` also read the index
+  as it is, so run `codegraphV sync` first when those must include recent edits and no
+  agent session is keeping the index current.
 
 ## CLI
 
@@ -411,9 +442,11 @@ codegraphV query <name>         search symbols             codegraphV node <symb
 codegraphV callers|callees <s>  relations                  codegraphV impact <symbol>
 codegraphV affected <files…>    files affected by a change codegraphV context "<task>"
 codegraphV implementations <t>  types implementing t       codegraphV cycles [path]   circular imports (exit 1)
+codegraphV files                list tracked files         codegraphV uninit   delete the index
 codegraphV install / uninstall  agent config               codegraphV upgrade [version] [--check]
 codegraphV serve --mcp          the MCP server agents run  codegraphV daemon [--stop]
 codegraphV migrate              move over from the original codegraph
+codegraphV unlock               remove a stale lock        codegraphV version  print the version
 ```
 
 `codegraphV <command> --help` lists each command's options.
@@ -429,7 +462,13 @@ context. A unique same-file `this.member` registration records proven
 identity, so its matched dispatch hop is asserted; other registrations
 stay context. Relation rows and same-name representatives order direct calls
 before proven function values before other references, before any limit
-applies.
+applies. Exact `explore` resolves exact-name symbols anywhere in a long
+question and asserts the shortest recorded call/instantiation path between a
+named pair; exact relation commands default to a limit of 100 rather than
+the human surface's 20. For MCP, `CODEGRAPHV_MCP_EXACT=1` selects an exact
+session profile in which `search`, `callers`, `callees`, `impact` and
+`explore` answer in the same compact grammar without changing the advertised
+tool schema; the default MCP surface stays human-readable.
 
 `query`, `callers` and `callees` page with `--limit` plus `--offset`
 (default 0), as do the MCP `codegraphV_search`, `codegraphV_callers` and
@@ -454,7 +493,7 @@ come with character pages and a source hash that detects edits between pages.
 |---|---|
 | The agent cannot see `codegraphV_explore` after installation | Restart the agent once and check its MCP server status; `codegraphV install --print-config codex` shows the expected Codex configuration (replace `codex` with your agent's target name). |
 | The server has no default project, or you are working in a monorepo | Pass `projectPath` for the indexed project; indexing a different project is a separate choice. |
-| A recent CLI answer is stale | Run `codegraphV sync` in that project; the MCP server follows edits while a session is running. |
+| A recent CLI answer is stale | `query`/`explore`/`node`/`callers`/`callees`/`impact` auto-sync first unless `CODEGRAPHV_NO_AUTO_SYNC=1`; for `files`/`status`/`context`/`affected`/`implementations`/`cycles`, run `codegraphV sync` in that project. The MCP server follows edits while a session is running. |
 | A query has no matches | Use an exact symbol name or indexed file path; matching is lexical, and does not require an embedding service. |
 | Migration reports a damaged or unfinished destination | Keep both folders, move the destination aside as directed, then rerun `codegraphV migrate`. |
 
@@ -476,6 +515,11 @@ come with character pages and a source hash that detects edits between pages.
 | `CODEGRAPHV_RESOLVER_CACHE_MB` | file text each resolve worker may cache, in MB (default 8) |
 | `CODEGRAPHV_SYNTH_CACHE_SIZE` | entries each synthesis pass thread may hold per resolver cache (default 100, at most `CODEGRAPHV_RESOLVER_CACHE_SIZE`, default 5000) |
 | `CODEGRAPHV_INSTALL_DIR`, `CODEGRAPHV_VERSION` | install-script / upgrade location and version |
+| `CODEGRAPHV_MCP_TOOLS` | comma list of MCP tools to list (default: all nine) |
+| `CODEGRAPHV_MCP_EXACT=1` | exact MCP session profile for search/callers/callees/impact/explore |
+| `CODEGRAPHV_NO_AUTO_SYNC=1` | CLI reads warn about staleness instead of auto-syncing first |
+| `CODEGRAPHV_AUTO_UPGRADE=1` | opt-in seamless auto-upgrade in a running server |
+| `CODEGRAPHV_PROMPT_HOOK_TIMEOUT_MS` | Claude prompt-hook budget in ms (100-5000) |
 
 A PHP project whose web server serves a subfolder can name it in `codegraph.json` at the
 project root, so an include built from `$_SERVER['DOCUMENT_ROOT']` links under that folder:
@@ -492,8 +536,10 @@ picked up by the next sync.
 
 ## Privacy
 
-codegraphV sends nothing anywhere. The only network request is the daily check for a new
-release (a request to github.com, which you can turn off). The TypeScript original has
+codegraphV sends no usage data anywhere. Its network requests are the daily check for a
+new release (a request to github.com, which you can turn off) and, only with
+`CODEGRAPHV_AUTO_UPGRADE=1` or an explicit `codegraphV upgrade`, downloading a release
+archive from GitHub. The TypeScript original has
 opt-out anonymous usage statistics. This rewrite removed them entirely: there is no telemetry
 code in the binary.
 
@@ -523,15 +569,17 @@ Release history lives in three places, all in this repository:
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Code comments follow the [code comment, `@param` and documentation standard](docs/code-comment-standard.md): comment blocks of at most two lines, no summary `//` comments, `@param` for every named parameter, independent review, and documentation in the same change.
+See [CONTRIBUTING.md](CONTRIBUTING.md). Security reporting and supported versions are in
+[SECURITY.md](SECURITY.md). Code comments follow the [code comment, `@param` and documentation standard](docs/code-comment-standard.md): comment blocks of at most two lines, no summary `//` comments, `@param` for every named parameter, independent review, and documentation in the same change.
 
 ## License
 
-MIT, the same as the original. See [LICENSE](LICENSE): Copyright (c) 2026 Colby McHenry. The
-Rust port is distributed under the same license, with the original copyright notice kept.
+MIT, the same as the original. See [LICENSE](LICENSE) for the copyright and permission
+notice. The Rust port is distributed under the same license, with the original
+copyright notice kept.
 
 <div align="center">
 
-Original project: **[colbymchenry/codegraph](https://github.com/colbymchenry/codegraph)** by Colby McHenry · Rust rewrite: [UntaDotMy/codegraphV](https://github.com/UntaDotMy/codegraphV) · [Report a bug](https://github.com/UntaDotMy/codegraphV/issues)
+Original project: **[colbymchenry/codegraph](https://github.com/colbymchenry/codegraph)** · Rust rewrite: [UntaDotMy/codegraphV](https://github.com/UntaDotMy/codegraphV) · [Report a bug](https://github.com/UntaDotMy/codegraphV/issues)
 
 </div>

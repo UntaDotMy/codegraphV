@@ -1,7 +1,7 @@
 # Changelog
 
 All notable changes to codegraphV are documented here. codegraphV is the Rust
-rewrite of CodeGraph by Colby McHenry (see the credit in
+rewrite of the original CodeGraph project (see the credit in
 [`README.md`](README.md)); this repository is
 [UntaDotMy/codegraphV](https://github.com/UntaDotMy/codegraphV). Each codegraphV
 release also ships as a
@@ -10,9 +10,11 @@ release also ships as a
 (v0.0.1 through v0.0.16 so far), which is where most people will look.
 
 The `[Unreleased]` section below collects changes for the next codegraphV
-release. The numbered entries after it (starting at `[1.6.2]`) are the
-inherited history of the original CodeGraph project, kept unchanged for
-provenance: those version numbers are upstream's, not codegraphV releases.
+release, followed by an inherited `Fixes` subsection that predates the
+codegraphV v0.0.16 tag. The numbered entries after it (starting at
+`[1.6.2]`) are the inherited history of the original CodeGraph project,
+kept for provenance: those version numbers are upstream's, not codegraphV
+releases.
 
 Each release opens with a short **Highlights** list — the handful of things most
 users will notice — followed by the full notes.
@@ -36,6 +38,63 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   pending files elsewhere, with whole-index degraded/recovering banners; `codegraphV_status`
   carries pending and degraded state inline instead. `CODEGRAPHV_WATCH_DEBOUNCE_MS` tunes
   the file-watcher quiet window (default 2000ms, accepted 100–60000ms).
+- Approved codegraphV logo: V-trace mark with two edges, three nodes and a
+  copper diamond node, in `assets/logo/` (mark, dark, mono, lockup,
+  favicon and app-icon variants; usage in `assets/logo/README.md`). The
+  README header uses the light lockup and a transparent dark lockup, and
+  the documentation site uses the same mark in its header and footer,
+  the new favicon and app icon, PNG apple-touch and manifest icons
+  (180, 192 and 512 pixels), a web app manifest, and brand tokens
+  matching the logo palette. The landing hero leads with product
+  advantages; measured accuracy and its limits stay stated in the
+  accuracy section below it. GitHub Pages remains disabled and deploy
+  stays manual-only.
+
+- Site ledger redesign: paper, ink and one teal accent with rust reserved
+  for the failed accuracy gate; full-width headline, trace sheet pairing
+  this site's own import graph with its edge ledger, one primary install
+  action with text links for the rest, radius tokens capped at 2px, no
+  decorative shadow or gradient fill (hatched comparison fills excepted),
+  copy feedback announced to screen readers, and 44px docs navigation
+  targets. Gate checks now reject capsule radius, decorative shadow and
+  gradient fills.
+
+- Site comparison illustration for MCP discovery bytes, discovery token
+  estimates and GT accuracy against the 1.0 gate, each stage labelled by
+  version and measurement date; unmerged slice figures are marked as such.
+  GitHub Pages remains disabled and deploy stays manual-only.
+
+- Documentation-site identity corrected to codegraphV
+  (untadotmy.github.io/codegraphV, UntaDotMy/codegraphV links and star
+  count, native install command instead of the upstream npm package).
+  GitHub Pages is not enabled yet and the site deploy workflow is
+  manual-only, so merging site changes never triggers a deploy.
+
+- CLI `--exact` surface for `query`, `callers`, `callees`, `impact` and
+  `explore`: a `!exact` header with compact labelled `S` symbol and `E` edge
+  assertions, `P[...]` path assertions and `~`-prefixed context lines that
+  assert nothing. The default human-readable output is unchanged. Exact
+  `query` is a status-minimum surface (canonical kind and path lines, or
+  `n=0` when the exact name is absent), exact relations default to a limit
+  of 100, and exact `explore` resolves exact-name symbols anywhere in a long
+  question and asserts the shortest recorded call/instantiation path between
+  a named pair.
+- Exact MCP session profile: `CODEGRAPHV_MCP_EXACT=1` makes the MCP
+  `search`, `callers`, `callees`, `impact` and `explore` tools answer in the
+  compact exact grammar without changing the advertised tool schema or the
+  `initialize` envelope. Exact sessions stay in-process so the profile cannot
+  leak to other clients through a shared daemon; the default MCP surface is
+  unchanged.
+- `SECURITY.md` with supported-version and vulnerability-reporting guidance,
+  and a documentation index in `docs/README.md` separating canonical user
+  documentation from internal, historical and upstream-reference material.
+- Code comment gate: new or changed comment blocks are limited to two
+  lines, summary `//` comments are prohibited, every named parameter
+  requires `@param`, and documentation is mandatory in the same change.
+  Checked on pull-request diffs by the `Code comment gate` workflow, which
+  is advisory at server level until a repository ruleset requires the
+  `code-comments` check; see `docs/code-comment-standard.md` and
+  `CONTRIBUTING.md`.
 - Caller, callee and search results paginate past the 100-row limit cap:
   the MCP `codegraphV_callers`/`codegraphV_callees`/`codegraphV_search`
   tools and the `callers`/`callees`/`query` CLI commands accept
@@ -79,6 +138,31 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   accessor registration with no setter and no rebinding in the file.
   Duplicate or overloaded definitions, setter pairs, rebinding, and
   inherited members still abstain and stay unproven.
+- CLI reads auto-sync before answering: `query`, `explore`, `node`,
+  `callers`, `callees` and `impact` check for changed files and sync
+  (blocking) first when the index is stale. `CODEGRAPHV_NO_AUTO_SYNC=1`
+  opts out and prints a stale-answer warning on stderr instead; a failed
+  auto-sync also warns rather than answering silently from a stale index.
+  `files` and `status` stay read-only, so `status` still reports staleness
+  and a migrated index is not modified by listing it.
+- Exact answers use canonical kind names (for example class, struct,
+  interface, trait, protocol, enum, type alias and union collapse to `type`),
+  one representative `S` line per name in relations and impact with the rest
+  counted as context, call-site lines only for `~at` context, and every call
+  edge inside the depth-2 impact set. Instantiation is asserted as a call
+  edge in exact mode.
+- TypeScript and Java receiver-type propagation: a call on a value whose
+  type is known from a call result, property or getter, container element,
+  local-from-return, `for-of` element, optional parameter or cast now
+  resolves against that propagated type, validated on the type rather than
+  guessed from the name alone. Reindex to pick up the new edges on existing
+  projects.
+- Documentation now states the current accuracy limitation plainly:
+  measured recall 0.7262, precision 0.7993 and completeness 0.7632, below
+  the 1.0 gate. The site content, `BUNDLING.md` and `TELEMETRY.md` describe
+  codegraphV (one Rust executable, x64 release archives, no telemetry)
+  instead of the original project's npm, bundled-runtime and telemetry
+  behaviour.
 
 - Numeric MCP tool properties (`limit`, `depth`, `maxFiles` and the like)
   advertise as bare properties, like the compact `projectPath`. The indexed
@@ -88,7 +172,6 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Release builds now use fat LTO with one codegen unit instead of thin LTO
   with sixteen codegen units, trading longer release build time for a
   smaller binary. Runtime behaviour and output are unchanged.
-
 - The installer's default auto-allow grant is now the single explore tool,
   `mcp__codegraphV__codegraphV_explore`, for Claude Code and Qwen Code,
   instead of every codegraphV tool (`mcp__codegraphV__*` in Claude Code, the
@@ -121,6 +204,16 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A bare call or reference with several same-named declarations and no
+  import, qualifier or positional evidence no longer resolves to an
+  arbitrary namesake in an unrelated directory: when the best
+  guessed-by-name candidate ties with another, or leads only by the
+  exported flag from an unrelated file, it stays unresolved instead
+  of asserting a low-confidence edge.
+  Unique names, proven imports and qualified names, decisive same-file
+  definitions, overload sets, the caller's own copy of a duplicated
+  module, same-directory namesakes and nearby namesakes keep resolving
+  as before. Reindex to drop previously guessed edges.
 - Preact, Solid and Vue JSX components that write `class=` and `for=` are
   covered end to end: the component and the calls inside its element stay
   in the graph, with no stand-in name stored (upstream 1.6.6, #3498).
@@ -128,6 +221,10 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   file before the child has written it: the shell creates the file before
   `ps` runs, so the test now waits for both reported numbers instead of
   failing on an empty read.
+- Exact `impact` on a container target (for example a class) seeds the
+  contained children at depth 0, so callers of a contained method are
+  asserted at their real depth instead of falling back to context even
+  though the call edge exists in the graph.
 - A Go local given a chain that starts with `new(T)` or a struct literal
   now has the type the chain returns, not the type its head writes:
   `sub := new(Route).Host("x").Subrouter()` is a `*Router`, so
@@ -291,15 +388,10 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   do not flood a stronger pair, and a question with no connecting path
   keeps the previous answer.
 
-### Added
-
-- Code comment gate: new or changed comment blocks are limited to two
-  lines, summary `//` comments are prohibited, every named parameter
-  requires `@param`, and documentation is mandatory in the same change.
-  Checked on pull-request diffs by the `Code comment gate` workflow, which
-  is advisory at server level until a repository ruleset requires the
-  `code-comments` check; see `docs/code-comment-standard.md` and
-  `CONTRIBUTING.md`.
+The `Fixes` entries below are inherited from the original project's
+changelog. They predate the codegraphV v0.0.16 tag and are retained for
+provenance; they are not changes made since v0.0.16 and must not be read
+as part of the codegraphV `[Unreleased]` list above.
 
 ### Fixes
 

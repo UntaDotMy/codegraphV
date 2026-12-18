@@ -83,6 +83,15 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertIn("C003", self.codes(self.scan("sample.js", "const run = x => x;\n")))
         self.assertEqual([], self.scan("sample.js", "run(x);\n"))
 
+    def test_site_source_classification(self):
+        self.assertFalse(CHECKER.is_source(Path("page.mdx")))
+        self.assertEqual([], self.scan("tokens.css", "a {\n\tcolor: var(--cgv-ink);\n}\n"))
+        self.assertIn("C002", self.codes(self.scan("tokens.css", "/* Summary explains logic. */\na { color: red; }\n")))
+        self.assertEqual([], self.scan("sample.mjs", "for (const x of y) {}\nfor (let i = 0; i < 3; i++) {}\nif (!x) {}\nwhile (x < 3) {}\n"))
+        self.assertIn("C003", self.codes(self.scan("sample.js", "class S {\n  if(x) {}\n}\n")))
+        self.assertEqual([], self.scan("sample.mjs", "function f() { return (Math.max(1, 2)); }\n"))
+        self.assertIn("C003", self.codes(self.scan("sample.mjs", "function make() { return (x) => x; }\n")))
+
     def test_yaml_comment(self):
         self.assertIn("C002", self.codes(self.scan("ci.yml", "# Explains the job.\nname: ci\n")))
 
