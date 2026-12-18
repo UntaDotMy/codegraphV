@@ -490,8 +490,6 @@ fn find_source_for_emitted_specifier_in(relative_path: &str, language: Language,
 fn resolve_aliased_import(import_path: &str, project_root: &str, language: Language, ctx: &Ctx, from_file: Option<&str>) -> Option<String> {
     let try_with_ext = |base_path: &str| try_with_extensions(base_path, language, ctx);
 
-    // 1. tsconfig/jsconfig paths: the config nearest the importing file (an app of a monorepo
-    //    keeps its own `@/*`), then the project root's.
     let nearest = from_file.and_then(|f| ctx.get_nearest_aliases(f));
     let root_map = ctx.get_project_aliases();
     let mut maps: Vec<Rc<crate::path_aliases::AliasMap>> = Vec::new();
