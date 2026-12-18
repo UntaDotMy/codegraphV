@@ -24,6 +24,18 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Codex CLI can get codegraphV context on your prompt, as Claude Code does (upstream
+  CodeGraph 1.6.7). With Codex chosen, `codegraphV install` offers the prompt hook: one
+  `UserPromptSubmit` entry in `hooks.json` beside Codex's `config.toml`, running the same
+  `codegraphV prompt-hook`. Codex runs a new hook only after you review it with `/hooks`;
+  your other hooks are kept, an entry already there is never rewritten, a refresh neither
+  adds nor removes it, and `codegraphV uninstall` removes only this one. No `hooks.json`
+  is created beside hooks declared in `config.toml`.
+- MCP staleness notices now split pending edits the way upstream does: a banner naming
+  pending files the response references (matched as whole paths) and a compact footer for
+  pending files elsewhere, with whole-index degraded/recovering banners; `codegraphV_status`
+  carries pending and degraded state inline instead. `CODEGRAPHV_WATCH_DEBOUNCE_MS` tunes
+  the file-watcher quiet window (default 2000ms, accepted 100–60000ms).
 - Caller, callee and search results paginate past the 100-row limit cap:
   the MCP `codegraphV_callers`/`codegraphV_callees`/`codegraphV_search`
   tools and the `callers`/`callees`/`query` CLI commands accept

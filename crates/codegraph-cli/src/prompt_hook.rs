@@ -1,9 +1,5 @@
-//! `codegraph prompt-hook` (hidden; src/bin/codegraph.ts): Claude Code's `UserPromptSubmit`
-//! hook. It reads `{prompt, cwd}` JSON on stdin and, when the prompt names an indexed symbol as
-//! code, prints one line naming it and the `codegraphV_explore` call that answers it.
-//!
-//! LOAD-BEARING: it must never break the user's prompt. Every failure path — kill-switch,
-//! prompt naming no indexed symbol, no index, engine error — prints nothing and exits 0.
+//! `codegraphV prompt-hook` (hidden): Claude Code / Codex CLI `UserPromptSubmit` hook reading `{prompt, cwd}` JSON.
+//! It never breaks the prompt: every failure path prints nothing and exits 0.
 use codegraph_core::{
     directory::plan_frontload,
     prompt_hook::{

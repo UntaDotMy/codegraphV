@@ -60,8 +60,8 @@ Everything runs on your machine. The rewrite keeps:
   DeepSeek Harness, Grok Build, Kimi Code, Qoder CLI and Pi.
 - **Automatic sync:** the index follows your edits while an agent session runs, and catches
   up on edits made while no session was running.
-- **The Claude Code prompt hook,** which adds codegraphV context to prompts that name indexed
-  code.
+- **The Claude Code and Codex CLI prompt hook,** which adds codegraphV context to prompts that
+  name indexed code. In Codex, review the new hook once with `/hooks` after installing.
 - **The Claude Code search guard** (new in codegraphV): in an indexed project, a Grep, Glob
   or shell search for an indexed symbol is denied until the agent has asked codegraphV
   about it this session, and the denial names the exact `codegraphV_explore` call to make.
@@ -109,6 +109,16 @@ codegraphV init             # builds .codegraphV/ for this project
 
 Restart the agent once after `codegraphV install`. New projects only need `codegraphV init`.
 
+With Codex CLI chosen, `codegraphV install` also offers the prompt hook: it adds one
+`UserPromptSubmit` entry to `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`), or
+`.codex/hooks.json` for a local install, which Codex applies only in a trusted project. Codex
+runs a new hook only after you review it: open Codex, type `/hooks` and trust the CodeGraphV
+prompt hook. Your other Codex hooks are kept, an entry already there is never rewritten, and
+`codegraphV uninstall` removes only this one. Upgrading does not add it; run
+`codegraphV install` again to be asked. If this layer's hooks are declared in `config.toml`,
+no `hooks.json` is created beside them (Codex warns when a layer uses both);
+`codegraphV install --print-config codex` shows the entry to add there by hand.
+
 ## Coming from the original codegraph
 
 Install codegraphV as above, then run:
@@ -123,7 +133,8 @@ which was still called `codegraph`. It does four things:
 
 1. **Agents:** in every agent's config it removes the original's entries (its MCP server,
    tool permission, prompt hook and instructions block) and writes codegraphV's, including
-   Claude Code's prompt hook. Each file it changes is backed up first to `~/.codegraphV/migrate-backup/`.
+   Claude Code's and Codex CLI's prompt hooks. Each file it changes is backed up first to
+   `~/.codegraphV/migrate-backup/`.
 2. **Indexes:** it moves each project's `.codegraph/` to `.codegraphV/` — the current folder,
    every project Claude Code knows, and any folder you name with `--path`. Nothing is
    re-indexed. A project that already has `.codegraphV/` keeps it.
@@ -452,7 +463,8 @@ come with character pages and a source hash that detects edits between pages.
 | variable | effect |
 |---|---|
 | `CODEGRAPHV_NO_UPDATE_CHECK=1` / `DO_NOT_TRACK=1` | no daily release check |
-| `CODEGRAPHV_NO_PROMPT_HOOK=1` | the Claude prompt hook prints nothing |
+| `CODEGRAPHV_NO_PROMPT_HOOK=1` | the Claude Code / Codex CLI prompt hook prints nothing |
+| `CODEGRAPHV_WATCH_DEBOUNCE_MS` | file-watcher quiet window in ms (default 2000, accepted 100–60000; other values keep the default) |
 | `CODEGRAPHV_GUARD=0` | the Claude search guard allows everything |
 | `CODEGRAPHV_NO_WATCH=1` | no file watching in MCP sessions |
 | `CODEGRAPHV_DAEMON=0` | each session runs its own server instead of the shared one |
