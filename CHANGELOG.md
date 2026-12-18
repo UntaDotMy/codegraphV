@@ -38,6 +38,12 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   2026-12-16, the no-root tools list fell from 545 to 491 o200k tokens
   (508 to 454 cl100k). With a default project the advertised schema is
   unchanged.
+- No-root MCP discovery is more compact: optional numeric and boolean
+  property types are no longer advertised when there is no default
+  project, while tool names, required arguments, enums and the strict
+  `line`/`column` types stay and the handler still validates values,
+  including "true"/"false" boolean strings. The compact no-root tools
+  list falls from 1,902 to 1,703 bytes; indexed discovery is unchanged.
 
 ### Fixed
 
@@ -49,6 +55,12 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a brace initializer no longer nests every later definition inside its
   function. Plain `.m` files read as before. Re-index projects with
   `.mm` files after upgrading. (#3505)
+- A Go local given a chain that starts with `new(T)` or a struct literal
+  now has the type the chain returns, not the type its head writes:
+  `sub := new(Route).Host("x").Subrouter()` is a `*Router`, so
+  `sub.Path(...)` reaches `Router`'s `Path`. The same holds when the
+  chain is broken after its `.`s across lines. A local given the head
+  alone (`x := new(T)`, `x := &T{...}`) keeps the written type.
 - Exact `callers`, `callees`, `impact` and `explore` now treat a function
   handed on as a value as registration context rather than dispatch: it is
   not asserted as a call, not listed as a call site and does not extend
