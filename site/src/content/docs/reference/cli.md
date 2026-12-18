@@ -49,6 +49,10 @@ assertions, `P[...]` path assertions and `~`-prefixed context lines that
 assert nothing. Exact relations default to a limit of 100. A function
 handed on as a value is registration context, not dispatch, and a
 synthesized hop without proven function-value identity stays context.
+Exact `explore` asserts the shortest recorded path between a named pair;
+when no directed path connects the two named symbols, it may assert one
+bridge over one or two unnamed intermediates using only recorded
+call/instantiation edges, with no path line and a closing `~no-path`.
 
 ## Pagination
 

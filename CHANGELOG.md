@@ -26,6 +26,12 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Exact `explore` now bridges a two-symbol question that has no recorded
+  directed path over one or two unnamed intermediates, asserting only the
+  recorded call/instantiation edges on that bridge (one bridge, hub
+  intermediates excluded, reference-only and unproven function-value hops
+  never asserted). No path line is printed, because no directed path was
+  recorded; the answer still ends with `~no-path`.
 - Codex CLI can get codegraphV context on your prompt, as Claude Code does (upstream
   CodeGraph 1.6.7). With Codex chosen, `codegraphV install` offers the prompt hook: one
   `UserPromptSubmit` entry in `hooks.json` beside Codex's `config.toml`, running the same

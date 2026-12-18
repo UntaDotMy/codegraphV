@@ -1,14 +1,18 @@
 //! Per-pair exact explore paths: the best recorded path for every
 //! relevant named source-target pair under a deterministic cap.
 use crate::exact::{
-    best_proximity, edge_label, named_symbols, node_s, question_tokens, shortest_call_path,
-    NamedSymbol, Result,
+    best_proximity, edge_label, follow_edge, named_symbols, node_s, question_tokens,
+    shortest_call_path, NamedSymbol, Result,
 };
 use codegraph_core::CodeGraph;
 use codegraph_types::*;
-use std::collections::HashSet;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 
 const MAX_PAIRS: usize = 4;
+const MAX_BRIDGE_NEIGHBORS: usize = 512;
+const MAX_BRIDGE_DEGREE: usize = 32;
+const MAX_BRIDGE_SCANS: usize = 20_000;
 
 struct PairPath {
     tier: u8,
@@ -114,6 +118,304 @@ fn select_pairs(pairs: Vec<PairPath>) -> (Vec<PairPath>, usize) {
     (selected, truncated)
 }
 
+#[derive(Clone)]
+struct BridgeEdge {
+    from: Node,
+    kind: String,
+    to: Node,
+}
+
+struct Bridge {
+    nodes: Vec<Node>,
+    edges: Vec<BridgeEdge>,
+}
+
+struct SideLink {
+    mid: Node,
+    end: Node,
+    edge: BridgeEdge,
+}
+
+struct BridgeCandidate {
+    score: usize,
+    degree: usize,
+    key: String,
+    bridge: Bridge,
+}
+
+/// @param kind: node kind checked as a bridge intermediate.
+fn is_bridge_hub(kind: &str) -> bool {
+    matches!(kind, "file" | "module" | "import" | "export" | "parameter")
+}
+
+/// @param path: file path scored; @param others: nodes compared against.
+fn capped_proximity(path: &str, others: &[Node]) -> usize {
+    best_proximity(path, others).min(64)
+}
+
+/// @param node: node rendered into a deterministic sort key.
+fn node_key(node: &Node) -> String {
+    format!(
+        "{}\0{}\0{:020}\0{}",
+        node.name, node.file_path, node.start_line, node.id
+    )
+}
+
+/// Asserted call/instantiation edges incident to one node, in recorded direction.
+/// @param cg: indexed graph; @param node: node whose incident edges are read; @param skip_hubs: drop hub neighbours when true.
+fn asserted_neighbors(cg: &CodeGraph, node: &Node, skip_hubs: bool) -> Result<Vec<BridgeEdge>> {
+    let mut edges: Vec<BridgeEdge> = Vec::new();
+    let mut seen: HashSet<(String, String, String)> = HashSet::new();
+    for edge in cg.get_outgoing_edges(&node.id)? {
+        let kind = edge.kind.as_str();
+        if !follow_edge(kind, edge.metadata.as_ref(), false, false) || edge.target == node.id {
+            continue;
+        }
+        if let Some(target) = cg.get_node(&edge.target)? {
+            if skip_hubs && is_bridge_hub(target.kind.as_str()) {
+                continue;
+            }
+            let key = (node.id.clone(), kind.to_string(), target.id.clone());
+            if seen.insert(key) {
+                edges.push(BridgeEdge {
+                    from: node.clone(),
+                    kind: kind.to_string(),
+                    to: target,
+                });
+            }
+        }
+    }
+    for edge in cg.get_incoming_edges(&node.id)? {
+        let kind = edge.kind.as_str();
+        if !follow_edge(kind, edge.metadata.as_ref(), false, false) || edge.source == node.id {
+            continue;
+        }
+        if let Some(source) = cg.get_node(&edge.source)? {
+            if skip_hubs && is_bridge_hub(source.kind.as_str()) {
+                continue;
+            }
+            let key = (source.id.clone(), kind.to_string(), node.id.clone());
+            if seen.insert(key) {
+                edges.push(BridgeEdge {
+                    from: source,
+                    kind: kind.to_string(),
+                    to: node.clone(),
+                });
+            }
+        }
+    }
+    Ok(edges)
+}
+
+/// One link per unnamed intermediate beside a named symbol, nearest definitions first.
+/// @param cg: indexed graph; @param symbol: named symbol on this side; @param other: named symbol on the far side; @param ends: every endpoint definition id.
+fn side_links(
+    cg: &CodeGraph,
+    symbol: &NamedSymbol,
+    other: &NamedSymbol,
+    ends: &HashSet<String>,
+) -> Result<HashMap<String, SideLink>> {
+    let mut links: Vec<SideLink> = Vec::new();
+    for end in &symbol.nodes {
+        for edge in asserted_neighbors(cg, end, true)? {
+            let mid = if edge.from.id == end.id {
+                edge.to.clone()
+            } else {
+                edge.from.clone()
+            };
+            if ends.contains(&mid.id) {
+                continue;
+            }
+            links.push(SideLink {
+                mid,
+                end: end.clone(),
+                edge,
+            });
+        }
+    }
+    links.sort_by(|x, y| {
+        /// @param link: side link ranked.
+        let rank = |link: &SideLink| {
+            (
+                if link.edge.kind == "calls" { 0 } else { 1 },
+                Reverse(capped_proximity(&link.end.file_path, &other.nodes)),
+                node_key(&link.mid),
+                node_key(&link.end),
+            )
+        };
+        rank(x).cmp(&rank(y))
+    });
+    let mut by_mid: HashMap<String, SideLink> = HashMap::new();
+    for link in links {
+        by_mid.entry(link.mid.id.clone()).or_insert(link);
+    }
+    let mut kept: Vec<SideLink> = by_mid.into_values().collect();
+    kept.sort_by(|x, y| {
+        (
+            Reverse(capped_proximity(&x.mid.file_path, &other.nodes)),
+            node_key(&x.mid),
+        )
+            .cmp(&(
+                Reverse(capped_proximity(&y.mid.file_path, &other.nodes)),
+                node_key(&y.mid),
+            ))
+    });
+    kept.truncate(MAX_BRIDGE_NEIGHBORS);
+    Ok(kept
+        .into_iter()
+        .map(|link| (link.mid.id.clone(), link))
+        .collect())
+}
+
+/// @param cg: indexed graph; @param node: intermediate whose asserted degree is counted.
+fn bridge_degree(cg: &CodeGraph, node: &Node) -> Result<usize> {
+    Ok(asserted_neighbors(cg, node, false)?.len())
+}
+
+/// @param mid: intermediate scored; @param a: first named symbol; @param b: second named symbol.
+fn bridge_score(mid: &Node, a: &NamedSymbol, b: &NamedSymbol) -> usize {
+    capped_proximity(&mid.file_path, &a.nodes) + capped_proximity(&mid.file_path, &b.nodes)
+}
+
+/// @param candidates: bridge candidates in any order.
+fn best_bridge(mut candidates: Vec<BridgeCandidate>) -> Option<Bridge> {
+    candidates.sort_by(|x, y| {
+        (Reverse(x.score), x.degree, &x.key).cmp(&(Reverse(y.score), y.degree, &y.key))
+    });
+    candidates.into_iter().next().map(|c| c.bridge)
+}
+
+/// Bridge over one or two unnamed intermediates when no directed path connects the pair.
+/// @param cg: indexed graph; @param a: first named symbol; @param b: second named symbol.
+fn find_bridge(cg: &CodeGraph, a: &NamedSymbol, b: &NamedSymbol) -> Result<Option<Bridge>> {
+    let a_ids: HashSet<String> = a.nodes.iter().map(|n| n.id.clone()).collect();
+    let b_ids: HashSet<String> = b.nodes.iter().map(|n| n.id.clone()).collect();
+    if !a_ids.is_disjoint(&b_ids) {
+        return Ok(None);
+    }
+    let ends: HashSet<String> = a_ids.union(&b_ids).cloned().collect();
+    let left = side_links(cg, a, b, &ends)?;
+    let right = side_links(cg, b, a, &ends)?;
+    let mut candidates: Vec<BridgeCandidate> = Vec::new();
+    for (id, link) in &left {
+        if let Some(far) = right.get(id) {
+            let degree = bridge_degree(cg, &link.mid)?;
+            if degree > MAX_BRIDGE_DEGREE {
+                continue;
+            }
+            candidates.push(BridgeCandidate {
+                score: bridge_score(&link.mid, a, b),
+                degree,
+                key: node_key(&link.mid),
+                bridge: Bridge {
+                    nodes: vec![link.end.clone(), link.mid.clone(), far.end.clone()],
+                    edges: vec![link.edge.clone(), far.edge.clone()],
+                },
+            });
+        }
+    }
+    if !candidates.is_empty() {
+        return Ok(best_bridge(candidates));
+    }
+    let mut left_mids: Vec<&SideLink> = left.values().collect();
+    left_mids.sort_by(|x, y| {
+        (Reverse(bridge_score(&x.mid, a, b)), node_key(&x.mid))
+            .cmp(&(Reverse(bridge_score(&y.mid, a, b)), node_key(&y.mid)))
+    });
+    let mut degrees: HashMap<String, usize> = HashMap::new();
+    let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
+    let mut scans = 0usize;
+    'outer: for link in left_mids {
+        let x_degree = match degrees.get(&link.mid.id) {
+            Some(degree) => *degree,
+            None => {
+                let degree = bridge_degree(cg, &link.mid)?;
+                degrees.insert(link.mid.id.clone(), degree);
+                degree
+            }
+        };
+        if x_degree > MAX_BRIDGE_DEGREE {
+            continue;
+        }
+        for edge in asserted_neighbors(cg, &link.mid, true)? {
+            scans += 1;
+            if scans > MAX_BRIDGE_SCANS {
+                break 'outer;
+            }
+            let far_id = if edge.from.id == link.mid.id {
+                &edge.to.id
+            } else {
+                &edge.from.id
+            };
+            if far_id == &link.mid.id || !seen_pairs.insert((link.mid.id.clone(), far_id.clone()))
+            {
+                continue;
+            }
+            let Some(far) = right.get(far_id) else {
+                continue;
+            };
+            let y_degree = match degrees.get(far_id) {
+                Some(degree) => *degree,
+                None => {
+                    let degree = bridge_degree(cg, &far.mid)?;
+                    degrees.insert(far_id.clone(), degree);
+                    degree
+                }
+            };
+            if y_degree > MAX_BRIDGE_DEGREE {
+                continue;
+            }
+            candidates.push(BridgeCandidate {
+                score: bridge_score(&link.mid, a, b) + bridge_score(&far.mid, a, b),
+                degree: x_degree + y_degree,
+                key: format!("{}\0{}", node_key(&link.mid), node_key(&far.mid)),
+                bridge: Bridge {
+                    nodes: vec![
+                        link.end.clone(),
+                        link.mid.clone(),
+                        far.mid.clone(),
+                        far.end.clone(),
+                    ],
+                    edges: vec![link.edge.clone(), edge, far.edge.clone()],
+                },
+            });
+        }
+    }
+    Ok(best_bridge(candidates))
+}
+
+/// Bridge facts only: no path line, because no directed path was recorded.
+/// @param bridge: bridge nodes and asserted edges to render.
+fn render_bridge(bridge: &Bridge) -> String {
+    let mut body = String::new();
+    let mut n_facts = 0usize;
+    let mut seen_s: HashSet<String> = HashSet::new();
+    for node in &bridge.nodes {
+        let line = node_s(node);
+        if seen_s.insert(line.clone()) {
+            body.push_str(&line);
+            body.push('\n');
+            n_facts += 1;
+        }
+    }
+    let mut seen_e: HashSet<String> = HashSet::new();
+    for edge in &bridge.edges {
+        let line = format!(
+            "E {} -{}-> {}",
+            edge.from.name,
+            edge_label(&edge.kind),
+            edge.to.name
+        );
+        if seen_e.insert(line.clone()) {
+            body.push_str(&line);
+            body.push('\n');
+            n_facts += 1;
+        }
+    }
+    body.push_str("~no-path\n");
+    format!("!exact explore n={n_facts}\n{body}")
+}
+
 /// @param cg: indexed graph; @param query: exact explore question text.
 pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
     let named = named_symbols(cg, query)?;
@@ -145,6 +447,11 @@ pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
         }
     }
     let Some(best_tier) = pairs.iter().map(|p| p.tier).max() else {
+        if named.len() == 2 {
+            if let Some(bridge) = find_bridge(cg, &named[0], &named[1])? {
+                return Ok(render_bridge(&bridge));
+            }
+        }
         return crate::exact::explore(cg, query);
     };
     pairs.retain(|p| p.tier == best_tier);
