@@ -12,7 +12,7 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 fn s_line(name: &str, kind: &str, path: &str, line: u64) -> String {
     format!("S {name} {} {path}:{line}", canonical_kind(kind))
 }
-fn node_s(n: &Node) -> String {
+pub(crate) fn node_s(n: &Node) -> String {
     s_line(&n.name, n.kind.as_str(), &n.file_path, n.start_line as u64)
 }
 fn value_s(v: &Value) -> String {
@@ -83,6 +83,26 @@ fn dispatch_tier(e: &Value) -> u8 {
 fn is_asserted_call(kind: &str, metadata: Option<&Metadata>) -> bool {
     is_call_kind(kind) && !is_unproven_fnref_metadata(metadata)
 }
+/// @param kind: edge kind; @param metadata: edge metadata, when present; @param wide: follow context edges when true; @param overrides: follow recorded overrides edges when true.
+pub(crate) fn follow_edge(
+    kind: &str,
+    metadata: Option<&Metadata>,
+    wide: bool,
+    overrides: bool,
+) -> bool {
+    is_asserted_call(kind, metadata)
+        || (wide
+            && (matches!(
+                kind,
+                "references"
+                    | "type_of"
+                    | "returns"
+                    | "extends"
+                    | "implements"
+                    | "decorates"
+                    | "navigates"
+            ) || (overrides && kind == "overrides")))
+}
 /// Container kinds whose contained children share the container's
 /// impact depth. Mirrors `is_impact_container` in the graph traversal
 /// (`get_impact_radius_bounded`): a class target's methods sit at
@@ -106,7 +126,7 @@ fn is_assertion_kind(kind: &str) -> bool {
     matches!(canonical_kind(kind), "function" | "method" | "type" | "macro")
 }
 /// Edge label asserted in exact facts: instantiating a type is a call.
-fn edge_label(kind: &str) -> &str {
+pub(crate) fn edge_label(kind: &str) -> &str {
     if kind == "instantiates" { "calls" } else { kind }
 }
 fn is_test_path(path: &str) -> bool {
@@ -514,12 +534,12 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
 
 /// One exact-name symbol mentioned in an explore question, with every
 /// definition the graph holds for that name (overloads included).
-struct NamedSymbol {
-    name: String,
-    nodes: Vec<Node>,
-    precise: bool,
-    occurrences: usize,
-    first: usize,
+pub(crate) struct NamedSymbol {
+    pub(crate) name: String,
+    pub(crate) nodes: Vec<Node>,
+    pub(crate) precise: bool,
+    pub(crate) occurrences: usize,
+    pub(crate) first: usize,
 }
 
 fn is_endpoint_kind(kind: &str) -> bool {
@@ -557,7 +577,7 @@ fn proximity(path: &str, other: &str) -> usize {
         .take_while(|(a, b)| a == b)
         .count()
 }
-fn best_proximity(path: &str, others: &[Node]) -> usize {
+pub(crate) fn best_proximity(path: &str, others: &[Node]) -> usize {
     others.iter().map(|n| proximity(path, &n.file_path)).max().unwrap_or(0)
 }
 
@@ -565,7 +585,7 @@ fn best_proximity(path: &str, others: &[Node]) -> usize {
 /// their last segment added as its own token. No small token cap: a long
 /// natural-language question names its second symbol late, and dropping
 /// it was the Lane B long-query failure.
-fn question_tokens(query: &str) -> Vec<String> {
+pub(crate) fn question_tokens(query: &str) -> Vec<String> {
     let chars: Vec<char> = query.chars().collect();
     let ident_start = |c: char| c.is_alphabetic() || c == '_' || c == '$';
     let ident_char = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
@@ -623,7 +643,7 @@ fn precise_token(token: &str) -> bool {
             .any(|(a, b)| a.is_lowercase() && b.is_uppercase())
 }
 
-fn named_symbols(cg: &CodeGraph, query: &str) -> Result<Vec<NamedSymbol>> {
+pub(crate) fn named_symbols(cg: &CodeGraph, query: &str) -> Result<Vec<NamedSymbol>> {
     let tokens = question_tokens(query);
     let mut order: Vec<String> = Vec::new();
     let mut stats: HashMap<String, (usize, usize)> = HashMap::new(); // first, count
@@ -669,12 +689,13 @@ fn named_symbols(cg: &CodeGraph, query: &str) -> Result<Vec<NamedSymbol>> {
     Ok(named)
 }
 
-/// @param cg: indexed graph; @param sources: starting definitions; @param targets: target definition ids; @param wide: follow context edges when true.
-fn shortest_call_path(
+/// @param cg: indexed graph; @param sources: starting definitions; @param targets: target definition ids; @param wide: follow context edges when true; @param overrides: follow recorded overrides edges when true.
+pub(crate) fn shortest_call_path(
     cg: &CodeGraph,
     sources: &[Node],
     targets: &HashSet<String>,
     wide: bool,
+    overrides: bool,
 ) -> Result<Option<Vec<(Node, Option<String>)>>> {
     const MAX_DEPTH: usize = 12;
     const VISIT_CAP: usize = 20_000;
@@ -706,18 +727,7 @@ fn shortest_call_path(
         let mut next: Vec<(Node, String)> = Vec::new();
         for edge in cg.get_outgoing_edges(&id)? {
             let kind = edge.kind.as_str();
-            let follow = is_asserted_call(kind, edge.metadata.as_ref())
-                || (wide
-                    && matches!(
-                        kind,
-                        "references"
-                            | "type_of"
-                            | "returns"
-                            | "extends"
-                            | "implements"
-                            | "decorates"
-                            | "navigates"
-                    ));
+            let follow = follow_edge(kind, edge.metadata.as_ref(), wide, overrides);
             if !follow || parent.contains_key(&edge.target) {
                 continue;
             }
@@ -737,7 +747,8 @@ fn shortest_call_path(
             let rank = |kind: &str| match kind {
                 "calls" => 0,
                 "instantiates" => 1,
-                _ => 2,
+                "overrides" => 2,
+                _ => 3,
             };
             (rank(&a.1), &a.0.name, &a.0.file_path, a.0.start_line, &a.0.id)
                 .cmp(&(rank(&b.1), &b.0.name, &b.0.file_path, b.0.start_line, &b.0.id))
@@ -804,7 +815,7 @@ pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
                                         .cmp(&(&y.file_path, y.start_line, &y.id))
                                 })
                         });
-                        if let Some(path) = shortest_call_path(cg, &sources, &targets, wide)? {
+                        if let Some(path) = shortest_call_path(cg, &sources, &targets, wide, false)? {
                             if tier_best.as_ref().is_none_or(|p| path.len() < p.len()) {
                                 tier_best = Some(path);
                             }
@@ -973,5 +984,19 @@ pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
         Ok(format!("!exact explore n={n_facts} truncated={truncated}\n{body}"))
     } else {
         Ok(format!("!exact explore n={n_facts}\n{body}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::follow_edge;
+
+    #[test]
+    fn overrides_only_followed_in_wide_traversal_when_enabled() {
+        assert!(!follow_edge("overrides", None, false, true));
+        assert!(!follow_edge("overrides", None, true, false));
+        assert!(follow_edge("overrides", None, true, true));
+        assert!(follow_edge("calls", None, false, false));
+        assert!(!follow_edge("contains", None, true, true));
     }
 }

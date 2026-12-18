@@ -73,6 +73,9 @@ fn two_pairs_sharing_a_middle_node_each_assert_their_path() {
         "{text}"
     );
     assert_eq!(text.matches("S shared_mid ").count(), 1, "{text}");
+    assert_eq!(text.lines().filter(|l| l.starts_with("P[")).count(), 2, "{text}");
+    assert!(!text.contains("alpha_src -> shared_mid -> delta_dst"), "{text}");
+    assert!(!text.contains("gamma_src -> shared_mid -> beta_dst"), "{text}");
     assert!(!text.contains("~no-path"), "{text}");
 }
 
@@ -122,10 +125,10 @@ fn pair_cap_is_small_deterministic_and_honestly_truncated() {
     let again = explore(dir.path(), home.path(), query);
     assert_eq!(text, again, "cap selection must be deterministic");
     let paths = text.lines().filter(|l| l.starts_with("P[")).count();
-    assert!(paths <= 4, "asserted {paths} paths: {text}");
+    assert_eq!(paths, 1, "redundant subpaths asserted: {text}");
     assert!(
-        text.contains("truncated="),
-        "dropped pairs not counted: {text}"
+        !text.contains("truncated="),
+        "redundant subpaths counted as dropped: {text}"
     );
     assert!(
         text.contains("P[calls] node_a -> node_b -> node_c -> node_d -> node_e -> node_f"),
@@ -161,4 +164,36 @@ fn no_recorded_edge_means_no_invented_shortcut() {
     assert!(text.contains("~no-path"), "{text}");
     assert!(!text.lines().any(|l| l.starts_with("P[")), "{text}");
     assert!(!text.lines().any(|l| l.starts_with("E ")), "{text}");
+}
+
+const DIRECT: &str = "def leaf_one():\n    return 1\ndef leaf_two():\n    return 2\ndef leaf_three():\n    return 3\ndef leaf_four():\n    return 4\ndef mid_node():\n    return leaf_one()\ndef top_node():\n    return mid_node() + leaf_two() + leaf_three() + leaf_four()\n";
+
+#[test]
+fn direct_pairs_do_not_starve_the_multihop_path() {
+    let (dir, home) = project(&[("direct.py", DIRECT)]);
+    let text = explore(
+        dir.path(),
+        home.path(),
+        "top_node leaf_one leaf_two leaf_three leaf_four mid_node",
+    );
+    assert!(
+        text.contains("P[calls] top_node -> mid_node -> leaf_one"),
+        "{text}"
+    );
+    assert!(text.contains("E top_node -calls-> leaf_four"), "{text}");
+}
+
+#[test]
+fn qualified_name_and_last_segment_are_one_pair() {
+    let (dir, home) = project(&[("shared.py", SHARED)]);
+    let text = explore(
+        dir.path(),
+        home.path(),
+        "how does shared.alpha_src reach beta_dst and gamma_src reach delta_dst",
+    );
+    assert_eq!(text.lines().filter(|l| l.starts_with("P[")).count(), 2, "{text}");
+    assert!(
+        text.contains("P[calls] alpha_src -> shared_mid -> beta_dst"),
+        "{text}"
+    );
 }
