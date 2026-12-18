@@ -106,7 +106,7 @@ fn real_imported_and_qualified_types_still_link_once_per_occurrence() {
     let edges = reference_edges(&cg);
     assert_eq!(count(&edges, "constrained -> Real@"), 2, "{edges:?}");
     assert_eq!(count(&edges, "-> Real@"), 12, "{edges:?}");
-    assert_eq!(count(&edges, "qualified -> ns::Shape@"), 2, "{edges:?}");
+    assert_eq!(count(&edges, "qualified -> Shape@"), 2, "{edges:?}");
     let mut deduped = edges.clone();
     deduped.dedup();
     assert_eq!(edges, deduped, "duplicate reference edges: {edges:?}");

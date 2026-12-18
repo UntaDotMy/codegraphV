@@ -2560,18 +2560,25 @@ impl<'t> Walker<'t> {
                 if let Some(ty) = node.child_by_field_name("type") {
                     self.extract_type_refs_bound(ty, from_row, bound);
                 }
+                if let Some(alias) = node.child_by_field_name("alias") {
+                    let mut inner = bound.clone();
+                    if let Some(name) = self.declared_type_name(node) {
+                        inner.insert(name);
+                    }
+                    self.extract_type_refs_bound(alias, from_row, &inner);
+                }
             }
             "infer_type" => {
                 for i in 0..node.named_child_count() {
                     let Some(child) = node.named_child(i) else {
                         continue;
                     };
-                    if Some(child.id()) != node.child_by_field_name("name").map(|n| n.id()) {
+                    if Some(child.id()) != self.declared_type_name_node(node).map(|n| n.id()) {
                         self.extract_type_refs_bound(child, from_row, bound);
                     }
                 }
             }
-            "object_type" => {
+            "index_signature" => {
                 let clause = (0..node.named_child_count())
                     .filter_map(|i| node.named_child(i))
                     .find(|c| c.kind() == "mapped_type_clause");
@@ -2648,9 +2655,19 @@ impl<'t> Walker<'t> {
 
     /// @param node: type_parameter, mapped_type_clause or infer_type declaring a name.
     fn declared_type_name(&self, node: Node<'t>) -> Option<String> {
-        node.child_by_field_name("name")
+        self.declared_type_name_node(node)
             .map(|n| self.text(n).to_string())
             .filter(|n| !n.is_empty())
+    }
+
+    /// @param node: declaration whose name node is read; infer has no name field.
+    fn declared_type_name_node(&self, node: Node<'t>) -> Option<Node<'t>> {
+        if node.kind() == "infer_type" {
+            return (0..node.named_child_count())
+                .filter_map(|i| node.named_child(i))
+                .find(|c| c.kind() == "type_identifier");
+        }
+        node.child_by_field_name("name")
     }
 
     /// @param params: a type_parameters node whose declared names are collected.
@@ -2707,7 +2724,7 @@ impl<'t> Walker<'t> {
                     bound.extend(self.type_parameter_names(params));
                 }
             }
-            if ancestor.kind() == "object_type" {
+            if ancestor.kind() == "index_signature" {
                 let clause = (0..ancestor.named_child_count())
                     .filter_map(|i| ancestor.named_child(i))
                     .find(|c| c.kind() == "mapped_type_clause");
