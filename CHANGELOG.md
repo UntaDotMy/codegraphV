@@ -51,6 +51,13 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `last_reviewed` means no review is recorded in the document itself,
   and `next_review` is a proposal from the generated date plus the
   entry's review cadence.
+- PHP web-root inference (upstream #3298): an include appended to
+  `$_SERVER['DOCUMENT_ROOT']` now links to its file under the web root
+  `codegraph.json` names with `webRoot`, or under the folder worked out
+  from a project's own includes only on clear evidence (at least three
+  different paths placed on files, at twice any rival folder's count).
+  With neither, such an include abstains and links nothing rather than
+  guessing a relative file. Re-index PHP projects after upgrading.
 
 ### Security
 
