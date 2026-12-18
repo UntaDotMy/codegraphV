@@ -517,7 +517,6 @@ impl CodeGraph {
         if !self.has_rebuild_lock.replace(false) && self.file_lock.borrow_mut().acquire().is_err() {
             return Ok(Self::failed_index_result("Could not acquire file lock - another process may be indexing"));
         }
-        // Held from here: the guard releases on every exit, early `?` included.
         let _lock_guard = FileLockGuard(&self.file_lock);
 
         // Fast-init: on a COMPLETELY fresh DB, trade crash-durability for speed during the bulk
@@ -847,8 +846,8 @@ impl CodeGraph {
         Ok(stats)
     }
 
-    /// Sync with the current file state (incremental update). Errors with
-    /// [`CodeGraphError::LockUnavailable`] if the cross-process write lock is unavailable.
+    /// Sync incrementally; errors with [`CodeGraphError::LockUnavailable`] when the write lock is held or a
+    /// freshly recreated database is still in its grace window. @param options: sync options. @param on_progress: progress callback.
     pub fn sync(&mut self, options: &IndexOptions, mut on_progress: Option<ProgressFn<'_>>) -> Result<SyncResult> {
         if self.indexing.get() {
             return Err(CodeGraphError::other("An index or sync is already running on this CodeGraphV instance"));
@@ -866,8 +865,6 @@ impl CodeGraph {
         }
         let mut options = options.clone();
         if self.pending_full_reconcile.get() {
-            // A rebuild holds the write lock until its first `index_all` ends, so this state means
-            // it ended early or was abandoned: step aside for the grace window, then reconcile.
             if self.get_index_state().is_none() && self.is_freshly_recreated() {
                 self.file_lock.borrow_mut().release();
                 return Err(lock_unavailable("A rebuild of this index is in progress; retry when it finishes.".to_string()));

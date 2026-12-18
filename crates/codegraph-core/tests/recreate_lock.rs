@@ -11,6 +11,7 @@ fn fixture() -> tempfile::TempDir {
     d
 }
 
+/// The rebuild lock path. @param root: project root.
 fn lock_path(root: &str) -> PathBuf {
     Path::new(root).join(".codegraphV/codegraph.lock")
 }
@@ -55,7 +56,6 @@ fn index_all_early_error_releases_the_rebuild_lock() {
     CodeGraph::init_and_index(root, None).unwrap().close();
     let mut cg = CodeGraph::recreate(root).unwrap();
     assert!(lock_path(root).exists(), "the rebuild lock is held");
-    // The node/edge count is index_all's first fallible step under the lock.
     cg.store().conn().execute_batch("ALTER TABLE nodes RENAME TO nodes_gone;").unwrap();
     let err = cg
         .index_all(&IndexOptions::default(), None, None)
