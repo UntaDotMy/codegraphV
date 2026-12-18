@@ -68,8 +68,14 @@ fn kept_by_line(
     if nodes.len() < KEEP_FROM_NODES {
         return enclosing_scan(nodes, line, accept);
     }
+    // @param kept: cached answers by node list.
+    let answer = |kept: &mut HashMap<usize, KeptByLine>| kept_answer(kept, nodes, line, accept);
+    cache.with_borrow_mut(answer)
+}
+
+/// @param kept: cached answers by node list; @param nodes: file nodes; @param line: queried line; @param accept: accepted node kind.
+fn kept_answer(kept: &mut HashMap<usize, KeptByLine>, nodes: &NodeList, line: u32, accept: fn(NodeKind) -> bool) -> Option<NodeRef> {
     let key = Rc::as_ptr(nodes) as usize;
-    let mut kept = cache.borrow_mut();
     if !kept.contains_key(&key) && kept.len() >= 1024 && kept.len().is_power_of_two() {
         let mut dead = Vec::new();
         for (kept_key, entry) in kept.iter() {

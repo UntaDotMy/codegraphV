@@ -233,7 +233,7 @@ pub fn event_emitter_edges(ctx: &Ctx) -> Vec<Edge> {
         let emits = first_of_each(channel_emits, emit_key);
         let ons = first_of_each(channel_ons, on_key);
         for e in emits {
-            for o in ons {
+            for o in &ons {
                 let d = &e.dispatcher.id;
                 let h = &o.handler.id;
                 if d == h {
