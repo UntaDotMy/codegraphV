@@ -395,6 +395,7 @@ impl ToolHandler {
         text.push_str(&result.message());
         ToolResult { not_found: result.not_found, ..ToolResult::text(text) }
     }
+    /// @param cg: indexed graph; @param name: tool name; @param args: tool arguments.
     fn dispatch(
         &mut self,
         cg: &CodeGraph,
@@ -444,7 +445,7 @@ impl ToolHandler {
                         Ok(s) => s,
                         Err(e) => return Ok(e),
                     };
-                    return Ok(ToolResult::text(crate::exact::explore(cg, query)?));
+                    return Ok(ToolResult::text(crate::exact_paths::explore(cg, query)?));
                 }
                 _ => {}
             }
