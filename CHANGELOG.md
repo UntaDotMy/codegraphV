@@ -26,6 +26,15 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Silent 18-second product video on the documentation-site landing hero and
+  in the README, where the poster links to the Pages-hosted MP4: callers,
+  callees and impact answered from the index, with compact MCP discovery
+  labelled in the video (1,573 B discovery under a 1,703 B budget). The
+  Pages deploy workflow now also runs on pushes to `main` that touch
+  `site/**` or the workflow itself, alongside manual dispatch; enabling
+  GitHub Pages remains a separate step, so nothing deploys until Pages is
+  switched on. The code-comment gate now treats media files (video and
+  audio) as non-source, like images, instead of scanning their bytes.
 - Codex CLI can get codegraphV context on your prompt, as Claude Code does (upstream
   CodeGraph 1.6.7). With Codex chosen, `codegraphV install` offers the prompt hook: one
   `UserPromptSubmit` entry in `hooks.json` beside Codex's `config.toml`, running the same

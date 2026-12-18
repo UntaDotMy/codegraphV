@@ -143,12 +143,21 @@ for (const file of ['public/favicon.svg', 'public/favicon-16.svg',
 	'public/icon-192.png', 'public/icon-512.png', 'public/site.webmanifest']) {
 	if (!allSources.includes(file)) fail(`missing brand asset ${file}`);
 }
+for (const file of ['public/video/codegraphV.mp4',
+	'public/video/codegraphV-poster.png']) {
+	if (!allSources.includes(file)) fail(`missing video asset ${file}`);
+}
 if (!logoMark.includes('aria-hidden="true"') || logoMark.includes('aria-label')) {
 	fail('LogoMark must be aria-hidden inside labelled links');
 }
 const landing = read('src/pages/index.astro');
 for (const stale of ['facts.version', 'facts.platforms', 'facts.gateStatus']) {
 	if (landing.includes(stale)) fail(`landing hero must lead with advantages, found ${stale}`);
+}
+for (const needle of ['${base}/video/codegraphV.mp4',
+	'${base}/video/codegraphV-poster.png', 'preload="metadata"',
+	'aria-label="18-second silent codegraphV demo']) {
+	if (!landing.includes(needle)) fail(`landing video missing ${needle}`);
 }
 const astroConfig = read('astro.config.mjs');
 if (!astroConfig.includes("borderRadius: '2px'") || astroConfig.includes('14px')) {
