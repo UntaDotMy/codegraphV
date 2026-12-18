@@ -465,7 +465,7 @@ before proven function values before other references, before any limit
 applies. Exact `explore` resolves exact-name symbols anywhere in a long
 question and asserts the shortest recorded call/instantiation path between a
 named pair; when no directed path connects the two named symbols, exact
-`explore` may assert one bridge over one or two unnamed intermediates using
+`explore` may assert one local bridge over one or two unnamed intermediates using
 only recorded call/instantiation edges, with no path line and a closing
 `~no-path`. Exact relation commands default to a limit of 100 rather than
 the human surface's 20. For MCP, `CODEGRAPHV_MCP_EXACT=1` selects an exact

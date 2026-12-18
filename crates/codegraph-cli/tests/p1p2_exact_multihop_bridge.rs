@@ -35,7 +35,9 @@ fn project(files: &[(&str, &str)]) -> (tempfile::TempDir, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
     for (name, body) in files {
-        std::fs::write(dir.path().join(name), body).unwrap();
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
     }
     let init = binary(dir.path(), home.path())
         .args(["init", "--yes", "."])
@@ -179,5 +181,28 @@ fn unproven_fnref_bridge_is_not_asserted() {
     );
     assert!(!text.contains("S shared_mid "), "bridge asserted: {text}");
     assert!(!text.lines().any(|l| l.starts_with("P[")), "{text}");
+    assert!(text.contains("~no-path"), "{text}");
+}
+
+#[test]
+fn remote_common_callee_does_not_bridge_the_pair() {
+    let (dir, home) = project(&[
+        ("pkg/shared.py", "def shared_mid():\n    return 1\n"),
+        (
+            "pkg/alpha.py",
+            "from pkg.shared import shared_mid\n\ndef alpha_src():\n    return shared_mid()\n",
+        ),
+        (
+            "other/beta.py",
+            "from pkg.shared import shared_mid\n\ndef beta_dst():\n    return shared_mid()\n",
+        ),
+    ]);
+    let text = explore(
+        dir.path(),
+        home.path(),
+        "how does alpha_src reach beta_dst",
+    );
+    assert!(!text.contains("shared_mid"), "remote bridge asserted: {text}");
+    assert!(!text.lines().any(|l| l.starts_with("E ")), "{text}");
     assert!(text.contains("~no-path"), "{text}");
 }

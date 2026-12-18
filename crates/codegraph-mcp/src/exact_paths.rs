@@ -277,6 +277,13 @@ fn bridge_score(mid: &Node, a: &NamedSymbol, b: &NamedSymbol) -> usize {
     capped_proximity(&mid.file_path, &a.nodes) + capped_proximity(&mid.file_path, &b.nodes)
 }
 
+/// A bridge intermediate must sit in an endpoint neighbourhood, not merely share a root.
+/// @param mid: intermediate checked; @param a: first named symbol; @param b: second named symbol.
+fn is_local_bridge(mid: &Node, a: &NamedSymbol, b: &NamedSymbol) -> bool {
+    capped_proximity(&mid.file_path, &a.nodes) >= 2
+        || capped_proximity(&mid.file_path, &b.nodes) >= 2
+}
+
 /// @param candidates: bridge candidates in any order.
 fn best_bridge(mut candidates: Vec<BridgeCandidate>) -> Option<Bridge> {
     candidates.sort_by(|x, y| {
@@ -299,6 +306,9 @@ fn find_bridge(cg: &CodeGraph, a: &NamedSymbol, b: &NamedSymbol) -> Result<Optio
     let mut candidates: Vec<BridgeCandidate> = Vec::new();
     for (id, link) in &left {
         if let Some(far) = right.get(id) {
+            if !is_local_bridge(&link.mid, a, b) {
+                continue;
+            }
             let degree = bridge_degree(cg, &link.mid)?;
             if degree > MAX_BRIDGE_DEGREE {
                 continue;
@@ -334,7 +344,7 @@ fn find_bridge(cg: &CodeGraph, a: &NamedSymbol, b: &NamedSymbol) -> Result<Optio
                 degree
             }
         };
-        if x_degree > MAX_BRIDGE_DEGREE {
+        if x_degree > MAX_BRIDGE_DEGREE || !is_local_bridge(&link.mid, a, b) {
             continue;
         }
         for edge in asserted_neighbors(cg, &link.mid, true)? {
@@ -362,7 +372,7 @@ fn find_bridge(cg: &CodeGraph, a: &NamedSymbol, b: &NamedSymbol) -> Result<Optio
                     degree
                 }
             };
-            if y_degree > MAX_BRIDGE_DEGREE {
+            if y_degree > MAX_BRIDGE_DEGREE || !is_local_bridge(&far.mid, a, b) {
                 continue;
             }
             candidates.push(BridgeCandidate {
