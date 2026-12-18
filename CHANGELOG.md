@@ -22,8 +22,24 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Caller, callee and search results paginate past the 100-row limit cap:
+  the MCP `codegraphV_callers`/`codegraphV_callees`/`codegraphV_search`
+  tools and the `callers`/`callees`/`query` CLI commands accept
+  `offset`/`--offset` (default 0), text answers name the exact next offset
+  (`Showing 1-100 of 106; pass offset 100 for the next page.`), relation
+  JSON answers carry `offset` and `nextOffset`, and non-test caller/callee
+  rows sort before test rows within each relation rank. `files` and
+  `impact` take no `limit`, so they take no `offset` either: narrow them
+  with `path`/`pattern`/`maxDepth` and `file`/`depth`.
+
 ### Changed
 
+- Numeric MCP tool properties (`limit`, `depth`, `maxFiles` and the like)
+  advertise as bare properties, like the compact `projectPath`, so adding
+  the typed `offset` (integer, minimum 0) keeps the tools list inside its
+  compact size budget; the server still parses and clamps numeric values.
 - The MCP `initialize` envelope no longer carries an inline `serverInfo`
   icon. The base64 SVG icon was optional in MCP and cost 386 o200k / 449
   cl100k tokens in every session (measured 2026-12-16); `serverInfo` now
@@ -38,9 +54,21 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   2026-12-16, the no-root tools list fell from 545 to 491 o200k tokens
   (508 to 454 cl100k). With a default project the advertised schema is
   unchanged.
+- No-root MCP discovery is more compact: optional numeric and boolean
+  property types are no longer advertised when there is no default
+  project, while tool names, required arguments, enums and the strict
+  `line`/`column` types stay and the handler still validates values,
+  including "true"/"false" boolean strings. The compact no-root tools
+  list falls from 1,902 to 1,703 bytes; indexed discovery is unchanged.
 
 ### Fixed
 
+- A Go local given a chain that starts with `new(T)` or a struct literal
+  now has the type the chain returns, not the type its head writes:
+  `sub := new(Route).Host("x").Subrouter()` is a `*Router`, so
+  `sub.Path(...)` reaches `Router`'s `Path`. The same holds when the
+  chain is broken after its `.`s across lines. A local given the head
+  alone (`x := new(T)`, `x := &T{...}`) keeps the written type.
 - TypeScript receiver propagation now reads a function-typed property
   member (`make: () => Shape` on an interface or type alias, inherited
   included) and a plain type alias (`type Api = Maker`), so a local set

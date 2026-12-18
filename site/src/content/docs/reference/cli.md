@@ -14,12 +14,12 @@ codegraph sync [path]             # Incremental update (--quiet)
 codegraph status [path]           # Show statistics (--json)
 codegraph ui [path]               # Open the browser viewer (not released yet — see below)
 codegraph unlock [path]           # Remove a stale lock file that's blocking indexing
-codegraph query <search>          # Search symbols (--kind, --limit, --json)
+codegraph query <search>          # Search symbols (--kind, --limit, --offset, --json)
 codegraph explore <query>         # Relevant symbols' source + call paths in one shot (same output as the codegraph_explore MCP tool)
 codegraph node <symbol|file>      # One symbol's source + callers, or read a file with line numbers (same output as codegraph_node)
 codegraph files [path]            # Show file structure (--format, --filter, --pattern, --max-depth, --json)
-codegraph callers <symbol>        # Find what calls a function/method (--limit, --json)
-codegraph callees <symbol>        # Find what a function/method calls (--limit, --json)
+codegraph callers <symbol>        # Find what calls a function/method (--limit, --offset, --json)
+codegraph callees <symbol>        # Find what a function/method calls (--limit, --offset, --json)
 codegraph impact <symbol>         # Analyze what code is affected by changing a symbol (--depth, --json)
 codegraph affected [files...]     # Find test files affected by changes (see below)
 codegraph daemon                  # Manage background daemons — pick one to stop (alias: daemons)
@@ -44,6 +44,13 @@ codegraph query UserService --kind class --limit 10
 codegraph callers handleRequest --json
 codegraph impact AuthMiddleware --depth 3
 ```
+
+In codegraphV, `query`, `callers` and `callees` page with `--limit` plus
+`--offset` (default 0) past the 100-row cap; a truncated answer names the
+exact next offset, and relation JSON carries `offset` and `nextOffset`.
+Non-test caller/callee rows sort before test rows within each relation
+rank. `files` and `impact` take no `--limit`, so no `--offset`: narrow
+them with `--pattern`/`--max-depth` and `--file`/`--depth`.
 
 `explore` and `node` are the CLI faces of the `codegraph_explore` and `codegraph_node` MCP tools — same output — so subagents and non-MCP harnesses can reach the graph from a shell.
 
