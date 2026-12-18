@@ -3021,7 +3021,14 @@ def mask_doc_code(doc):
                         depth += -1 if inner.group(1) else 1
                         if not depth:
                             end = inner.end(); break
-                out.append(source[index:match.start()]); out.append(re.sub(r"[^\n]", " ", source[match.start():end])); index = end; continue
+                segment = source[match.start():end]
+                breakout = re.search(r"<(div|p|span|blockquote|pre|ul|ol|li|table|form|h1|h2|h3|h4|h5|h6|section|article|header|footer|nav|main|figure|dl|fieldset|address|font|center|menu|search|summary|details|dialog)(?=[\s/>])", segment, flags=re.I)
+                out.append(source[index:match.start()])
+                if breakout and not any(name in {"div", "span", "section"} for name, _ in stack):
+                    out.append(re.sub(r"[^\n]", " ", segment[:breakout.start()]) + segment[breakout.start():])
+                else:
+                    out.append(re.sub(r"[^\n]", " ", segment))
+                index = end; continue
             if match.group(1):
                 for pos in range(len(stack) - 1, -1, -1):
                     if stack[pos][0] == tag:
@@ -3140,13 +3147,13 @@ def mask_doc_code(doc):
                 elif name not in void:
                     seen_start += 1
                 scan = inner.end()
-                if not inner.group(1) and name not in void and not inner.group(0).endswith("/>"):
+                if not inner.group(1) and name not in void and not (inner.group(0).endswith("/>") and name in {"math", "svg", "foreignobject", "mtext", "mi", "mo", "mn", "ms", "annotation-xml", "defs"}):
                     inner_counts[name] = inner_counts.get(name, 0) + 1
                 if inner.group(1) and name != tag and not scope_depth and name in [n for n, _ in stack] and not inner_counts.get(name):
                     end = inner.start(); break
                 if inner.group(1) and inner_counts.get(name):
                     inner_counts[name] -= 1
-                if inner.group(1) and name in {"section", "article", "div", "span", "main", "header", "footer", "nav"}:
+                if inner.group(1):
                     inner_counts = {k: v for k, v in inner_counts.items() if k == name}
                 if name != tag or scope_depth:
                     continue
