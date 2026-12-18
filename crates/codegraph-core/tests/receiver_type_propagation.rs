@@ -412,6 +412,179 @@ fn java_generic_field_element_chain() {
     c.finish();
 }
 
+/// Function-typed property and alias locals type by the member return
+/// (upstream 5c902e3e); outside library/DOM locals abstain (8184f026, 6fcc19ba).
+#[test]
+fn ts_function_typed_property_alias_and_outside_locals() {
+    let fx = index(&[
+        (
+            "src/shapes.ts",
+            "export interface Shape {\n\tarea(): number;\n}\n\
+             export class Maker {\n\tmake(): Shape {\n\t\treturn {area: () => 1};\n\t}\n}\n\
+             export type MakerFn = {\n\tmake: () => Shape;\n};\n\
+             export interface PropApi {\n\tmake: () => Shape;\n}\n\
+             export interface SubApi extends PropApi {\n\tother(): void;\n}\n\
+             export type MakerAlias = Maker;\n\
+             export type ApiAlias = PropApi;\n",
+        ),
+        (
+            "src/other.ts",
+            "export class Circle {\n\tarea(): number {\n\t\treturn 1;\n\t}\n}\n",
+        ),
+        (
+            "src/use.ts",
+            "import {Maker, type MakerFn, type PropApi, type SubApi, type MakerAlias, type ApiAlias} from './shapes';\n\
+             export function viaProperty(m: MakerFn) {\n\tconst s = m.make();\n\treturn s.area();\n}\n\
+             export function property(m: PropApi) {\n\tconst s = m.make();\n\treturn s.area();\n}\n\
+             export function inheritedProperty(m: SubApi) {\n\tconst s = m.make();\n\treturn s.area();\n}\n\
+             export function aliased(m: MakerAlias) {\n\tconst s = m.make();\n\treturn s.area();\n}\n\
+             export function apiAliased(m: ApiAlias) {\n\tconst s = m.make();\n\treturn s.area();\n}\n\
+             export function chainProperty(m: PropApi) {\n\treturn m.make().area();\n}\n\
+             export function multiHop(m: Maker) {\n\tconst s = m.make();\n\treturn s.area();\n}\n",
+        ),
+    ]);
+    let mut c = Checks::default();
+    c.is(
+        "type-alias function property local",
+        fx.callees("viaProperty"),
+        &["MakerFn::make", "Shape::area"],
+    );
+    c.is("interface function property local", fx.callees("property"), &["Shape::area"]);
+    c.is(
+        "inherited function property local",
+        fx.callees("inheritedProperty"),
+        &["Shape::area"],
+    );
+    c.is(
+        "plain alias receiver local",
+        fx.callees("aliased"),
+        &["Maker::make", "Shape::area"],
+    );
+    c.is("alias to interface property local", fx.callees("apiAliased"), &["Shape::area"]);
+    c.is("function property chain", fx.callees("chainProperty"), &["Shape::area"]);
+    c.is(
+        "member result multi-hop",
+        fx.callees("multiHop"),
+        &["Maker::make", "Shape::area"],
+    );
+    c.finish();
+
+    let fx = index(&[
+        (
+            "src/shapes.ts",
+            "export interface Shape {\n\tarea(): number;\n}\n\
+             export class Circle {\n\tarea(): number { return 1; }\n}\n\
+             export class Circle2 {\n\tarea(): number { return 2; }\n}\n\
+             export class Loose<T> {\n\
+             \tover(): Shape;\n\tover(x: number): Circle2;\n\
+             \tover(x?: number): Shape | Circle2 {\n\t\treturn null as any;\n\t}\n\
+             \tgeneric<U>(x: U): U {\n\t\treturn x;\n\t}\n\
+             \teither(): Shape | Circle2 {\n\t\treturn null as any;\n\t}\n\
+             \tmany(): Shape[] {\n\t\treturn [];\n\t}\n\
+             \tparameter(): T {\n\t\treturn null as any;\n\t}\n\
+             \tget accessor(): Shape {\n\t\treturn null as any;\n\t}\n\
+             \tself(): this {\n\t\treturn this;\n\t}\n\
+             \tstatic fixed(): Shape {\n\t\treturn null as any;\n\t}\n\
+             \tuntyped() {\n\t\treturn null as any;\n\t}\n}\n",
+        ),
+        (
+            "src/use.ts",
+            "import {Loose, type Shape} from './shapes';\n\
+             export function overloaded(m: Loose<Shape>) {\n\tconst s = m.over();\n\treturn s.area();\n}\n\
+             export function generic(m: Loose<Shape>, x: Shape) {\n\tconst s = m.generic(x);\n\treturn s.area();\n}\n\
+             export function either(m: Loose<Shape>) {\n\tconst s = m.either();\n\treturn s.area();\n}\n\
+             export function many(m: Loose<Shape>) {\n\tconst s = m.many();\n\treturn s.area();\n}\n\
+             export function parameter(m: Loose<Shape>) {\n\tconst s = m.parameter();\n\treturn s.area();\n}\n\
+             export function accessor(m: Loose<Shape>) {\n\tconst s = m.accessor();\n\treturn s.area();\n}\n\
+             export function selfCall(m: Loose<Shape>) {\n\tconst s = m.self();\n\treturn s.area();\n}\n\
+             export function fixed(m: Loose<Shape>) {\n\tconst s = m.fixed();\n\treturn s.area();\n}\n\
+             export function untyped(m: Loose<Shape>) {\n\tconst s = m.untyped();\n\treturn s.area();\n}\n\
+             export function unknownReceiver(m: any) {\n\tconst s = m.make();\n\treturn s.area();\n}\n",
+        ),
+    ]);
+    let mut c = Checks::default();
+    for (case, expected) in [
+        ("overloaded", &["Loose::over"][..]),
+        ("generic", &["Loose::generic"][..]),
+        ("either", &["Loose::either"][..]),
+        ("many", &["Loose::many"][..]),
+        ("parameter", &["Loose::parameter"][..]),
+        ("accessor", &["Loose::accessor"][..]),
+        ("selfCall", &["Loose::self"][..]),
+        ("fixed", &["Loose::fixed"][..]),
+        ("untyped", &["Loose::untyped"][..]),
+        ("unknownReceiver", &[][..]),
+    ] {
+        c.is(case, fx.callees(case), expected);
+    }
+    c.finish();
+
+    let fx = index(&[
+        (
+            "package.json",
+            "{\"name\":\"app\",\"dependencies\":{\"react-dom\":\"^18.0.0\",\"some-di\":\"^1.0.0\"}}",
+        ),
+        (
+            "app.ts",
+            "export class App { render(): void {} translate(x: number): void {} close(): void {} }\n",
+        ),
+        (
+            "use.ts",
+            "import { createRoot } from 'react-dom/client';\n\
+             import * as net from 'net';\n\
+             import { createServer } from 'net';\n\
+
+             export function a(el: HTMLElement) { const root = createRoot(el); root.render(null); }\n\
+             export function b() { const s = net.createServer(); s.close(); }\n\
+             export function c() { const s = createServer(); s.close(); }\n\
+             export function d(canvas: HTMLCanvasElement) { const ctx = canvas.getContext('2d')!; ctx.translate(1); }\n\
+             export function chained() {\n  const context = document.createElement('canvas').getContext('2d')!;\n  context.translate(1, 2);\n}\n\
+             export function twoSteps() {\n  const canvas = document.createElement('canvas');\n  const context = canvas.getContext('2d')!;\n  context.translate(1, 2);\n}\n\
+             function createCanvas(): HTMLCanvasElement {\n  return document.createElement('canvas');\n}\n\
+             export function fromFactory() {\n  const canvas = createCanvas();\n  const context = canvas.getContext('2d')!;\n  context.translate(1, 2);\n}\n\
+             export function direct() {\n  const canvas = document.createElement('canvas');\n  canvas.translate(1, 2);\n}\n\
+             export function longer() {\n  const context = document\n    .createElement('canvas')\n    .transferControlToOffscreen()\n    .getContext('2d')!;\n  context.translate(1, 2);\n}\n\
+             export function threeSteps() {\n  const canvas = createCanvas();\n  const offscreen = canvas.transferControlToOffscreen();\n  const context = offscreen.getContext('2d')!;\n  context.translate(1, 2);\n}\n\
+",
+        ),
+    ]);
+    let mut c = Checks::default();
+    for case in ["a", "b", "c", "d", "chained", "twoSteps", "direct", "longer"] {
+        c.is(case, fx.callees(case), &[]);
+    }
+    c.is("fromFactory", fx.callees("fromFactory"), &["createCanvas"]);
+    c.is("threeSteps", fx.callees("threeSteps"), &["createCanvas"]);
+    c.finish();
+
+    let fx = index(&[
+        (
+            "package.json",
+            "{\"name\":\"app\",\"dependencies\":{\"some-di\":\"^1.0.0\"}}",
+        ),
+        (
+            "src/a.ts",
+            "export class Viewport {\n  translate(x: number, y: number): number { return x + y; }\n}\n\
+             import { container } from 'some-di';\n\
+             export function onWindow() {\n  const v = window.makeViewport();\n  v.translate(1, 2);\n}\n\
+             export function lookedUp() {\n  const v = container.scope().get(Viewport);\n  v.translate(1, 2);\n}\n",
+        ),
+        (
+            "src/own.ts",
+            "export interface Doc {\n  open(): unknown;\n}\n\
+             export function ownDocument(document: Doc) {\n  const v = document.open();\n  v.translate(1, 2);\n}\n",
+        ),
+    ]);
+    let mut c = Checks::default();
+    c.is("onWindow keeps guess", fx.callees("onWindow"), &["Viewport::translate"]);
+    c.is("lookedUp keeps guess", fx.callees("lookedUp"), &["Viewport::translate"]);
+    c.is(
+        "ownDocument keeps guess",
+        fx.callees("ownDocument"),
+        &["Doc::open", "Viewport::translate"],
+    );
+    c.finish();
+}
+
 /// A multi-byte character before the call on its line must not panic
 /// the scope-depth reader (column units vs byte slicing).
 #[test]

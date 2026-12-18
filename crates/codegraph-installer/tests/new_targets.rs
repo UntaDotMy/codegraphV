@@ -136,20 +136,30 @@ fn grok_writes_a_toml_table_and_a_rules_file() {
 }
 
 #[test]
-fn qwen_allows_its_server_and_removes_only_that_rule() {
+fn qwen_allows_only_explore_and_removes_only_that_grant() {
     let dir = tempfile::tempdir().unwrap();
     let e = env(&dir);
     let file = e.home.join(".qwen/settings.json");
     fs::create_dir_all(file.parent().unwrap()).unwrap();
-    fs::write(&file, "{\"permissions\": {\"allow\": [\"run_shell_command\"]}}\n").unwrap();
+    fs::write(&file, "{\"permissions\": {\"allow\": [\"run_shell_command\", \"mcp__codegraphV\"]}}\n").unwrap();
     install(&e, "qwen", Location::Global);
-    assert_eq!(json(&file)["permissions"]["allow"], serde_json::json!(["run_shell_command", "mcp__codegraphV"]));
+    assert_eq!(json(&file)["permissions"]["allow"], serde_json::json!(["run_shell_command", "mcp__codegraphV__codegraphV_explore"]));
     install(&e, "qwen", Location::Global);
-    assert_eq!(json(&file)["permissions"]["allow"], serde_json::json!(["run_shell_command", "mcp__codegraphV"]));
+    assert_eq!(json(&file)["permissions"]["allow"], serde_json::json!(["run_shell_command", "mcp__codegraphV__codegraphV_explore"]));
     uninstall(&e, "qwen", Location::Global);
     assert_eq!(json(&file)["permissions"]["allow"], serde_json::json!(["run_shell_command"]));
 
-    // Opted out of auto-allow: no rule. A sole rule leaves no empty permissions behind.
+    let refresh = InstallOptions { preserve_permissions: true, ..InstallOptions::default() };
+    fs::write(&file, "{\"permissions\": {\"allow\": [\"mcp__codegraphV\", \"mcp__codegraphV__codegraphV_explore\"]}}\n").unwrap();
+    e.apply("qwen", Location::Global, refresh, false).unwrap();
+    assert_eq!(json(&file)["permissions"]["allow"], serde_json::json!(["mcp__codegraphV__codegraphV_explore"]));
+    fs::write(&file, "{\"permissions\": {\"allow\": [\"run_shell_command\"]}}\n").unwrap();
+    e.apply("qwen", Location::Global, refresh, false).unwrap();
+    assert_eq!(json(&file)["permissions"]["allow"], serde_json::json!(["run_shell_command"]));
+
+    fs::write(&file, "{\"permissions\": {\"allow\": [\"run_shell_command\", \"mcp__codegraphV\", \"mcp__codegraphV__codegraphV_explore\"]}}\n").unwrap();
+    e.apply("qwen", Location::Global, InstallOptions { auto_allow: false, ..Default::default() }, false).unwrap();
+    assert_eq!(json(&file)["permissions"]["allow"], serde_json::json!(["run_shell_command"]));
     fs::write(&file, "{}\n").unwrap();
     e.apply("qwen", Location::Global, InstallOptions { auto_allow: false, ..Default::default() }, false).unwrap();
     assert!(json(&file).get("permissions").is_none());
