@@ -22,9 +22,6 @@ fn import_edges(files: &[(&str, &str)]) -> Vec<String> {
 fn import_edges_of(cg: &CodeGraph) -> Vec<String> {
     let mut got: Vec<String> = Vec::new();
     for source in cg.get_all_nodes().unwrap() {
-        if source.kind != NodeKind::File {
-            continue;
-        }
         for edge in cg.get_outgoing_edges(&source.id).unwrap() {
             if edge.kind != EdgeKind::Imports {
                 continue;
@@ -36,6 +33,7 @@ fn import_edges_of(cg: &CodeGraph) -> Vec<String> {
         }
     }
     got.sort();
+    got.dedup();
     got
 }
 
