@@ -252,8 +252,10 @@ Retrieval accuracy is **below the project's 1.0 gate**. The latest measured
 figures available for this audit are recall **0.7262**, precision **0.7993**
 and completeness **0.7632**. codegraphV therefore does not claim perfect or
 1.0 accuracy: answers can miss relevant symbols or edges, and important
-conclusions should be checked against the source. The older benchmark tables
-below measure narrower questions on named repositories and releases; a
+conclusions should be checked against the source. Proven bindings such as
+a name destructured from a namespace import (`const { helper } = NS`) link
+to the exported member they name; ambiguous or unproven bindings abstain.
+The older benchmark tables below measure narrower questions on named repositories and releases; a
 recall of 1.00 in one of those tables is not the current accuracy-gate result.
 
 ## Benchmarks

@@ -5,7 +5,7 @@ use super::enclosing_member::match_enclosing_scope_member;
 use super::calls::{is_bare_go_call, is_bare_js_call, is_bare_php_call, is_bare_r_call, is_collapsed_non_recursion};
 use super::cpp_tu::c_source_ext;
 use super::js_binding::js_declarations_in_scope;
-use super::js_imports::{is_out_of_repo_binding, is_this_call_in_own_file, is_vue_component_method};
+use super::js_imports::{is_out_of_repo_binding, is_this_call_in_own_file, is_vue_component_method, match_namespace_destructured_call};
 use super::js_scope::is_locally_bound_js_name;
 use super::js_store::{match_js_store_binding_call, match_destructured_call_result};
 use super::lang_shape::LangShape;
@@ -162,6 +162,9 @@ pub fn match_by_exact_name(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> 
         }
         if let Some(returned) = match_destructured_call_result(r, ctx) {
             return Some(returned);
+        }
+        if let Some(member) = match_namespace_destructured_call(r, ctx) {
+            return Some(member);
         }
         out_of_repo_call = is_out_of_repo_binding(&r.reference_name, r, ctx);
     }

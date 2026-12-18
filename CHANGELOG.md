@@ -230,6 +230,13 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   unresolved. Calls outside that scope, a nested local function of
   the name, and a proven local alias declared inside the scope still
   link as before. Reindex to drop previously guessed edges.
+- In TypeScript and JavaScript, a bare call of a name destructured from a
+  namespace import (`const { helper } = NS; helper()`, including an aliased
+  member and a named barrel re-export) now links to the proven exported
+  member, so exact `callees` lists it as a dependency. Ambiguous
+  `export *` members, a `default` read through a star barrel, mutable or
+  defaulted destructuring, shadowed names and unproven sources still
+  abstain instead of guessing.
 - In TypeScript and JavaScript, a default import from a barrel that only
   star-re-exports the module holding the default (`export * from './impl'`,
   then `import Widget from './barrel'`) no longer links to that module's
