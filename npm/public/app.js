@@ -111,6 +111,7 @@ function resultList(data, kind) {
   if (!isRecord(data)) return null;
   /** @param kind: impact carries the affected list; */
   if (kind === 'impact') return Array.isArray(data.affected) ? data.affected : null;
+  /** @param kind: relation list key; */
   if (kind === 'callers' || kind === 'callees') {
     return Array.isArray(data[kind]) ? data[kind] : null;
   }

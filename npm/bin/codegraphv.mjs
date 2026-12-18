@@ -59,6 +59,7 @@ async function main(argv) {
   if (command !== 'query' && positional.length > 0) {
     usageError(`${command} takes no arguments`);
   }
+  /** @param command: selected subcommand; */
   if (command === 'viewer') {
     const viewer = await startViewer({ projectPath, port });
     console.log(`codegraphV viewer: ${viewer.url}`);
