@@ -1575,7 +1575,7 @@ fn function_type_params(
         let mut next = None;
         for line in lines.iter().take(400) {
             let Some(m) = re!(
-                r"^\s*export\s+(?:type\s+)?(\*|\{[^}]*\})\s+from\s+['\"]([^'\"]+)['\"]"
+                r#"^\s*export\s+(?:type\s+)?(\*|\{[^}]*\})\s+from\s+['"]([^'"]+)['"]"#
             )
             .captures(line)
             else {
