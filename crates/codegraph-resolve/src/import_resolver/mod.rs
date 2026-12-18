@@ -17,9 +17,10 @@ pub use via_import::*;
 
 use crate::ctx::Ctx;
 use crate::path_aliases::{alias_and_base_url_candidates, apply_aliases};
-use crate::php_web_root::{folder_of, infer_php_web_roots, under_web_root, PhpWebRootInclude};
+use crate::php_web_root::{folder_of, infer_php_web_roots, php_web_root_snapshot, under_web_root, PhpWebRootInclude};
 use crate::types::UnresolvedRef;
 use crate::workspace_packages::{resolve_workspace_import, workspace_import_targets, WorkspaceImportTargets};
+use codegraph_extract::scan::config::load_web_root;
 use codegraph_extract::strip_comments::{blank_string_contents, strip_comments_for_regex};
 use codegraph_jsre::re;
 use codegraph_types::{nodepath, EdgeKind, Language, NodeKind};
@@ -757,18 +758,16 @@ struct PhpWebRoots(RefCell<Option<BTreeMap<String, Option<String>>>>);
 /// The `codegraph.json` `webRoot` folder, when it names one inside the project.
 /// @param ctx resolution context.
 fn configured_php_web_root(ctx: &Ctx) -> Option<String> {
-    let text = ctx.read_file("codegraph.json")?;
-    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let root = value.get("webRoot")?.as_str()?.trim().replace('\\', "/");
-    let root = root.trim_end_matches('/');
-    if root.is_empty() || root == "." || root == "/" {
-        return Some(String::new());
+    load_web_root(std::path::Path::new(ctx.project_root()))
+}
+
+/// Snapshot of the web roots resolution uses now, for a sync to compare.
+/// @param ctx resolution context.
+pub fn php_web_roots_snapshot(ctx: &Ctx) -> String {
+    match configured_php_web_root(ctx) {
+        Some(root) => php_web_root_snapshot(Some(&root), &BTreeMap::new()),
+        None => php_web_root_snapshot(None, &inferred_php_web_roots(ctx)),
     }
-    if root.starts_with('/') {
-        return None;
-    }
-    (!root.split('/').any(|seg| seg.is_empty() || seg == "." || seg == ".."))
-        .then(|| root.to_string())
 }
 
 /// Web roots inferred from every document-root include the index holds.

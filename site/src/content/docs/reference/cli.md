@@ -57,4 +57,8 @@ synthesized hop without proven function-value identity stays context.
 next offset, and relation JSON carries `offset` and `nextOffset`.
 Non-test caller/callee rows sort before test rows within each relation
 rank. `files` and `impact` take no `--limit`, so no `--offset`: narrow
-them with `--pattern`/`--max-depth` and `--file`/`--depth`.
+them with `--pattern`/`--max-depth` and `--file`/`--depth`. Exact
+`callers`, `callees` and `impact` answers assert one representative
+definition per name and count other call-linked same-name definitions
+under `~also n=`; pass `--expand` with `--exact` to assert every
+same-name definition instead.

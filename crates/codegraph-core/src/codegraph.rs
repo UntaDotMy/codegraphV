@@ -46,6 +46,8 @@ pub const PACKAGE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// `project_metadata` key for the Python package-root digest (see `sync`).
 const PYTHON_ROOTS_METADATA_KEY: &str = "python_root_fingerprint";
+/// Metadata key: the PHP web roots the index placed document-root includes under.
+const PHP_WEB_ROOTS_METADATA_KEY: &str = "php_web_roots";
 /// Metadata key: the digest of the workspace packages and path dependencies the index was
 /// resolved by (see `sync`).
 const WORKSPACE_METADATA_KEY: &str = "js_workspace_fingerprint";
@@ -523,6 +525,8 @@ impl CodeGraph {
         outcome
     }
 
+    /// Full index run.
+    /// @param options index options; @param on_progress progress callback; @param signal cancel flag; @param fresh_db new database; @param fast_init fast init; @param before node/edge counts; @param started start time.
     #[allow(clippy::too_many_arguments)]
     fn index_all_inner(
         &self,
@@ -627,10 +631,20 @@ impl CodeGraph {
         if result.success {
             self.stamp_python_root_fingerprint(None);
             self.stamp_workspace_fingerprint(None);
-            let (aliases, go, cargo) = self.resolver().context().refresh_module_configuration();
+            let (aliases, go, cargo, php) = self.resolver().context().refresh_module_configuration();
+            let snapshot = self.resolver().get_php_web_root_snapshot();
+            let php_moved = self.store.get_metadata("module_php_web_root_config")?.is_some_and(|old| old != php)
+                || self.store.get_metadata(PHP_WEB_ROOTS_METADATA_KEY)?.is_some_and(|old| self.resolver().php_web_roots_moved(&old, &snapshot));
+            if php_moved {
+                self.resolver().clear_caches();
+                self.orchestrator.resurrect_resolution_edges_for_language(Language::Php)?;
+                self.resolve_references_batched(on_progress, true)?;
+            }
+            self.stamp_php_web_roots(Some(snapshot));
             self.store.set_metadata("module_alias_config", &aliases)?;
             self.store.set_metadata("module_go_config", &go)?;
             self.store.set_metadata("module_cargo_config", &cargo)?;
+            self.store.set_metadata("module_php_web_root_config", &php)?;
             self.stamp_indexed_frameworks();
         }
         if result.success && result.files_indexed > 0 {
@@ -707,6 +721,13 @@ impl CodeGraph {
     fn stamp_python_root_fingerprint(&self, fingerprint: Option<String>) {
         let fingerprint = fingerprint.unwrap_or_else(|| self.resolver().get_python_root_fingerprint());
         let _ = self.store.set_metadata(PYTHON_ROOTS_METADATA_KEY, &fingerprint);
+    }
+
+    /// Record the PHP web roots a later sync compares against.
+    /// @param snapshot snapshot text, read from the resolver when none.
+    fn stamp_php_web_roots(&self, snapshot: Option<String>) {
+        let snapshot = snapshot.unwrap_or_else(|| self.resolver().get_php_web_root_snapshot());
+        let _ = self.store.set_metadata(PHP_WEB_ROOTS_METADATA_KEY, &snapshot);
     }
 
     /// Record the workspace-package digest a later sync compares against.
@@ -906,6 +927,8 @@ impl CodeGraph {
         outcome
     }
 
+    /// Incremental sync run.
+    /// @param options index options; @param on_progress progress callback; @param started start time.
     fn sync_body(&self, options: &IndexOptions, on_progress: &mut Option<ProgressFn<'_>>, started: Instant) -> Result<SyncResult> {
         let store = &self.store;
         // Captured BEFORE the sync runs: the sync's own incremental writes populate vocab rows for
@@ -1021,11 +1044,12 @@ impl CodeGraph {
         }
 
         // Resolve references if files were updated.
-        let (aliases, go, cargo) = self.resolver().context().refresh_module_configuration();
+        let (aliases, go, cargo, php) = self.resolver().context().refresh_module_configuration();
         for (key, current, languages) in [
             ("module_alias_config", aliases, ESM_IMPORT_LANGUAGES.to_vec()),
             ("module_go_config", go, vec![Language::Go]),
             ("module_cargo_config", cargo, vec![Language::Rust]),
+            ("module_php_web_root_config", php, vec![Language::Php]),
         ] {
             let previous = store.get_metadata(key)?;
             if previous.as_deref().is_some_and(|old| old != current) {
@@ -1165,6 +1189,22 @@ impl CodeGraph {
             }
             if before.as_deref() != Some(now.as_str()) {
                 self.stamp_python_root_fingerprint(Some(now));
+            }
+        }
+
+        {
+            let before = store.get_metadata(PHP_WEB_ROOTS_METADATA_KEY)?;
+            let now = self.resolver().get_php_web_root_snapshot();
+            if let Some(before_value) = &before {
+                if self.resolver().php_web_roots_moved(before_value, &now) {
+                    self.resolver().clear_caches();
+                    self.orchestrator.resurrect_resolution_edges_for_language(Language::Php)?;
+                    refresh_synthesis = true;
+                    store.set_metadata("synthesis_pending", "1")?;
+                }
+            }
+            if before.as_deref() != Some(now.as_str()) {
+                self.stamp_php_web_roots(Some(now));
             }
         }
 
