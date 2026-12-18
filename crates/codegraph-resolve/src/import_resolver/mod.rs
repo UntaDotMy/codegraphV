@@ -485,9 +485,8 @@ fn find_source_for_emitted_specifier_in(relative_path: &str, language: Language,
     None
 }
 
-/// Resolve an aliased/absolute import. Tries, in order: project-defined `compilerOptions.paths`,
-/// workspace packages, the legacy hard-coded fallback list (`@/`, `~/`, `src/`, ...), and the
-/// direct path.
+/// Resolve an aliased/absolute import via aliases, workspace packages, then direct path.
+/// @param import_path specifier; @param project_root root; @param language language; @param ctx context; @param from_file importer.
 fn resolve_aliased_import(import_path: &str, project_root: &str, language: Language, ctx: &Ctx, from_file: Option<&str>) -> Option<String> {
     let try_with_ext = |base_path: &str| try_with_extensions(base_path, language, ctx);
 

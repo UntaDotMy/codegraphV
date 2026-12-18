@@ -983,8 +983,6 @@ impl<'t> Walker<'t> {
         self.push_php_use_ref(&module_name, parent, node);
     }
 
-    // --- calls ---------------------------------------------------------------------
-
     /// Static include path: a literal, or literals appended to a directory anchor.
     /// @param node include expression node.
     fn php_static_include_path(&mut self, node: Node<'t>) -> Option<String> {
