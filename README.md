@@ -18,6 +18,12 @@ Windows · macOS · Linux · MIT
 
 </div>
 
+<p align="center">
+  <a href="https://untadotmy.github.io/codegraphV/video/codegraphV.mp4">
+    <img alt="Watch the 18-second silent codegraphV demo: callers, callees and impact answered from the index" src="assets/video/codegraphV-poster.png" width="960">
+  </a>
+</p>
+
 > **Credit where it is due.** The original CodeGraph project
 > ([colbymchenry/codegraph](https://github.com/colbymchenry/codegraph), MIT) supplied the ideas, the
 > graph model, the MCP tools, the language extractors and the framework resolvers are all his
@@ -111,6 +117,18 @@ previous executable if activation fails.
 - **macOS / Linux:** the binary goes in `~/.local/bin`.
 - **Options:** set `CODEGRAPHV_VERSION` (for example `v0.0.16`) to pin a version, or
   `CODEGRAPHV_INSTALL_DIR` to pick the folder.
+
+**Verify provenance manually.** Release archives and `SHA256SUMS` carry a GitHub artifact
+attestation (SLSA build provenance) created by the release workflow before publishing;
+`SHA256SUMS` alone proves integrity, not origin. With the GitHub CLI, verify a downloaded
+archive before installing it, pinning both the repository and the signer workflow:
+
+```sh
+gh attestation verify <file> -R UntaDotMy/codegraphV --signer-workflow UntaDotMy/codegraphV/.github/workflows/rust-release.yml
+```
+
+The installers do not yet verify attestations themselves — they check `SHA256SUMS` only —
+so until that enforcement lands, the manual command above is the provenance check.
 
 Then connect your agents and index a project:
 
