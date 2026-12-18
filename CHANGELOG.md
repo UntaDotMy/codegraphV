@@ -26,6 +26,18 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Codex CLI can get codegraphV context on your prompt, as Claude Code does (upstream
+  CodeGraph 1.6.7). With Codex chosen, `codegraphV install` offers the prompt hook: one
+  `UserPromptSubmit` entry in `hooks.json` beside Codex's `config.toml`, running the same
+  `codegraphV prompt-hook`. Codex runs a new hook only after you review it with `/hooks`;
+  your other hooks are kept, an entry already there is never rewritten, a refresh neither
+  adds nor removes it, and `codegraphV uninstall` removes only this one. No `hooks.json`
+  is created beside hooks declared in `config.toml`.
+- MCP staleness notices now split pending edits the way upstream does: a banner naming
+  pending files the response references (matched as whole paths) and a compact footer for
+  pending files elsewhere, with whole-index degraded/recovering banners; `codegraphV_status`
+  carries pending and degraded state inline instead. `CODEGRAPHV_WATCH_DEBOUNCE_MS` tunes
+  the file-watcher quiet window (default 2000ms, accepted 100–60000ms).
 - Approved codegraphV logo: V-trace mark with two edges, three nodes and a
   copper diamond node, in `assets/logo/` (mark, dark, mono, lockup,
   favicon and app-icon variants; usage in `assets/logo/README.md`). The
@@ -92,7 +104,6 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   rows sort before test rows within each relation rank. `files` and
   `impact` take no `limit`, so they take no `offset` either: narrow them
   with `path`/`pattern`/`maxDepth` and `file`/`depth`.
-
 - A documentation registry at `docs/registry.toml` lists each Markdown
   file under `docs/` with its category, owner, reviewer, status and
   review dates. Owner and reviewer are roles, not people; an empty
@@ -100,9 +111,22 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and `next_review` is a proposal from the generated date plus the
   entry's review cadence.
 
+### Security
+
+- On a computer shared with other users, an agent session now proves the
+  background daemon it connects to holds that project's daemon token before
+  sending it anything, and the token itself no longer crosses the loopback
+  connection from this version's sessions. An endpoint record that is a link, belongs to another user, or
+  is readable by group or others (Unix) is refused and the session is served
+  in-process instead, so another user can no longer stand in for the daemon
+  to read the session's queries or feed it made-up answers (upstream 1.6.4).
+
 ### Changed
 
-
+- Function-value identity is now proven for a unique same-file getter
+  accessor registration with no setter and no rebinding in the file.
+  Duplicate or overloaded definitions, setter pairs, rebinding, and
+  inherited members still abstain and stay unproven.
 - CLI reads auto-sync before answering: `query`, `explore`, `node`,
   `callers`, `callees` and `impact` check for changed files and sync
   (blocking) first when the index is stale. `CODEGRAPHV_NO_AUTO_SYNC=1`
@@ -133,7 +157,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   advertise as bare properties, like the compact `projectPath`. The indexed
   `offset` stays typed (integer, minimum 0), while no-root discovery compacts
   `offset` to a bare property too, keeping that tools list inside its
-  1,724-byte budget; the server still parses and clamps numeric values.
+  1,703-byte budget; the server still parses and clamps numeric values.
 - Release builds now use fat LTO with one codegen unit instead of thin LTO
   with sixteen codegen units, trading longer release build time for a
   smaller binary. Runtime behaviour and output are unchanged.
@@ -151,15 +175,20 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   2026-12-16, the no-root tools list fell from 545 to 491 o200k tokens
   (508 to 454 cl100k). With a default project the advertised schema is
   unchanged.
-- No-root MCP discovery is more compact: optional numeric and boolean
-  property types are no longer advertised when there is no default
-  project, while tool names, required arguments, enums and the strict
-  `column` type stay and the handler still validates values,
-  including "true"/"false" boolean strings. The compact no-root tools
-  list falls from 1,902 to 1,724 bytes.
+- No-root MCP discovery is more compact: optional numeric, boolean and
+  string property types are no longer advertised when there is no default
+  project, while tool names, required arguments and their types, enums,
+  the `offset` property and the strict `column` type stay and the handler
+  still validates values, including "true"/"false" boolean strings. The
+  compact no-root tools list falls from 1,902 to 1,573 bytes, inside its
+  1,703-byte budget.
 
 ### Fixed
 
+- The detached-spawn process-group test no longer reads the child's report
+  file before the child has written it: the shell creates the file before
+  `ps` runs, so the test now waits for both reported numbers instead of
+  failing on an empty read.
 - Exact `impact` on a container target (for example a class) seeds the
   contained children at depth 0, so callers of a contained method are
   asserted at their real depth instead of falling back to context even
@@ -170,6 +199,19 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `sub.Path(...)` reaches `Router`'s `Path`. The same holds when the
   chain is broken after its `.`s across lines. A local given the head
   alone (`x := new(T)`, `x := &T{...}`) keeps the written type.
+- TypeScript receiver propagation now reads a function-typed property
+  member (`make: () => Shape` on an interface or type alias, inherited
+  included) and a plain type alias (`type Api = Maker`), so a local set
+  from such a call, and a chain through it, resolves on the member's
+  declared return type instead of dropping the hop. Members that say no
+  one type — overloads with different returns, generic members,
+  accessors, and statics called on an instance — abstain rather than
+  pick a return. A local holding a proven outside value (a library
+  import's call result, a DOM value reached in one or more steps, or a
+  factory returning a type no project file declares) now calls no
+  project method guessed by name; a window value, an own `document`
+  parameter and a dependency-injection lookup handed a project class
+  keep the previous reading. Reindex to pick up the corrected edges.
 - Express routes registered on an app or router under any name are now
   indexed: `const routes = Router()`,
   `export const usersRouter = express.Router()`, a typed parameter such as
@@ -193,7 +235,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   registration reference; fallback resolution stays unproven, so exact
   surfaces keep those hops as context. A unique same-file `this.member`
   registration now records proven identity, so a synthesized dispatch hop
-  matched to that registration is asserted in exact mode; accessor reads,
+  matched to that registration is asserted in exact mode; non-unique accessor reads,
   duplicate definitions and inherited members stay unproven, and
   registration itself is still never asserted as a call. Reindex to pick
   up proven identity on existing projects.
