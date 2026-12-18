@@ -43,6 +43,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   platform (`codegraphV-linux-arm64`, and so on) instead of per operating system,
   so same-OS architectures no longer collide.
 
+
 ### Fixed
 
 - Rebuilding an index now takes the write lock before replacing the database
@@ -93,9 +94,8 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the new favicon and app icon, PNG apple-touch and manifest icons
   (180, 192 and 512 pixels), a web app manifest, and brand tokens
   matching the logo palette. The landing hero leads with product
-  advantages; measured accuracy and its limits stay stated in the
-  accuracy section below it. GitHub Pages remains disabled and deploy
-  stays manual-only.
+  advantages, with measured accuracy and comparisons below it.
+  GitHub Pages deploys site pushes to `main`.
 
 - Site ledger redesign: paper, ink and one teal accent with rust reserved
   for the failed accuracy gate; full-width headline, trace sheet pairing
@@ -207,6 +207,11 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   failing verification, a missing `gh`, and the override.
 
 ### Changed
+- Documentation site presents product advantages and labelled measured
+  comparisons: discovery comparison now uses current main at 1,573 B
+  against v0.0.16 at 8,177 B, with a bytes/4 token proxy, and measured
+  accuracy is shown with its date and exact pass. Site checker rejects
+  limitation presentation.
 
 - Function-value identity is now proven for a unique same-file getter
   accessor registration with no setter and no rebinding in the file.
@@ -277,6 +282,21 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   1,703-byte budget.
 
 ### Fixed
+
+- In TypeScript, a parameter with no annotation of its own now takes the
+  type its function's declared type gives it: `const onChange: OnChange =
+  ({ scene }) => scene.mutateElement(…)` with `type OnChange = (props:
+  { scene: Scene }) => void` links `Scene::mutateElement`, not a
+  same-named method on another class, and the same holds for a plain
+  parameter, an inline function type, a local alias and an alias
+  re-exported through a barrel. The by-name fallback in a `.tsx` file
+  now also sees same-named methods in `.ts` files (and the reverse, and
+  `.jsx`/`.js`), so an unnamed receiver abstains instead of taking the
+  one method of its own file kind, while a receiver named for the other
+  kind's class still links it. A union,
+  `any`/`unknown`, a type parameter, a named props type, a callable
+  interface, a package type, and a shadowed or reassigned parameter
+  abstain as before. Re-index TypeScript projects after upgrading.
 
 - In Java, a text block passed to an overloaded method now picks the
   `String` overload: quotes, commas and parentheses in the block's body no

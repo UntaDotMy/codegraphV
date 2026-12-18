@@ -33,8 +33,8 @@ Check that the file's language is supported, that the file is not inside a
 gitignored or default-excluded directory, and that it is not larger than
 the indexed size limit (`CODEGRAPHV_MAX_FILE_MB`, default 10). Matching is
 lexical; use an exact symbol name or an indexed file path. Retrieval
-accuracy is below the project's 1.0 gate (<AccuracyFacts />), so a missing edge is a known limitation, not proof
-that no relationship exists.
+accuracy is <AccuracyFacts />. Verify an important relationship in the
+source locations returned with the answer.
 
 ## Database is locked
 
@@ -49,8 +49,8 @@ Keep both `.codegraph/` and `.codegraphV/` folders, move the destination
 aside as directed, then rerun `codegraphV migrate`. Running migration
 again is safe, and configuration backups are saved before files change.
 
-## Unsupported platform
+## Source-build platforms
 
-Release archives cover Windows x64, macOS x64 (Intel) and Linux x64 only.
-On Apple Silicon or Linux arm64 the install script stops and prints the
-build-from-source command: `cargo build --release -p codegraph-cli`.
+Release archives cover Windows x64, macOS x64 (Intel) and Linux x64.
+Apple Silicon and Linux arm64 use the source build:
+`cargo build --release -p codegraph-cli`.

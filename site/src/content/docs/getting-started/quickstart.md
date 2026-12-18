@@ -19,9 +19,8 @@ curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-r
 
 The scripts download the release archive for the platform, check it against
 the release `SHA256SUMS` and delete their temporary files. Release archives
-cover Windows x64, macOS x64 (Intel) and Linux x64 only; Apple Silicon and
-Linux arm64 build from source with `cargo build --release -p codegraph-cli`.
-There is no npm install for codegraphV.
+cover Windows x64, macOS x64 (Intel) and Linux x64. A source build uses
+`cargo build --release -p codegraph-cli`.
 
 ## 2. Connect agents
 
