@@ -102,6 +102,9 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Preact, Solid and Vue JSX components that write `class=` and `for=` are
+  covered end to end: the component and the calls inside its element stay
+  in the graph, with no stand-in name stored (upstream 1.6.6, #3498).
 - The detached-spawn process-group test no longer reads the child's report
   file before the child has written it: the shell creates the file before
   `ps` runs, so the test now waits for both reported numbers instead of
