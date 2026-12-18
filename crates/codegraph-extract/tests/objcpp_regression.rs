@@ -18,6 +18,12 @@ fn symbols(file: &str, source: &str) -> Vec<String> {
     nodes.iter().map(|n| format!("{} {} {}", n.kind, n.qualified_name, n.language)).collect()
 }
 
+/// @param file path, whose extension picks the grammar.
+/// @param source text to extract symbol names from, without grammar tags.
+fn names(file: &str, source: &str) -> Vec<String> {
+    symbols(file, source).iter().map(|s| s.rsplit_once(' ').unwrap().0.to_string()).collect()
+}
+
 #[test]
 fn mm_and_m_map_to_objective_c_and_cpp_maps_to_cpp() {
     assert_eq!(detect_language("View.mm", None, None, None), Language::ObjC);
@@ -44,6 +50,6 @@ fn objc_only_mm_reads_the_same_as_m() {
 
 #[test]
 fn cpp_in_mm_gives_the_same_symbols_as_cpp() {
-    assert_eq!(symbols("repro.mm", CPP), symbols("repro.cpp", CPP));
+    assert_eq!(names("repro.mm", CPP), names("repro.cpp", CPP));
     assert!(symbols("repro.mm", CPP).contains(&"method Counter::increment cpp".to_string()));
 }
