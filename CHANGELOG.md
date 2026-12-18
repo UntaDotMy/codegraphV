@@ -217,6 +217,14 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   after thematic breaks and closing fences), HTML `<code>`/`<pre>`
   elements and HTML comments, or an escaped `\@param`, while a real
   `@param` whose description mentions code keeps its credit.
+- In TypeScript and JavaScript, a method call on a value that is only
+  named like a class, like `ky.create()` beside `class Ky`, no longer
+  links to that class's static method, which an instance cannot reach
+  (upstream 1.6.6). The class itself, an alias with a different name,
+  and an instance method of the same name still link; a namesake holder
+  such as `const ky = Ky` does not link, which is the fail-closed side
+  of the rule. `callers` and `impact` no longer list the value's call
+  as a use of the static method.
 - Upgrade and rollback version probes now retry briefly when the executable
   is busy (`ETXTBSY`), instead of treating a transient freshly written binary
   as broken.
