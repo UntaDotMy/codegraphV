@@ -215,6 +215,16 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- In TypeScript, a parameter with no annotation of its own now takes the
+  type its function's declared type gives it: `const onChange: OnChange =
+  ({ scene }) => scene.mutateElement(…)` with `type OnChange = (props:
+  { scene: Scene }) => void` links `Scene::mutateElement`, not a
+  same-named method on another class, and the same holds for a plain
+  parameter, an inline function type and a local alias. A union,
+  `any`/`unknown`, a type parameter, a named props type, a callable
+  interface, a package type, and a shadowed or reassigned parameter
+  abstain as before. Re-index TypeScript projects after upgrading.
+
 - In TypeScript and JavaScript, a default import from a barrel that only
   star-re-exports the module holding the default (`export * from './impl'`,
   then `import Widget from './barrel'`) no longer links to that module's
