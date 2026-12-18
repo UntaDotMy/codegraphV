@@ -215,6 +215,14 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- In Java, a text block passed to an overloaded method now picks the
+  `String` overload: quotes, commas and parentheses in the block's body no
+  longer split or truncate the argument list, and a block joined with `+`
+  or written beside another argument counts as one `String`. A private
+  `String` overload in another file still does not take the call, and a
+  receiver whose type the project does not declare still links nothing.
+  Re-index Java projects after upgrading.
+
 - In Lua and Luau, a bare call whose name is a parameter of the calling
   function (or of a function enclosing it) no longer links to a
   same-named module function, import or alias: the call runs the
