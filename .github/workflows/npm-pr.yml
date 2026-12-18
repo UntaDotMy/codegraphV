@@ -34,9 +34,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
-      # Version contract: the package version tracks the native release it
-      # wraps, so it must equal the Cargo workspace version, and the package
-      # stays private until a registry release is approved.
       - name: Version contract
         shell: bash
         run: |
