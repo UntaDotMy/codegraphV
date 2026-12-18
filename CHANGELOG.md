@@ -51,6 +51,13 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `last_reviewed` means no review is recorded in the document itself,
   and `next_review` is a proposal from the generated date plus the
   entry's review cadence.
+- PHP web-root inference (upstream #3298): an include appended to
+  `$_SERVER['DOCUMENT_ROOT']` now links to its file under the web root
+  `codegraph.json` names with `webRoot`, or under the folder worked out
+  from a project's own includes only on clear evidence (at least three
+  different paths placed on files, at twice any rival folder's count).
+  With neither, such an include abstains and links nothing rather than
+  guessing a relative file. Re-index PHP projects after upgrading.
 
 ### Security
 
@@ -78,6 +85,14 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with sixteen codegen units, trading longer release build time for a
   smaller binary. Runtime behaviour and output are unchanged.
 
+- The installer's default auto-allow grant is now the single explore tool,
+  `mcp__codegraphV__codegraphV_explore`, for Claude Code and Qwen Code,
+  instead of every codegraphV tool (`mcp__codegraphV__*` in Claude Code, the
+  whole-server `mcp__codegraphV` rule in Qwen Code). Other codegraphV tools
+  now ask first unless allowed by hand. A refresh narrows the old broad
+  grant an earlier install wrote, while preserving an opt-out and any
+  entries added by hand; `--no-permissions` and uninstall remove the grant
+  as before.
 - The MCP `initialize` envelope no longer carries an inline `serverInfo`
   icon. The base64 SVG icon was optional in MCP and cost 386 o200k / 449
   cl100k tokens in every session (measured 2026-12-16); `serverInfo` now
@@ -112,6 +127,9 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   definitions, overload sets, the caller's own copy of a duplicated
   module, same-directory namesakes and nearby namesakes keep resolving
   as before. Reindex to drop previously guessed edges.
+- Preact, Solid and Vue JSX components that write `class=` and `for=` are
+  covered end to end: the component and the calls inside its element stay
+  in the graph, with no stand-in name stored (upstream 1.6.6, #3498).
 - The detached-spawn process-group test no longer reads the child's report
   file before the child has written it: the shell creates the file before
   `ps` runs, so the test now waits for both reported numbers instead of
@@ -122,6 +140,14 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `sub.Path(...)` reaches `Router`'s `Path`. The same holds when the
   chain is broken after its `.`s across lines. A local given the head
   alone (`x := new(T)`, `x := &T{...}`) keeps the written type.
+- TypeScript type-position references are emitted once per occurrence: a
+  return type is no longer walked again as a plain annotation, and a type
+  alias member's types are not duplicated by the alias value walk. A name
+  bound by a local type parameter (function, method, class, interface, type
+  alias, generic function type, mapped type or `infer`) no longer becomes a
+  reference to a same-name definition, while real, imported and qualified
+  types still link, and constraint and default types of a type parameter
+  (`<T extends Real, U = Real>`) are now recorded. Reindex to pick this up.
 - TypeScript receiver propagation now reads a function-typed property
   member (`make: () => Shape` on an interface or type alias, inherited
   included) and a plain type alias (`type Api = Maker`), so a local set
