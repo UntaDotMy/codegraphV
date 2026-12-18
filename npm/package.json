@@ -46,7 +46,7 @@
   },
   "scripts": {
     "pack:check": "npm pack --dry-run",
-    "test": "node --test \"test/*.test.mjs\""
+    "test": "node --test test/api.test.mjs test/daemon.test.mjs test/viewer.test.mjs"
   },
   "type": "module",
   "version": "0.0.16"
