@@ -120,7 +120,12 @@ fn no_root_schema_keeps_project_path_compact_on_all_nine_tools() {
         .iter()
         .find(|d| d["name"] == "codegraphV_search")
         .unwrap();
-    assert_eq!(search["inputSchema"]["properties"]["limit"]["type"], "number");
+    assert_eq!(search["inputSchema"]["properties"]["limit"], json!({}));
+    assert_eq!(
+        search["inputSchema"]["properties"]["offset"]["type"],
+        "integer"
+    );
+    assert_eq!(search["inputSchema"]["properties"]["offset"]["minimum"], 0);
 }
 
 #[test]
