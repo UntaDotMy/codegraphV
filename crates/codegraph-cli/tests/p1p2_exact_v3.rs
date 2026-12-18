@@ -91,6 +91,7 @@ fn callers_exact_same_name_representative_and_expand() {
     assert!(text.contains("S dup_caller function a.py:4"), "non-test first path rep: {text}");
     assert!(!text.contains("S dup_caller function b.py:3"), "{text}");
     assert!(text.contains("~also n=2"), "other definitions counted: {text}");
+    assert!(text.contains("~at a.py:5") && text.contains("~at b.py:4"), "call sites kept: {text}");
     assert_eq!(
         text.lines().filter(|l| *l == "E dup_caller -calls-> target_fn").count(),
         1,

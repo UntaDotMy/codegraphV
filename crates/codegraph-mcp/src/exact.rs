@@ -351,7 +351,7 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
                     body.push('\n');
                 }
             }
-            if callers && asserted_s {
+            if callers && call_linked_ids.contains(row_id) {
                 let lines: Vec<String> = row["callLines"].as_array().into_iter().flatten().filter_map(Value::as_u64).map(|l| l.to_string()).collect();
                 if !lines.is_empty() {
                     let at = format!("~at {}:{}\n", row["filePath"].as_str().unwrap_or_default(), lines.join(","));
@@ -528,6 +528,7 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
                 if src == id
                     && is_dispatch_edge(e)
                     && depth.get(dst).is_some_and(|&dd| dd + 1 <= requested_depth)
+                    && name_of(src) != name_of(dst)
                 {
                     let line = format!("E {} -calls-> {}", name_of(src), name_of(dst));
                     if seen_e.insert(line.clone()) {

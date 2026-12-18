@@ -268,7 +268,7 @@ fn impact_exact_same_name_edge_asserts() {
     assert!(!text.contains("S boot function b.ts:2"), "{text}");
     assert!(text.contains("~also n=1"), "other definition counted: {text}");
     assert!(text.contains("E boot -calls-> target"), "{text}");
-    assert!(text.contains("E boot -calls-> boot"), "same-name impact edge: {text}");
+    assert!(!text.contains("E boot -calls-> boot"), "name-pair edge needs distinct names: {text}");
     let expanded = run(dir.path(), home.path(), &["impact", "target", "-d", "2", "--exact", "--expand"]);
     assert_fact_accounting(&expanded);
     assert!(expanded.contains("S boot function b.ts:2"), "expand: {expanded}");

@@ -1,0 +1,159 @@
+---
+/** Trace sheet: this site's own import graph with its edge ledger. */
+const edges = [
+	['index.astro', 'AccuracyMeter.astro'],
+	['index.astro', 'ComparisonChart.astro'],
+	['index.astro', 'GraphTrace.astro'],
+	['index.astro', 'InstallBar.astro'],
+	['index.astro', 'site-facts.ts'],
+	['AccuracyMeter.astro', 'site-facts.ts'],
+	['ComparisonChart.astro', 'site-facts.ts'],
+] as const;
+---
+
+<figure class="cgv-trace">
+	<figcaption class="sheet-head">
+		<span><span class="qa-label">Query</span> Who imports site-facts.ts, among the files shown?</span>
+		<span><span class="qa-label">Result</span> AccuracyMeter, ComparisonChart and index.astro</span>
+	</figcaption>
+	<div class="sheet-body">
+		<svg
+			viewBox="0 24 640 396"
+			role="img"
+			aria-label="Selected import graph of this site: index.astro imports AccuracyMeter, ComparisonChart, GraphTrace, InstallBar and site-facts.ts. AccuracyMeter and ComparisonChart also import site-facts.ts, which holds the accuracy and comparison figures."
+		>
+			<g class="edges">
+				<path d="M288 78 L160 150" />
+				<path d="M352 78 L480 150" />
+				<path d="M160 186 L272 258" />
+				<path d="M480 186 L368 258" />
+				<path d="M320 78 L320 258" />
+				<path d="M272 60 L120 366" />
+				<path d="M368 60 L520 366" />
+			</g>
+			<g class="nodes">
+				<g><rect x="248" y="42" width="144" height="36" rx="2" /><text x="320" y="65">index.astro</text></g>
+				<g><rect x="48" y="150" width="224" height="36" rx="2" /><text x="160" y="173">AccuracyMeter.astro</text></g>
+				<g><rect x="368" y="150" width="224" height="36" rx="2" /><text x="480" y="173">ComparisonChart.astro</text></g>
+				<g class="queried"><rect x="240" y="258" width="160" height="36" rx="2" /><text x="320" y="281">site-facts.ts</text></g>
+				<g><rect x="32" y="366" width="176" height="36" rx="2" /><text x="120" y="389">GraphTrace.astro</text></g>
+				<g><rect x="432" y="366" width="176" height="36" rx="2" /><text x="520" y="389">InstallBar.astro</text></g>
+			</g>
+		</svg>
+		<table class="edge-ledger">
+			<caption>Edges shown</caption>
+			<thead><tr><th scope="col">From</th><th scope="col">Imports</th></tr></thead>
+			<tbody>
+				{edges.map(([from, to]) => (
+					<tr><td>{from}</td><td>{to}</td></tr>
+				))}
+			</tbody>
+		</table>
+	</div>
+</figure>
+
+<style>
+	.cgv-trace {
+		margin: 0;
+		border-top: 2px solid var(--cgv-ink);
+		border-bottom: 1px solid var(--cgv-line);
+	}
+	.sheet-head {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.4rem 2.5rem;
+		padding: 0.85rem 0;
+		border-bottom: 1px solid var(--cgv-line);
+		font-family: var(--cgv-font-mono);
+		font-size: 0.86rem;
+		line-height: 1.5;
+		color: var(--cgv-ink);
+	}
+	.qa-label {
+		font-weight: 700;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+		color: var(--cgv-accent-text);
+	}
+	.sheet-body {
+		display: grid;
+		grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+	}
+	svg {
+		display: block;
+		width: 100%;
+		height: auto;
+		align-self: center;
+	}
+	.edges path {
+		fill: none;
+		stroke: var(--cgv-accent);
+		stroke-width: 2;
+	}
+	.nodes rect {
+		fill: var(--cgv-surface);
+		stroke: var(--cgv-line);
+		stroke-width: 1.5;
+	}
+	.nodes .queried rect {
+		stroke: var(--cgv-ink);
+		stroke-width: 2.5;
+	}
+	.nodes text {
+		font-family: var(--cgv-font-mono);
+		font-size: 15px;
+		font-weight: 600;
+		fill: var(--cgv-ink);
+		text-anchor: middle;
+	}
+	.edge-ledger {
+		width: 100%;
+		border-collapse: collapse;
+		border-left: 1px solid var(--cgv-line);
+		font-family: var(--cgv-font-mono);
+		font-size: 0.8rem;
+		align-self: start;
+	}
+	.edge-ledger caption {
+		padding: 0.85rem 0 0.5rem 1rem;
+		text-align: left;
+		font-weight: 700;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+		color: var(--cgv-muted);
+	}
+	.edge-ledger th,
+	.edge-ledger td {
+		padding: 0.55rem 0.5rem 0.55rem 1rem;
+		border-top: 1px solid var(--cgv-line);
+		text-align: left;
+		overflow-wrap: anywhere;
+	}
+	.edge-ledger th {
+		color: var(--cgv-muted);
+		font-weight: 600;
+	}
+	@media (max-width: 420px) {
+		.edge-ledger {
+			font-size: 0.72rem;
+		}
+		.edge-ledger th,
+		.edge-ledger td {
+			padding-right: 0.25rem;
+		}
+	}
+	@media (max-width: 760px) {
+		.sheet-body {
+			grid-template-columns: 1fr;
+		}
+		.edge-ledger {
+			border-left: 0;
+			border-top: 1px solid var(--cgv-line);
+		}
+		.edge-ledger caption,
+		.edge-ledger th,
+		.edge-ledger td {
+			padding-left: 0;
+		}
+	}
+</style>

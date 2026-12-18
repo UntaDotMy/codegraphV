@@ -1,15 +1,14 @@
 # Native graph queries
 
-This crate ports the graph algorithms used by CodeGraph's CLI and MCP tools.
-It reads the shared SQLite database directly and makes no changes to it.
-It is a library layer in the Rust migration; the Rust CLI and MCP server are
-still pending.
+This crate provides the graph algorithms used by the codegraphV CLI and MCP
+tools. It reads the shared SQLite database directly and makes no changes to
+it.
 
 ```rust
 use codegraph_db::{OpenOptions, Store};
 use codegraph_graph::GraphTraverser;
 
-let store = Store::open(".codegraph/codegraph.db", OpenOptions { read_only: true })?;
+let store = Store::open(".codegraphV/codegraph.db", OpenOptions { read_only: true })?;
 let graph = GraphTraverser::new(&store);
 let callers = graph.get_callers("the-indexed-node-id", 2)?;
 ```
