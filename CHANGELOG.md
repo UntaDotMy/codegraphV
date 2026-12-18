@@ -24,6 +24,18 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Codex CLI can get codegraphV context on your prompt, as Claude Code does (upstream
+  CodeGraph 1.6.7). With Codex chosen, `codegraphV install` offers the prompt hook: one
+  `UserPromptSubmit` entry in `hooks.json` beside Codex's `config.toml`, running the same
+  `codegraphV prompt-hook`. Codex runs a new hook only after you review it with `/hooks`;
+  your other hooks are kept, an entry already there is never rewritten, a refresh neither
+  adds nor removes it, and `codegraphV uninstall` removes only this one. No `hooks.json`
+  is created beside hooks declared in `config.toml`.
+- MCP staleness notices now split pending edits the way upstream does: a banner naming
+  pending files the response references (matched as whole paths) and a compact footer for
+  pending files elsewhere, with whole-index degraded/recovering banners; `codegraphV_status`
+  carries pending and degraded state inline instead. `CODEGRAPHV_WATCH_DEBOUNCE_MS` tunes
+  the file-watcher quiet window (default 2000ms, accepted 100–60000ms).
 - Caller, callee and search results paginate past the 100-row limit cap:
   the MCP `codegraphV_callers`/`codegraphV_callees`/`codegraphV_search`
   tools and the `callers`/`callees`/`query` CLI commands accept
@@ -33,17 +45,30 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   rows sort before test rows within each relation rank. `files` and
   `impact` take no `limit`, so they take no `offset` either: narrow them
   with `path`/`pattern`/`maxDepth` and `file`/`depth`.
+- A documentation registry at `docs/registry.toml` lists each Markdown
+  file under `docs/` with its category, owner, reviewer, status and
+  review dates. Owner and reviewer are roles, not people; an empty
+  `last_reviewed` means no review is recorded in the document itself,
+  and `next_review` is a proposal from the generated date plus the
+  entry's review cadence.
+
+### Security
+
+- On a computer shared with other users, an agent session now proves the
+  background daemon it connects to holds that project's daemon token before
+  sending it anything, and the token itself no longer crosses the loopback
+  connection from this version's sessions. An endpoint record that is a link, belongs to another user, or
+  is readable by group or others (Unix) is refused and the session is served
+  in-process instead, so another user can no longer stand in for the daemon
+  to read the session's queries or feed it made-up answers (upstream 1.6.4).
 
 ### Changed
 
-- The installer's default auto-allow grant is now the single explore tool,
-  `mcp__codegraphV__codegraphV_explore`, for Claude Code and Qwen Code,
-  instead of every codegraphV tool (`mcp__codegraphV__*` in Claude Code, the
-  whole-server `mcp__codegraphV` rule in Qwen Code). Other codegraphV tools
-  now ask first unless allowed by hand. A refresh narrows the old broad
-  grant an earlier install wrote, while preserving an opt-out and any
-  entries added by hand; `--no-permissions` and uninstall remove the grant
-  as before.
+- Function-value identity is now proven for a unique same-file getter
+  accessor registration with no setter and no rebinding in the file.
+  Duplicate or overloaded definitions, setter pairs, rebinding, and
+  inherited members still abstain and stay unproven.
+
 - Numeric MCP tool properties (`limit`, `depth`, `maxFiles` and the like)
   advertise as bare properties, like the compact `projectPath`. The indexed
   `offset` stays typed (integer, minimum 0), while no-root discovery compacts
@@ -53,6 +78,14 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with sixteen codegen units, trading longer release build time for a
   smaller binary. Runtime behaviour and output are unchanged.
 
+- The installer's default auto-allow grant is now the single explore tool,
+  `mcp__codegraphV__codegraphV_explore`, for Claude Code and Qwen Code,
+  instead of every codegraphV tool (`mcp__codegraphV__*` in Claude Code, the
+  whole-server `mcp__codegraphV` rule in Qwen Code). Other codegraphV tools
+  now ask first unless allowed by hand. A refresh narrows the old broad
+  grant an earlier install wrote, while preserving an opt-out and any
+  entries added by hand; `--no-permissions` and uninstall remove the grant
+  as before.
 - The MCP `initialize` envelope no longer carries an inline `serverInfo`
   icon. The base64 SVG icon was optional in MCP and cost 386 o200k / 449
   cl100k tokens in every session (measured 2026-12-16); `serverInfo` now
@@ -77,12 +110,29 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The detached-spawn process-group test no longer reads the child's report
+  file before the child has written it: the shell creates the file before
+  `ps` runs, so the test now waits for both reported numbers instead of
+  failing on an empty read.
 - A Go local given a chain that starts with `new(T)` or a struct literal
   now has the type the chain returns, not the type its head writes:
   `sub := new(Route).Host("x").Subrouter()` is a `*Router`, so
   `sub.Path(...)` reaches `Router`'s `Path`. The same holds when the
   chain is broken after its `.`s across lines. A local given the head
   alone (`x := new(T)`, `x := &T{...}`) keeps the written type.
+- TypeScript receiver propagation now reads a function-typed property
+  member (`make: () => Shape` on an interface or type alias, inherited
+  included) and a plain type alias (`type Api = Maker`), so a local set
+  from such a call, and a chain through it, resolves on the member's
+  declared return type instead of dropping the hop. Members that say no
+  one type — overloads with different returns, generic members,
+  accessors, and statics called on an instance — abstain rather than
+  pick a return. A local holding a proven outside value (a library
+  import's call result, a DOM value reached in one or more steps, or a
+  factory returning a type no project file declares) now calls no
+  project method guessed by name; a window value, an own `document`
+  parameter and a dependency-injection lookup handed a project class
+  keep the previous reading. Reindex to pick up the corrected edges.
 - Express routes registered on an app or router under any name are now
   indexed: `const routes = Router()`,
   `export const usersRouter = express.Router()`, a typed parameter such as
@@ -106,7 +156,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   registration reference; fallback resolution stays unproven, so exact
   surfaces keep those hops as context. A unique same-file `this.member`
   registration now records proven identity, so a synthesized dispatch hop
-  matched to that registration is asserted in exact mode; accessor reads,
+  matched to that registration is asserted in exact mode; non-unique accessor reads,
   duplicate definitions and inherited members stay unproven, and
   registration itself is still never asserted as a call. Reindex to pick
   up proven identity on existing projects.
@@ -130,6 +180,14 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   after thematic breaks and closing fences), HTML `<code>`/`<pre>`
   elements and HTML comments, or an escaped `\@param`, while a real
   `@param` whose description mentions code keeps its credit.
+- In TypeScript and JavaScript, a method call on a value that is only
+  named like a class, like `ky.create()` beside `class Ky`, no longer
+  links to that class's static method, which an instance cannot reach
+  (upstream 1.6.6). The class itself, an alias with a different name,
+  and an instance method of the same name still link; a namesake holder
+  such as `const ky = Ky` does not link, which is the fail-closed side
+  of the rule. `callers` and `impact` no longer list the value's call
+  as a use of the static method.
 - Upgrade and rollback version probes now retry briefly when the executable
   is busy (`ETXTBSY`), instead of treating a transient freshly written binary
   as broken.
@@ -189,6 +247,15 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   diffs statefully so embedded headers cannot spoof files or documentation
   credit, requires substantive qualified documentation, and recursively
   scans include, path, module and symlink targets.
+
+- Exact `explore` now asserts the best recorded path for each relevant
+  named source-target pair (at most four pairs, chosen deterministically;
+  same-clause and multi-hop pairs claim the cap first, redundant subpaths
+  are not re-asserted, and dropped pairs are counted in `truncated=`)
+  instead of one global path, and wide traversal also follows recorded
+  `overrides` edges so they stay in the asserted path. Weaker-tier pairs
+  do not flood a stronger pair, and a question with no connecting path
+  keeps the previous answer.
 
 ### Added
 
