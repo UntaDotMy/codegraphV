@@ -1,5 +1,6 @@
 #!/bin/sh
-# Install codegraphV (the Rust rewrite of codegraph) from a GitHub Release (Linux x64, macOS x64).
+# Install codegraphV (the Rust rewrite of codegraph) from a GitHub Release
+# (Linux and macOS, each in x64 and arm64).
 #
 #   curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.sh | sh
 #
@@ -20,14 +21,9 @@ case "$(uname -m)" in
   arm64 | aarch64) arch=arm64 ;;
   *) echo "Unsupported CPU $(uname -m)." >&2; exit 1 ;;
 esac
-if [ "$os-$arch" = linux-arm64 ]; then
-  echo "No Linux arm64 build yet; build from source with: cargo build --release -p codegraph-cli" >&2
-  exit 1
-fi
-if [ "$os-$arch" = macos-arm64 ]; then
-  echo "No Apple Silicon (arm64) build yet; build from source with: cargo build --release -p codegraph-cli" >&2
-  exit 1
-fi
+# Every $os-$arch pair above has a release archive from the next release on. An older
+# release without one fails closed below: the archive or its SHA256SUMS entry is
+# missing and nothing is installed, never a different architecture's binary.
 
 # Try curl, then wget: a host can have curl installed but blocked from the release host.
 fetch() {
@@ -84,7 +80,15 @@ trap 'rm -rf "$tmp"; rmdir "$lock" 2>/dev/null || true' EXIT
 echo "Downloading codegraphV $version..."
 fetch "$base/$name.tar.gz" "$tmp/$name.tar.gz"
 fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS"
-expected=$(grep " \*\{0,1\}$name.tar.gz\$" "$tmp/SHA256SUMS" | cut -d' ' -f1)
+entries=$(grep -c " \*\{0,1\}$name.tar.gz\$" "$tmp/SHA256SUMS" || true)
+expected=$(grep " \*\{0,1\}$name.tar.gz\$" "$tmp/SHA256SUMS" | cut -d' ' -f1 || true)
+if [ "$entries" != 1 ] || [ "${#expected}" -ne 64 ]; then
+  echo "SHA256SUMS has no single checksum entry for $name.tar.gz; nothing was installed." >&2
+  exit 1
+fi
+case "$expected" in
+  *[!0-9a-fA-F]*) echo "SHA256SUMS entry for $name.tar.gz is not a SHA-256 hash; nothing was installed." >&2; exit 1 ;;
+esac
 sha256_of() {
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "$1" | cut -d' ' -f1

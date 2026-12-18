@@ -10,9 +10,9 @@
 **A full rewrite in Rust of the original [CodeGraph](https://github.com/colbymchenry/codegraph) project.**
 One native executable: indexer, CLI and MCP server. No Node.js, no npm, no telemetry.
 
-Current release: **v0.0.16** (14 December 2026). Release archives are x64 only:
-Windows x64, macOS x64 (Intel) and Linux x64. Apple Silicon and Linux arm64
-build from source (see [Install](#install)).
+Current release: **v0.0.16** (14 December 2026). Its release archives are x64 only:
+Windows x64, macOS x64 (Intel) and Linux x64. From the next release, archives cover
+Windows, macOS and Linux in both x64 and arm64 (see [Install](#install)).
 
 Windows · macOS · Linux · MIT
 
@@ -106,10 +106,16 @@ curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-r
 Both scripts download the release archive for your platform, check it against the release's
 `SHA256SUMS`, verify its build-provenance attestation (below), and delete their temporary
 files. The GitHub CLI (`gh`) is required for that verification.
-Release archives cover Windows x64, macOS x64 (Intel) and Linux x64 only.
-There is no release archive for Apple Silicon Macs or Linux arm64 yet:
-`install-rust.sh` stops on those platforms and prints the command to build
-from source.
+From the next release, archives cover six platforms: Windows x64 and arm64, macOS
+x64 (Intel) and arm64 (Apple Silicon), and Linux x64 and arm64, each built and
+tested on a native runner. A release publishes only when all six archives are
+present, and `SHA256SUMS` and the build-provenance attestation cover the complete
+set. The installers select the archive for your exact platform and fail closed —
+installing nothing — when the selected release has no archive or no single
+`SHA256SUMS` entry for it, as v0.0.16 does not for arm64; until the next release,
+arm64 machines build from source with `cargo build --release -p codegraph-cli`.
+`codegraphV upgrade` likewise refuses a platform with no archive instead of
+downloading another architecture's binary.
 The Windows installer stages the replacement before switching executables and restores the
 previous executable if activation fails.
 

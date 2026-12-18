@@ -4,10 +4,11 @@
 # (or a manual run naming one) does the same, then publishes the archives with SHA256SUMS.
 # It never publishes to npm; the upstream `release.yml` is the TypeScript package's flow.
 #
-# A release waits on every leg. The arm64 macOS labels (`macos-15`, `macos-latest`) queued without
-# a runner on 2026-11-16 (UTC) and were cancelled with no steps, so the macOS x64 archive builds on
-# `macos-15-intel`, which started on both attempts of that day. There is no Apple Silicon archive
-# and no macOS test leg here (rust-pr.yml tests macOS on `macos-15-intel`).
+# A release waits on every leg and publishes only the complete six-archive set:
+# Windows, Linux and macOS, each in x64 and arm64, built and tested on native runners
+# (macOS x64 on `macos-15-intel`, Apple Silicon on `macos-15`). A missing, extra or
+# duplicate archive, or a failed test or build leg, stops the release: nothing ships
+# with a silently incomplete platform set.
 name: Rust release
 
 on:
@@ -32,9 +33,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest]
+        include:
+          - { os: ubuntu-22.04, name: linux-x64 }
+          - { os: ubuntu-22.04-arm, name: linux-arm64 }
+          - { os: windows-latest, name: windows-x64 }
+          - { os: windows-11-arm, name: windows-arm64 }
+          - { os: macos-15, name: macos-arm64 }
     runs-on: ${{ matrix.os }}
     steps:
+      - name: Verify runner architecture
+        shell: bash
+        run: |
+          echo "runner: ${{ matrix.os }} ${{ matrix.name }} $(uname -s) $(uname -m)"
+          case "${{ matrix.name }}" in
+            *-arm64) case "$(uname -m)" in arm64|aarch64) ;; *) echo "expected arm64 runner, got $(uname -m)"; exit 1 ;; esac ;;
+            *-x64) case "$(uname -m)" in x86_64|amd64) ;; *) echo "expected x64 runner, got $(uname -m)"; exit 1 ;; esac ;;
+            *) echo "unknown platform ${{ matrix.name }}"; exit 1 ;;
+          esac
       - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
@@ -54,13 +69,25 @@ jobs:
       matrix:
         include:
           - { os: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x64 }
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc, name: windows-arm64 }
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, name: linux-x64 }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, name: linux-arm64 }
           - { os: macos-15-intel, target: x86_64-apple-darwin, name: macos-x64 }
+          - { os: macos-15, target: aarch64-apple-darwin, name: macos-arm64 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
+      - name: Verify runner architecture
+        shell: bash
+        run: |
+          echo "runner: ${{ matrix.os }} ${{ matrix.name }} $(uname -s) $(uname -m)"
+          case "${{ matrix.name }}" in
+            *-arm64) case "$(uname -m)" in arm64|aarch64) ;; *) echo "expected arm64 runner, got $(uname -m)"; exit 1 ;; esac ;;
+            *-x64) case "$(uname -m)" in x86_64|amd64) ;; *) echo "expected x64 runner, got $(uname -m)"; exit 1 ;; esac ;;
+            *) echo "unknown platform ${{ matrix.name }}"; exit 1 ;;
+          esac
       - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add ${{ matrix.target }}
       - name: Build
         shell: bash
@@ -94,12 +121,10 @@ jobs:
           if-no-files-found: error
 
   release:
-    # An archive leg that never got a runner must not withhold the other two: `macos-15-intel`
-    # has gone 15 minutes with no runner (PR #31, 2026-11-19). `always()` lets this run when a
-    # needed job is cancelled or skipped; `!failure()` still refuses to publish a broken build.
-    # The publish step tolerates a missing archive and the notes say which platforms shipped.
+    # Fail closed: the default `needs` gate runs this only when every test and build leg
+    # succeeded, and the checksum step refuses anything but the exact six-archive set.
     needs: [test, build]
-    if: ${{ always() && startsWith(inputs.tag || github.ref_name, 'v') && !failure() }}
+    if: ${{ startsWith(inputs.tag || github.ref_name, 'v') }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -113,21 +138,38 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Checksums
+      - name: Checksums (exact six-archive set)
         run: |
           cd dist
-          # A platform whose leg never got a runner has no archive; the other two still ship.
-          ls codegraphV-* >/dev/null 2>&1 || { echo "no archives were built"; exit 1; }
-          sha256sum codegraphV-* > SHA256SUMS
+          expected=$(printf '%s\n' \
+            "codegraphV-${TAG}-linux-arm64.tar.gz" \
+            "codegraphV-${TAG}-linux-x64.tar.gz" \
+            "codegraphV-${TAG}-macos-arm64.tar.gz" \
+            "codegraphV-${TAG}-macos-x64.tar.gz" \
+            "codegraphV-${TAG}-windows-arm64.zip" \
+            "codegraphV-${TAG}-windows-x64.zip" | sort)
+          actual=$(ls -1 | sort)
+          if [ "$actual" != "$expected" ]; then
+            echo "release archive set is not the exact six platforms; nothing will be published" >&2
+            echo "expected:" >&2; printf '%s\n' "$expected" >&2
+            echo "actual:" >&2; printf '%s\n' "$actual" >&2
+            exit 1
+          fi
+          printf '%s\n' "$expected" | while IFS= read -r f; do sha256sum "$f"; done > SHA256SUMS
+          sha256sum --check SHA256SUMS
           cat SHA256SUMS
-          echo "Platforms published:"; for f in codegraphV-*; do echo "  $f"; done
       - name: Attest build provenance for release archives
         id: attest1
         continue-on-error: true
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
         with:
           subject-path: |
-            dist/codegraphV-*
+            dist/codegraphV-${{ env.TAG }}-linux-arm64.tar.gz
+            dist/codegraphV-${{ env.TAG }}-linux-x64.tar.gz
+            dist/codegraphV-${{ env.TAG }}-macos-arm64.tar.gz
+            dist/codegraphV-${{ env.TAG }}-macos-x64.tar.gz
+            dist/codegraphV-${{ env.TAG }}-windows-arm64.zip
+            dist/codegraphV-${{ env.TAG }}-windows-x64.zip
             dist/SHA256SUMS
       - name: Wait before retrying the attestation
         if: steps.attest1.outcome == 'failure'
@@ -139,7 +181,12 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
         with:
           subject-path: |
-            dist/codegraphV-*
+            dist/codegraphV-${{ env.TAG }}-linux-arm64.tar.gz
+            dist/codegraphV-${{ env.TAG }}-linux-x64.tar.gz
+            dist/codegraphV-${{ env.TAG }}-macos-arm64.tar.gz
+            dist/codegraphV-${{ env.TAG }}-macos-x64.tar.gz
+            dist/codegraphV-${{ env.TAG }}-windows-arm64.zip
+            dist/codegraphV-${{ env.TAG }}-windows-x64.zip
             dist/SHA256SUMS
       - name: Wait before the last attestation try
         if: steps.attest2.outcome == 'failure'
@@ -149,7 +196,12 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
         with:
           subject-path: |
-            dist/codegraphV-*
+            dist/codegraphV-${{ env.TAG }}-linux-arm64.tar.gz
+            dist/codegraphV-${{ env.TAG }}-linux-x64.tar.gz
+            dist/codegraphV-${{ env.TAG }}-macos-arm64.tar.gz
+            dist/codegraphV-${{ env.TAG }}-macos-x64.tar.gz
+            dist/codegraphV-${{ env.TAG }}-windows-arm64.zip
+            dist/codegraphV-${{ env.TAG }}-windows-x64.zip
             dist/SHA256SUMS
       - name: Publish
         env:
@@ -157,4 +209,11 @@ jobs:
         run: |
           notes="release-notes/${TAG}.md"
           [ -f "$notes" ] || { echo "missing $notes"; exit 1; }
-          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "codegraphV $TAG (Rust rewrite of codegraph)" --notes-file "$notes" --verify-tag
+          gh release create "$TAG" \
+            "dist/codegraphV-${TAG}-linux-arm64.tar.gz" \
+            "dist/codegraphV-${TAG}-linux-x64.tar.gz" \
+            "dist/codegraphV-${TAG}-macos-arm64.tar.gz" \
+            "dist/codegraphV-${TAG}-macos-x64.tar.gz" \
+            "dist/codegraphV-${TAG}-windows-arm64.zip" \
+            "dist/codegraphV-${TAG}-windows-x64.zip" \
+            dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "codegraphV $TAG (Rust rewrite of codegraph)" --notes-file "$notes" --verify-tag

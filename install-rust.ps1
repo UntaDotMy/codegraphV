@@ -1,4 +1,4 @@
-# Install codegraphV (the Rust rewrite of codegraph) from a GitHub Release (Windows x64).
+# Install codegraphV (the Rust rewrite of codegraph) from a GitHub Release (Windows x64 and arm64).
 #
 #   irm https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.ps1 | iex
 #
@@ -25,6 +25,21 @@ function Get-LatestTag {
         (Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -Headers @{ 'User-Agent' = 'codegraphV-install' }).tag_name
     } catch {}
 }
+# The native architecture, never the emulated one: an x64 PowerShell on arm64 Windows
+# reports PROCESSOR_ARCHITECTURE=AMD64 with PROCESSOR_ARCHITEW6432=ARM64, and must get
+# the arm64 archive. Anything else fails closed instead of downloading a wrong binary.
+function Get-ReleaseArch {
+    param(
+        [string]$Architecture = $env:PROCESSOR_ARCHITECTURE,
+        [string]$Wow64Architecture = $env:PROCESSOR_ARCHITEW6432
+    )
+    $native = if ($Wow64Architecture) { $Wow64Architecture } else { $Architecture }
+    switch ("$native".ToUpperInvariant()) {
+        'AMD64' { return 'x64' }
+        'ARM64' { return 'arm64' }
+        default { throw "Unsupported Windows CPU '$native'; nothing was installed." }
+    }
+}
 # `codegraph upgrade` of codegraph v0.0.1 (before the rename) runs this script with the old
 # variable names. It gets codegraphV in codegraphV's own folder, then a migrate of its setup.
 $legacy = $env:CODEGRAPH_INSTALL_DIR -and -not $env:CODEGRAPHV_INSTALL_DIR
@@ -36,7 +51,7 @@ if ($version -notlike 'v*') { $version = "v$version" }
 $dir = $env:CODEGRAPHV_INSTALL_DIR
 if (-not $dir) { $dir = Join-Path $env:LOCALAPPDATA 'codegraphV\bin' }
 
-$name = "codegraphV-$version-windows-x64"
+$name = "codegraphV-$version-windows-$(Get-ReleaseArch)"
 $base = "https://github.com/$repo/releases/download/$version"
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("codegraphV-install-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Force $tmp | Out-Null
@@ -79,7 +94,10 @@ try {
     Write-Host "Downloading codegraphV $version..."
     Invoke-WebRequest "$base/$name.zip" -OutFile "$tmp\$name.zip"
     Invoke-WebRequest "$base/SHA256SUMS" -OutFile "$tmp\SHA256SUMS"
-    $expected = (Get-Content -LiteralPath "$tmp\SHA256SUMS" | Where-Object { $_ -match "\s\*?$name\.zip$" }) -replace '\s.*$', ''
+    $checksumEntries = @(Get-Content -LiteralPath "$tmp\SHA256SUMS" | Where-Object { $_ -match "\s\*?$name\.zip$" })
+    if ($checksumEntries.Count -ne 1) { throw "SHA256SUMS has no single checksum entry for $name.zip; nothing was installed." }
+    $expected = $checksumEntries[0] -replace '\s.*$', ''
+    if ($expected -notmatch '^[0-9a-fA-F]{64}$') { throw "SHA256SUMS entry for $name.zip is not a SHA-256 hash; nothing was installed." }
     $actual = (Get-FileHash -LiteralPath "$tmp\$name.zip" -Algorithm SHA256).Hash.ToLower()
     if (-not $expected -or $expected.ToLower() -ne $actual) { throw "Checksum mismatch for $name.zip; nothing was installed." }
     if ($env:CODEGRAPHV_SKIP_ATTESTATION -eq '1') {

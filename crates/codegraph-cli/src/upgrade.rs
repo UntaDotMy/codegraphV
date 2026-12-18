@@ -101,30 +101,32 @@ pub fn windows_powershell() -> Command {
 }
 
 fn run_installer(tag: &str, dir: &Path) -> std::io::Result<bool> {
-    // The selected release's own script first (an older release may not carry one), then the
-    // branch's, so a rollback to a pre-script tag still installs.
-    let mut urls = Vec::new();
-    if let Some(url) = codegraph_installer::upgrade::installer_url_for_tag(tag, cfg!(windows)) {
-        urls.push(url);
+    // Fail closed on a platform with no release archive, before any download.
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    if codegraph_installer::upgrade::release_platform(os, arch).is_none() {
+        eprintln!(
+            "Error: no codegraphV release archive for {os}/{arch}; \
+             build from source with: cargo build --release -p codegraph-cli"
+        );
+        return Ok(false);
     }
-    urls.push(installer_url(cfg!(windows)));
-    for (at, url) in urls.iter().enumerate() {
-        let mut command = if cfg!(windows) {
-            let mut c = windows_powershell();
-            c.args(["-ExecutionPolicy", "Bypass", "-Command", &format!("irm '{url}' | iex")]);
-            c
-        } else {
-            let mut c = Command::new("sh");
-            c.args(["-c", &format!("curl -fsSL '{url}' | sh")]);
-            c
-        };
-        command.env("CODEGRAPHV_VERSION", tag).env("CODEGRAPHV_INSTALL_DIR", dir);
-        let ok = command.status()?.success();
-        if ok || at + 1 == urls.len() {
-            return Ok(ok);
-        }
-    }
-    Ok(false)
+    // Always the current installer, pinned to the target tag: an old tag's own script
+    // may not know this architecture (the pre-arm64 Windows script hard-coded x64), and
+    // a failed install must never fall through to a second script. The current script
+    // verifies the target release's SHA256SUMS entry and attestation, and fails closed
+    // when that release has no archive for this platform.
+    let url = installer_url(cfg!(windows));
+    let mut command = if cfg!(windows) {
+        let mut c = windows_powershell();
+        c.args(["-ExecutionPolicy", "Bypass", "-Command", &format!("irm '{url}' | iex")]);
+        c
+    } else {
+        let mut c = Command::new("sh");
+        c.args(["-c", &format!("curl -fsSL '{url}' | sh")]);
+        c
+    };
+    command.env("CODEGRAPHV_VERSION", tag).env("CODEGRAPHV_INSTALL_DIR", dir);
+    Ok(command.status()?.success())
 }
 
 /// Returns the process exit code.

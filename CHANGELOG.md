@@ -24,6 +24,25 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Native arm64 release archives for Windows, macOS (Apple Silicon) and Linux,
+  alongside the existing x64 archives: six platforms in total, each built and
+  tested on a native runner (`windows-11-arm`, `macos-15`, `ubuntu-22.04-arm`).
+  `install-rust.sh` no longer refuses Linux or macOS arm64, and
+  `install-rust.ps1` selects the archive for the native Windows architecture
+  (including an x64 PowerShell running on arm64 Windows) instead of always
+  downloading x64. The release workflow now fails closed: it publishes only the
+  exact six-archive set, with `SHA256SUMS` and the build-provenance attestation
+  covering every archive, and a missing, extra or duplicate archive stops the
+  release. The installers likewise install nothing when the selected release
+  has no archive or no single `SHA256SUMS` entry for the platform, and
+  `codegraphV upgrade` refuses a platform with no archive and always runs the
+  current installer pinned to the target release, so an old release's script can
+  never select the wrong architecture. Pull-request artifacts are named per
+  platform (`codegraphV-linux-arm64`, and so on) instead of per operating system,
+  so same-OS architectures no longer collide.
+
 ### Fixed
 
 - Rebuilding an index now takes the write lock before replacing the database

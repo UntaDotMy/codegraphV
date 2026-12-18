@@ -29,12 +29,19 @@ Linux it goes in `~/.local/bin`.
 | Platform | Release archive | Notes |
 |---|---|---|
 | Windows x64 | Yes | PowerShell installer |
+| Windows arm64 | Next release | PowerShell installer |
 | macOS x64 (Intel) | Yes | Shell installer |
+| Apple Silicon (macOS arm64) | Next release | Shell installer |
 | Linux x64 | Yes | Shell installer |
-| Apple Silicon (macOS arm64) | No | Build from source |
-| Linux arm64 | No | Build from source |
+| Linux arm64 | Next release | Shell installer |
 
-Build from source with `cargo build --release -p codegraph-cli`.
+The current release (v0.0.16) ships x64 archives only. From the next release, all
+six platforms ship together: a release publishes only when every archive is
+present, with `SHA256SUMS` and a build-provenance attestation covering the complete
+set. The installers fail closed — installing nothing — when the selected release
+has no archive or no single `SHA256SUMS` entry for your platform, and
+`codegraphV upgrade` refuses a platform with no archive. Until then, arm64
+machines build from source with `cargo build --release -p codegraph-cli`.
 
 ## Connect agents and index
 
