@@ -239,6 +239,11 @@ fn find_exported_symbol_walk(
         }
     }
 
+    // `export *` never forwards a default: only the barrel's own default, or a named
+    // `export { default } from` above, answers one (ES ResolveExport).
+    if is_esm_import_language(language) && target_name == "default" {
+        return member();
+    }
     // A source's own export of the name answers before any source's member of an object, whichever
     // `export *` line comes first (#3233): the members are the second pass, over the same sources
     // afresh.

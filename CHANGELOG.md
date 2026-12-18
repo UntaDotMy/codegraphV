@@ -75,6 +75,15 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- In TypeScript and JavaScript, a default import from a barrel that only
+  star-re-exports the module holding the default (`export * from './impl'`,
+  then `import Widget from './barrel'`) no longer links to that module's
+  default export, which `export *` never forwards. The same holds for
+  `import { default as Widget }`, a namespace read of `NS.default`, and a
+  barrel of barrels. A named `export { default } from`, the barrel's own
+  default export, and named exports through the star still link, so
+  `callers` and `impact` no longer list a default import through a star
+  barrel as a use of the forwarded module's default.
 - A Go local given a chain that starts with `new(T)` or a struct literal
   now has the type the chain returns, not the type its head writes:
   `sub := new(Route).Host("x").Subrouter()` is a `*Router`, so
