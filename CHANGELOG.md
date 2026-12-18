@@ -41,6 +41,10 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `offset` stays typed (integer, minimum 0), while no-root discovery compacts
   `offset` to a bare property too, keeping that tools list inside its
   1,724-byte budget; the server still parses and clamps numeric values.
+- Release builds now use fat LTO with one codegen unit instead of thin LTO
+  with sixteen codegen units, trading longer release build time for a
+  smaller binary. Runtime behaviour and output are unchanged.
+
 - The MCP `initialize` envelope no longer carries an inline `serverInfo`
   icon. The base64 SVG icon was optional in MCP and cost 386 o200k / 449
   cl100k tokens in every session (measured 2026-12-16); `serverInfo` now
@@ -83,6 +87,15 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   project method guessed by name; a window value, an own `document`
   parameter and a dependency-injection lookup handed a project class
   keep the previous reading. Reindex to pick up the corrected edges.
+- Express routes registered on an app or router under any name are now
+  indexed: `const routes = Router()`,
+  `export const usersRouter = express.Router()`, a typed parameter such as
+  `function register(api: Router)`, import aliases, `express-promise-router`,
+  JSDoc types and the forms TypeScript and Babel compile an import to. A
+  receiver the file does not show to be an app or router, such as an HTTP
+  client, a cache or a map, still registers no route, and a registration on
+  a router named like a client is no longer read as a client request.
+  Re-index Express projects after upgrading.
 - Exact `callers`, `callees`, `impact` and `explore` now treat a function
   handed on as a value as registration context rather than dispatch: it is
   not asserted as a call, not listed as a call site and does not extend
@@ -101,6 +114,16 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   duplicate definitions and inherited members stay unproven, and
   registration itself is still never asserted as a call. Reindex to pick
   up proven identity on existing projects.
+- A linked git worktree below the indexed root is no longer indexed as
+  duplicate code. The filesystem walk used when git cannot list the root
+  (for example a plain folder of repositories, with a worktree beside its
+  repository) now skips a folder whose `.git` file points into a
+  repository's `.git/worktrees/`, and the watcher and scoped sync judge
+  paths inside one out of scope from their first event. An ordinary
+  nested repository, a submodule checkout, a path named by `include` in
+  `codegraph.json`, and the root itself when run inside a worktree stay
+  indexed; files of a worktree an earlier version indexed leave the
+  index at the next full sync.
 - The code comment checker no longer credits `@param` examples written
   inside Markdown code spans or fenced code blocks in documentation,
   including multi-token fence info strings after prose mentions, spaced

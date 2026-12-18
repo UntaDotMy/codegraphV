@@ -423,6 +423,7 @@ impl ExtractionOrchestrator {
             .join("|");
         if let Some((k, matcher)) = self.scoped_matcher.borrow().as_ref() {
             if *k == key {
+                matcher.recheck_linked_worktrees();
                 return Rc::clone(matcher);
             }
         }
