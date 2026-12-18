@@ -2977,7 +2977,13 @@ def mask_doc_code(doc):
         return bool(css_vis and css_vis[0] in {"hidden", "collapse"}) or bool(display and display[0] == "none") or bool(visibility and visibility[0] == "hidden") or bool(until_found and visibility and visibility[0] == "revert") or (hidden and ((until_found and not (visibility and visibility[0] in {"visible", "auto", "initial"})) or (not until_found and (display is None or display[0].startswith("revert")))))
     def mask_non_rendered(source):
         """@param source: documentation text."""
-        tag_re = re.compile(r"<(/?)([A-Za-z][^\s/>]*)((?:[^>\"\']|\"[^\"]*\"|'[^']*'|'(?=[^']*>)|\"(?=[^\"]*>))*)>", re.S)
+        tag_re = re.compile(r"<(/?)([A-Za-z][^\s/>]*)((?:[^>\"\']|\"[^\"]*\"|'[^']*'|(?<![=\s])'(?=[^']*>)|(?<![=\s])\"(?=[^\"]*>))*)>", re.S)
+        def keep_encoding(m):
+            """@param m: attribute match."""
+            return m.group(0) if m.group(0).lower().startswith("encoding") else " "
+        def css_escape(m):
+            """@param m: CSS escape match."""
+            return chr(int(m.group(1), 16))
         void = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
         raw = {"script", "style", "template", "title", "textarea", "xmp", "iframe", "noembed", "noframes", "plaintext"}
         out, index, stack = [], 0, []
@@ -3005,8 +3011,7 @@ def mask_doc_code(doc):
                 close = re.search(r"</" + tag + r"(?:\s[^>]*)?/?>", source[match.end():], flags=re.I)
                 end = len(source) if tag == "plaintext" else match.end() + close.end() if close else len(source)
                 out.append(source[index:end]); index = end; continue
-            # @param m: Regex match.
-            if not match.group(1) and not bool(re.search(r"(?:\s|\"|')/>$|^<[A-Za-z][^\s/>]*/>$", match.group(0))) and ((tag == "defs" and any(name == "svg" for name, _ in stack) and not (any(name == "foreignobject" for name, _ in stack) and max(pos for pos,(name,_) in enumerate(stack) if name=="svg") < max(pos for pos,(name,_) in enumerate(stack) if name=="foreignobject"))) or (tag == "annotation-xml" and any(name == "math" for name, _ in stack) and (not any(name in {"mtext", "mi", "mo", "mn", "ms", "annotation-xml"} for name, _ in stack) or max(pos for pos,(name,_) in enumerate(stack) if name=="math") > max(pos for pos,(name,_) in enumerate(stack) if name in {"mtext", "mi", "mo", "mn", "ms", "annotation-xml"})) and (lambda enc: not enc or html.unescape(enc.group(1).strip("\"'")).lower() not in {"text/html", "application/xhtml+xml"})(re.search(r"(?<![-\w])encoding\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.sub(r"[A-Za-z_:][\w:.-]*\s*=\s*(?:\"[^\"]*\"|'[^']*')", lambda m: m.group(0) if m.group(0).lower().startswith("encoding") else " ", match.group(3)), flags=re.I)))):
+            if not match.group(1) and not bool(re.search(r"(?:\s|\"|')/>$|^<[A-Za-z][^\s/>]*/>$", match.group(0))) and ((tag == "defs" and any(name == "svg" for name, _ in stack) and not (any(name == "foreignobject" for name, _ in stack) and max(pos for pos,(name,_) in enumerate(stack) if name=="svg") < max(pos for pos,(name,_) in enumerate(stack) if name=="foreignobject"))) or (tag == "annotation-xml" and any(name == "math" for name, _ in stack) and (not any(name in {"mtext", "mi", "mo", "mn", "ms", "annotation-xml"} for name, _ in stack) or max(pos for pos,(name,_) in enumerate(stack) if name=="math") > max(pos for pos,(name,_) in enumerate(stack) if name in {"mtext", "mi", "mo", "mn", "ms", "annotation-xml"})) and (not (enc2 := re.search(r"(?<![-\w])encoding\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.sub(r"[A-Za-z_:][\w:.-]*\s*=\s*(?:\"[^\"]*\"|'[^']*')", keep_encoding, match.group(3)), flags=re.I)) or html.unescape(enc2.group(1).strip("\"'")).lower() not in {"text/html", "application/xhtml+xml"}))):
                 depth, scan, end, nested = 1, match.end(), len(source), []
                 while True:
                     inner = tag_re.search(source, scan)
@@ -3193,8 +3198,7 @@ def mask_doc_code(doc):
                     depth += 1
             out.append(source[index:match.start()])
             segment = source[match.start():end]
-            # @param m: Regex match.
-            if re.search(r"(?<!content-)visibility\s*:", re.sub(r"\\([0-9a-fA-F]{1,6})[ \t]?", lambda m: chr(int(m.group(1), 16)), html.unescape(match.group(3))), flags=re.I) and non_rendered(tag, match.group(3), inherited) and not non_rendered(tag, re.sub(r"(?<!content-)visibility\s*:[^;'\"]*;?", "", re.sub(r"\\([0-9a-fA-F]{1,6})[ \t]?", lambda m: chr(int(m.group(1), 16)), html.unescape(match.group(3))), flags=re.I), inherited) and tag not in {"script", "style", "template", "title", "iframe", "noembed", "noframes"}:
+            if re.search(r"(?<!content-)visibility\s*:", re.sub(r"\\([0-9a-fA-F]{1,6})[ \t]?", css_escape, html.unescape(match.group(3))), flags=re.I) and non_rendered(tag, match.group(3), inherited) and not non_rendered(tag, re.sub(r"(?<!content-)visibility\s*:[^;'\"]*;?", "", re.sub(r"\\([0-9a-fA-F]{1,6})[ \t]?", css_escape, html.unescape(match.group(3))), flags=re.I), inherited) and tag not in {"script", "style", "template", "title", "iframe", "noembed", "noframes"}:
                 parts, pos = [], match.end() - match.start()
                 parent_custom = dict(inherited)
                 for name, val in re.findall(r"(--[\w\\-]+)\s*:\s*([^;]+)", html.unescape(match.group(3))):
@@ -3264,8 +3268,7 @@ def mask_doc_code(doc):
                         continue
                     blocked, seq_custom = False, dict(base_custom)
                     for mid in open_mids:
-                        # @param m: Regex match.
-                        if (mid.group(2).lower() in {"svg", "math"} and not (any(name in {"mtext", "foreignobject"} for name in [m.group(2).lower() for m in open_mids]) or ("annotation-xml" in [m.group(2).lower() for m in open_mids] and "math" in [m.group(2).lower() for m in open_mids]))) or mid.group(2).lower() in {"iframe", "template", "plaintext", "script", "style", "title", "textarea", "xmp"} or (mid.group(2).lower() == "defs" and any(m.group(2).lower() == "svg" for m in open_mids) and not any(m.group(2).lower() == "foreignobject" for m in open_mids)) or (mid.group(2).lower() == "annotation-xml" and not re.search(r"(?:^|\s)encoding\s*=\s*(?:\"(?:text/html|application/xhtml\+xml)\"|'(?:text/html|application/xhtml\+xml)'|(?:text/html|application/xhtml\+xml))(?=[\s/>]|$)", re.sub(r"\w[\w:.-]*\s*=\s*(?:\"[^\"]*\"|'[^']*')", lambda m: m.group(0) if m.group(0).lower().startswith("encoding") else " ", mid.group(3).replace("&#47;", "/").replace("&#x2f;", "/").replace("&sol;", "/")), flags=re.I)) or (non_rendered(mid.group(2).lower(), mid.group(3), seq_custom) and not (re.search(r"(?<!content-)visibility\s*:\s*(hidden|collapse)", mid.group(3), flags=re.I) and not non_rendered(mid.group(2).lower(), re.sub(r"(?<!content-)visibility\s*:[^;'\"]*;?", "", mid.group(3), flags=re.I), seq_custom))):
+                        if (mid.group(2).lower() in {"svg", "math"} and not (any(name in {"mtext", "foreignobject"} for name in [m.group(2).lower() for m in open_mids]) or ("annotation-xml" in [m.group(2).lower() for m in open_mids] and "math" in [m.group(2).lower() for m in open_mids]))) or mid.group(2).lower() in {"iframe", "template", "plaintext", "script", "style", "title", "textarea", "xmp"} or (mid.group(2).lower() == "defs" and any(m.group(2).lower() == "svg" for m in open_mids) and not any(m.group(2).lower() == "foreignobject" for m in open_mids)) or (mid.group(2).lower() == "annotation-xml" and not re.search(r"(?:^|\s)encoding\s*=\s*(?:\"(?:text/html|application/xhtml\+xml)\"|'(?:text/html|application/xhtml\+xml)'|(?:text/html|application/xhtml\+xml))(?=[\s/>]|$)", re.sub(r"\w[\w:.-]*\s*=\s*(?:\"[^\"]*\"|'[^']*')", keep_encoding, mid.group(3).replace("&#47;", "/").replace("&#x2f;", "/").replace("&sol;", "/")), flags=re.I)) or (non_rendered(mid.group(2).lower(), mid.group(3), seq_custom) and not (re.search(r"(?<!content-)visibility\s*:\s*(hidden|collapse)", mid.group(3), flags=re.I) and not non_rendered(mid.group(2).lower(), re.sub(r"(?<!content-)visibility\s*:[^;'\"]*;?", "", mid.group(3), flags=re.I), seq_custom))):
                             blocked = True; break
                         for name, val in re.findall(r"(--[\w-]+)\s*:\s*([^;]+)", mid.group(3).replace("&#47;", "/").replace("&#x2f;", "/").replace("&sol;", "/")):
                             seq_custom[name] = (val.strip().strip(chr(34)+chr(39)), False)
@@ -3303,8 +3306,8 @@ def mask_doc_code(doc):
             out.append(re.sub(r"[^\n]", " ", segment))
             index = end
     text = mask_non_rendered(text)
-    text = re.sub(r"<(code|pre)\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>(.*?)</\1\s*>|<(code|pre)\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>(.*)", mask_html, text, flags=re.S | re.I)
-    text = re.sub(r"</?[A-Za-z][A-Za-z0-9-]*(?:[^>\"']|\"[^\"]*\"|'[^']*')*>", mask_comment, text)
+    text = re.sub(r"<(code|pre)\b(?:[^>\"']|\"[^\"]*\"|'[^']*'|(?<![=\s])'(?=[^']*>)|(?<![=\s])\"(?=[^\"]*>))*>(.*?)</\1\s*>|<(code|pre)\b(?:[^>\"']|\"[^\"]*\"|'[^']*'|(?<![=\s])'(?=[^']*>)|(?<![=\s])\"(?=[^\"]*>))*>(.*)", mask_html, text, flags=re.S | re.I)
+    text = re.sub(r"</?[A-Za-z][A-Za-z0-9-]*(?:[^>\"']|\"[^\"]*\"|'[^']*'|(?<![=\s])'(?=[^']*>)|(?<![=\s])\"(?=[^\"]*>))*>", mask_comment, text)
     out = []
     index = 0
     while index < len(text):

@@ -1549,6 +1549,7 @@ class CodeCommentGateTests(unittest.TestCase):
 
     def test_param_in_non_rendered_html_earns_no_credit(self):
         for name, text in (
+            ("lib.rs", "/// <svg><defs><font color=red data-x='y>@param value: v. z='w'>x</font></defs></svg>\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// <script>@param value: v.</script>\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// <style>@param value: v.</style>\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// <template>@param value: v.</template>\nfn g(value: u8) {}\n"),
@@ -1586,6 +1587,8 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertIn("C003", self.codes(self.scan(name, text)), text)
         for name, text in (
+            ("lib.rs", "/// <svg><defs><font color=red'>@param value: v.</font></defs></svg>\nfn g(value: u8) {}\n"),
+            ("lib.rs", "/// <svg><defs><font data-x=don't color=red>@param value: v.</font></defs></svg>\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// <span>@param value: v.</span>\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// <a href=\"https://example.invalid\">@param value: v.</a>\nfn g(value: u8) {}\n"),
             ("lib.rs", "/// @param <code>value</code>: v.\nfn g(value: u8) {}\n"),
