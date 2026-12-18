@@ -420,6 +420,15 @@ stay context. Relation rows and same-name representatives order direct calls
 before proven function values before other references, before any limit
 applies.
 
+`query`, `callers` and `callees` page with `--limit` plus `--offset`
+(default 0), as do the MCP `codegraphV_search`, `codegraphV_callers` and
+`codegraphV_callees` tools with `limit` plus `offset`: a truncated text
+answer names the exact next offset (`Showing 1-100 of 106; pass offset 100
+for the next page.`), relation JSON carries `offset` and `nextOffset`, and
+non-test caller/callee rows sort before test rows within each relation
+rank. `files` and `impact` have no `limit`, so no `offset`: narrow them
+with path/pattern/max-depth and file/depth.
+
 ## Getting useful answers from your agent
 
 Start with `codegraphV_explore` and name the symbols or files you need. For a call path,
