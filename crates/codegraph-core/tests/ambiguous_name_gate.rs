@@ -70,13 +70,13 @@ fn an_exported_flag_alone_does_not_break_a_far_tie() {
 }
 
 #[test]
-fn a_deep_equidistant_distinct_namesake_stays_unresolved() {
+fn a_deep_equidistant_distinct_namesake_still_resolves() {
     let (_dir, cg) = index(&[
         ("a/b/c/x/alpha.py", "def compute():\n    return 1\n"),
         ("a/b/c/y/beta.py", "def compute():\n    return 2\n"),
         ("a/b/c/shared/main.py", "def run():\n    return compute()\n"),
     ]);
-    assert_eq!(call_targets(&cg, &node(&cg, "run", "a/b/c/shared/main.py")), Vec::<String>::new());
+    assert_eq!(call_targets(&cg, &node(&cg, "run", "a/b/c/shared/main.py")).len(), 1);
     cg.close();
 }
 

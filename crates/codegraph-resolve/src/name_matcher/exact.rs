@@ -333,7 +333,8 @@ pub fn match_by_exact_name(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> 
         };
         let decisive = is_decisive_same_file_match(&best, r, &candidates, ctx);
         let closest = is_closest_copy();
-        if !decisive && !closest && is_ambiguous_name_guess(pool, &best, r, margin, proximity) {
+        let guessed = is_calls(r) || is_kind(r, EdgeKind::References);
+        if guessed && !decisive && !closest && is_ambiguous_name_guess(pool, &best, r, margin, proximity) {
             return None;
         }
         let confidence = if decisive {
@@ -370,7 +371,7 @@ fn is_ambiguous_name_guess(pool: &[NodeRef], best: &NodeRef, r: &UnresolvedRef, 
             c.qualified_name == first.qualified_name && c.kind == first.kind && file_basename(&c.file_path) == file_basename(&first.file_path)
         });
     let same_dir = file_dir(&best.file_path) == file_dir(&r.file_path);
-    !overloads && !deep_copies && !same_dir && (margin == 0.0 || (proximity < 30 && margin <= 10.0))
+    !overloads && !deep_copies && !same_dir && proximity < 30 && margin <= 10.0
 }
 
 /// isDecisiveSameFileMatch (name-matcher.ts, cde4cd74): `best` won because it is
