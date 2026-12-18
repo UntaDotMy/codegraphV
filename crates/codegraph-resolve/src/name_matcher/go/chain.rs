@@ -805,7 +805,8 @@ fn go_result_text(signature: &str, result: usize) -> Option<String> {
     Some(text)
 }
 
-/// The type of an expression written as text: `&T{…}`, `*p`, `make(T, n)`, `T(x)`, a chain.
+/// The type of an expression written as text. @param expr: expression text; @param at: source offset; @param file_path: defining file; @param index: Go scope index, when present.
+/// @param ctx: resolution context; @param depth: recursion depth; @param result: result index for multi-value calls.
 #[allow(clippy::too_many_arguments)]
 pub fn go_expr_type(expr: &str, at: usize, file_path: &str, index: Option<&GoScopeIndex>, ctx: &Ctx, depth: u32, result: usize) -> GoTyped {
     let s = js_trim(expr);
@@ -839,12 +840,11 @@ pub fn go_expr_type(expr: &str, at: usize, file_path: &str, index: Option<&GoSco
             other => other,
         };
     }
-    // `make(T, …)`, `new(T)`, `append(s, …)`.
-    if let Some(builtin) = re!(r"^(make|new|append)\s*\(").captures(s) {
+    if let Some(builtin) = re!(r"^(make|new|append)\s*\(").captures(s).filter(|c| {
+        let open = c.get(0).map_or(0, |m| m.end()) - 1;
+        go_closing_bracket(s, open) == Some(s.len() - 1)
+    }) {
         let open = builtin.get(0).map_or(0, |m| m.end()) - 1;
-        if go_closing_bracket(s, open) != Some(s.len() - 1) {
-            return Tri::Undefined;
-        }
         let first = go_split_top_level(&s[open + 1..s.len() - 1], ",").into_iter().next().map(|f| js_trim(&f).to_string()).unwrap_or_default();
         if first.is_empty() {
             return Tri::Undefined;
@@ -885,10 +885,8 @@ pub fn go_expr_type(expr: &str, at: usize, file_path: &str, index: Option<&GoSco
     go_receiver_chain_type(&links, s.starts_with('('), at, file_path, index, ctx, depth + 1, 0)
 }
 
-/// Whether the value a Go declaration gives its name is a call or a conversion: `f(…)`,
-/// `pkg.F(…)`, `x.M(…)`, `T(x)`, `a.b().C(…)`, alone or as this name's place among several values
-/// (`a, b := f(), g()`). Not a `range` clause, a builtin's `make`/`new`/`append`, an assertion
-/// (`go_asserted_local_type` reads those) or a type switch's guard.
+/// Whether a declaration's value is a call or conversion, builtin chains included. @param local - the declaration judged
+/// @param index - the file's Go scope index
 fn go_value_is_call(local: &GoDecl, index: &GoScopeIndex) -> bool {
     let Some(GoValueAt { at, k, n }) = local.value else { return false };
     let code = &index.code;
@@ -904,7 +902,12 @@ fn go_value_is_call(local: &GoDecl, index: &GoScopeIndex) -> bool {
     if re!(r"\.\s*\([^()]*(?:\([^()]*\)[^()]*)*\)\s*$").is_match(value) {
         return false;
     }
-    re!(r"^\s*[A-Za-z_(][\s\S]*\)\s*$").is_match(value) && !re!(r"^\s*(?:new|make|append)\s*\(").is_match(value)
+    if let Some(builtin) = re!(r"^\s*(?:new|make|append)\s*\(").find(value) {
+        if go_closing_bracket(value, builtin.end() - 1) == Some(value.trim_end().len() - 1) {
+            return false;
+        }
+    }
+    re!(r"^\s*[A-Za-z_(][\s\S]*\)\s*$").is_match(value)
 }
 
 /// The type of the call or conversion a Go local's declaration gives it, read as the indexed and
