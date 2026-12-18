@@ -64,6 +64,10 @@ struct Symbol {
     /// answer is not silently capped).
     #[arg(short, long)]
     limit: Option<usize>,
+    /// Relationships to skip before the page (default 0); pair with
+    /// --limit to page past the 100-row cap.
+    #[arg(long)]
+    offset: Option<usize>,
     #[arg(short, long, conflicts_with = "exact")]
     json: bool,
     /// Compact labelled exact facts (!exact header, S/E lines, ~ context).
@@ -137,6 +141,10 @@ enum Command {
         project: Project,
         #[arg(short, long, default_value_t = 10)]
         limit: usize,
+        /// Results to skip before the page (default 0); pair with --limit
+        /// to page. Exact answers are uncapped, so --exact rejects it.
+        #[arg(long, default_value_t = 0, conflicts_with = "exact")]
+        offset: usize,
         #[arg(short, long)]
         kind: Option<String>,
         #[arg(short, long, conflicts_with = "exact")]
@@ -964,6 +972,7 @@ fn run() -> Result<()> {
             search,
             project,
             limit,
+            offset,
             kind,
             json: as_json,
             exact,
@@ -993,6 +1002,7 @@ fn run() -> Result<()> {
                 &search,
                 &SearchOptions {
                     limit: Some(effective + 1),
+                    offset: Some(offset),
                     kinds: kind
                         .as_deref()
                         .map(|k| {
@@ -1010,7 +1020,7 @@ fn run() -> Result<()> {
                 } else {
                     String::new()
                 };
-                eprintln!("Results truncated at {effective}{requested}; pass --limit to widen.");
+                eprintln!("Results truncated at {effective}{requested}; pass --offset {} for the next page or --limit to widen.", offset + effective);
             }
             if as_json {
                 print_json(&results.into_iter().take(effective).collect::<Vec<_>>())?;
@@ -1570,13 +1580,14 @@ fn run() -> Result<()> {
     }
     Ok(())
 }
+/// @param s: symbol command arguments; @param callers: incoming direction when true.
 fn symbol_command(s: Symbol, callers: bool) -> Result<()> {
     ensure_fresh(&s.project)?;
     let cg = open_read_only(&s.project, true)?;
     // An exact answer must not silently cap at the human-surface default.
     let limit = s.limit.unwrap_or(if s.exact { 100 } else { 20 });
     if s.exact {
-        let args = json!({"symbol":s.symbol,"file":s.file,"limit":limit});
+        let args = json!({"symbol":s.symbol,"file":s.file,"limit":limit,"offset":s.offset.unwrap_or(0)});
         let missing = print_answer(&codegraph_mcp::exact::relations(&cg, &args, callers)?);
         cg.close();
         if missing {
@@ -1584,7 +1595,7 @@ fn symbol_command(s: Symbol, callers: bool) -> Result<()> {
         }
         return Ok(());
     }
-    let args = json!({"symbol":s.symbol,"file":s.file,"limit":limit});
+    let args = json!({"symbol":s.symbol,"file":s.file,"limit":limit,"offset":s.offset.unwrap_or(0)});
     let missing;
     if s.json {
         let data = wire::relations(&cg, &args, callers)?;
