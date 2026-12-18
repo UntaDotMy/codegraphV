@@ -2954,7 +2954,7 @@ def mask_doc_code(doc):
             out.append("".join(buf))
             return out
         hidden, display, seen, custom, until_found, visibility, css_vis = False, None, set(), {name: (val, False) for name, (val, _) in (inherited or {}).items()}, False, None, None
-        for attr in re.finditer(r"([A-Za-z_:][\w:.-]*)(?:\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'=<>`]+)))?", attrs):
+        for attr in re.finditer(r"(?:^|(?<=[\t\n\f\r /]))([A-Za-z_:][\w:.-]*)(?=[\t\n\f\r=/>]|$)(?:[\t\n\f\r]*=[\t\n\f\r]*(?:\"([^\"]*)\"|'([^']*)'|([^\t\n\f\r\"'=<>`]+)))?", attrs):
             name = attr.group(1).lower()
             if name in seen:
                 continue
@@ -3162,7 +3162,7 @@ def mask_doc_code(doc):
                 if not match.group(1) and tag not in void and not bool(re.search(r"(?:\s|\"|')/>$|^<[A-Za-z][^\s/>]*/>$", match.group(0))):
                     if stack and ((tag == "li" and stack[-1][0] == "li") or (tag in {"dt", "dd"} and stack[-1][0] in {"dt", "dd"}) or (tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and stack[-1][0] in {"h1", "h2", "h3", "h4", "h5", "h6"}) or stack[-1][0] == "p"):
                         stack.pop()
-                    style = re.search(r"(?:^|\s)style\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))", match.group(3), flags=re.I)
+                    style = re.search(r"(?:^|[\t\n\f\r /])style(?=[\t\n\f\r=/>]|$)[\t\n\f\r]*=[\t\n\f\r]*(?:\"([^\"]*)\"|'([^']*)'|([^\t\n\f\r>]+))", match.group(3), flags=re.I)
                     props = {}
                     if style:
                         css = re.sub(r"/\*.*?\*/", " ", html.unescape(next(g for g in style.groups() if g is not None)), flags=re.S)
@@ -3307,7 +3307,7 @@ def mask_doc_code(doc):
                     parent_custom = dict(base_custom)
                     if child.start() < pos or child.group(1):
                         continue
-                    style = re.search(r"(?:^|\s)style\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))", child.group(3), flags=re.I)
+                    style = re.search(r"(?:^|[\t\n\f\r /])style(?=[\t\n\f\r=/>]|$)[\t\n\f\r]*=[\t\n\f\r]*(?:\"([^\"]*)\"|'([^']*)'|([^\t\n\f\r>]+))", child.group(3), flags=re.I)
                     if not style:
                         continue
                     css = re.sub(r"/\*.*?\*/", " ", html.unescape(next(g for g in style.groups() if g is not None)), flags=re.S)
