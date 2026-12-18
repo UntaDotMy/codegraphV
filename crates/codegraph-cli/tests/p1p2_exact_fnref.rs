@@ -232,14 +232,20 @@ fn exact_representative_prefers_direct_over_proven_fnref() {
     let callers = codegraph_mcp::exact::relations(&cg, &json!({"symbol": "helper"}), true)
         .unwrap()
         .message();
-    assert!(callers.contains("S worker function zzz.ts:2"), "{callers}");
+    assert!(callers.contains("S worker function zzz.ts:2"), "direct rep: {callers}");
     assert!(!callers.contains("S worker function aaa.ts:1"), "{callers}");
     assert!(callers.contains("~also n=1"), "{callers}");
     let impact = codegraph_mcp::exact::impact(&cg, &json!({"symbol": "helper", "depth": 2}))
         .unwrap()
         .message();
-    assert!(impact.contains("S worker function zzz.ts:2"), "{impact}");
+    assert!(impact.contains("S worker function zzz.ts:2"), "direct rep: {impact}");
     assert!(!impact.contains("S worker function aaa.ts:1"), "{impact}");
+    assert!(impact.contains("~also n=1"), "{impact}");
+    let expanded = codegraph_mcp::exact::impact(&cg, &json!({"symbol": "helper", "depth": 2, "expand": true}))
+        .unwrap()
+        .message();
+    assert!(expanded.contains("S worker function aaa.ts:1"), "expand: {expanded}");
+    assert!(!expanded.contains("~also"), "{expanded}");
     cg.close();
 }
 

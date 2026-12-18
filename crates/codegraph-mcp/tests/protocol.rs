@@ -75,10 +75,48 @@ fn no_root_schema_keeps_project_path_compact_on_all_nine_tools() {
             definition["name"]
         );
     }
+    for definition in &definitions {
+        let schema = &definition["inputSchema"];
+        let required = schema["required"].as_array().cloned().unwrap_or_default();
+        for (name, property) in schema["properties"].as_object().unwrap() {
+            if required.iter().all(|v| v != name) {
+                assert!(
+                    name == "line"
+                        || name == "column"
+                        || !matches!(
+                            property["type"].as_str(),
+                            Some("number" | "boolean" | "integer" | "string")
+                        ),
+                    "{}: {name} keeps a compacted type",
+                    definition["name"]
+                );
+                assert!(
+                    property.get("minimum").is_none(),
+                    "{}: {name} keeps a compacted minimum",
+                    definition["name"]
+                );
+            }
+        }
+    }
+    let files = definitions
+        .iter()
+        .find(|d| d["name"] == "codegraphV_files")
+        .unwrap();
+    assert_eq!(
+        files["inputSchema"]["properties"]["format"]["enum"],
+        json!(["tree", "flat", "grouped", "package"])
+    );
+    let search = definitions
+        .iter()
+        .find(|d| d["name"] == "codegraphV_search")
+        .unwrap();
+    assert_eq!(search["inputSchema"]["required"], json!(["query"]));
+    assert_eq!(search["inputSchema"]["properties"]["query"]["type"], "string");
+    assert_eq!(search["inputSchema"]["properties"]["offset"], json!({}));
     let compact = serde_json::to_string(&definitions).unwrap();
     assert!(
-        compact.len() <= 1902,
-        "no-root tools compact is {} bytes, over the 1902 budget",
+        compact.len() <= 1703,
+        "no-root tools compact is {} bytes, over the 1703 budget",
         compact.len()
     );
     let indexed = codegraph_mcp::tools::tool_definitions(false);
@@ -90,6 +128,15 @@ fn no_root_schema_keeps_project_path_compact_on_all_nine_tools() {
             definition["name"]
         );
     }
+    let search = indexed
+        .iter()
+        .find(|d| d["name"] == "codegraphV_search")
+        .unwrap();
+    assert_eq!(search["inputSchema"]["properties"]["limit"], json!({}));
+    assert_eq!(
+        search["inputSchema"]["properties"]["offset"],
+        json!({"type": "integer", "minimum": 0})
+    );
 }
 
 #[test]

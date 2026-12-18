@@ -17,12 +17,50 @@ fn audit_refresh_preserves_permission_opt_out_and_narrow_permissions() {
         refreshed.as_object_mut().unwrap().remove("hooks");
         assert_eq!(refreshed.to_string(), original);
         env.apply("claude", Location::Global, InstallOptions::default(), false).unwrap();
-        assert!(fs::read_to_string(&path).unwrap().contains("mcp__codegraphV__*"));
+        let granted: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let granted = granted["permissions"]["allow"].as_array().unwrap();
+        assert!(granted.iter().any(|p| p == "mcp__codegraphV__codegraphV_explore"), "{granted:?}");
+        assert!(!granted.iter().any(|p| p == "mcp__codegraphV__*"), "{granted:?}");
         env.apply("claude", Location::Global, InstallOptions { auto_allow: false, ..InstallOptions::default() }, false).unwrap();
         let data: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         let allow = data["permissions"]["allow"].as_array().cloned().unwrap_or_default();
         assert!(!allow.iter().any(|p| p.as_str().is_some_and(|p| p.starts_with("mcp__codegraphV__"))), "{data}");
     }
+}
+
+#[test]
+fn claude_default_grant_is_explore_only_and_refresh_narrows_the_old_wildcard() {
+    let refresh = InstallOptions { preserve_permissions: true, ..InstallOptions::default() };
+    for (before, after) in [
+        (serde_json::json!(["Read(*)"]), serde_json::json!(["Read(*)"])),
+        (
+            serde_json::json!(["Read(*)", "mcp__codegraphV__*", "mcp__codegraphV__codegraphV_search"]),
+            serde_json::json!(["Read(*)", "mcp__codegraphV__codegraphV_explore", "mcp__codegraphV__codegraphV_search"]),
+        ),
+        (
+            serde_json::json!(["mcp__codegraphV__codegraphV_explore", "mcp__codegraphV__*"]),
+            serde_json::json!(["mcp__codegraphV__codegraphV_explore"]),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let env = env(&dir);
+        let path = env.home.join(".claude/settings.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, serde_json::json!({"permissions": {"allow": before}}).to_string()).unwrap();
+        env.apply("claude", Location::Global, refresh, false).unwrap();
+        let data: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(data["permissions"]["allow"], after, "{data}");
+        let once = fs::read_to_string(&path).unwrap();
+        let again = env.apply("claude", Location::Global, refresh, false).unwrap();
+        assert!(again.files.iter().all(|f| f.action == "unchanged"), "{again:?}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), once);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let env = env(&dir);
+    env.apply("claude", Location::Global, InstallOptions::default(), false).unwrap();
+    let path = env.home.join(".claude/settings.json");
+    let data: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(data["permissions"]["allow"], serde_json::json!(["mcp__codegraphV__codegraphV_explore"]), "{data}");
 }
 
 #[test]
@@ -665,4 +703,74 @@ fn pi_sibling_extension_survives_install_and_uninstall() {
     env.apply("pi", Location::Global, InstallOptions::default(), true).unwrap();
     assert!(!ext.exists());
     assert_eq!(fs::read_to_string(&sibling).unwrap(), user);
+}
+
+#[test]
+fn codex_prompt_hook_round_trips_without_touching_siblings_or_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let first_env = env(&dir);
+    let hooks = first_env.home.join(".codex/hooks.json");
+    fs::create_dir_all(hooks.parent().unwrap()).unwrap();
+    let sibling = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"stop-hook"}]}]},"custom":true}"#;
+    fs::write(&hooks, sibling).unwrap();
+    let result = first_env.apply("codex", Location::Global, InstallOptions { prompt_hook: Some(true), ..InstallOptions::default() }, false).unwrap();
+    assert!(result.notes.iter().any(|n| n.contains("/hooks")), "{result:?}");
+    let data: serde_json::Value = serde_json::from_str(&fs::read_to_string(&hooks).unwrap()).unwrap();
+    assert_eq!(data["custom"], true);
+    assert_eq!(data["hooks"]["Stop"][0]["hooks"][0]["command"], "stop-hook");
+    let entry = &data["hooks"]["UserPromptSubmit"][0]["hooks"][0];
+    assert!(entry["command"].as_str().unwrap().ends_with("codegraphV.exe' prompt-hook"), "{entry}");
+    assert!(entry["commandWindows"].as_str().unwrap().ends_with("codegraphV.exe\" prompt-hook"), "{entry}");
+    assert_eq!(entry["timeout"], 60);
+    assert_eq!(entry["additionalContextLimit"], 10000);
+    assert!(first_env.configured("codex", Location::Global));
+    let first = fs::read_to_string(&hooks).unwrap();
+    first_env.apply("codex", Location::Global, InstallOptions { prompt_hook: Some(true), ..InstallOptions::default() }, false).unwrap();
+    assert_eq!(fs::read_to_string(&hooks).unwrap(), first, "existing entry is never rewritten");
+    first_env.apply("codex", Location::Global, InstallOptions { prompt_hook: None, ..InstallOptions::default() }, false).unwrap();
+    assert_eq!(fs::read_to_string(&hooks).unwrap(), first, "refresh preserves the hook");
+    first_env.apply("codex", Location::Global, InstallOptions { prompt_hook: Some(false), ..InstallOptions::default() }, false).unwrap();
+    let data: serde_json::Value = serde_json::from_str(&fs::read_to_string(&hooks).unwrap()).unwrap();
+    assert!(data["hooks"].get("UserPromptSubmit").is_none(), "{data}");
+    assert_eq!(data["hooks"]["Stop"][0]["hooks"][0]["command"], "stop-hook");
+    let dir2 = tempfile::tempdir().unwrap();
+    let env2 = env(&dir2);
+    env2.apply("codex", Location::Global, InstallOptions { prompt_hook: None, ..InstallOptions::default() }, false).unwrap();
+    assert!(!env2.home.join(".codex/hooks.json").exists());
+    env2.apply("codex", Location::Global, InstallOptions { prompt_hook: Some(true), ..InstallOptions::default() }, false).unwrap();
+    assert!(env2.home.join(".codex/hooks.json").exists());
+    env2.apply("codex", Location::Global, InstallOptions::default(), true).unwrap();
+    assert!(!env2.home.join(".codex/hooks.json").exists());
+}
+
+#[test]
+fn codex_prompt_hook_leaves_malformed_and_toml_hooks_alone() {
+    let hook = InstallOptions { prompt_hook: Some(true), ..InstallOptions::default() };
+    let dir = tempfile::tempdir().unwrap();
+    let first_env = env(&dir);
+    let hooks = first_env.home.join(".codex/hooks.json");
+    fs::create_dir_all(hooks.parent().unwrap()).unwrap();
+    fs::write(&hooks, "not json").unwrap();
+    let result = first_env.apply("codex", Location::Global, hook, false).unwrap();
+    assert!(result.notes.iter().any(|n| n.contains("not a hooks file")), "{result:?}");
+    assert_eq!(fs::read_to_string(&hooks).unwrap(), "not json");
+    let dir2 = tempfile::tempdir().unwrap();
+    let env2 = env(&dir2);
+    let config = env2.home.join(".codex/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"stop-hook\"\n").unwrap();
+    let result = env2.apply("codex", Location::Global, hook, false).unwrap();
+    assert!(result.notes.iter().any(|n| n.contains("declares this layer's hooks")), "{result:?}");
+    assert!(!env2.home.join(".codex/hooks.json").exists());
+    let dir3 = tempfile::tempdir().unwrap();
+    let env3 = env(&dir3);
+    let hooks3 = env3.home.join(".codex/hooks.json");
+    fs::create_dir_all(hooks3.parent().unwrap()).unwrap();
+    fs::write(&hooks3, r#"{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"codegraph prompt-hook","commandWindows":"codegraph.cmd prompt-hook"},{"type":"command","command":"my-own"}]}]}}"#).unwrap();
+    env3.apply("codex", Location::Global, hook, false).unwrap();
+    let text = fs::read_to_string(&hooks3).unwrap();
+    assert!(text.contains("codegraph prompt-hook") && text.contains("codegraphV.exe"), "{text}");
+    env3.remove_as(&original::ORIGINAL, "codex", Location::Global, false).unwrap();
+    let text = fs::read_to_string(&hooks3).unwrap();
+    assert!(!text.contains("\"codegraph prompt-hook\"") && text.contains("my-own") && text.contains("codegraphV.exe"), "{text}");
 }

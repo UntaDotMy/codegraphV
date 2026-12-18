@@ -103,6 +103,45 @@ pub fn receiver_link(receiver: &str) -> &str {
     }
 }
 
+/// Whether a JS/TS value only named like a class (`ky` beside `class Ky`, or `sub` beside a subclass) would wrongly reach a static method.
+/// @param receiver - the call receiver; @param method - the candidate method node; @param ctx - resolution context.
+fn js_namesake_static(receiver: &str, method: &Node, ctx: &Ctx) -> bool {
+    if !is_js_family(method.language) || method.is_static != Some(true) {
+        return false;
+    }
+    let link = receiver_link(receiver);
+    let Some(owner) = owner_of(&method.qualified_name) else {
+        return false;
+    };
+    if owner != link && owner.eq_ignore_ascii_case(link) {
+        return true;
+    }
+    let mut chars = link.chars();
+    let capitalized = match chars.next() {
+        Some(first) if first.is_ascii_lowercase() => {
+            first.to_ascii_uppercase().to_string() + chars.as_str()
+        }
+        _ => return false,
+    };
+    let mut frontier = vec![capitalized];
+    for _ in 0..4 {
+        let mut next = Vec::new();
+        for name in &frontier {
+            for supertype in es_class_supertypes(name, method.language, ctx) {
+                if supertype == owner {
+                    return true;
+                }
+                next.push(supertype);
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    false
+}
+
 pub fn split_camel_case(s: &str) -> Vec<String> {
     let a = re!(r"([a-z])([A-Z])", "g").replace_all(s, |m| {
         Some(format!(
@@ -749,6 +788,8 @@ fn js_file_assigns_member(file: &str, name: &str, ctx: &Ctx) -> bool {
     members.contains(name)
 }
 
+/// Resolve a method call reference to its method node, or `None` when no link is proven.
+/// @param r the unresolved reference; @param ctx resolution context.
 pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     // Receiver type propagation (TS/Java): a cast receiver, or a
     // property/getter/element chain (`this.h.alpha.run()`,
@@ -1901,6 +1942,9 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
                 }
             }
             if let Some(method) = method {
+                if js_namesake_static(&object_or_class, &method, ctx) {
+                    continue;
+                }
                 if through_cpp_namespace() {
                     return None;
                 }
@@ -1991,6 +2035,7 @@ fn is_foreign_receiver_self_loop(candidate: &Node, receiver: &str, r: &Unresolve
 }
 
 /// The last strategy: the method's name alone, narrowed by reach and by the receiver's words.
+/// @param r the unresolved reference; @param ctx resolution context; @param object_or_class receiver text; @param method_name called name; @param colon whether the call used `::`; @param through_cpp_namespace whether the receiver is a C++ namespace; @param csharp_builtin_receiver whether the receiver is a C# builtin; @param python_def_receiver whether the receiver is a Python `def`.
 fn match_by_method_name(
     r: &UnresolvedRef,
     ctx: &Ctx,
@@ -2060,6 +2105,9 @@ fn match_by_method_name(
     }
     if !is_test_path(&r.file_path) {
         target.retain(|m| !is_test_path(&m.file_path));
+    }
+    if is_js_family(r.language) {
+        target.retain(|m| !js_namesake_static(object_or_class, m, ctx));
     }
     // Nor a Ruby test another suite's: its classes exist only in that suite's runs
     // (is_ruby_declaration_visible). The ones left are scored as they were with it among them,

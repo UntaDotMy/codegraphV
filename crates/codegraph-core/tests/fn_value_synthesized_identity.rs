@@ -137,15 +137,26 @@ fn unique_this_member_identity_is_proven_and_propagates() {
 }
 
 #[test]
-fn accessor_duplicate_and_inherited_this_member_stay_unproven() {
+fn unique_accessor_identity_is_proven_and_propagates() {
     let fx = index(&[(
         "main.ts",
         "export class Bus {\n\
            get handler() { return () => 2; }\n\
            register() { (this as any).on('h', this.handler); }\n\
            fire() { (this as any).emit('h'); }\n\
-         }\n\
-         export class Dup {\n\
+         }\n",
+    )]);
+    let refs = fx.fn_ref_references();
+    assert!(refs.iter().any(|e| e.contains("register@main.ts -> handler@main.ts fnRef=true identity=proven")), "unique accessor identity not proven: {refs:?}");
+    let edges = fx.synthesized("event-emitter");
+    assert!(edges.iter().any(|e| e.contains("fire@main.ts -> handler@main.ts fnRef=true identity=proven")), "accessor identity did not propagate: {edges:?}");
+}
+
+#[test]
+fn accessor_duplicate_and_inherited_this_member_stay_unproven() {
+    let fx = index(&[(
+        "main.ts",
+        "export class Dup {\n\
            handle() { return 1; }\n\
            handle(x: number) { return x; }\n\
            register() { (this as any).on('x', this.handle); }\n\
@@ -158,10 +169,102 @@ fn accessor_duplicate_and_inherited_this_member_stay_unproven() {
          }\n",
     )]);
     let refs = fx.fn_ref_references();
-    assert!(refs.iter().any(|e| e.contains("-> handler@main.ts")), "accessor registration missing: {refs:?}");
     assert!(refs.iter().any(|e| e.contains("-> handle@main.ts")), "duplicate registration missing: {refs:?}");
     assert!(refs.iter().any(|e| e.contains("-> onReady@main.ts")), "inherited registration missing: {refs:?}");
     assert!(!refs.iter().any(|e| e.contains("identity=proven")), "uncertain this.member identity proven: {refs:?}");
     let edges = fx.synthesized("event-emitter");
     assert!(!edges.iter().any(|e| e.contains("identity=proven")), "uncertain identity propagated as proven: {edges:?}");
+}
+
+#[test]
+fn accessor_setter_overload_and_rebinding_stay_unproven() {
+    let fx = index(&[(
+        "main.ts",
+        "export class Pair {\n\
+           get handler() { return () => 1; }\n\
+           set handler(v: any) { (this as any).saved = v; }\n\
+           register() { (this as any).on('h', this.handler); }\n\
+         }\n\
+         export class Over {\n\
+           get handle() { return () => 1; }\n\
+           get handle() { return () => 2; }\n\
+           register() { (this as any).on('x', this.handle); }\n\
+         }\n\
+         export class Rebound {\n\
+           get ready() { return () => 3; }\n\
+           register() { (this as any).on('r', this.ready); }\n\
+           swap() { (this as any).ready = () => 4; }\n\
+         }\n",
+    )]);
+    let refs = fx.fn_ref_references();
+    assert!(refs.iter().any(|e| e.contains("-> handler@main.ts")), "setter-pair registration missing: {refs:?}");
+    assert!(refs.iter().any(|e| e.contains("-> handle@main.ts")), "overload registration missing: {refs:?}");
+    assert!(refs.iter().any(|e| e.contains("-> ready@main.ts")), "rebound registration missing: {refs:?}");
+    assert!(!refs.iter().any(|e| e.contains("identity=proven")), "uncertain accessor identity proven: {refs:?}");
+}
+
+#[test]
+fn accessor_computed_static_override_and_redefine_stay_unproven() {
+    let fx = index(&[(
+        "main.ts",
+        "export class Comp { get alpha() { return () => 1; } get ['alpha']() { return () => 2; } register() { (this as any).on('a', this.alpha); } }\n\
+         export class StrSet { get beta() { return () => 1; } set 'beta'(v: any) {} register() { (this as any).on('b', this.beta); } }\n\
+         export class SoleSet { set /*x*/ gamma(v: any) {} register() { (this as any).on('g', this.gamma); } }\n\
+         export class Stat { static get delta() { return () => 1; } register() { (this as any).on('d', this.delta); } }\n\
+         export class Base { get epsilon() { return () => 1; } register() { (this as any).on('e', this.epsilon); } }\n\
+         export class Sub extends Base { get epsilon() { return () => 2; } }\n\
+         export class Redef { get zeta() { return () => 1; } register() { (this as any).on('z', this.zeta); } swap() { Object.defineProperty(this as any, 'zeta', { value: () => 2 }); } }\n\
+         export class Bracket { get eta() { return () => 1; } register() { (this as any).on('h', this.eta); } swap() { (this as any)['eta'] = () => 2; } }\n\
+         export class Compound { get theta() { return () => 1; } register() { (this as any).on('t', this.theta); } swap() { (this as any).theta **= 2; } }\n\
+         export class Reflective { get iota() { return () => 1; } register() { (this as any).on('i', this.iota); } swap() { Reflect.set(this, 'iota', () => 2); } }\n\
+         export class InhBase { get kappa() { return () => 1; } }\n\
+         export class InhChild extends InhBase { register() { (this as any).on('k', this.kappa); } }\n",
+    )]);
+    let refs = fx.fn_ref_references();
+    for name in ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa"] {
+        assert!(refs.iter().any(|e| e.contains(&format!("-> {name}@main.ts"))), "registration {name} missing: {refs:?}");
+    }
+    assert!(!refs.iter().any(|e| e.contains("identity=proven")), "uncertain accessor form proven: {refs:?}");
+}
+
+#[test]
+fn accessor_reflective_field_and_computed_forms_stay_unproven() {
+    let fx = index(&[(
+        "main.ts",
+        "export class Field { lambda = () => 2; get lambda() { return () => 1; } register() { (this as any).on('l', this.lambda); } }\n\
+         export class Proto { get mu() { return () => 1; } register() { (this as any).on('m', this.mu); } swap() { Object.setPrototypeOf(this, { mu: () => 2 }); } }\n\
+         export class Concat { get nu() { return () => 1; } set ['n' + 'u'](v: any) {} register() { (this as any).on('n', this.nu); } }\n\
+         export class Paren { get xi() { return () => 1; } register() { (this as any).on('x', this.xi); } swap() { (this.xi) = () => 2; } }\n",
+    )]);
+    let refs = fx.fn_ref_references();
+    for name in ["lambda", "mu", "nu", "xi"] {
+        assert!(refs.iter().any(|e| e.contains(&format!("-> {name}@main.ts"))), "registration {name} missing: {refs:?}");
+    }
+    assert!(!refs.iter().any(|e| e.contains("identity=proven")), "reflective accessor form proven: {refs:?}");
+}
+
+#[test]
+fn accessor_isolated_reflective_concat_forms_stay_unproven() {
+    let fx = index(&[
+        ("a.ts", "export class A { get handler() { return () => 1; } register() { (this as any).on('h', this.handler); } swap() { Object['define' + 'Property'](this, 'handler', { value: () => 2 }); } }\n"),
+        ("b.ts", "export class B { get handler() { return () => 1; } register() { (this as any).on('h', this.handler); } swap() { (B as any).prototype = { handler: () => 2 }; } }\n"),
+        ("c.ts", "export class C { get handler() { return () => 1; } register() { (this as any).on('h', this.handler); } swap() { (this.handler) = () => 2; } }\n"),
+        ("d.ts", "export class D { get handler() { return () => 1; } register() { (this as any).on('h', this.handler); } swap() { (this as any)['hand' + 'ler'] = () => 2; } }\n"),
+    ]);
+    let refs = fx.fn_ref_references();
+    assert_eq!(refs.iter().filter(|e| e.contains("-> handler@")).count(), 4, "isolated registrations missing: {refs:?}");
+    assert!(!refs.iter().any(|e| e.contains("identity=proven")), "isolated reflective form proven: {refs:?}");
+}
+
+#[test]
+fn accessor_override_field_and_alias_forms_stay_unproven() {
+    let fx = index(&[
+        ("a.ts", "export class A { get handler() { return () => 1; } register() { (this as any).on('h', this.handler); } } export class B extends A { handler() { return () => 2; } }\n"),
+        ("b.ts", "export class A { handler; get handler() { return () => 1; } register() { (this as any).on('h', this.handler); } }\n"),
+        ("c.ts", "export class A { get handler() { return () => 1; } register() { (this as any).on('h', this.handler); } swap() { (this as any).__defineGetter__('handler', () => () => 2); } }\n"),
+        ("d.ts", "export class A { get handler() { return () => 1; } register() { (this as any).on('h', this.handler); } swap() { const k = 'hand' + 'ler'; (this as any)[k] = () => 2; } }\n"),
+    ]);
+    let refs = fx.fn_ref_references();
+    assert_eq!(refs.iter().filter(|e| e.contains("-> handler@")).count(), 4, "isolated registrations missing: {refs:?}");
+    assert!(!refs.iter().any(|e| e.contains("identity=proven")), "override accessor form proven: {refs:?}");
 }

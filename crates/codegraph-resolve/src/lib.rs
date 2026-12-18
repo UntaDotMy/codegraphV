@@ -1,4 +1,4 @@
-//! Reference resolution — port of `src/resolution/*`.
+//! Reference resolution — port of the upstream resolution modules.
 
 pub mod alias_binding;
 pub mod c_feature_variants;
@@ -16,6 +16,7 @@ pub mod go_module;
 pub mod import_resolver;
 pub mod name_matcher;
 pub mod path_aliases;
+pub mod php_web_root;
 pub mod swift_objc_bridge;
 pub mod swift_type_visibility;
 pub mod synth_utils;

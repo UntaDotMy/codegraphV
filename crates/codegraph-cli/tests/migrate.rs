@@ -142,7 +142,7 @@ fn adds_the_prompt_hook_the_original_lacked() {
     ok(sb.migrate(cwd.path(), &["--yes"]));
     let settings = read_json(&sb.home().join(".claude/settings.json"));
     assert_eq!(hook_commands(&settings), vec![our_hook()], "{settings}");
-    assert_eq!(settings["permissions"]["allow"], serde_json::json!(["mcp__codegraphV__*"]));
+    assert_eq!(settings["permissions"]["allow"], serde_json::json!(["mcp__codegraphV__codegraphV_explore"]));
 }
 
 #[test]
@@ -158,7 +158,7 @@ fn rewires_agents() {
     assert_eq!(claude["mcpServers"]["other"]["command"], "x");
     assert_eq!(claude["theme"], "dark");
     let settings = read_json(&sb.home().join(".claude/settings.json"));
-    assert_eq!(settings["permissions"]["allow"], serde_json::json!(["Bash(ls)", "mcp__codegraphV__*"]));
+    assert_eq!(settings["permissions"]["allow"], serde_json::json!(["Bash(ls)", "mcp__codegraphV__codegraphV_explore"]));
     assert_eq!(hook_commands(&settings), vec![our_hook()], "the original had the hook on");
     assert_eq!(settings["hooks"]["Stop"][0]["hooks"][0]["command"], "stop-hook");
     let notes = fs::read_to_string(sb.home().join(".claude/CLAUDE.md")).unwrap();

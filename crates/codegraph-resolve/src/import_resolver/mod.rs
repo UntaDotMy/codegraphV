@@ -17,13 +17,15 @@ pub use via_import::*;
 
 use crate::ctx::Ctx;
 use crate::path_aliases::{alias_and_base_url_candidates, apply_aliases};
+use crate::php_web_root::{folder_of, infer_php_web_roots, php_web_root_snapshot, under_web_root, PhpWebRootInclude};
 use crate::types::UnresolvedRef;
 use crate::workspace_packages::{resolve_workspace_import, workspace_import_targets, WorkspaceImportTargets};
+use codegraph_extract::scan::config::load_web_root;
 use codegraph_extract::strip_comments::{blank_string_contents, strip_comments_for_regex};
 use codegraph_jsre::re;
 use codegraph_types::{nodepath, EdgeKind, Language, NodeKind};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 /// Extension resolution order by language.
@@ -305,14 +307,8 @@ fn is_c_cpp_stdlib_header(name: &str) -> bool {
     )
 }
 
-/// Check if an import is external (npm package, etc.).
-///
-/// `ctx` is consulted for project-defined path aliases (tsconfig/jsconfig `paths`). Without that
-/// check, custom prefixes like `@components/*` would fail the bare-specifier heuristic and be
-/// classified as external before alias resolution can run.
-///
-/// `alias_prefixes: false` skips that check, for a caller that has already asked
-/// `resolve_import_path` whether an alias maps the specifier to a file.
+/// Whether an import is external, consulting project path aliases unless skipped.
+/// @param import_path specifier; @param language language; @param ctx context; @param options choices.
 pub fn is_external_import(import_path: &str, language: Language, ctx: &Ctx, options: ExternalOpts) -> bool {
     // Relative imports are not external.
     if import_path.starts_with('.') {
@@ -490,14 +486,11 @@ fn find_source_for_emitted_specifier_in(relative_path: &str, language: Language,
     None
 }
 
-/// Resolve an aliased/absolute import. Tries, in order: project-defined `compilerOptions.paths`,
-/// workspace packages, the legacy hard-coded fallback list (`@/`, `~/`, `src/`, ...), and the
-/// direct path.
+/// Resolve an aliased/absolute import via aliases, workspace packages, then direct path.
+/// @param import_path specifier; @param project_root root; @param language language; @param ctx context; @param from_file importer.
 fn resolve_aliased_import(import_path: &str, project_root: &str, language: Language, ctx: &Ctx, from_file: Option<&str>) -> Option<String> {
     let try_with_ext = |base_path: &str| try_with_extensions(base_path, language, ctx);
 
-    // 1. tsconfig/jsconfig paths: the config nearest the importing file (an app of a monorepo
-    //    keeps its own `@/*`), then the project root's.
     let nearest = from_file.and_then(|f| ctx.get_nearest_aliases(f));
     let root_map = ctx.get_project_aliases();
     let mut maps: Vec<Rc<crate::path_aliases::AliasMap>> = Vec::new();
@@ -755,11 +748,77 @@ fn resolve_cpp_include_path(import_path: &str, language: Language, ctx: &Ctx) ->
     None
 }
 
-/// Resolve a PHP include/require path to a project-relative file path. PHP resolves includes
-/// relative to the including file's directory; php.ini `include_path` is not modeled. Callers pass
-/// an already-extracted static path: a literal, or one appended to `__DIR__` /
-/// `dirname(__FILE__)`, which the extractor writes as `./x.php` or `../x.php` (upstream #3298).
+/// How the extractor writes a `$_SERVER['DOCUMENT_ROOT']` include (upstream #3298).
+pub const PHP_DOCUMENT_ROOT_PREFIX: &str = "$_SERVER['DOCUMENT_ROOT']";
+
+/// Inferred PHP web roots by including folder, computed once per context.
+#[derive(Default)]
+struct PhpWebRoots(RefCell<Option<BTreeMap<String, Option<String>>>>);
+
+/// The `codegraph.json` `webRoot` folder, when it names one inside the project.
+/// @param ctx resolution context.
+fn configured_php_web_root(ctx: &Ctx) -> Option<String> {
+    load_web_root(std::path::Path::new(ctx.project_root()))
+}
+
+/// Snapshot of the web roots resolution uses now, for a sync to compare.
+/// @param ctx resolution context.
+pub fn php_web_roots_snapshot(ctx: &Ctx) -> String {
+    match configured_php_web_root(ctx) {
+        Some(root) => php_web_root_snapshot(Some(&root), &BTreeMap::new()),
+        None => php_web_root_snapshot(None, &inferred_php_web_roots(ctx)),
+    }
+}
+
+/// Web roots inferred from every document-root include the index holds.
+/// @param ctx resolution context.
+fn inferred_php_web_roots(ctx: &Ctx) -> BTreeMap<String, Option<String>> {
+    let memo = ctx.memo::<PhpWebRoots>();
+    if let Some(roots) = memo.0.borrow().as_ref() {
+        return roots.clone();
+    }
+    let owned: Vec<(String, String)> = ctx
+        .get_nodes_by_kind(NodeKind::Import)
+        .iter()
+        .filter(|node| node.language == Language::Php)
+        .filter_map(|node| {
+            let written = node.name.strip_prefix(PHP_DOCUMENT_ROOT_PREFIX)?;
+            Some((node.file_path.clone(), written.trim_start_matches('/').to_string()))
+        })
+        .filter(|(_, written)| !written.is_empty())
+        .collect();
+    let includes: Vec<_> = owned
+        .iter()
+        .map(|(file_path, written)| PhpWebRootInclude { file_path, written })
+        .collect();
+    let roots = infer_php_web_roots(&includes, |path| ctx.file_exists(path));
+    *memo.0.borrow_mut() = Some(roots.clone());
+    roots
+}
+
+/// A document-root include placed under the configured or inferred web root.
+/// @param written path appended to the web root; @param from_file including file; @param ctx context.
+fn resolve_php_document_root(written: &str, from_file: &str, ctx: &Ctx) -> Option<String> {
+    let written = written.trim_start_matches('/');
+    if written.is_empty() {
+        return None;
+    }
+    let root = configured_php_web_root(ctx).or_else(|| {
+        inferred_php_web_roots(ctx)
+            .get(&folder_of(from_file))
+            .cloned()
+            .flatten()
+    })?;
+    let target = under_web_root(&root, written)?;
+    ctx.file_exists(&target).then_some(target)
+}
+
+/// Resolve a PHP include path; document-root paths abstain without a web root.
+/// @param include_path extracted path; @param from_file including file; @param ctx context.
 pub fn resolve_php_include_path(include_path: &str, from_file: &str, ctx: &Ctx) -> Option<String> {
+    if let Some(written) = include_path.strip_prefix(PHP_DOCUMENT_ROOT_PREFIX) {
+        return resolve_php_document_root(written, from_file, ctx);
+    }
     let project_root = ctx.project_root();
     let from_dir = nodepath::dirname(&nodepath::join(&[project_root, from_file]));
     let base_path = nodepath::resolve(&[&from_dir, include_path]);

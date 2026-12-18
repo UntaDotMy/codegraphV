@@ -8,7 +8,7 @@ use crate::ctx::Ctx;
 use crate::import_resolver::python::PythonReopenScope;
 use crate::import_resolver::{
     is_esm_import_language, is_js_family_file, is_module_binding_name, js_module_file, module_default_export, python_package_importers,
-    python_reopen_scope, python_root_fingerprint, python_script_module_scope, resolve_import_path,
+    php_web_roots_snapshot, python_reopen_scope, python_root_fingerprint, python_script_module_scope, resolve_import_path,
 };
 use crate::module_importers::MovedDefault;
 use crate::name_matcher::python_attr_ref_resolves;
@@ -238,6 +238,17 @@ impl ReferenceResolver {
     /// a sync after an edit sees the edit. Empty for a project with no Python.
     pub fn get_python_root_fingerprint(&self) -> String {
         python_root_fingerprint(&self.disk_ctx())
+    }
+
+    /// The PHP web roots resolution uses now, for a sync to compare with the index's.
+    pub fn get_php_web_root_snapshot(&self) -> String {
+        php_web_roots_snapshot(&self.disk_ctx())
+    }
+
+    /// Whether files a sync never touched must take another PHP web root.
+    /// @param before earlier snapshot; @param now current snapshot.
+    pub fn php_web_roots_moved(&self, before: &str, now: &str) -> bool {
+        crate::php_web_root::php_web_roots_moved(before, now)
     }
 
     /// The workspace packages and path dependencies as package.json files declare them now,

@@ -64,11 +64,19 @@ struct Symbol {
     /// answer is not silently capped).
     #[arg(short, long)]
     limit: Option<usize>,
+    /// Relationships to skip before the page (default 0); pair with
+    /// --limit to page past the 100-row cap.
+    #[arg(long)]
+    offset: Option<usize>,
     #[arg(short, long, conflicts_with = "exact")]
     json: bool,
     /// Compact labelled exact facts (!exact header, S/E lines, ~ context).
     #[arg(long)]
     exact: bool,
+    /// Assert every same-name definition instead of one representative
+    /// plus a `~also` count (exact answers only).
+    #[arg(long, requires = "exact")]
+    expand: bool,
 }
 #[derive(Subcommand)]
 enum Command {
@@ -137,6 +145,10 @@ enum Command {
         project: Project,
         #[arg(short, long, default_value_t = 10)]
         limit: usize,
+        /// Results to skip before the page (default 0); pair with --limit
+        /// to page. Exact answers are uncapped, so --exact rejects it.
+        #[arg(long, default_value_t = 0, conflicts_with = "exact")]
+        offset: usize,
         #[arg(short, long)]
         kind: Option<String>,
         #[arg(short, long, conflicts_with = "exact")]
@@ -218,6 +230,10 @@ enum Command {
         /// Compact labelled exact facts grouped by ~depth, with E edges.
         #[arg(long)]
         exact: bool,
+        /// Assert every same-name definition instead of one representative
+        /// plus a `~also` count (exact answers only).
+        #[arg(long, requires = "exact")]
+        expand: bool,
     },
     /// List the types that implement or extend a trait, interface or class.
     Implementations {
@@ -333,7 +349,7 @@ enum Command {
         init: bool,
         #[arg(long)]
         no_permissions: bool,
-        /// Claude prompt hook choice; refresh preserves the existing choice by default.
+        /// Prompt hook choice (Claude Code, Codex CLI); refresh preserves it by default.
         #[arg(long, value_parser=["preserve", "on", "off"])]
         prompt_hook: Option<String>,
         /// Print one target's MCP configuration (or `auto`: each detected target's) and change
@@ -357,8 +373,8 @@ enum Command {
         #[arg(long)]
         keep_cli: bool,
     },
-    /// Claude UserPromptSubmit hook: inject codegraphV context for structural prompts (reads
-    /// {prompt,cwd} JSON on stdin).
+    /// UserPromptSubmit hook (Claude Code, Codex CLI): inject codegraphV context for structural
+    /// prompts (reads {prompt,cwd} JSON on stdin).
     #[command(hide = true)]
     PromptHook,
     /// Claude PreToolUse hook: deny searches for indexed symbols until codegraphV was asked
@@ -964,6 +980,7 @@ fn run() -> Result<()> {
             search,
             project,
             limit,
+            offset,
             kind,
             json: as_json,
             exact,
@@ -993,6 +1010,7 @@ fn run() -> Result<()> {
                 &search,
                 &SearchOptions {
                     limit: Some(effective + 1),
+                    offset: Some(offset),
                     kinds: kind
                         .as_deref()
                         .map(|k| {
@@ -1010,7 +1028,7 @@ fn run() -> Result<()> {
                 } else {
                     String::new()
                 };
-                eprintln!("Results truncated at {effective}{requested}; pass --limit to widen.");
+                eprintln!("Results truncated at {effective}{requested}; pass --offset {} for the next page or --limit to widen.", offset + effective);
             }
             if as_json {
                 print_json(&results.into_iter().take(effective).collect::<Vec<_>>())?;
@@ -1046,7 +1064,7 @@ fn run() -> Result<()> {
             if exact {
                 ensure_fresh(&project)?;
                 let cg = open_read_only(&project, true)?;
-                print!("{}", codegraph_mcp::exact::explore(&cg, &query.join(" "))?);
+                print!("{}", codegraph_mcp::exact_paths::explore(&cg, &query.join(" "))?);
                 cg.close();
                 return Ok(());
             }
@@ -1150,8 +1168,9 @@ fn run() -> Result<()> {
             depth,
             json: as_json,
             exact,
+            expand,
         } => {
-            let args = json!({"symbol":symbol,"file":file,"depth":depth});
+            let args = json!({"symbol":symbol,"file":file,"depth":depth,"expand":expand});
             ensure_fresh(&project)?;
             let cg = open_read_only(&project, true)?;
             if exact {
@@ -1451,18 +1470,18 @@ fn run() -> Result<()> {
             {
                 return Ok(());
             }
-            // Claude Code's front-load prompt hook: opt-in, default yes; --yes turns it on and a
-            // refresh leaves the earlier choice alone.
+            let hook_targets: Vec<&str> = targets.iter().map(String::as_str).filter(|t| matches!(*t, "claude" | "codex")).collect();
             let prompt_hook = if let Some(choice) = prompt_hook.as_deref() {
                 match choice { "on" => Some(true), "off" => Some(false), _ => None }
-            } else if refresh || !targets.iter().any(|t| t == "claude") {
+            } else if refresh || hook_targets.is_empty() {
                 None
             } else if yes || dry_run {
                 Some(true)
             } else {
-                Some(confirm_default_yes(
-                    "Front-load CodeGraphV on \"how / where / trace\" prompts? Auto-injects structural context so answers need fewer steps (adds a moment to those prompts; Claude Code only).",
-                )?)
+                let where_ = match hook_targets.as_slice() { ["claude"] => "Claude Code only", ["codex"] => "Codex CLI only", _ => "Claude Code and Codex CLI" };
+                Some(confirm_default_yes(&format!(
+                    "Front-load CodeGraphV on \"how / where / trace\" prompts? Auto-injects structural context so answers need fewer steps (adds a moment to those prompts; {where_}). In Codex, review the new hook once with /hooks."
+                ))?)
             };
             let requests: Vec<_> = targets
                 .into_iter()
@@ -1570,13 +1589,14 @@ fn run() -> Result<()> {
     }
     Ok(())
 }
+/// @param s: symbol command arguments; @param callers: incoming direction when true.
 fn symbol_command(s: Symbol, callers: bool) -> Result<()> {
     ensure_fresh(&s.project)?;
     let cg = open_read_only(&s.project, true)?;
     // An exact answer must not silently cap at the human-surface default.
     let limit = s.limit.unwrap_or(if s.exact { 100 } else { 20 });
     if s.exact {
-        let args = json!({"symbol":s.symbol,"file":s.file,"limit":limit});
+        let args = json!({"symbol":s.symbol,"file":s.file,"limit":limit,"offset":s.offset.unwrap_or(0),"expand":s.expand});
         let missing = print_answer(&codegraph_mcp::exact::relations(&cg, &args, callers)?);
         cg.close();
         if missing {
@@ -1584,7 +1604,7 @@ fn symbol_command(s: Symbol, callers: bool) -> Result<()> {
         }
         return Ok(());
     }
-    let args = json!({"symbol":s.symbol,"file":s.file,"limit":limit});
+    let args = json!({"symbol":s.symbol,"file":s.file,"limit":limit,"offset":s.offset.unwrap_or(0)});
     let missing;
     if s.json {
         let data = wire::relations(&cg, &args, callers)?;
