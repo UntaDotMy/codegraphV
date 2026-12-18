@@ -39,8 +39,6 @@ jobs:
       - run: cargo test --workspace --locked --no-fail-fast
       - name: Release build smoke
         run: cargo build --release --locked -p codegraph-cli
-      # Provisional size/memory regression ceilings from measured
-      # baselines; budget proposal in docs/benchmarks/binary-memory-budget.md.
       - name: Binary size and memory budget
         if: runner.os != 'Windows'
         run: |
