@@ -118,7 +118,7 @@ fn callers_exact_reference_only_same_name_abstains() {
     let text = run(dir.path(), home.path(), &["callers", "target", "--exact"]);
     assert!(text.contains("S boot function a.ts:2"), "{text}");
     assert!(!text.contains("S boot function b.ts:2"), "reference is not a call: {text}");
-    assert!(text.contains("~context boot function b.ts:2"), "{text}");
+    assert!(text.contains("~other b.ts -imports-> target"), "{text}");
     assert!(!text.contains("~also"), "not call-linked, not counted: {text}");
 }
 
