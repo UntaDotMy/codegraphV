@@ -564,7 +564,8 @@ impl Environment {
         }
         Ok(results)
     }
-    /// Compute one target's complete write set without touching the disk.
+    /// @param brand — product planned; @param id — target; @param loc — scope; @param options — choices.
+    /// @param remove — uninstall; @param batch — targets planned together; @returns notes and planned files.
     fn plan_as(
         &self,
         brand: &Brand,
