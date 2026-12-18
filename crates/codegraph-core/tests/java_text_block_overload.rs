@@ -55,6 +55,31 @@ public class Caller {
             """, 7);
     }
 
+    void longblock() {
+        sink.show("""
+            line 0 "q", (p)
+            line 1 "q", (p)
+            line 2 "q", (p)
+            line 3 "q", (p)
+            line 4 "q", (p)
+            line 5 "q", (p)
+            line 6 "q", (p)
+            line 7 "q", (p)
+            line 8 "q", (p)
+            line 9 "q", (p)
+            line 10 "q", (p)
+            line 11 "q", (p)
+            line 12 "q", (p)
+            line 13 "q", (p)
+            line 14 "q", (p)
+            line 15 "q", (p)
+            line 16 "q", (p)
+            line 17 "q", (p)
+            line 18 "q", (p)
+            line 19 "q", (p)
+            """);
+    }
+
     void length() {
         sink.pair("""
             body
@@ -125,6 +150,7 @@ fn a_java_text_block_picks_the_string_overload() {
     assert_eq!(called(&cg, "plain", "show"), ["(String value)"]);
     assert_eq!(called(&cg, "quoted", "show"), ["(String value)"]);
     assert_eq!(called(&cg, "joined", "show"), ["(String value)"]);
+    assert_eq!(called(&cg, "longblock", "show"), ["(String value)"]);
     assert_eq!(called(&cg, "second", "pair"), ["(String first, String second)"]);
     assert_eq!(called(&cg, "first", "pair"), ["(String first, int second)"]);
     assert_eq!(called(&cg, "hidden", "hidden"), ["(Object value)"]);

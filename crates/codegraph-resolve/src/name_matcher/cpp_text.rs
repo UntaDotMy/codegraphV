@@ -189,14 +189,23 @@ pub fn cpp_paren_list_in(text: &str, column: usize, name: &str) -> Option<String
     None
 }
 
-/// `cppParenListAfter`: the parameter/argument list of `name(...)` at `file:line` (1-based) from
-/// UTF-16 `column`, looking at most a dozen lines ahead.
+/// @param file — the source file; @param line — its 1-based line; @param column — the UTF-16 column; @param name — the called name; @param ctx — the index.
+/// @returns the parameter/argument list of `name(...)` there, widening past a dozen lines for a text block.
 pub fn cpp_paren_list_after(file: &str, line: u32, column: u32, name: &str, ctx: &Ctx) -> Option<String> {
     let lines = lines_of(ctx, file);
     let start = (line as usize).saturating_sub(1).min(lines.len());
-    let end = (line as usize + 11).min(lines.len());
-    let text = if start < end { lines[start..end].join("\n") } else { String::new() };
-    cpp_paren_list_in(&text, column as usize, name)
+    let mut span = 11usize;
+    loop {
+        let end = (line as usize + span).min(lines.len());
+        let text = if start < end { lines[start..end].join("\n") } else { String::new() };
+        if let Some(list) = cpp_paren_list_in(&text, column as usize, name) {
+            return Some(list);
+        }
+        if end >= lines.len() || span >= 3072 || !text.contains("\"\"\"") {
+            return None;
+        }
+        span *= 4;
+    }
 }
 
 /// `cppWithoutComments`: `text` with line and block comments replaced by a space.
