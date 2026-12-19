@@ -67,6 +67,8 @@ struct Scope {
 pub struct JsScopeFile {
     code: String,
     units: Vec<u16>,
+    /// The source as written, in units; a computed require specifier is only visible here.
+    original: Vec<u16>,
     /// Byte offset of each unit offset in `code` (`None` for ASCII code, where they agree).
     byte_of_unit: Option<Vec<u32>>,
     line_starts: Vec<usize>,
@@ -92,6 +94,7 @@ struct JsDeclaredName {
 }
 
 impl JsScopeFile {
+    /// Read a file's bindings. @param source: file source text.
     fn new(source: &str) -> JsScopeFile {
         let units = blanked_code_units(source, Some("javascript"));
         let code = String::from_utf16_lossy(&units);
@@ -122,6 +125,7 @@ impl JsScopeFile {
         let mut file = JsScopeFile {
             code,
             units,
+            original: source.encode_utf16().collect(),
             byte_of_unit,
             line_starts,
             scopes,
@@ -157,6 +161,13 @@ impl JsScopeFile {
     fn slice(&self, from: usize, to: usize) -> &str {
         let (a, b) = (self.byte(from), self.byte(to.max(from)));
         &self.code[a..b]
+    }
+
+    /// The source as written between unit offsets `from` and `to`.
+    /// @param from: start unit offset; @param to: end unit offset.
+    fn slice_original(&self, from: usize, to: usize) -> String {
+        let end = to.min(self.original.len());
+        String::from_utf16_lossy(&self.original[from.min(end)..end])
     }
 
     /// The UTF-16 length of `s`.
@@ -391,7 +402,19 @@ fn js_binding_sites(name: &str, file: &JsScopeFile) -> Rc<Vec<Site>> {
             continue;
         }
         // `const x = require('./x')` binds an import, which the file's imports answer for.
-        let plain = !re!(r"^(?:const|let|var)\s+[{\[]").is_match(whole) && !js_import_binding_value(m.text(1).unwrap_or(""), true);
+        let whole_start = match m.get(0) {
+            Some(w) => w.start(),
+            None => 0,
+        };
+        let value_at = match m.get(1) {
+            Some(g) => Some(at + JsScopeFile::len16(&whole[..g.start() - whole_start])),
+            None => None,
+        };
+        let bound = match value_at {
+            Some(v) => js_import_binding_value(&file.slice_original(v, v + 240), false),
+            None => false,
+        };
+        let plain = !re!(r"^(?:const|let|var)\s+[{\[]").is_match(whole) && !bound;
         let (from, to) = block_of(at);
         push(&mut sites, from, to, at, if plain { SiteKind::Declaration } else { SiteKind::Other });
     }
@@ -407,7 +430,11 @@ fn js_binding_sites(name: &str, file: &JsScopeFile) -> Rc<Vec<Site>> {
             push_decl(&mut sites, open_paren_before(d.decl), js_for_statement_end(&file.units, d.decl), d.at, SiteKind::Other, Some(d.decl));
             continue;
         }
-        let plain = d.plain && !d.value.is_some_and(|v| js_import_binding_value(file.slice(v, v + 240), true));
+        let bound = match d.value {
+            Some(v) => js_import_binding_value(&file.slice_original(v, v + 240), false),
+            None => false,
+        };
+        let plain = d.plain && !bound;
         let (from, to) = block_of(d.decl);
         push_decl(&mut sites, from, to, d.at, if plain { SiteKind::Declaration } else { SiteKind::Other }, Some(d.decl));
     }
