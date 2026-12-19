@@ -215,6 +215,9 @@ fn extract_js_imports(content: &str) -> Vec<ImportMapping> {
     let called_tail = Re::cached(&format!(r"^{}", js_called_require_tail()), "");
     for m in require_re.captures_iter(content) {
         let source = m.text(3).or_else(|| m.text(4)).unwrap_or_default().to_string();
+        if source.contains("${") {
+            continue;
+        }
         let member = m.text(5);
         let after = m.get(0).map_or(content.len(), |g| g.end());
         if source.starts_with('.') && called_tail.is_match(&content[after..]) {
