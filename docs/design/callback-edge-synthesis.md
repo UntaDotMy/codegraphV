@@ -171,6 +171,15 @@ pass after base resolution, language-level (any OO observer), living in
   receiver in the same file. JavaScript-family files only; others never tie.
 - **Precision:** the receiver match above, plus the **event fan-out cap**
   (`EVENT_FANOUT_CAP = 6`) — skip events with >6 handlers or dispatchers project-wide.
+- **Minified scripts:** scope is read by line, so a one-line bundle puts every
+  function around every call. The pass keeps the function chain, named-handler
+  answer, declaration/binding reads, reference sources and resolved references
+  by line (upstream `0dddc9ae`); words that cannot name a bare handler, such as
+  the `function` in `on('e', function (x) {})`, are refused before any search,
+  while `this.delete` remains a method name. Pairing keeps the first emit and
+  registration of each dispatcher/handler, file, receiver-identity and handler
+  identity group. Shared `enclosing_fn`/`enclosing_value` answers are likewise
+  kept by node list and line for files with at least 64 nodes.
 
 ### Provenance — DIVERGENCE
 `Edge.provenance` is a fixed enum (`'tree-sitter'|'scip'|'heuristic'`), so synthesized

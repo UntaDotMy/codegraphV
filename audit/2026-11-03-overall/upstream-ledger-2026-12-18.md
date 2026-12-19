@@ -7,9 +7,10 @@
 - codegraphV: `UntaDotMy/codegraphV`, main `71d88a6fd287`.
 - Jurang penuh selepas v1.6.2 hingga HEAD: **842 commit**.
 - Delta release v1.6.3–v1.6.7 sahaja: **733 commit**; baki **109 commit** ialah Unreleased selepas v1.6.7.
-- Verdict: **HOLD** untuk dakwaan parity v1.6.7. Sebab: 14 `bug present`, 3 `partly`, 51 `pending`, 356 `unchecked`.
+- Verdict: **HOLD** untuk dakwaan parity v1.6.7. Sebab: 13 `bug present`, 3 `partly`, 51 `pending`, 356 `unchecked`.
 - Lubang terbesar: 409 commit awal segmen 1.6.3 (3–29 Okt 2026) tiada baris dalam ledger lama; 345 daripadanya kekal `unchecked` selepas semakan petikan.
 - Upstream tidak dipasang dan tidak dijalankan. Semua bacaan melalui GitHub API helper, laluan bermula `/`.
+- Kemas kini 19 Disember 2026: slice port `0dddc9ae` (minified JS stall) dalam PR draft #287; CI exact-head `74fe2d39` hijau penuh, deep-test artifact dan GT canonical lulus (R0.7262 P0.7993 C0.7632 exact872/1170); baris 178 ditanda `fixed` dalam slice ini dan berkuat kuasa apabila PR digabung ke main.
 
 ## Kiraan skrip
 
@@ -22,10 +23,10 @@
 | 1.6.3 | 552 | 0 | 2 | 49 | 156 | 0 | 345 |
 | 1.6.4 | 85 | 6 | 11 | 10 | 55 | 0 | 3 |
 | 1.6.5 | 25 | 3 | 3 | 3 | 14 | 1 | 1 |
-| 1.6.6 | 59 | 5 | 10 | 29 | 11 | 1 | 3 |
+| 1.6.6 | 59 | 4 | 10 | 29 | 12 | 1 | 3 |
 | 1.6.7 | 12 | 0 | 4 | 4 | 1 | 1 | 2 |
 | Unreleased | 109 | 0 | 21 | 83 | 3 | 0 | 2 |
-| **Jumlah** | **842** | **14** | **51** | **178** | **240** | **3** | **356** |
+| **Jumlah** | **842** | **13** | **51** | **178** | **241** | **3** | **356** |
 
 ## Kaedah klasifikasi dan had bukti
 
@@ -41,7 +42,7 @@
 
 ## Keutamaan
 
-- P1: 14 commit `bug present`.
+- P1: 13 commit `bug present`.
 - P2: 54 commit: 3 `partly`, 42 `pending` bukan kernel, 9 `unchecked` daripada triage 263.
 - P3: 356 commit: 347 `unchecked` tanpa baris ledger dan 9 `pending` kernel.
 - P4: 418 commit `fixed` atau `not applicable`; tiada tindakan port.
@@ -52,7 +53,6 @@
 - `9d798f01` (1.6.6, 2026-11-29): fix(resolution): a TS parameter typed by its function's declared type calls that type's method
 - `6fcc19ba` (1.6.6, 2026-11-29): fix(resolution): a TS/JS local holding a DOM value reached in more than one step calls no project method
 - `5c902e3e` (1.6.6, 2026-11-29): fix(resolution): a TS local a member call fills in takes the type the member returns
-- `0dddc9ae` (1.6.6, 2026-11-29): perf(js): a minified script no longer stalls the pass that links events to listeners (#3516)
 - `9e729910` (1.6.5, 2026-11-26): fix(cli): take the index lock before replacing the database
 - `66d42a56` (1.6.5, 2026-11-23): fix(go): a chain broken after its `.`s that starts with new(T) or a literal has the type it returns (#3455) (#3467)
 - `50587b1f` (1.6.5, 2026-11-23): fix(go): a local given a chain that starts with new(T) or a literal has the type the chain returns (#3447) (#3454)
@@ -81,7 +81,7 @@
 
 ## Cadangan urutan kerja
 
-1. Tutup P1 14 commit dalam slice kecil mengikut keluarga: TS/JS receiver typing (5), Go chain-head locals (2), minified JS stall (1), drift warning CLI (1), Dart 3.13 (1), worktree extraction (1), daemon/index-lock/OpenCode instructions (3 `likely present`).
+1. Tutup P1 13 commit dalam slice kecil mengikut keluarga: TS/JS receiver typing (5), Go chain-head locals (2), drift warning CLI (1), Dart 3.13 (1), worktree extraction (1), daemon/index-lock/OpenCode instructions (3 `likely present`).
 2. Tutup P2 bernama: `offset` paging, medan carian objek, status fail saiz, SFC script, kemudian A/B explore.
 3. Semak 347 `unchecked` P3 mengikut skop di atas; jangan dakwa parity 1.6.3 sebelum kelompok C++/Go/JS-TS selesai disemak.
 4. Pantau Unreleased 109 commit; jangan kejar HEAD sebelum delta release 733 commit turun ke P1 0 dan P2 bernama selesai.
@@ -268,7 +268,7 @@
 | 175 | `07cdb0a4` | 1.6.6 | unchecked | P2 | fix(typescript): read variance annotations on a type parameter without a parse error | ledger263:unchecked;run |
 | 176 | `3343abe3` | 1.6.6 | not applicable | P4 | Merge pull request #3517 from colbymchenry/regression-gate | ledger263:merge commit;subject only |
 | 177 | `8493781d` | 1.6.6 | pending | P2 | test: a regression gate for speed, graph and answers | ledger263:pending;- |
-| 178 | `0dddc9ae` | 1.6.6 | bug present | P1 | perf(js): a minified script no longer stalls the pass that links events to listeners (#3516) | ledger263:bug present (did not finish);run |
+| 178 | `0dddc9ae` | 1.6.6 | fixed | P4 | perf(js): a minified script no longer stalls the pass that links events to listeners (#3516) | ledger263:bug present (did not finish);run;port PR #287 head 74fe2d39 CI 50413714639 hijau penuh;deep-test fixture 200 fungsi >30.033s menjadi 1.038s;GT canonical R0.7262 P0.7993 C0.7632 exact872/1170 |
 | 179 | `a3d7c167` | 1.6.6 | pending | P2 | fix(explore): an answer sized to named symbols never drops one of them (#3515) | ledger263:to evaluate (explore design);subject only |
 | 180 | `05a8d23c` | 1.6.6 | pending | P2 | fix(explore): size an answer to the code a query names, and let a host cap it (#3514) | ledger263:to evaluate (explore design);subject only |
 | 181 | `aedff9ab` | 1.6.5 | not applicable | P4 | docs(changelog): promote [Unreleased] into [1.6.5] | ledger263:not applicable (by subject);subject only |
