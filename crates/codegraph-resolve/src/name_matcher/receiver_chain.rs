@@ -1997,7 +1997,7 @@ fn called_require_type(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Type
     let to = (factory.end_line as usize).min(lines.len());
     let mut made: Vec<String> = Vec::new();
     for line in &lines[from..to] {
-        if let Some(m) = re!(r"^\s*return\s+new\s+([A-Za-z_$][\w$.]*)\s*\(").captures(line) {
+        for m in re!(r"(?:^|[;{}])\s*return\s+new\s+([A-Za-z_$][\w$.]*)\s*\(").captures_iter(line) {
             let ty = m.text(1).unwrap_or("").to_string();
             if !made.contains(&ty) {
                 made.push(ty);
