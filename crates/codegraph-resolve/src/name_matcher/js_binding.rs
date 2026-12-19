@@ -445,7 +445,7 @@ fn js_binding_sites(name: &str, file: &JsScopeFile) -> Rc<Vec<Site>> {
         }
     }
     let n = escape_regex(name);
-    let param_name = Re::cached(&format!(r"(?:^\(|,)\s*(?:(?:public|private|protected|readonly|override)\s+)*(?:\.\.\.)?({n})(?![\w$])"), "");
+    let param_name = Re::cached(&format!(r"(?:^\(|,){JS_GAP}(?:(?:public|private|protected|readonly|override){JS_SEP}{JS_GAP})*(?:\.\.\.{JS_GAP})?({n})(?![\w$])"), "");
     let name_len = JsScopeFile::len16(name);
     let mut tried: Option<usize> = None;
     let mut search = 0usize;

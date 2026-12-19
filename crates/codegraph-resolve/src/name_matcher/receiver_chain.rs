@@ -26,7 +26,7 @@ use super::java_receiver::{
 };
 use super::js_binding::js_receiver_called_require;
 use super::js_imports::is_out_of_repo_binding;
-use super::js_scope::{blanked_code_units, is_locally_bound_js_name, js_name_reassigned_at, JS_GAP, JS_TEMPLATE_SPECIFIER};
+use super::js_scope::{blanked_code_units, is_locally_bound_js_name, js_name_reassigned_at, JS_ASSIGN_OP, JS_GAP, JS_TEMPLATE_SPECIFIER};
 use super::js_store::enclosing_scope_start_line;
 use super::members::declared_supertypes;
 use super::method::resolve_method_on_type;
@@ -1212,7 +1212,7 @@ fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Typ
     // `a += x`, a parameter or destructuring): the nearest binding
     // wins, so an untyped reassignment invalidates an older typed one.
     let rebind = Re::cached(
-        &format!(r"(?<![\w$.]){var}\b\s*(?:[+\-*/%&|^]?=(?![=>])|\+\+|--)"),
+        &format!(r"(?<![\w$.]){var}\b{JS_GAP}{JS_ASSIGN_OP}"),
         "",
     );
     // `for (const a of list)` / `for (const a of this.items)` /
@@ -1661,7 +1661,7 @@ fn declared_param_shadowed(
     let (from, from_col) = from;
     let var = escape_regex(name);
     let reassign = Re::cached(
-        &format!(r"(?<![\w$.]){var}\b\s*(?:[+\-*/%&|^]?=(?![=>])|\+\+|--)"),
+        &format!(r"(?<![\w$.]){var}\b{JS_GAP}{JS_ASSIGN_OP}"),
         "",
     );
     let declare = Re::cached(
@@ -1670,7 +1670,7 @@ fn declared_param_shadowed(
     );
     let nested = Re::cached(
         &format!(
-            r"(?:\(\s*{var}\b[^)]*\)|\b{var}\b|[(,]\s*{var}\b[^)]*\))\s*(?::[^=,(){{}}]*)?=>|\bcatch\s*\(\s*{var}\b|\bfor\s*\(\s*(?:const|let|var)\s+{var}\b"
+            r"(?:\({JS_GAP}(?:\.\.\.{JS_GAP})?{var}\b[^)]*\)|\b{var}\b|[(,]{JS_GAP}(?:\.\.\.{JS_GAP})?{var}\b[^)]*\))\s*(?::[^=,(){{}}]*)?=>|\bcatch\s*\(\s*{var}\b|\bfor\s*\(\s*(?:const|let|var)\s+{var}\b"
         ),
         "",
     );
@@ -2167,7 +2167,7 @@ fn factory_type_name_unstable(code: &str, ty: &str, from: usize, to: usize) -> b
     };
     params.split(',').any(|param| {
         let bound = param.split([':', '=']).next().unwrap_or("");
-        Re::cached(&format!(r"(?:(?<![\w$.])|\.\.\.){n}(?![\w$])"), "").is_match(bound)
+        Re::cached(&format!(r"(?:(?<![\w$.])|\.\.\.{JS_GAP}){n}(?![\w$])"), "").is_match(bound)
     })
 }
 

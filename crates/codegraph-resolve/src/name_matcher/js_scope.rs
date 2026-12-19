@@ -61,7 +61,7 @@ pub struct LocalBindingPatterns {
 fn param_source(n: &str) -> String {
     let part = param_part();
     format!(
-        r"\(\s*(?:(?:{PARAM_MODIFIERS}(?:\.\.\.)?[\w$]+|{PARAM_BRACE}|{PARAM_BRACKET})(?:\s*(?:\?\s*)?:{part}+|\s*={part}+|\s*),\s*)*{PARAM_MODIFIERS}(?:\.\.\.)?{n}(?![\w$])(?:\s*\??\s*:{part}*)?(?:\s*={part}*)?(?:\s*,(?:[^()]|{PARAM_PAREN})*)?\)\s*(?::[^=;{{]*)?(?:=>|\{{)"
+        r"\({JS_GAP}(?:(?:{PARAM_MODIFIERS}(?:\.\.\.{JS_GAP})?[\w$]+|{PARAM_BRACE}|{PARAM_BRACKET})(?:\s*(?:\?\s*)?:{part}+|\s*={part}+|\s*),{JS_GAP})*{PARAM_MODIFIERS}(?:\.\.\.{JS_GAP})?{n}(?![\w$])(?:\s*\??\s*:{part}*)?(?:\s*={part}*)?(?:\s*,(?:[^()]|{PARAM_PAREN})*)?\)\s*(?::[^=;{{]*)?(?:=>|\{{)"
     )
 }
 
@@ -497,6 +497,9 @@ pub(crate) const JS_GAP: &str = r"\s*(?:(?:/\*[\s\S]*?\*/|//[^\n]*\n)\s*)*";
 /// One required separator after a JS keyword: whitespace or a comment, never nothing.
 pub(crate) const JS_SEP: &str = r"(?:\s|/\*[\s\S]*?\*/|//[^\n]*\n)";
 
+/// A plain, compound (including `**=`, `>>>=`, `&&=`) or update assignment operator, never `==` or `=>`.
+pub(crate) const JS_ASSIGN_OP: &str = r"(?:(?:\*\*|<<|>>>?|&&|\|\||\?\?|[+\-*/%&|^])?=(?![=>])|\+\+|--)";
+
 /// A template-literal require specifier, capturing its text; a `${…}` part stays in the capture, so it resolves to no module and the result abstains.
 pub(crate) const JS_TEMPLATE_SPECIFIER: &str = r"`((?:[^`\\$]|\$(?!\{)|\\.|\$\{[^{}]*\})*)`";
 
@@ -507,24 +510,25 @@ pub(crate) fn js_called_require_tail() -> String {
     )
 }
 
-/// A value that binds an import: a relative require called on the spot is a plain local; a package require stays bound to the package; a computed specifier is a plain local of unknown module. On blanked code every called require is plain, which can only lose a package edge.
+/// A value that binds an import: a relative require called on the spot is a plain local; a package require stays bound to the package; a static concatenation of string or template parts binds as its joined specifier, and any other computed specifier is a plain local of unknown module. On blanked code every called require is plain, which can only lose a package edge.
 /// @param text: declaration value text; @param blanked_specifier: specifier contents are blanked.
 pub(crate) fn js_import_binding_value(text: &str, blanked_specifier: bool) -> bool {
-    let quoted = if blanked_specifier { r#"(['"])[^'"\n]*\1"# } else { r#"(['"])\.[^'"\n]*\1"# };
-    let template = if blanked_specifier {
-        JS_TEMPLATE_SPECIFIER.to_string()
+    let part = r#"(?:'[^'\n]*'|"[^"\n]*"|`(?:[^`\\$]|\\.|\$(?!\{))*`)"#;
+    let relative = if blanked_specifier {
+        part.to_string()
     } else {
-        format!(r"`(\.(?:[^`\\$]|\$(?!\{{)|\\.|\$\{{[^{{}}]*\}})*)`")
+        r#"(?:'\.[^'\n]*'|"\.[^"\n]*"|`\.(?:[^`\\$]|\\.|\$(?!\{))*`)"#.to_string()
     };
+    let concat = format!(r"(?:{JS_GAP}\+{JS_GAP}{part})*");
     let called = format!(
-        r"^{JS_GAP}(?:await(?![\w$]){JS_GAP})?require{JS_GAP}\({JS_GAP}(?:{quoted}|{template}){JS_GAP}\){}",
+        r"^{JS_GAP}(?:await(?![\w$]){JS_GAP})?require{JS_GAP}\({JS_GAP}{relative}{concat}{JS_GAP}\){}",
         js_called_require_tail()
     );
     if Re::cached(&called, "").is_match(text) {
         return false;
     }
     let bound = format!(
-        r#"^{JS_GAP}(?:await(?![\w$]){JS_GAP})?(?:import{JS_GAP}\(|require{JS_GAP}\({JS_GAP}(?:(['"])[^'"\n]*\1|`(?:[^`\\$]|\\.|\$(?!\{{))*`){JS_GAP}\))"#
+        r"^{JS_GAP}(?:await(?![\w$]){JS_GAP})?(?:import{JS_GAP}\(|require{JS_GAP}\({JS_GAP}{part}{concat}{JS_GAP}\))"
     );
     Re::cached(&bound, "").is_match(text)
 }
@@ -535,9 +539,9 @@ pub(crate) fn js_name_reassigned_at(code: &str, name: &str) -> Vec<usize> {
     let n = escape_regex(name);
     let mut out = Vec::new();
     for pattern in [
-        Re::cached(&format!(r"(?<![\w$.]){n}(?![\w$])\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>>?|&&|\|\||\?\?)=|=(?![=>]))"), "g"),
-        Re::cached(&format!(r"(?:\+\+|--)\s*{n}(?![\w$])"), "g"),
-        Re::cached(&format!(r"\bfor\s*(?:await\s*)?\(\s*{n}(?![\w$])\s+(?:of|in)\b"), "g"),
+        Re::cached(&format!(r"(?<![\w$.]){n}(?![\w$]){JS_GAP}{JS_ASSIGN_OP}"), "g"),
+        Re::cached(&format!(r"(?:\+\+|--){JS_GAP}{n}(?![\w$])"), "g"),
+        Re::cached(&format!(r"\bfor\s*(?:await\s*)?\({JS_GAP}{n}(?![\w$]){JS_SEP}{JS_GAP}(?:of|in)\b"), "g"),
     ] {
         for m in pattern.captures_iter(code) {
             let whole = m.get(0).unwrap();
@@ -551,7 +555,7 @@ pub(crate) fn js_name_reassigned_at(code: &str, name: &str) -> Vec<usize> {
         search = at + 1;
         let before = code[..at].chars().last();
         let after = code[at + name.len()..].chars().next();
-        let rest = code[..at].ends_with("...");
+        let rest = code[..at].trim_end().ends_with("...");
         if matches!(before, Some(c) if c.is_ascii_alphanumeric() || c == '_' || c == '$' || (c == '.' && !rest))
             || after.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
         {

@@ -53,24 +53,35 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   kept instead of repeated for every registration, and equivalent emit and
   registration sites pair once. The synthesized graph is unchanged.
 - In JavaScript, a variable that holds what a required module's function
-  returns, like `const app = require('./app')()`, no longer counts as the
-  module itself (upstream `19f906a7`), including optional and commented calls
+  returns, like `const app = require('./app')()`, no longer counts as the module
+  itself (upstream `19f906a7`), including optional and commented calls
   (`require('./app')?.()`, `require('./app') /*c*/ ()`): `app.listen()` no
-  longer links to the module's factory function. It links to the method of
-  the class the factory returns only when that is known exactly — a declared
-  return, or every factory return a top-level `return new Server()` — and
-  abstains for conditional, nested, reassigned (including destructuring,
-  rest destructuring, and `for`-of/`in` assignment of the receiver, the
-  factory, or the returned class, and a rest parameter or local that shadows
-  the receiver or that class), overwritten, member-called, `as`-asserted, and
-  unknown results instead of guessing. Comments between declaration tokens
-  and a declaration head spanning blank or comment lines are read as written,
-  as are a static template-literal specifier (``require(`./app`)()``) and a
-  non-null assertion on the result; a template specifier with an expression
-  abstains. A package's call result (`require('debug')('app')`, including the
-  template form) stays bound to the package. Typing stays narrow: a class
-  imported into the factory, `import create = require(…)`, and an
-  import-default call result abstain. Re-index projects after upgrading.
+  longer links to the module's factory function. It links to the method of the
+  class the factory returns only when that is known exactly — a declared return,
+  or every factory return a top-level `return new Server()` — and abstains for
+  conditional, nested, reassigned (including destructuring, rest destructuring,
+  compound assignment such as `**=` and `>>>=`, and `for`-of/`in` assignment of
+  the receiver, the factory, or the returned class, and a rest parameter or
+  local that shadows the receiver or that class, including a comment between
+  `...` and the rest name), overwritten, member-called, `as`-asserted, and
+  unknown results instead of guessing. Comments between declaration tokens and a
+  declaration head spanning blank or comment lines are read as written, as are a
+  static template-literal specifier (``require(`./app`)()``) and a non-null
+  assertion on the result; a template specifier with an expression abstains. A
+  plain member read through brackets with a static name
+  (`require('./app')['create']`, including the optional, commented,
+  template-specifier, and template-member spellings) links that member as the
+  dotted form does, and a plain, destructured, or package require whose
+  specifier is a static concatenation of string or template parts
+  (`require('./ap' + 'p')`, `require('deb' + 'ug')`) binds as the joined
+  specifier. A package's call result (`require('debug')('app')`, including the
+  template and concatenated forms) stays bound to the package. Typing stays
+  narrow: a class imported into the factory, `import create = require(…)`, an
+  import-default call result, and the call result of a concatenated relative
+  require abstain; a plain require of a missing module, a bracket member with a
+  non-static key, and any other computed specifier may still link the local
+  constant that holds it rather than the module. Re-index projects after
+  upgrading.
 - A background daemon now exits once the project it serves is gone (upstream
   `96abf099`): a removed git worktree or deleted project folder no longer keeps
   its watcher, index and endpoint record alive until the last client leaves
