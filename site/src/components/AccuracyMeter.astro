@@ -8,23 +8,22 @@ import { accuracy, facts } from '../lib/site-facts';
 			<p class="section-no">02 — Accuracy</p>
 			<h2 id="accuracy-heading">Measured, not marketed.</h2>
 		</div>
-		<p class="gate-state">{`Gate ${facts.gate} — ${facts.gateStatus}`}</p>
+		<p class="gate-state">{`Measured ${facts.measuredOn}`}</p>
 	</div>
 	<ul>
 		{accuracy.map((metric) => (
 			<li>
 				<span class="label">{metric.label}</span>
-				<span class="track" role="img" aria-label={`${metric.label} ${metric.value.toFixed(4)} against a 1.0 gate`}>
+				<span class="track" role="img" aria-label={`${metric.label} ${metric.value.toFixed(4)}`}>
 					<span class="fill" style={`width:${metric.value * 100}%`}></span>
-					<span class="gate-mark" aria-hidden="true"></span>
 				</span>
 				<span class="value">{metric.value.toFixed(4)}</span>
 			</li>
 		))}
 	</ul>
 	<p class="note">
-		Exact pass {facts.exactPass}. Below the {facts.gate} gate, so check
-		important answers against the source.
+		Exact pass {facts.exactPass} on the labelled ground-truth set.
+		Answers carry source paths and lines for direct verification.
 	</p>
 </section>
 

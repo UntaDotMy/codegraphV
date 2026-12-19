@@ -1,0 +1,83 @@
+name: npm PR
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "npm/**"
+      - "docs/npm-api-viewer.md"
+      - ".github/workflows/npm-pr.yml"
+      - "Cargo.toml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-pr-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            node: "20"
+          - os: ubuntu-22.04
+            node: "22"
+          - os: windows-latest
+            node: "22"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Version contract
+        shell: bash
+        run: |
+          node <<'NODE'
+          const fs = require('fs');
+          const pkg = JSON.parse(fs.readFileSync('npm/package.json', 'utf8'));
+          const cargo = fs.readFileSync('Cargo.toml', 'utf8');
+          const section = cargo.match(/\[workspace\.package\]([\s\S]*?)(?:\n\[|$)/);
+          const native = section && section[1].match(/^version\s*=\s*"([^"]+)"/m);
+          if (!native) { console.error('workspace.package version not found in Cargo.toml'); process.exit(1); }
+          console.log(`npm package ${pkg.version}; native workspace ${native[1]}`);
+          if (pkg.private !== true) { console.error('npm package must stay private until a registry release is approved'); process.exit(1); }
+          if (pkg.version !== native[1]) { console.error('version contract broken: npm/package.json version must equal Cargo.toml workspace.package version'); process.exit(1); }
+          NODE
+      - name: Install dev dependencies
+        working-directory: npm
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: TypeScript check
+        working-directory: npm
+        run: npm run typecheck
+      - name: Package tests
+        working-directory: npm
+        run: npm test
+      - name: Pack tarball
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          cd npm
+          npm pack --pack-destination ../artifacts
+          ls -l ../artifacts
+          tar -tzf ../artifacts/*.tgz | grep -x 'package/LICENSE'
+      - name: Deep-test installed tarball
+        shell: bash
+        run: |
+          smoke="$RUNNER_TEMP/codegraphv-smoke"
+          mkdir -p "$smoke"
+          cd "$smoke"
+          npm init -y >/dev/null
+          npm install "$GITHUB_WORKSPACE"/artifacts/*.tgz
+          cp "$GITHUB_WORKSPACE/npm/scripts/deep-smoke.mjs" .
+          cp "$GITHUB_WORKSPACE/npm/test/fixtures/fake-binary.mjs" .
+          node deep-smoke.mjs "$smoke/fake-binary.mjs"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: codegraphv-npm-${{ matrix.os }}-node${{ matrix.node }}
+          path: artifacts/*.tgz
+          if-no-files-found: error

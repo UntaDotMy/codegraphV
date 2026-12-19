@@ -36,9 +36,10 @@ check() {
   fi
 }
 
-check "macOS arm64 is refused, naming Apple Silicon" Darwin arm64 "Apple Silicon" ""
-check "Linux arm64 keeps its refusal" Linux aarch64 "No Linux arm64 build yet" ""
-check "macOS x64 gets past the refusal" Darwin x86_64 "Could not download" "Apple Silicon"
+check "macOS arm64 proceeds to the download" Darwin arm64 "Could not download" "Apple Silicon"
+check "Linux arm64 proceeds to the download" Linux aarch64 "Could not download" "No Linux arm64"
+check "macOS x64 proceeds to the download" Darwin x86_64 "Could not download" "Apple Silicon"
+check "an unsupported CPU still fails closed" Linux riscv64 "Unsupported CPU" ""
 
 # A whole install from a local release: curl serves the files from $work/release. The marker
 # beside the binary names the sha256 of the binary put in place, and no stage file is left.
@@ -179,6 +180,37 @@ if [ "$status" -eq 0 ] && printf '%s' "$out" | grep -q "provenance NOT verified"
   echo "ok   the explicit override installs with a provenance warning"
 else
   echo "FAIL skip override: exit $status, output: $out"
+  failures=$((failures + 1))
+fi
+
+mkdir -p "$work/release-arm64/codegraphV-v0.0.13-linux-arm64"
+printf '#!/bin/sh\necho "codegraphV 0.0.13"\n' > "$work/release-arm64/codegraphV-v0.0.13-linux-arm64/codegraphV"
+chmod +x "$work/release-arm64/codegraphV-v0.0.13-linux-arm64/codegraphV"
+tar -czf "$work/release-arm64/codegraphV-v0.0.13-linux-arm64.tar.gz" -C "$work/release-arm64" codegraphV-v0.0.13-linux-arm64
+printf '%s  codegraphV-v0.0.13-linux-arm64.tar.gz\n' "$(sha "$work/release-arm64/codegraphV-v0.0.13-linux-arm64.tar.gz")" > "$work/release-arm64/SHA256SUMS"
+set +e
+out=$(STUB_OS=Linux STUB_ARCH=aarch64 RELEASE="$work/release-arm64" GH_LOG="$work/gh.log" PATH="$work/serve:$PATH" TMPDIR="$work" \
+  CODEGRAPHV_VERSION=v0.0.13 CODEGRAPHV_INSTALL_DIR="$work/local-arm64" sh "$installer" 2>&1)
+status=$?
+set -e
+if [ "$status" -eq 0 ] && [ -x "$work/local-arm64/codegraphV" ] \
+  && grep -q "attestation verify .*codegraphV-v0.0.13-linux-arm64.tar.gz" "$work/gh.log"; then
+  echo "ok   a local Linux arm64 install fetches and verifies the arm64 archive"
+else
+  echo "FAIL arm64 local install: exit $status, output: $out"
+  failures=$((failures + 1))
+fi
+printf '%s  codegraphV-v0.0.13-linux-x64.tar.gz\n' "$(sha "$work/release-arm64/codegraphV-v0.0.13-linux-arm64.tar.gz")" > "$work/release-arm64/SHA256SUMS"
+set +e
+out=$(STUB_OS=Linux STUB_ARCH=aarch64 RELEASE="$work/release-arm64" GH_LOG="$work/gh.log" PATH="$work/serve:$PATH" TMPDIR="$work" \
+  CODEGRAPHV_VERSION=v0.0.13 CODEGRAPHV_INSTALL_DIR="$work/no-checksum" sh "$installer" 2>&1)
+status=$?
+set -e
+if [ "$status" -eq 1 ] && printf '%s' "$out" | grep -q "no single checksum entry" \
+  && [ ! -e "$work/no-checksum/codegraphV" ]; then
+  echo "ok   a missing SHA256SUMS entry fails closed and installs nothing"
+else
+  echo "FAIL missing checksum entry: exit $status, output: $out"
   failures=$((failures + 1))
 fi
 

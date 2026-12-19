@@ -6,6 +6,16 @@ $parseTokens = $null
 $parseErrors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $installScript), [ref]$parseTokens, [ref]$parseErrors)
 if ($parseErrors.Count) { throw "Installer parse errors: $parseErrors" }
+$archFn = $ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'Get-ReleaseArch' } | Select-Object -First 1
+if (-not $archFn) { throw 'Get-ReleaseArch not found in the installer' }
+. ([scriptblock]::Create($archFn.Extent.Text))
+if ((Get-ReleaseArch 'AMD64' '') -ne 'x64') { throw 'AMD64 must select the x64 archive' }
+if ((Get-ReleaseArch 'ARM64' '') -ne 'arm64') { throw 'ARM64 must select the arm64 archive' }
+if ((Get-ReleaseArch 'AMD64' 'ARM64') -ne 'arm64') { throw 'x64 PowerShell on arm64 Windows must select the arm64 archive' }
+$archCaught = $null
+try { Get-ReleaseArch 'x86' '' | Out-Null } catch { $archCaught = $_ }
+if (-not $archCaught -or "$archCaught" -notlike '*Unsupported Windows CPU*') { throw "Unsupported CPU must fail closed: $archCaught" }
+Write-Output 'release-arch-selection: passed'
 $block = $ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.TryStatementAst] } | Select-Object -First 1
 if (-not $block) { throw 'Installer copy/swap block not found' }
 $installBlock = [scriptblock]::Create($block.Extent.Text)
@@ -42,11 +52,17 @@ $testTempBase = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $testRoot = Join-Path $testTempBase ('codegraphV-install-test-[literal]-' + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $testRoot | Out-Null
 
+# @param Uri - download URL the installer asked for.
+# @param OutFile - local file the stand-in writes.
 function Invoke-WebRequest {
     param([string]$Uri, [string]$OutFile)
     if ($Uri.EndsWith('/SHA256SUMS')) {
-        $hash = (Get-FileHash -LiteralPath (Join-Path $tmp "$name.zip") -Algorithm SHA256).Hash.ToLower()
-        [IO.File]::WriteAllText($OutFile, "$hash  $name.zip`n")
+        if ($scenario -eq 'checksum-missing') {
+            [IO.File]::WriteAllText($OutFile, "$('0' * 64)  codegraphV-$version-windows-arm64.zip`n")
+        } else {
+            $hash = (Get-FileHash -LiteralPath (Join-Path $tmp "$name.zip") -Algorithm SHA256).Hash.ToLower()
+            [IO.File]::WriteAllText($OutFile, "$hash  $name.zip`n")
+        }
     } else {
         [IO.File]::WriteAllText($OutFile, 'local archive payload')
     }
@@ -74,7 +90,7 @@ $ghStub = Join-Path $testRoot 'gh-stub.cmd'
 [IO.File]::WriteAllText($ghStub, "@echo %* >> `"%CODEGRAPHV_TEST_GH_LOG%`"`r`n@exit /b %CODEGRAPHV_TEST_GH_EXIT%`r`n")
 $env:CODEGRAPHV_TEST_GH_LOG = Join-Path $testRoot 'gh.log'
 try {
-    foreach ($scenario in @('copy-fails', 'rename-fails', 'swap-fails', 'swap-fails-keeps-marker', 'lock-held', 'stale-lock', 'prev-version', 'attestation-fails', 'gh-missing', 'attestation-skipped', 'success')) {
+    foreach ($scenario in @('copy-fails', 'rename-fails', 'swap-fails', 'swap-fails-keeps-marker', 'lock-held', 'stale-lock', 'prev-version', 'attestation-fails', 'gh-missing', 'checksum-missing', 'attestation-skipped', 'success')) {
         $env:CODEGRAPHV_GH = $ghStub
         $env:CODEGRAPHV_TEST_GH_EXIT = '0'
         Remove-Item Env:CODEGRAPHV_SKIP_ATTESTATION -ErrorAction SilentlyContinue
@@ -119,6 +135,9 @@ try {
             $expected = 'replacement binary'
         } elseif ($scenario -eq 'attestation-fails') {
             if (-not $caught -or "$caught" -notlike '*Attestation verification failed*') { throw "Wrong failure for ${scenario}: $caught" }
+            $expected = 'working original'
+        } elseif ($scenario -eq 'checksum-missing') {
+            if (-not $caught -or "$caught" -notlike '*no single checksum entry*') { throw "Wrong failure for ${scenario}: $caught" }
             $expected = 'working original'
         } elseif ($scenario -eq 'gh-missing') {
             if (-not $caught -or "$caught" -notlike '*GitHub CLI (gh) is required*') { throw "Wrong failure for ${scenario}: $caught" }

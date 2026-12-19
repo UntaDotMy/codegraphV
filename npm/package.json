@@ -1,0 +1,59 @@
+{
+  "bin": {
+    "codegraphv": "./bin/codegraphv.mjs"
+  },
+  "description": "JavaScript and TypeScript API plus a loopback viewer for the native codegraphV executable. 100% local.",
+  "devDependencies": {
+    "typescript": "^5.6.3"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.mjs"
+    },
+    "./daemon": {
+      "types": "./src/daemon.d.ts",
+      "default": "./src/daemon.mjs"
+    },
+    "./package.json": "./package.json",
+    "./viewer": {
+      "types": "./src/viewer.d.ts",
+      "default": "./src/viewer.mjs"
+    }
+  },
+  "files": [
+    "bin",
+    "public",
+    "src",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "homepage": "https://untadotmy.github.io/codegraphV/",
+  "keywords": [
+    "codegraphv",
+    "code-intelligence",
+    "knowledge-graph",
+    "static-analysis",
+    "mcp"
+  ],
+  "license": "MIT",
+  "name": "codegraphv",
+  "private": true,
+  "repository": {
+    "directory": "npm",
+    "type": "git",
+    "url": "git+https://github.com/UntaDotMy/codegraphV.git"
+  },
+  "scripts": {
+    "pack:check": "npm pack --dry-run",
+    "test": "node --test test/api.test.mjs test/cli.test.mjs test/daemon.test.mjs test/viewer.test.mjs",
+    "typecheck": "tsc --noEmit --strict --target es2022 --module nodenext --moduleResolution nodenext test/types.ts"
+  },
+  "type": "module",
+  "types": "./src/index.d.ts",
+  "version": "0.0.16"
+}

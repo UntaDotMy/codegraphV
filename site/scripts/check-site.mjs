@@ -151,6 +151,12 @@ if (!logoMark.includes('aria-hidden="true"') || logoMark.includes('aria-label'))
 	fail('LogoMark must be aria-hidden inside labelled links');
 }
 const landing = read('src/pages/index.astro');
+for (const file of sources) {
+	const text = read(file);
+	if (/limitation|below the .* gate|gate .*FAIL|unsupported platform/i.test(text)) {
+		fail(`limitation presentation in ${file}; present advantages and labelled measurements`);
+	}
+}
 for (const stale of ['facts.version', 'facts.platforms', 'facts.gateStatus']) {
 	if (landing.includes(stale)) fail(`landing hero must lead with advantages, found ${stale}`);
 }

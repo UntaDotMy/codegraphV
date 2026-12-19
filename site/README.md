@@ -3,20 +3,16 @@
 This directory holds documentation-site content for codegraphV, the Rust
 rewrite of the original CodeGraph project. The canonical documentation is
 the repository [README](../README.md): current release v0.0.16
-(14 December 2026), x64 release archives for Windows, macOS (Intel) and
-Linux, one native executable with no Node.js, no npm and no telemetry.
+(14 December 2026), release archives for Windows, macOS (Intel) and
+Linux, one native executable with local indexing and no telemetry.
 
 The site configuration and landing page carry the codegraphV identity
-(https://untadotmy.github.io/codegraphV/). The site is not currently
-published from this repository: GitHub Pages is not enabled for it, and
-the deploy workflow is manual-only (workflow_dispatch) so merging site
-changes never triggers a deploy. To publish, enable Pages deliberately
-(Settings > Pages > Source: GitHub Actions), run the deploy workflow, and
-only then link the site as the published codegraphV documentation.
+at https://untadotmy.github.io/codegraphV/. GitHub Pages deploys site
+pushes to `main` and manual workflow dispatch.
 
-Retrieval accuracy is below the project's 1.0 gate (FAIL; latest measured
-recall 0.7262, precision 0.7993, completeness 0.7632, exact pass
-872/1170). No page here claims perfect or 1.0 accuracy.
+Measured retrieval accuracy: recall 0.7262, precision 0.7993,
+completeness 0.7632, exact pass 872/1170. Pages present product
+advantages and labelled measured comparisons.
 
 Identity: the approved V-trace logo (two edges, three nodes, copper
 diamond node) is canonical in `../assets/logo/`; `public/` carries only

@@ -10,9 +10,9 @@
 **A full rewrite in Rust of the original [CodeGraph](https://github.com/colbymchenry/codegraph) project.**
 One native executable: indexer, CLI and MCP server. No Node.js, no npm, no telemetry.
 
-Current release: **v0.0.16** (14 December 2026). Release archives are x64 only:
-Windows x64, macOS x64 (Intel) and Linux x64. Apple Silicon and Linux arm64
-build from source (see [Install](#install)).
+Current release: **v0.0.16** (14 December 2026). Its release archives are x64 only:
+Windows x64, macOS x64 (Intel) and Linux x64. From the next release, archives cover
+Windows, macOS and Linux in both x64 and arm64 (see [Install](#install)).
 
 Windows · macOS · Linux · MIT
 
@@ -106,10 +106,16 @@ curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-r
 Both scripts download the release archive for your platform, check it against the release's
 `SHA256SUMS`, verify its build-provenance attestation (below), and delete their temporary
 files. The GitHub CLI (`gh`) is required for that verification.
-Release archives cover Windows x64, macOS x64 (Intel) and Linux x64 only.
-There is no release archive for Apple Silicon Macs or Linux arm64 yet:
-`install-rust.sh` stops on those platforms and prints the command to build
-from source.
+From the next release, archives cover six platforms: Windows x64 and arm64, macOS
+x64 (Intel) and arm64 (Apple Silicon), and Linux x64 and arm64, each built and
+tested on a native runner. A release publishes only when all six archives are
+present, and `SHA256SUMS` and the build-provenance attestation cover the complete
+set. The installers select the archive for your exact platform and fail closed —
+installing nothing — when the selected release has no archive or no single
+`SHA256SUMS` entry for it, as v0.0.16 does not for arm64; until the next release,
+arm64 machines build from source with `cargo build --release -p codegraph-cli`.
+`codegraphV upgrade` likewise refuses a platform with no archive instead of
+downloading another architecture's binary.
 The Windows installer stages the replacement before switching executables and restores the
 previous executable if activation fails.
 
@@ -449,7 +455,10 @@ deliberately not advanced on its own.
 - **Between sessions:** when a session starts, it first catches up on edits made while no
   session was running, so the first answer is already current.
 - **Several sessions on one project:** they share one background server per project
-  (`codegraphV daemon` shows or stops it). It exits on its own once no session uses it.
+  (`codegraphV daemon` shows or stops it). It exits on its own once no session uses it,
+  and also once the project folder it serves has been gone for 30 seconds (checked every
+  5 seconds), so a removed worktree does not keep its watcher and index alive; a folder
+  back inside that grace period keeps it running.
 - **When the agent goes away:** its server notices within about 5 seconds and exits, even if
   the agent was killed or something else still holds its input open.
 - **Turning it off:** set `CODEGRAPHV_NO_WATCH=1`, then run `codegraphV sync` by hand.
@@ -536,6 +545,8 @@ come with character pages and a source hash that detects edits between pages.
 | `CODEGRAPHV_GUARD=0` | the Claude search guard allows everything |
 | `CODEGRAPHV_NO_WATCH=1` | no file watching in MCP sessions |
 | `CODEGRAPHV_DAEMON=0` | each session runs its own server instead of the shared one |
+| `CODEGRAPHV_DAEMON_ROOT_CHECK_MS` | how often (ms) a daemon checks its project folder is still there (default 5000, `0` = never, capped at a day) |
+| `CODEGRAPHV_DAEMON_ROOT_GRACE_MS` | how long (ms) the project must stay gone before its daemon exits (default 30000, capped at a day) |
 | `CODEGRAPHV_PPID_POLL_MS` | how often (ms) a server checks that its agent is still there (default 5000, `0` = never) |
 | `CODEGRAPHV_DIR` | the per-project folder name (default `.codegraphV`) |
 | `CODEGRAPHV_PARSE_WORKERS` / `CODEGRAPHV_RESOLVE_WORKERS` | thread counts for indexing (default: parsing uses every hardware thread, resolving one per physical core) |
