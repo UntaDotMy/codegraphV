@@ -73,7 +73,8 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   template-specifier, and template-member spellings) links that member as the
   dotted form does, while a value read past a member
   (`require('./app')['create'].x`, `require('./app').create.x`) binds no member
-  and stays a plain local. A plain, destructured, or package require whose
+  and stays a plain local, so a call of it may link that local constant rather
+  than the member. A plain, destructured, or package require whose
   specifier is a static concatenation of string or template parts
   (`require('./ap' + 'p')`, `require('' + './app')`, `require('deb' + 'ug')`)
   binds as the joined specifier. A package's call result

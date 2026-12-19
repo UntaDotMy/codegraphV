@@ -299,12 +299,16 @@ fn false_typing_cases_abstain() {
         "use-concat-empty-first-unknown.js",
         "use-concat-paren-unknown.js",
         "use-concat-head-over32-unknown.js",
-        "use-chain-bracket.js",
-        "use-chain-dot.js",
-        "use-chain-named-bracket.js",
-        "use-chain-named-dot.js",
     ] {
         assert_eq!(calls_from(&cg, file), Vec::<String>::new(), "{file}");
+    }
+    for (file, target) in [
+        ("use-chain-bracket.js", "use-chain-bracket.js:x"),
+        ("use-chain-dot.js", "use-chain-dot.js:x"),
+        ("use-chain-named-bracket.js", "use-chain-named-bracket.js:create"),
+        ("use-chain-named-dot.js", "use-chain-named-dot.js:create"),
+    ] {
+        assert_eq!(calls_from(&cg, file), [format!("run -> {target}")], "{file}");
     }
 }
 
