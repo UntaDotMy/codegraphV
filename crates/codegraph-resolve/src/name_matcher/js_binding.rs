@@ -1053,24 +1053,55 @@ fn js_called_require_whole(file: &JsScopeFile, close: usize, open_parens: usize)
     }
 }
 
-/// Whether a receiver with no whole called-require declaration still holds or is shadowed by a called-require value: a non-whole declaration, an assignment, or another binding of the name, so it abstains rather than name-guessing; a typed, object-literal, class, or plain-import value of its own is left to its own reader.
-/// @param receiver: local name; @param file: scope file; @param sites: binding sites; @param current: site in scope at the call.
-fn js_called_require_abstains(receiver: &str, file: &JsScopeFile, sites: &[Site], current: usize) -> bool {
-    if !file.code.contains("require") || js_binding_reading(receiver, &sites[current], file).is_some() {
+/// A value segment with template interiors restored from the original (blanking removes `${…}` too), so a called require inside one reads; faked backticks stay blanked.
+/// @param file: scope file; @param from: start unit offset; @param to: end unit offset.
+fn js_value_segment(file: &JsScopeFile, from: usize, to: usize) -> String {
+    if !(from..to).any(|i| file.units[i] == b'`' as u16) {
+        return file.slice(from, to).to_string();
+    }
+    let mut out = String::new();
+    let mut at = from;
+    while at < to {
+        let Some(open) = (at..to).find(|&i| file.units[i] == b'`' as u16) else {
+            out.push_str(file.slice(at, to));
+            break;
+        };
+        out.push_str(file.slice(at, open));
+        let Some(close) = (open + 1..to).find(|&i| file.units[i] == b'`' as u16) else {
+            out.push_str(file.slice(open, to));
+            break;
+        };
+        out.push('`');
+        out.push_str(&file.slice_original(open + 1, close));
+        out.push('`');
+        at = close + 1;
+    }
+    out
+}
+
+/// Whether a receiver with no whole called-require declaration still holds or is shadowed by a called-require value: a non-whole declaration, an assignment (a declaration-less global or `for`-of/`in` one included), or another binding of the name, so it abstains rather than name-guessing; a typed, object-literal, class, or plain-import value of its own is left to its own reader.
+/// @param receiver: local name; @param file: scope file; @param sites: binding sites; @param current: site in scope at the call, if any.
+fn js_called_require_abstains(receiver: &str, file: &JsScopeFile, sites: &[Site], current: Option<usize>) -> bool {
+    const REQUIRE: [u16; 7] = [b'r' as u16, b'e' as u16, b'q' as u16, b'u' as u16, b'i' as u16, b'r' as u16, b'e' as u16];
+    if !file.original.windows(7).any(|w| w == REQUIRE)
+        || current.is_some_and(|i| js_binding_reading(receiver, &sites[i], file).is_some())
+    {
         return false;
     }
-    if sites[current].kind == SiteKind::Function && file.slice(sites[current].at, sites[current].at + 5) == "class" {
+    if current.is_some_and(|i| sites[i].kind == SiteKind::Function && file.slice(sites[i].at, sites[i].at + 5) == "class") {
         return false;
     }
     let arg = r#"(?:'[^'\n]*'|"[^"\n]*"|`(?:[^`\\]|\\.|\$\{[^{}]*\})*`|/\*[\s\S]*?\*/|//[^\n]*\n|\((?:'[^'\n]*'|"[^"\n]*"|`(?:[^`\\]|\\.|\$\{[^{}]*\})*`|/\*[\s\S]*?\*/|//[^\n]*\n|[^()'"`/]|/(?![*/])|\([^()]*\))*\)|[^()'"`/]+|/(?![*/]))"#;
     let called = Re::cached(
         &format!(
-            r"(?<![\w$.])require(?![\w$]){JS_GAP}\((?:{arg})*\)(?:{JS_GAP}(?:(?:\?\.|\.){JS_GAP}[A-Za-z_$][\w$]*|(?:\?\.)?{JS_GAP}\[[^\]\n]*\]))*{JS_GAP}(?:\?\.)?{JS_GAP}(?:\(|`)"
+            r"(?<![\w$.])require(?![\w$]){JS_GAP}\((?:{arg})*\)(?:{JS_GAP}\))*(?:{JS_GAP}(?:(?:\?\.|\.){JS_GAP}[A-Za-z_$][\w$]*|(?:\?\.)?{JS_GAP}\[[^\]\n]*\]))*(?:{JS_GAP}\))*{JS_GAP}(?:\?\.)?{JS_GAP}(?:\(|`)"
         ),
         "",
     );
     let n = escape_regex(receiver);
     let annotation = format!(r"(?::(?:/\*[\s\S]*?\*/|//[^\n]*\n|[^=;{{}}]|\{{[^{{}}]*\}})*{JS_GAP})?");
+    let destructured = format!(r"(?:\{{[^{{}}]*?|\[[^\[\]]*?)\b({n})(?![\w$])(?:[^{{}}]*?\}}|[^\[\]]*?\]){{1,3}}");
+    let for_head = format!(r"\bfor{JS_GAP}(?:await(?![\w$]){JS_GAP})?\({JS_GAP}");
     let patterns = [
         Re::cached(
             &format!(r"(?:\b(?:const|let|var){JS_SEP}{JS_GAP}|,{JS_GAP})({n})(?![\w$]){JS_GAP}{annotation}=(?![=>])"),
@@ -1080,13 +1111,23 @@ fn js_called_require_abstains(receiver: &str, file: &JsScopeFile, sites: &[Site]
             &format!(r"(?<![\w$.])({n})(?![\w$]){JS_GAP}(?:\*\*|<<|>>>?|&&|\|\||\?\?|[+\-*/%&|^])?=(?![=>])"),
             "g",
         ),
+        Re::cached(&format!(r"{destructured}{JS_GAP}{annotation}=(?![=>])"), "g"),
+        Re::cached(&format!(r"{for_head}({n})(?![\w$]){JS_SEP}{JS_GAP}(?:of|in)(?![\w$])"), "g"),
+        Re::cached(&format!(r"{for_head}{destructured}{JS_GAP}(?:of|in)(?![\w$])"), "g"),
         Re::cached(
-            &format!(
-                r"(?:\{{[^{{}}]*?|\[[^\[\]]*?)\b({n})(?![\w$])(?:[^{{}}]*?\}}|[^\[\]]*?\]){{1,3}}{JS_GAP}{annotation}=(?![=>])"
-            ),
+            &format!(r"{for_head}(?:const|let|var){JS_SEP}{JS_GAP}({n})(?![\w$]){JS_SEP}{JS_GAP}(?:of|in)(?![\w$])"),
+            "g",
+        ),
+        Re::cached(
+            &format!(r"{for_head}(?:const|let|var){JS_SEP}{JS_GAP}{destructured}{JS_GAP}(?:of|in)(?![\w$])"),
             "g",
         ),
     ];
+    let declared: Vec<usize> = if current.is_none() {
+        js_declared_names(file).get(receiver).map(|v| v.iter().map(|d| d.at).collect()).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let mut shadowed = false;
     let mut own_value = false;
     for (kind, pattern) in patterns.iter().enumerate() {
@@ -1094,17 +1135,18 @@ fn js_called_require_abstains(receiver: &str, file: &JsScopeFile, sites: &[Site]
             let (Some(name), Some(whole)) = (m.get(1), m.get(0)) else { continue };
             let name_at = file.unit(name.start());
             let value_at = file.unit(whole.end());
-            let segment = file.slice(value_at, js_body_end(&file.units, value_at));
-            let tied = name_at == sites[current].at
-                || js_binding_at(receiver, file, name_at).is_some_and(|(_, i)| i == current);
-            let has_called = called.is_match(segment);
+            let segment = js_value_segment(file, value_at, js_body_end(&file.units, value_at));
+            let tied = current.is_some_and(|i| {
+                name_at == sites[i].at || js_binding_at(receiver, file, name_at).is_some_and(|(_, j)| j == i)
+            });
+            let has_called = called.is_match(&segment);
             if tied
-                && kind != 2
+                && kind <= 1
                 && ((segment.trim_start().starts_with('{')
                     && re!(r"[A-Za-z_$][\w$]*\s*(?:\([^)]*\)\s*\{|:\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>))")
-                        .is_match(segment))
+                        .is_match(&segment))
                     || re!(r"^class\b").is_match(segment.trim_start())
-                    || (!has_called && js_import_binding_value(segment, true)))
+                    || (!has_called && js_import_binding_value(&segment, true)))
             {
                 own_value = true;
                 continue;
@@ -1115,22 +1157,27 @@ fn js_called_require_abstains(receiver: &str, file: &JsScopeFile, sites: &[Site]
             if tied {
                 return true;
             }
-            shadowed = true;
+            if current.is_some() || (matches!(kind, 1..=4) && !declared.contains(&name_at)) {
+                shadowed = true;
+            }
         }
     }
     shadowed && !own_value
 }
 
-/// The called-require declaration binding `receiver` where `r` is written (upstream 19f906a7): head read across blank/comment lines to 512 lines, then abstained; a concatenated or computed specifier, a non-whole or assigned called-require value, and a parameter or local shadowing one abstain without name guessing; arguments and tail on blanked code uncapped.
+/// The called-require declaration binding `receiver` where `r` is written (upstream 19f906a7): head read across blank/comment lines to 512 lines, then abstained; a concatenated or computed specifier, a non-whole, template-wrapped, parenthesised, assigned (global and `for`-of included), or shadowed called-require value abstains without name guessing; arguments and tail on blanked code uncapped.
 /// @param receiver: receiver name; @param r: call reference; @param ctx: context.
 pub fn js_receiver_called_require(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<CalledRequire> {
     let file = js_scope_file(&r.file_path, ctx)?;
     let line_start = file.line_starts.get((r.line as usize).wrapping_sub(1)).copied().unwrap_or(file.units.len());
     let offset = line_start + r.column as usize;
-    let (sites, i) = js_binding_at(receiver, &file, offset)?;
+    let Some((sites, i)) = js_binding_at(receiver, &file, offset) else {
+        return js_called_require_abstains(receiver, &file, &[], None)
+            .then(|| CalledRequire { specifier: String::new(), member: Some(String::new()), whole: false });
+    };
     let site = &sites[i];
     if !matches!(site.kind, SiteKind::Declaration | SiteKind::Other) || site.at > offset {
-        return js_called_require_abstains(receiver, &file, &sites, i)
+        return js_called_require_abstains(receiver, &file, &sites, Some(i))
             .then(|| CalledRequire { specifier: String::new(), member: Some(String::new()), whole: false });
     }
     let source = ctx.read_file(&r.file_path)?;
@@ -1245,7 +1292,7 @@ pub fn js_receiver_called_require(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) 
         }
     }
     if candidates.is_empty() {
-        return js_called_require_abstains(receiver, &file, &sites, i)
+        return js_called_require_abstains(receiver, &file, &sites, Some(i))
             .then(|| CalledRequire { specifier: String::new(), member: Some(String::new()), whole: false });
     }
     let ambiguous = candidates.iter().any(|(_, other, _)| {
