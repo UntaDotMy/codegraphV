@@ -1053,7 +1053,73 @@ fn js_called_require_whole(file: &JsScopeFile, close: usize, open_parens: usize)
     }
 }
 
-/// The called-require declaration binding `receiver` where `r` is written (upstream 19f906a7): head read across blank/comment lines to 512 lines, then abstained; a concatenated or computed specifier abstains without name guessing; arguments and tail on blanked code uncapped.
+/// Whether a receiver with no whole called-require declaration still holds or is shadowed by a called-require value: a non-whole declaration, an assignment, or another binding of the name, so it abstains rather than name-guessing; a typed, object-literal, class, function, or plain-import value of its own is left to its own reader.
+/// @param receiver: local name; @param file: scope file; @param sites: binding sites; @param current: site in scope at the call.
+fn js_called_require_abstains(receiver: &str, file: &JsScopeFile, sites: &[Site], current: usize) -> bool {
+    if !file.code.contains("require") || js_binding_reading(receiver, &sites[current], file).is_some() {
+        return false;
+    }
+    if sites[current].kind == SiteKind::Function && file.slice(sites[current].at, sites[current].at + 5) == "class" {
+        return false;
+    }
+    let arg = r#"(?:'[^'\n]*'|"[^"\n]*"|`(?:[^`\\]|\\.|\$\{[^{}]*\})*`|/\*[\s\S]*?\*/|//[^\n]*\n|\((?:'[^'\n]*'|"[^"\n]*"|`(?:[^`\\]|\\.|\$\{[^{}]*\})*`|/\*[\s\S]*?\*/|//[^\n]*\n|[^()'"`/]|/(?![*/])|\([^()]*\))*\)|[^()'"`/]+|/(?![*/]))"#;
+    let called = Re::cached(
+        &format!(
+            r"(?<![\w$.])require(?![\w$]){JS_GAP}\((?:{arg})*\)(?:{JS_GAP}(?:(?:\?\.|\.){JS_GAP}[A-Za-z_$][\w$]*|(?:\?\.)?{JS_GAP}\[[^\]\n]*\]))*{JS_GAP}(?:\?\.)?{JS_GAP}(?:\(|`)"
+        ),
+        "",
+    );
+    let n = escape_regex(receiver);
+    let annotation = format!(r"(?::(?:/\*[\s\S]*?\*/|//[^\n]*\n|[^=;{{}}]|\{{[^{{}}]*\}})*{JS_GAP})?");
+    let patterns = [
+        Re::cached(
+            &format!(r"(?:\b(?:const|let|var){JS_SEP}{JS_GAP}|,{JS_GAP})({n})(?![\w$]){JS_GAP}{annotation}=(?![=>])"),
+            "g",
+        ),
+        Re::cached(
+            &format!(r"(?<![\w$.])({n})(?![\w$]){JS_GAP}(?:\*\*|<<|>>>?|&&|\|\||\?\?|[+\-*/%&|^])?=(?![=>])"),
+            "g",
+        ),
+        Re::cached(
+            &format!(
+                r"(?:\{{[^{{}}]*?|\[[^\[\]]*?)\b({n})(?![\w$])(?:[^{{}}]*?\}}|[^\[\]]*?\]){{1,3}}{JS_GAP}{annotation}=(?![=>])"
+            ),
+            "g",
+        ),
+    ];
+    let mut shadowed = false;
+    let mut own_value = false;
+    for pattern in &patterns {
+        for m in pattern.captures_iter(&file.code) {
+            let (Some(name), Some(whole)) = (m.get(1), m.get(0)) else { continue };
+            let name_at = file.unit(name.start());
+            let value_at = file.unit(whole.end());
+            let segment = file.slice(value_at, js_body_end(&file.units, value_at));
+            let tied = name_at == sites[current].at
+                || js_binding_at(receiver, file, name_at).is_some_and(|(_, i)| i == current);
+            let has_called = called.is_match(segment);
+            if tied
+                && (segment.trim_start().starts_with('{')
+                    || re!(r"^(?:async\s+)?(?:function|class)\b").is_match(segment.trim_start())
+                    || re!(r"^(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]*)?=>").is_match(segment.trim_start())
+                    || (!has_called && js_import_binding_value(segment, true)))
+            {
+                own_value = true;
+                continue;
+            }
+            if !has_called {
+                continue;
+            }
+            if tied {
+                return true;
+            }
+            shadowed = true;
+        }
+    }
+    shadowed && !own_value
+}
+
+/// The called-require declaration binding `receiver` where `r` is written (upstream 19f906a7): head read across blank/comment lines to 512 lines, then abstained; a concatenated or computed specifier, a non-whole or assigned called-require value, and a parameter or local shadowing one abstain without name guessing; arguments and tail on blanked code uncapped.
 /// @param receiver: receiver name; @param r: call reference; @param ctx: context.
 pub fn js_receiver_called_require(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<CalledRequire> {
     let file = js_scope_file(&r.file_path, ctx)?;
@@ -1062,7 +1128,8 @@ pub fn js_receiver_called_require(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) 
     let (sites, i) = js_binding_at(receiver, &file, offset)?;
     let site = &sites[i];
     if !matches!(site.kind, SiteKind::Declaration | SiteKind::Other) || site.at > offset {
-        return None;
+        return js_called_require_abstains(receiver, &file, &sites, i)
+            .then(|| CalledRequire { specifier: String::new(), member: Some(String::new()), whole: false });
     }
     let source = ctx.read_file(&r.file_path)?;
     let site_line = file.line_of(site.at);
@@ -1176,7 +1243,8 @@ pub fn js_receiver_called_require(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) 
         }
     }
     if candidates.is_empty() {
-        return None;
+        return js_called_require_abstains(receiver, &file, &sites, i)
+            .then(|| CalledRequire { specifier: String::new(), member: Some(String::new()), whole: false });
     }
     let ambiguous = candidates.iter().any(|(_, other, _)| {
         other.specifier != candidates[0].1.specifier || other.member != candidates[0].1.member

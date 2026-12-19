@@ -85,7 +85,17 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`require('./ap' + 'p')()`, `require('./ap' + name)()`, parenthesised parts,
   including the optional, commented, awaited, template-part, member-called,
   and bracket-called spellings) abstain instead of guessing a namesake,
-  whether the factory is known or not. A plain require of a missing module, a
+  whether the factory is known or not. A called-require result that is not
+  the declaration's whole value — behind a conditional, logical, comma,
+  `void`, unary, or assignment expression, parenthesised or not — a result
+  assigned to a variable rather than declared with it (including inside a
+  function, a logical assignment, and a destructuring assignment), and a
+  parameter or local that shadows a called-require receiver (including a
+  rest, destructured, catch, or `for`-of binding and a nested function)
+  likewise abstain instead of guessing a namesake, for a direct specifier
+  and for a concatenated or computed one, whether the factory is known or
+  not; a shadow written with its own type or `new` value still links by
+  that type. A plain require of a missing module, a
   member the module does not export (`require('./app').nope`,
   `require('./app')['nope']`), a bracket member with a non-static key, and a
   plain require with any other computed specifier may still link the local
