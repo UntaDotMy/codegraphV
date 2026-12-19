@@ -7,6 +7,7 @@ use super::go::{
     go_asserted_local_type, go_local_decl, go_named_type, go_scope_index, go_written_type, GoProjectType,
 };
 use super::js_imports::*;
+use super::js_scope::js_called_require_tail;
 use super::js_store::{enclosing_scope_start_line, has_parameter_binding, import_shadowed_at};
 use super::reach::{anonymous_depth, is_anonymous_class, is_lexically_reachable};
 use super::util::*;
@@ -1117,6 +1118,8 @@ pub fn infer_esm_awaited_call_type(
     })
 }
 
+/// Awaited call result type, or unknown abstention; an awaited called require is left to the called-require reader.
+/// @param receiver_name: receiver name; @param file: awaited file; @param r: reference; @param ctx: context.
 fn resolve_awaited_call_type(
     receiver_name: &str,
     file: &AwaitedFile,
@@ -1193,6 +1196,11 @@ fn resolve_awaited_call_type(
         return unknown();
     }
     let tail = &init[call_end..];
+    if call.text(1) == Some("require")
+        && Re::cached(&format!(r"^{}", js_called_require_tail()), "").is_match(tail)
+    {
+        return None;
+    }
     if !re!(r"^[ \t]*(?:;|\r?\n(?![ \t]*[.(\[?]))").is_match(tail) {
         return unknown();
     }

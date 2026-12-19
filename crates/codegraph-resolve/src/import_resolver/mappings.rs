@@ -1,6 +1,7 @@
 //! Import-mapping and re-export extraction — `extractImportMappings` / `extractReExports` of
 //! `import-resolver.ts` and the per-language readers behind them.
 
+use crate::name_matcher::js_scope::{js_called_require_tail, JS_GAP, JS_SEP};
 use crate::types::{ImportMapping, ReExport};
 use codegraph_extract::strip_comments::strip_comments_for_regex;
 use codegraph_jsre::{re, Re};
@@ -167,7 +168,8 @@ pub fn parse_specifier(raw: &str) -> Option<Specifier> {
     None
 }
 
-/// Extract JS/TS import mappings.
+/// Extract JS/TS import mappings; a project module called on the spot binds no import
+/// (upstream 19f906a7). @param content: file source text.
 fn extract_js_imports(content: &str) -> Vec<ImportMapping> {
     let mut mappings = Vec::new();
 
@@ -204,18 +206,59 @@ fn extract_js_imports(content: &str) -> Vec<ImportMapping> {
 
     // Require statements — each declarator of a list too, and a member of the module
     // (`require('./utils').methods`).
-    let require_re = re!(
-        r#"(?:\b(?:const|let|var)\s+|,\s*)(?:([A-Za-z_$][\w$]*)|{([^}]+)})\s*=\s*require\(\s*['"]([^'"]+)['"]\s*\)(?:\s*\.\s*([A-Za-z_$][\w$]*))?"#,
-        "g"
+    let template = r"`(?:[^`\\$]|\\.|\$(?!\{)|\$\{[^{}]*\})*`";
+    let part = format!(r#"(?:['"][^'"]*['"]|{template})"#);
+    let require_re = Re::cached(
+        &format!(
+            r#"(?:\b(?:const|let|var){JS_SEP}{JS_GAP}|,{JS_GAP})(?:([A-Za-z_$][\w$]*)|{{([^}}]+)}}){JS_GAP}(?::(?:/\*[\s\S]*?\*/|//[^\n]*\n|[^=;{{}}]|\{{[^{{}}]*\}})*{JS_GAP})?={JS_GAP}(?:await(?![\w$]){JS_GAP})?require{JS_GAP}\({JS_GAP}({part}(?:{JS_GAP}\+{JS_GAP}(?:['"][^'"]*['"]|{template}))*){JS_GAP}\)(?:{JS_GAP}(?:(?:\?\.|\.){JS_GAP}([A-Za-z_$][\w$]*)|(?:\?\.)?{JS_GAP}\[{JS_GAP}(?:['"]([A-Za-z_$][\w$]*)['"]|`([A-Za-z_$][\w$]*)`){JS_GAP}\]))?"#
+        ),
+        "g",
     );
+    let called_tail = Re::cached(&format!(r"^{}", js_called_require_tail()), "");
     for m in require_re.captures_iter(content) {
-        let source = m.text(3).unwrap().to_string();
-        let member = m.text(4);
+        let mut source = String::new();
+        let mut rest = m.text(3).unwrap_or_default();
+        while !rest.is_empty() {
+            rest = rest.trim_start();
+            if let Some(tail) = rest.strip_prefix("/*") {
+                let Some(end) = tail.find("*/") else { break };
+                rest = &tail[end + 2..];
+            } else if let Some(tail) = rest.strip_prefix("//") {
+                rest = tail.split_once('\n').map_or("", |(_, after)| after);
+            } else if let Some(tail) = rest.strip_prefix('+') {
+                rest = tail;
+            } else if let Some(quote) = rest.chars().next().filter(|c| matches!(c, '\'' | '"' | '`')) {
+                let inner = &rest[quote.len_utf8()..];
+                let Some(end) = inner.find(quote) else { break };
+                source.push_str(&inner[..end]);
+                rest = &inner[end + quote.len_utf8()..];
+            } else {
+                break;
+            }
+        }
+        if source.is_empty() || source.contains("${") {
+            continue;
+        }
+        let member = m.text(4).or_else(|| m.text(5)).or_else(|| m.text(6));
+        let after = m.get(0).map_or(content.len(), |g| g.end());
+        if source.starts_with('.') && called_tail.is_match(&content[after..]) {
+            continue;
+        }
+        let chain_beyond = Re::cached(
+            &format!(r"^{JS_GAP}(?:(?:\?\.)|\.){JS_GAP}[A-Za-z_$][\w$]*|^{JS_GAP}(?:\?\.)?{JS_GAP}\[[^\]\n]*\]"),
+            "",
+        );
+        if member.is_some() && chain_beyond.is_match(&content[after..]) {
+            continue;
+        }
         if let Some(default_name) = m.text(1).filter(|s| !s.is_empty()) {
             mappings.push(ImportMapping::new(default_name, member.unwrap_or("default"), source.clone(), member.is_none(), false));
         }
         if let Some(destructured) = m.text(2).filter(|s| !s.is_empty()) {
             for name in destructured.split(',').map(js_trim) {
+                if name.starts_with("...") {
+                    continue;
+                }
                 if let Some(alias) = re!(r"([A-Za-z_$][\w$]*)\s*:\s*([A-Za-z_$][\w$]*)").captures(name) {
                     mappings.push(ImportMapping::new(alias.text(2).unwrap(), alias.text(1).unwrap(), source.clone(), false, false));
                 } else if !name.is_empty() {

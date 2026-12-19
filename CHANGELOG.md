@@ -52,6 +52,61 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   scope search, repeated line-scoped handler and enclosing-function reads are
   kept instead of repeated for every registration, and equivalent emit and
   registration sites pair once. The synthesized graph is unchanged.
+- In JavaScript, a variable that holds what a required module's function
+  returns, like `const app = require('./app')()`, no longer counts as the module
+  itself (upstream `19f906a7`), including optional and commented calls
+  (`require('./app')?.()`, `require('./app') /*c*/ ()`): `app.listen()` no
+  longer links to the module's factory function. It links to the method of the
+  class the factory returns only when that is known exactly — a declared return,
+  or every factory return a top-level `return new Server()` — and abstains for
+  conditional, nested, reassigned (including destructuring, rest destructuring,
+  compound assignment such as `**=` and `>>>=`, and `for`-of/`in` assignment of
+  the receiver, the factory, or the returned class, and a rest parameter or
+  local that shadows the receiver or that class, including a comment between
+  `...` and the rest name), overwritten, member-called, `as`-asserted, and
+  unknown results instead of guessing. Comments between declaration tokens and a
+  declaration head spanning blank or comment lines are read as written, as are a
+  static template-literal specifier (``require(`./app`)()``) and a non-null
+  assertion on the result; a template specifier with an expression abstains. A
+  plain member read through brackets with a static name
+  (`require('./app')['create']`, including the optional, commented,
+  template-specifier, and template-member spellings) links that member as the
+  dotted form does, while a value read past a member
+  (`require('./app')['create'].x`, `require('./app').create.x`) binds no member
+  and stays a plain local, so a call of it may link that local constant rather
+  than the member. A plain, destructured, or package require whose
+  specifier is a static concatenation of string or template parts
+  (`require('./ap' + 'p')`, `require('' + './app')`, `require('deb' + 'ug')`)
+  binds as the joined specifier. A package's call result
+  (`require('debug')('app')`, including the template and concatenated forms)
+  stays bound to the package. Typing stays narrow: a class imported into the
+  factory, `import create = require(…)`, an import-default call result, and
+  the call result of a concatenated or computed relative require
+  (`require('./ap' + 'p')()`, `require('./ap' + name)()`, parenthesised parts,
+  including the optional, commented, awaited, template-part, member-called,
+  and bracket-called spellings) abstain instead of guessing a namesake,
+  whether the factory is known or not. A called-require result that is not
+  the declaration's whole value — behind a conditional, logical, comma,
+  `void`, unary, or assignment expression, parenthesised or not, wrapped in
+  a template literal or passed as a tagged-template argument, or called
+  through a parenthesised require (`(require('./app'))()`,
+  `new (require('./app'))()`) in a non-whole, assigned, or shadowed
+  position — a result assigned to a variable rather than declared with it
+  (including inside a function, a logical assignment, a destructuring
+  assignment, a declaration-less global assignment, and a `for`-of or
+  `for await` declaration or assignment of the called result), and a
+  parameter or local that shadows a called-require receiver (including a
+  rest, destructured, catch, or `for`-of binding and a nested function)
+  likewise abstain instead of guessing a namesake, for a direct specifier
+  and for a concatenated or computed one, whether the factory is known or
+  not; a shadow written with its own type or `new` value still links by
+  that type, and a whole-value parenthesised called require still types
+  from the factory. A plain require of a missing module, a
+  member the module does not export (`require('./app').nope`,
+  `require('./app')['nope']`), a bracket member with a non-static key, and a
+  plain require with any other computed specifier may still link the local
+  constant that holds it rather than the module. Re-index projects after
+  upgrading.
 - A background daemon now exits once the project it serves is gone (upstream
   `96abf099`): a removed git worktree or deleted project folder no longer keeps
   its watcher, index and endpoint record alive until the last client leaves

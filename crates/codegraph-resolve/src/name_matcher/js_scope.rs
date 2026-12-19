@@ -57,21 +57,23 @@ pub struct LocalBindingPatterns {
     pub param: Arc<Re>,
 }
 
+/// Parameter-list pattern binding `n`, rest parameters included. @param n: binding name pattern.
 fn param_source(n: &str) -> String {
     let part = param_part();
     format!(
-        r"\(\s*(?:(?:{PARAM_MODIFIERS}(?:\.\.\.)?[\w$]+|{PARAM_BRACE}|{PARAM_BRACKET})(?:\s*(?:\?\s*)?:{part}+|\s*={part}+|\s*),\s*)*{PARAM_MODIFIERS}{n}(?![\w$])(?:\s*\??\s*:{part}*)?(?:\s*={part}*)?(?:\s*,(?:[^()]|{PARAM_PAREN})*)?\)\s*(?::[^=;{{]*)?(?:=>|\{{)"
+        r"\({JS_GAP}(?:(?:{PARAM_MODIFIERS}(?:\.\.\.{JS_GAP})?[\w$]+|{PARAM_BRACE}|{PARAM_BRACKET})(?:\s*(?:\?\s*)?:{part}+|\s*={part}+|\s*),{JS_GAP})*{PARAM_MODIFIERS}(?:\.\.\.{JS_GAP})?{n}(?![\w$])(?:\s*\??\s*:{part}*)?(?:\s*={part}*)?(?:\s*,(?:[^()]|{PARAM_PAREN})*)?\)\s*(?::[^=;{{]*)?(?:=>|\{{)"
     )
 }
 
+/// Declaration, function and parameter patterns binding a name. @param name: binding name; @param flags: regex flags.
 pub fn local_binding_patterns(name: &str, flags: &str) -> LocalBindingPatterns {
     // A sticky pattern is only tried at the sites the scan picks, a few per name: compiling it to
     // machine code costs more than those matches gain (BUG-307).
     let cached = |source: &str| if flags.contains('y') { Re::cached_interpreted(source, flags) } else { Re::cached(source, flags) };
     let n = escape_regex(name);
     LocalBindingPatterns {
-        decl: cached(&format!(r"\b(?:const|let|var)\s+(?:{n}(?![\w$])|[{{\[][^;=]*?\b{n}(?![\w$])[^;=]*?[}}\]])\s*(?:=\s*([^;\n]*))?")),
-        fn_: cached(&format!(r"\b(?:function|class)\s+{n}(?![\w$])")),
+        decl: cached(&format!(r"\b(?:const|let|var){JS_SEP}{JS_GAP}(?:{n}(?![\w$])|[{{\[][^;=]*?\b{n}(?![\w$])[^;=]*?[}}\]]){JS_GAP}(?:={JS_GAP}([^;\n]*))?")),
+        fn_: cached(&format!(r"\b(?:function|class){JS_SEP}{JS_GAP}{n}(?![\w$])")),
         param: cached(&param_source(&n)),
     }
 }
@@ -153,12 +155,13 @@ pub fn js_function_code_through(func: &Node, file_path: &str, line: u32, ctx: &C
 }
 
 /// Is `name` declared by `func` (before `line`) as a local `const`/`let`/`var` or a parameter?
+/// @param name: binding name; @param func: enclosing function; @param file_path: file; @param line: line; @param ctx: context.
 pub fn js_code_binds_name(name: &str, func: &Node, file_path: &str, line: u32, ctx: &Ctx) -> bool {
     let key = format!("{file_path}\0{}\0{line}\0{name}", func.start_line);
     memoized::<CodeBindsMemo>(ctx, key, || {
         let text = js_function_code_through(func, file_path, line, ctx);
         let n = escape_regex(name);
-        let declared = Re::cached(&format!(r"\b(?:const|let|var)\s+{n}(?![\w$])(?!\s*[,\]}}])"), "").is_match(&text);
+        let declared = Re::cached(&format!(r"\b(?:const|let|var){JS_SEP}{JS_GAP}{n}(?![\w$])(?!{JS_GAP}[,\]}}])"), "").is_match(&text);
         declared || has_param_list(name, &text)
     })
 }
@@ -326,8 +329,8 @@ pub fn safe_slice(text: &str, from: usize, to: usize) -> &str {
     }
 }
 
-/// Does a declaration of `name` that is still open at the reference enclose it? (An inner block
-/// scope, a parameter list whose body is still open, or a lone arrow parameter.)
+/// Does an open declaration of `name` enclose the reference (inner block, parameter list, arrow)?
+/// @param name: binding name; @param func: enclosing function; @param r: reference; @param ctx: context.
 fn js_binding_encloses_reference(name: &str, func: &Node, r: &UnresolvedRef, ctx: &Ctx) -> bool {
     let through = js_function_code_through(func, &r.file_path, r.line, ctx);
     let line_start = through.rfind('\n').map_or(0, |p| p + 1);
@@ -341,7 +344,10 @@ fn js_binding_encloses_reference(name: &str, func: &Node, r: &UnresolvedRef, ctx
     let unit_at = |byte: usize| utf16_len(&code[..byte]);
     let n = escape_regex(name);
     let declaration = Re::cached(
-        &format!(r"\b(?:(?:const|let|var)\s+{n}(?![\w$])(?!\s*[,\]}}])(\s*=\s*(?:await\s+)?(?:require|import)\s*\()?|(?:function|class)\s+{n}(?![\w$]))"),
+        &format!(
+            r#"\b(?:(?:const|let|var){JS_SEP}{JS_GAP}{n}(?![\w$])(?!{JS_GAP}[,\]}}])({JS_GAP}={JS_GAP}(?:await(?![\w$]){JS_GAP})?(?:import{JS_GAP}\(|require{JS_GAP}\((?!(?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)(?:{}|(?:{JS_GAP}(?:(?:\?\.)|\.){JS_GAP}[A-Za-z_$][\w$]*|{JS_GAP}(?:\?\.)?{JS_GAP}\[[^\]\n]*\]){{2}}))))?|(?:function|class){JS_SEP}{JS_GAP}{n}(?![\w$]))"#,
+            js_called_require_tail()
+        ),
         "g",
     );
     for m in declaration.captures_iter(&code) {
@@ -485,8 +491,147 @@ fn has_word_in(source: &str, (start, end): (usize, usize), name: &str) -> bool {
     })
 }
 
-fn import_binding_value(text: &str) -> bool {
-    re!(r"^\s*(?:await\s+)?(?:require|import)\s*\(").is_match(text)
+/// Whitespace and comments between JS tokens, for the called-require patterns below.
+pub(crate) const JS_GAP: &str = r"\s*(?:(?:/\*[\s\S]*?\*/|//[^\n]*\n)\s*)*";
+
+/// One required separator after a JS keyword: whitespace or a comment, never nothing.
+pub(crate) const JS_SEP: &str = r"(?:\s|/\*[\s\S]*?\*/|//[^\n]*\n)";
+
+/// A plain, compound (including `**=`, `>>>=`, `&&=`) or update assignment operator, never `==` or `=>`.
+pub(crate) const JS_ASSIGN_OP: &str = r"(?:(?:\*\*|<<|>>>?|&&|\|\||\?\?|[+\-*/%&|^])?=(?![=>])|\+\+|--)";
+
+/// A template-literal require specifier, capturing its text; a `${…}` part stays in the capture, so it resolves to no module and the result abstains.
+pub(crate) const JS_TEMPLATE_SPECIFIER: &str = r"`((?:[^`\\$]|\$(?!\{)|\\.|\$\{[^{}]*\})*)`";
+
+/// The tail that calls a required module on the spot: member chain, optional or commented call, or tagged template.
+pub(crate) fn js_called_require_tail() -> String {
+    format!(
+        r"{JS_GAP}(?:(?:\?\.|\.){JS_GAP}[A-Za-z_$][\w$]*{JS_GAP}|(?:\?\.)?{JS_GAP}\[[^\]\n]*\]{JS_GAP})*(?:\?\.)?{JS_GAP}(?:\(|`)"
+    )
+}
+
+/// A value that binds an import: a relative require called on the spot, or read past a member, is a plain local; a package require stays bound to the package; a static concatenation of string or template parts (an empty first part included) binds as its joined specifier, and any other computed specifier is a plain local of unknown module. On blanked code every called require is plain, which can only lose a package edge.
+/// @param text: declaration value text; @param blanked_specifier: specifier contents are blanked.
+pub(crate) fn js_import_binding_value(text: &str, blanked_specifier: bool) -> bool {
+    let part = r#"(?:'[^'\n]*'|"[^"\n]*"|`(?:[^`\\$]|\\.|\$(?!\{))*`)"#;
+    let relative = if blanked_specifier {
+        part.to_string()
+    } else {
+        r#"(?:'\.[^'\n]*'|"\.[^"\n]*"|`\.(?:[^`\\$]|\\.|\$(?!\{))*`)"#.to_string()
+    };
+    let concat = format!(r"(?:{JS_GAP}\+{JS_GAP}{part})*");
+    let empty = r#"(?:''|""|``)"#;
+    let relative_concat = format!(
+        r"(?:{relative}{concat}|{empty}(?:{JS_GAP}\+{JS_GAP}{empty})*{JS_GAP}\+{JS_GAP}{relative}{concat})"
+    );
+    let called = format!(
+        r"^{JS_GAP}(?:await(?![\w$]){JS_GAP})?require{JS_GAP}\({JS_GAP}{relative_concat}{JS_GAP}\){}",
+        js_called_require_tail()
+    );
+    if Re::cached(&called, "").is_match(text) {
+        return false;
+    }
+    let chained = format!(
+        r"^{JS_GAP}(?:await(?![\w$]){JS_GAP})?require{JS_GAP}\({JS_GAP}{relative_concat}{JS_GAP}\)(?:{JS_GAP}(?:(?:\?\.)|\.){JS_GAP}[A-Za-z_$][\w$]*|{JS_GAP}(?:\?\.)?{JS_GAP}\[[^\]\n]*\]){{2}}"
+    );
+    if Re::cached(&chained, "").is_match(text) {
+        return false;
+    }
+    let bound = format!(
+        r"^{JS_GAP}(?:await(?![\w$]){JS_GAP})?(?:import{JS_GAP}\(|require{JS_GAP}\({JS_GAP}{part}{concat}{JS_GAP}\))"
+    );
+    Re::cached(&bound, "").is_match(text)
+}
+
+/// Byte offsets where `name` is assigned in blanked code: plain, compound, update, `for`-of/`in`, or in a destructuring pattern assigned as a whole; declaration initializers included, callers filter their own.
+/// @param code: blanked code; @param name: binding name.
+pub(crate) fn js_name_reassigned_at(code: &str, name: &str) -> Vec<usize> {
+    let n = escape_regex(name);
+    let mut out = Vec::new();
+    for pattern in [
+        Re::cached(&format!(r"(?<![\w$.]){n}(?![\w$]){JS_GAP}{JS_ASSIGN_OP}"), "g"),
+        Re::cached(&format!(r"(?:\+\+|--){JS_GAP}{n}(?![\w$])"), "g"),
+        Re::cached(&format!(r"\bfor\s*(?:await\s*)?\({JS_GAP}{n}(?![\w$]){JS_SEP}{JS_GAP}(?:of|in)\b"), "g"),
+    ] {
+        for m in pattern.captures_iter(code) {
+            let whole = m.get(0).unwrap();
+            out.push(whole.start() + whole.as_str().find(name).unwrap_or(0));
+        }
+    }
+    let bytes = code.as_bytes();
+    let mut search = 0usize;
+    while let Some(rel) = code[search..].find(name) {
+        let at = search + rel;
+        search = at + 1;
+        let before = code[..at].chars().last();
+        let after = code[at + name.len()..].chars().next();
+        let rest = code[..at].trim_end().ends_with("...");
+        if matches!(before, Some(c) if c.is_ascii_alphanumeric() || c == '_' || c == '$' || (c == '.' && !rest))
+            || after.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+        {
+            continue;
+        }
+        let prev = code[..at].trim_end();
+        if code[at + name.len()..].trim_start().starts_with(':') && (prev.ends_with('{') || prev.ends_with(',')) {
+            continue;
+        }
+        let mut pos = at;
+        let mut outermost = None;
+        loop {
+            let mut depth = 0i32;
+            let mut opener = None;
+            for (i, c) in code[..pos].char_indices().rev() {
+                match c {
+                    '}' | ']' => depth += 1,
+                    '{' | '[' if depth == 0 => {
+                        opener = Some(i);
+                        break;
+                    }
+                    '{' | '[' => depth -= 1,
+                    ';' | '(' if depth == 0 => break,
+                    _ => {}
+                }
+            }
+            let Some(open) = opener else { break };
+            outermost = Some(open);
+            pos = open;
+        }
+        let Some(open) = outermost else { continue };
+        let head = code[..open].trim_end();
+        let declared = ["const", "let", "var"].iter().any(|kw| {
+            head.ends_with(kw)
+                && head[..head.len() - kw.len()].chars().last().map_or(true, |c| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+        });
+        if declared {
+            continue;
+        }
+        let (open_c, close_c) = if bytes[open] == b'{' { ('{', '}') } else { ('[', ']') };
+        let mut depth = 0i32;
+        let mut close = None;
+        for (i, c) in code[open..].char_indices() {
+            match c {
+                x if x == open_c => depth += 1,
+                x if x == close_c => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(open + i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(close) = close else { continue };
+        let tail = code[close + 1..].trim_start();
+        let assigned = (tail.starts_with('=') && !tail.starts_with("==") && !tail.starts_with("=>"))
+            || (re!(r"^(?:of|in)(?![\w$])").is_match(tail) && re!(r"\bfor\s*(?:await\s*)?\($").is_match(head));
+        if assigned {
+            out.push(at);
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// The `(` that opens the innermost unclosed parenthesis before `at`, within 2000 units.
@@ -513,6 +658,8 @@ fn enclosing_open_paren(source: &str, at: usize) -> Option<usize> {
     None
 }
 
+/// Whether a local binding of `name` exists at the collected sites.
+/// @param source: file source; @param name: binding name; @param sites: collected sites.
 fn binds_at_sites(source: &str, name: &str, sites: &LocalBindingSites) -> bool {
     let patterns = local_binding_patterns(name, "y");
     // A destructured parameter (`({ document }: Props)`) binds its members too.
@@ -527,7 +674,7 @@ fn binds_at_sites(source: &str, name: &str, sites: &LocalBindingSites) -> bool {
         let Some(m) = patterns.decl.captures_at(source, at) else { continue };
         let whole = m.get(0).unwrap();
         from = at + (whole.end() - whole.start());
-        if !import_binding_value(m.text(1).unwrap_or("")) {
+        if !js_import_binding_value(m.text(1).unwrap_or(""), false) {
             return true;
         }
     }
@@ -570,10 +717,12 @@ fn binds_at_sites(source: &str, name: &str, sites: &LocalBindingSites) -> bool {
     false
 }
 
+/// Whether a local binding of `name` exists anywhere in the source.
+/// @param source: file source; @param name: binding name.
 fn binds_anywhere(source: &str, name: &str) -> bool {
     let patterns = local_binding_patterns(name, "");
     for m in patterns.decl.captures_iter(source) {
-        if !import_binding_value(m.text(1).unwrap_or("")) {
+        if !js_import_binding_value(m.text(1).unwrap_or(""), false) {
             return true;
         }
     }
