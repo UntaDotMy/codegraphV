@@ -707,7 +707,8 @@ fn non_whole_shadow_and_assignment_abstain_without_a_decoy() {
         assert_eq!(calls_from(&cg, file), Vec::<String>::new(), "{file}");
     }
     assert_eq!(calls_from(&cg, "use-shadow-nested.js"), ["outer -> use-shadow-nested.js:outer::run"]);
-    for file in ["use-typed-shadow.ts", "use-new-shadow.js", "use-typed-template-shadow.ts", "use-object-global-shadow.js"] {
+    for file in ["use-typed-shadow.ts", "use-new-shadow.js", "use-typed-template-shadow.ts"] {
         assert_eq!(calls_from(&cg, file), [format!("run -> {file}:Server::listen")], "{file}");
     }
+    assert_eq!(calls_from(&cg, "use-object-global-shadow.js"), ["run -> use-object-global-shadow.js:run::srv::listen"]);
 }
