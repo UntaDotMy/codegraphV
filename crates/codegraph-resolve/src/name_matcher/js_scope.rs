@@ -536,6 +536,8 @@ fn enclosing_open_paren(source: &str, at: usize) -> Option<usize> {
     None
 }
 
+/// Whether a local binding of `name` exists at the collected sites.
+/// @param source: file source; @param name: binding name; @param sites: collected sites.
 fn binds_at_sites(source: &str, name: &str, sites: &LocalBindingSites) -> bool {
     let patterns = local_binding_patterns(name, "y");
     // A destructured parameter (`({ document }: Props)`) binds its members too.
@@ -593,6 +595,8 @@ fn binds_at_sites(source: &str, name: &str, sites: &LocalBindingSites) -> bool {
     false
 }
 
+/// Whether a local binding of `name` exists anywhere in the source.
+/// @param source: file source; @param name: binding name.
 fn binds_anywhere(source: &str, name: &str) -> bool {
     let patterns = local_binding_patterns(name, "");
     for m in patterns.decl.captures_iter(source) {

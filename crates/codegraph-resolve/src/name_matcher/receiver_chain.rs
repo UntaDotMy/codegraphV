@@ -1964,7 +1964,7 @@ fn factory_original_slice(source: &str, from: usize, to: usize) -> String {
     if a >= b {
         String::new()
     } else {
-        String::from_utf16_lossy(&units[a..b]).into_owned()
+        String::from_utf16_lossy(&units[a..b])
     }
 }
 
@@ -2299,12 +2299,12 @@ fn module_factory_type(module: &str, r: &UnresolvedRef, ctx: &Ctx, depth: usize,
         return Tri::Null;
     };
     let units = blanked_code_units(&source, Some("javascript"));
-    let code = String::from_utf16_lossy(&units).into_owned();
+    let code = String::from_utf16_lossy(&units);
     let nodes = ctx.get_nodes_in_file(module);
     let mut exports: Vec<(usize, usize, bool)> = Vec::new();
     for (pattern, is_default) in [
         (Re::cached(&format!(r"(?<![\w$.])module{JS_GAP}\.{JS_GAP}exports{JS_GAP}=(?![=>])"), "g"), false),
-        (re!(r"(?<![\w$.])export\s+default\b", "g"), true),
+        (Re::cached(r"(?<![\w$.])export\s+default\b", "g"), true),
     ] {
         for m in pattern.captures_iter(&code) {
             let whole = m.get(0).unwrap();
