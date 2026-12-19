@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>codegraphV viewer</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header class="masthead">
+  <div class="mark" aria-hidden="true"><span></span><span></span><span></span></div>
+  <div>
+    <h1>codegraphV</h1>
+    <p class="sub">Local index viewer. Loopback only.</p>
+  </div>
+  <p class="project" id="project">Loading project</p>
+</header>
+<main>
+  <section class="ledger" aria-labelledby="status-title">
+    <div class="section-head"><span class="no">01</span><h2 id="status-title">Index status</h2></div>
+    <dl id="status" class="status-grid"><div><dt>State</dt><dd>Loading</dd></div></dl>
+  </section>
+  <section class="ledger" aria-labelledby="search-title">
+    <div class="section-head"><span class="no">02</span><h2 id="search-title">Find a symbol</h2></div>
+    <form id="search-form" class="search-row">
+      <label class="sr-only" for="search">Symbol name</label>
+      <input id="search" name="search" type="search" autocomplete="off" placeholder="Symbol name, for example connectDaemon" required>
+      <button type="submit">Search</button>
+    </form>
+    <p id="message" class="message" role="status"></p>
+    <div id="results" class="results"></div>
+  </section>
+</main>
+<footer>Answers come from the native codegraphV index on this machine. Nothing leaves loopback.</footer>
+<script src="/app.js"></script>
+</body>
+</html>

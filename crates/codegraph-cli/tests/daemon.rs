@@ -485,3 +485,54 @@ fn a_handed_off_sync_prints_the_same_keys_as_a_local_one() {
         "local {local}\nhanded off {handed_off}"
     );
 }
+
+/// Upstream 96abf099: a daemon whose project record stays gone exits even with a client connected; back inside grace, it stays.
+#[test]
+fn daemon_exits_when_its_project_record_stays_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("app.ts"), "export function start(){return 1;}\n").unwrap();
+    let cg = codegraph_core::CodeGraph::init_and_index(dir.path().to_str().unwrap(), None).unwrap();
+    cg.close();
+    let mut daemon = Daemon {
+        child: Command::new(env!("CARGO_BIN_EXE_codegraphV"))
+            .args(["__daemon", "--path", dir.path().to_str().unwrap(), "--idle-timeout", "60"])
+            .env("CODEGRAPHV_NO_UPDATE_CHECK", "1")
+            .env("CODEGRAPHV_DAEMON_ROOT_CHECK_MS", "100")
+            .env("CODEGRAPHV_DAEMON_ROOT_GRACE_MS", "800")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    };
+    let path = dir.path().join(".codegraphV/native-daemon.json");
+    let begin = Instant::now();
+    let (endpoint, record) = loop {
+        if let Ok(bytes) = std::fs::read(&path) {
+            if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
+                break (v, bytes);
+            }
+        }
+        assert!(begin.elapsed() < Duration::from_secs(10));
+        assert!(daemon.child.try_wait().unwrap().is_none());
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut client = connect(&endpoint);
+    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}});
+    assert!(send(&mut client, init).get("result").is_some());
+    std::fs::remove_file(&path).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::write(&path, &record).unwrap();
+    std::thread::sleep(Duration::from_millis(1200));
+    assert!(daemon.child.try_wait().unwrap().is_none(), "a project back inside grace keeps its daemon");
+    let ping = send(&mut client, json!({"jsonrpc":"2.0","id":2,"method":"ping"}));
+    assert_eq!(ping["id"], 2, "{ping}");
+    std::fs::remove_file(&path).unwrap();
+    let left = Instant::now();
+    while daemon.child.try_wait().unwrap().is_none() {
+        assert!(left.elapsed() < Duration::from_secs(10), "still running 10 s after its project record stayed gone");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!dir.path().join(".codegraphV/native-daemon.lock").exists(), "the lock leaves with the daemon");
+    drop(client);
+}
