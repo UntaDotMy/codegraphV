@@ -26,7 +26,7 @@ use super::java_receiver::{
 };
 use super::js_binding::js_receiver_called_require;
 use super::js_imports::is_out_of_repo_binding;
-use super::js_scope::{blanked_code_units, is_locally_bound_js_name, JS_GAP};
+use super::js_scope::{blanked_code_units, is_locally_bound_js_name, js_name_reassigned_at, JS_GAP};
 use super::js_store::enclosing_scope_start_line;
 use super::members::declared_supertypes;
 use super::method::resolve_method_on_type;
@@ -2130,22 +2130,45 @@ fn factory_name_unstable(code: &str, name: &str) -> bool {
     if unstable.is_match(code) {
         return true;
     }
-    let assign = Re::cached(
-        &format!(r"(?<![\w$.]){n}(?![\w$])\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>>?|&&|\|\||\?\?)=|=(?![=>]))"),
-        "g",
-    );
-    for m in assign.captures_iter(code) {
-        let at = m.get(0).map_or(0, |g| g.start());
+    js_name_reassigned_at(code, name).iter().any(|&at| {
         let before = code[..at].trim_end();
-        let declared = ["const", "let", "var"].iter().any(|kw| {
+        !["const", "let", "var"].iter().any(|kw| {
             before.ends_with(kw)
                 && before[..before.len() - kw.len()].chars().last().map_or(true, |c| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
-        });
-        if !declared {
-            return true;
-        }
+        })
+    })
+}
+
+/// Whether the class binding a factory makes with `new T()` is shadowed in the factory span or assigned anywhere in the module, so `T` no longer names that class.
+/// @param code: blanked module code; @param ty: made type; @param from: factory span start byte; @param to: factory span end byte.
+fn factory_type_name_unstable(code: &str, ty: &str, from: usize, to: usize) -> bool {
+    let name = ty.split('.').next().unwrap_or(ty);
+    if !js_name_reassigned_at(code, name).is_empty() {
+        return true;
     }
-    false
+    let span = &code[from.min(code.len())..to.min(code.len())];
+    let n = escape_regex(name);
+    let shadow = Re::cached(
+        &format!(r"\b(?:const|let|var|class|function)\s+{n}(?![\w$])|\b(?:const|let|var)\s*[{{\[][^;=]*\b{n}(?![\w$])|\bcatch\s*\(\s*{n}(?![\w$])"),
+        "",
+    );
+    if shadow.is_match(span) {
+        return true;
+    }
+    let params = if let Some(arrow) = factory_top_level_arrow(span) {
+        span[..arrow].rsplit('=').next().unwrap_or("").trim().trim_start_matches('(').trim_end_matches(')').to_string()
+    } else if let Some(open) = span.find('(') {
+        match factory_matching_close(span, open, '(', ')') {
+            Some(close) => span[open + 1..close].to_string(),
+            None => String::new(),
+        }
+    } else {
+        String::new()
+    };
+    params.split(',').any(|param| {
+        let bound = param.split([':', '=']).next().unwrap_or("");
+        Re::cached(&format!(r"(?<![\w$.]){n}(?![\w$])"), "").is_match(bound)
+    })
 }
 
 /// Type from a named factory: its declared return, or its body's consistent top-level `return new T()`.
@@ -2188,7 +2211,10 @@ fn named_factory_type(name: &str, module: &str, code: &str, nodes: &[NodeRef]) -
     let end_unit =
         line_starts.get((factory.end_line as usize).saturating_sub(1)).copied().unwrap_or(unit) + factory.end_column as usize;
     let (from, to) = (factory_byte_offset(code, start_unit), factory_byte_offset(code, end_unit));
-    factory_span_type(code, from, to, &nested, module)
+    match factory_span_type(code, from, to, &nested, module) {
+        Tri::Value(typed) if factory_type_name_unstable(code, &typed.ty, from, to) => Tri::Null,
+        other => other,
+    }
 }
 
 /// Type from a factory span: an arrow body, or a function body brace and its returns.
@@ -2279,11 +2305,17 @@ fn factory_expr_type(code: &str, from: usize, to: usize, module: &str, nodes: &[
             return Tri::Null;
         }
         let nested = factory_nested_spans(code, nodes);
-        return factory_span_type(code, start, end, &nested, module);
+        return match factory_span_type(code, start, end, &nested, module) {
+            Tri::Value(typed) if factory_type_name_unstable(code, &typed.ty, start, end) => Tri::Null,
+            other => other,
+        };
     }
     if factory_top_level_arrow(text).is_some() {
         let nested = factory_nested_spans(code, nodes);
-        return factory_span_type(code, start, end, &nested, module);
+        return match factory_span_type(code, start, end, &nested, module) {
+            Tri::Value(typed) if factory_type_name_unstable(code, &typed.ty, start, end) => Tri::Null,
+            other => other,
+        };
     }
     Tri::Null
 }

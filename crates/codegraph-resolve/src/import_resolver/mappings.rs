@@ -208,7 +208,7 @@ fn extract_js_imports(content: &str) -> Vec<ImportMapping> {
     // (`require('./utils').methods`).
     let require_re = Re::cached(
         &format!(
-            r#"(?:\b(?:const|let|var)\s+|,\s*)(?:([A-Za-z_$][\w$]*)|{{([^}}]+)}})\s*=\s*(?:await\s+)?require{JS_GAP}\({JS_GAP}['"]([^'"]+)['"]{JS_GAP}\)(?:{JS_GAP}(?:\?\.|\.){JS_GAP}([A-Za-z_$][\w$]*))?"#
+            r#"(?:\b(?:const|let|var)\s+|,\s*)(?:([A-Za-z_$][\w$]*)|{{([^}}]+)}})\s*={JS_GAP}(?:await(?![\w$]){JS_GAP})?require{JS_GAP}\({JS_GAP}['"]([^'"]+)['"]{JS_GAP}\)(?:{JS_GAP}(?:\?\.|\.){JS_GAP}([A-Za-z_$][\w$]*))?"#
         ),
         "g",
     );

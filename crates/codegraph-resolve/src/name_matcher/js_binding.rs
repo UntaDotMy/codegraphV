@@ -7,8 +7,8 @@
 
 use super::infer::normalize_inferred_type_name;
 use super::js_scope::{
-    blanked_code_units, js_block_end, js_body_end, js_import_binding_value, local_binding_patterns, operand_end,
-    operand_start, JS_GAP,
+    blanked_code_units, js_block_end, js_body_end, js_import_binding_value, js_name_reassigned_at,
+    local_binding_patterns, operand_end, operand_start, JS_GAP,
 };
 use super::util::{lines_of, memo_map};
 use crate::ctx::Ctx;
@@ -974,31 +974,21 @@ fn js_window_unit(file: &JsScopeFile, first: usize, window: &str, byte: usize) -
 /// Whether the binding at `site` is assigned besides its declaration initializer, making a called-require type stale.
 /// @param file: scope file; @param receiver: receiver name; @param site: binding site; @param decl_name_at: declared name unit offset.
 fn js_receiver_reassigned(file: &JsScopeFile, receiver: &str, site: &Site, decl_name_at: usize) -> bool {
-    let n = escape_regex(receiver);
-    let patterns = [
-        Re::cached(&format!(r"(?<![\w$.]){n}(?![\w$])\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>>?|&&|\|\||\?\?)=|=(?![=>]))"), "g"),
-        Re::cached(&format!(r"(?:\+\+|--)\s*{n}(?![\w$])"), "g"),
-        Re::cached(&format!(r"\bfor\s*(?:await\s*)?\(\s*{n}(?![\w$])\s+(?:of|in)\b"), "g"),
-    ];
-    for pattern in &patterns {
-        for m in pattern.captures_iter(&file.code) {
-            let whole = m.get(0).unwrap();
-            let name_byte = whole.start() + m.text(0).unwrap_or("").find(receiver).unwrap_or(0);
-            let name_at = file.unit(name_byte);
-            if name_at == decl_name_at {
-                continue;
-            }
-            if let Some((sites, i)) = js_binding_at(receiver, file, name_at) {
-                if sites[i].at == site.at && sites[i].decl == site.decl {
-                    return true;
-                }
+    for name_byte in js_name_reassigned_at(&file.code, receiver) {
+        let name_at = file.unit(name_byte);
+        if name_at == decl_name_at {
+            continue;
+        }
+        if let Some((sites, i)) = js_binding_at(receiver, file, name_at) {
+            if sites[i].at == site.at && sites[i].decl == site.decl {
+                return true;
             }
         }
     }
     false
 }
 
-/// Whether a called require ending at `close` is the whole value: terminator, assertion, or ASI before a non-continuing token (a template literal continues it).
+/// Whether a called require ending at `close` is the whole value: terminator, `satisfies`, or ASI before a non-continuing token (a template literal continues it; `as` retypes it, so not whole).
 /// @param file: scope file; @param close: unit offset after the call; @param open_parens: parentheses before `require`.
 fn js_called_require_whole(file: &JsScopeFile, close: usize, open_parens: usize) -> bool {
     let mut text = file.slice(close, close + 5000);
@@ -1015,7 +1005,10 @@ fn js_called_require_whole(file: &JsScopeFile, close: usize, open_parens: usize)
             return parens == 0;
         }
         let word: String = trimmed.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '$').collect();
-        if word == "as" || word == "satisfies" {
+        if word == "as" {
+            return false;
+        }
+        if word == "satisfies" {
             return parens == 0;
         }
         if word == "instanceof" || word == "in" || !saw_newline {
@@ -1026,7 +1019,7 @@ fn js_called_require_whole(file: &JsScopeFile, close: usize, open_parens: usize)
     }
 }
 
-/// The called-require declaration binding `receiver` where `r` is written (upstream 19f906a7): head from 32 lines, arguments and tail on blanked code uncapped.
+/// The called-require declaration binding `receiver` where `r` is written (upstream 19f906a7): head read across blank/comment lines to 512 lines, then abstained; arguments and tail on blanked code uncapped.
 /// @param receiver: receiver name; @param r: call reference; @param ctx: context.
 pub fn js_receiver_called_require(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<CalledRequire> {
     let file = js_scope_file(&r.file_path, ctx)?;
@@ -1042,62 +1035,80 @@ pub fn js_receiver_called_require(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) 
     let site_col = site.at - file.line_starts.get(site_line as usize - 1).copied().unwrap_or(0);
     let pattern = Re::cached(
         &format!(
-            r#"(?:\b(?:const|let|var)\s+|,\s*){}(?![\w$])\s*(?::[^=;\n]*)?=\s*(?:await\s+)?(new\s+)?((?:\(\s*)+)?require{JS_GAP}\({JS_GAP}(['"])([^'"\n]*)\3{JS_GAP}\)((?:\s*\))*)((?:{JS_GAP}(?:(?:\?\.|\.){JS_GAP}([A-Za-z_$][\w$]*)|(?:\?\.)?{JS_GAP}\[[^\]\n]*\]))*){JS_GAP}(?:\?\.)?{JS_GAP}(\(|`)"#,
+            r#"(?:\b(?:const|let|var)\s+|,\s*){}(?![\w$])\s*(?::(?:[^=;{{}}]|\{{[^{{}}]*\}})*)?={JS_GAP}(?:await(?![\w$]){JS_GAP})?(new(?![\w$]){JS_GAP})?((?:\({JS_GAP})+)?require{JS_GAP}\({JS_GAP}(['"])([^'"\n]*)\3{JS_GAP}\)((?:\s*\))*)((?:{JS_GAP}(?:(?:\?\.|\.){JS_GAP}([A-Za-z_$][\w$]*)|(?:\?\.)?{JS_GAP}\[[^\]\n]*\]))*){JS_GAP}(?:\?\.)?{JS_GAP}(\(|`)"#,
             escape_regex(receiver)
         ),
         "g",
     );
     let decl_line = file.line_of(site.decl.unwrap_or(site.at));
     let first = (site_line.min(decl_line) as usize).saturating_sub(1);
-    let window: String = source.lines().skip(first).take(32).collect::<Vec<_>>().join("\n");
-    if !window.contains("require") {
-        return None;
-    }
+    let head_open = Re::cached(
+        &format!(
+            r"(?:\b(?:const|let|var)\s+|,\s*){}(?![\w$])\s*(?::(?:[^=;{{}}]|\{{[^{{}}]*\}})*)?={JS_GAP}(?:await(?![\w$]){JS_GAP})?(?:new(?![\w$]){JS_GAP})?(?:\({JS_GAP})*(?:/[/*][\s\S]*)?$",
+            escape_regex(receiver)
+        ),
+        "",
+    );
     let mut candidates: Vec<(usize, CalledRequire, usize)> = Vec::new();
-    for m in pattern.captures_iter(&window) {
-        let whole = m.get(0)?;
-        let line = first as u32 + window[..whole.start()].matches('\n').count() as u32 + 1;
-        if line != site_line && line != decl_line {
-            continue;
-        }
-        let col = window[..whole.start()].rsplit('\n').next().map_or(0, |t| t.encode_utf16().count());
-        let dist = col.abs_diff(site_col);
-        let head_len = re!(r"^(?:(?:const|let|var)\s+|,\s*)").captures(m.text(0).unwrap_or("")).map_or(0, |h| h.text(0).unwrap_or("").len());
-        let decl_name_at = js_window_unit(&file, first, &window, whole.start() + head_len);
-        let chain = m.text(6).unwrap_or("");
-        let member = if m.text(1).is_some() || m.text(8) == Some("`") || !chain.trim().is_empty() {
-            Some(m.text(7).unwrap_or("").to_string())
-        } else {
-            None
-        };
-        let open_parens = m.text(2).map_or(0, |t| t.matches('(').count());
-        let pre_closed = m.text(5).map_or(0, |t| t.matches(')').count());
-        let whole_value = if m.text(8) == Some("(") && pre_closed <= open_parens {
-            let call_open = js_window_unit(&file, first, &window, whole.end() - 1);
-            let mut depth = 0i32;
-            let mut close = None;
-            for at in call_open..file.units.len() {
-                match file.units[at] {
-                    c if c == b'(' as u16 => depth += 1,
-                    c if c == b')' as u16 => {
-                        depth -= 1;
-                        if depth == 0 {
-                            close = Some(at + 1);
-                            break;
+    for take in [32usize, 512] {
+        let window: String = source.lines().skip(first).take(take).collect::<Vec<_>>().join("\n");
+        candidates.clear();
+        if window.contains("require") {
+            for m in pattern.captures_iter(&window) {
+                let Some(whole) = m.get(0) else { continue };
+                let line = first as u32 + window[..whole.start()].matches('\n').count() as u32 + 1;
+                if line != site_line && line != decl_line {
+                    continue;
+                }
+                let col = window[..whole.start()].rsplit('\n').next().map_or(0, |t| t.encode_utf16().count());
+                let dist = col.abs_diff(site_col);
+                let head_len = re!(r"^(?:(?:const|let|var)\s+|,\s*)").captures(m.text(0).unwrap_or("")).map_or(0, |h| h.text(0).unwrap_or("").len());
+                let decl_name_at = js_window_unit(&file, first, &window, whole.start() + head_len);
+                let chain = m.text(6).unwrap_or("");
+                let member = if m.text(1).is_some() || m.text(8) == Some("`") || !chain.trim().is_empty() {
+                    Some(m.text(7).unwrap_or("").to_string())
+                } else {
+                    None
+                };
+                let open_parens = m.text(2).map_or(0, |t| t.matches('(').count());
+                let pre_closed = m.text(5).map_or(0, |t| t.matches(')').count());
+                let whole_value = if m.text(8) == Some("(") && pre_closed <= open_parens {
+                    let call_open = js_window_unit(&file, first, &window, whole.end() - 1);
+                    let mut depth = 0i32;
+                    let mut close = None;
+                    for at in call_open..file.units.len() {
+                        match file.units[at] {
+                            c if c == b'(' as u16 => depth += 1,
+                            c if c == b')' as u16 => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    close = Some(at + 1);
+                                    break;
+                                }
+                            }
+                            _ => {}
                         }
                     }
-                    _ => {}
-                }
+                    close.is_some_and(|end| js_called_require_whole(&file, end, open_parens - pre_closed))
+                } else {
+                    false
+                };
+                candidates.push((
+                    dist,
+                    CalledRequire { specifier: m.text(4).unwrap_or("").to_string(), member, whole: whole_value },
+                    decl_name_at,
+                ));
             }
-            close.is_some_and(|end| js_called_require_whole(&file, end, open_parens - pre_closed))
-        } else {
-            false
-        };
-        candidates.push((
-            dist,
-            CalledRequire { specifier: m.text(4).unwrap_or("").to_string(), member, whole: whole_value },
-            decl_name_at,
-        ));
+        }
+        if !candidates.is_empty() || !head_open.is_match(&window) {
+            break;
+        }
+        if take == 512 {
+            return Some(CalledRequire { specifier: String::new(), member: Some(String::new()), whole: false });
+        }
+    }
+    if candidates.is_empty() {
+        return None;
     }
     let ambiguous = candidates.iter().any(|(_, other, _)| {
         other.specifier != candidates[0].1.specifier || other.member != candidates[0].1.member

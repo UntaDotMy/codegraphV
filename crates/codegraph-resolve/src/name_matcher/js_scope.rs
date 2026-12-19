@@ -342,7 +342,7 @@ fn js_binding_encloses_reference(name: &str, func: &Node, r: &UnresolvedRef, ctx
     let n = escape_regex(name);
     let declaration = Re::cached(
         &format!(
-            r#"\b(?:(?:const|let|var)\s+{n}(?![\w$])(?!\s*[,\]}}])(\s*=\s*(?:await\s+)?(?:import{JS_GAP}\(|require{JS_GAP}\((?!{JS_GAP}['\"][^'\"\n]*['\"]{JS_GAP}\){})))?|(?:function|class)\s+{n}(?![\w$]))"#,
+            r#"\b(?:(?:const|let|var)\s+{n}(?![\w$])(?!\s*[,\]}}])(\s*={JS_GAP}(?:await(?![\w$]){JS_GAP})?(?:import{JS_GAP}\(|require{JS_GAP}\((?!{JS_GAP}['\"][^'\"\n]*['\"]{JS_GAP}\){})))?|(?:function|class)\s+{n}(?![\w$]))"#,
             js_called_require_tail()
         ),
         "g",
@@ -503,13 +503,103 @@ pub(crate) fn js_called_require_tail() -> String {
 pub(crate) fn js_import_binding_value(text: &str, blanked_specifier: bool) -> bool {
     let specifier = if blanked_specifier { r#"[^'"\n]*"# } else { r#"\.[^'"\n]*"# };
     let called = format!(
-        r#"^\s*(?:await\s+)?require{JS_GAP}\({JS_GAP}(['"]){specifier}\1{JS_GAP}\){}"#,
+        r#"^{JS_GAP}(?:await(?![\w$]){JS_GAP})?require{JS_GAP}\({JS_GAP}(['"]){specifier}\1{JS_GAP}\){}"#,
         js_called_require_tail()
     );
     if Re::cached(&called, "").is_match(text) {
         return false;
     }
-    Re::cached(&format!(r"^\s*(?:await\s+)?(?:import|require){JS_GAP}\("), "").is_match(text)
+    Re::cached(&format!(r"^{JS_GAP}(?:await(?![\w$]){JS_GAP})?(?:import|require){JS_GAP}\("), "").is_match(text)
+}
+
+/// Byte offsets where `name` is assigned in blanked code: plain, compound, update, `for`-of/`in`, or in a destructuring pattern assigned as a whole; declaration initializers included, callers filter their own.
+/// @param code: blanked code; @param name: binding name.
+pub(crate) fn js_name_reassigned_at(code: &str, name: &str) -> Vec<usize> {
+    let n = escape_regex(name);
+    let mut out = Vec::new();
+    for pattern in [
+        Re::cached(&format!(r"(?<![\w$.]){n}(?![\w$])\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>>?|&&|\|\||\?\?)=|=(?![=>]))"), "g"),
+        Re::cached(&format!(r"(?:\+\+|--)\s*{n}(?![\w$])"), "g"),
+        Re::cached(&format!(r"\bfor\s*(?:await\s*)?\(\s*{n}(?![\w$])\s+(?:of|in)\b"), "g"),
+    ] {
+        for m in pattern.captures_iter(code) {
+            let whole = m.get(0).unwrap();
+            out.push(whole.start() + whole.as_str().find(name).unwrap_or(0));
+        }
+    }
+    let bytes = code.as_bytes();
+    let mut search = 0usize;
+    while let Some(rel) = code[search..].find(name) {
+        let at = search + rel;
+        search = at + 1;
+        let before = code[..at].chars().last();
+        let after = code[at + name.len()..].chars().next();
+        if before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '.')
+            || after.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+        {
+            continue;
+        }
+        let prev = code[..at].trim_end();
+        if code[at + name.len()..].trim_start().starts_with(':') && (prev.ends_with('{') || prev.ends_with(',')) {
+            continue;
+        }
+        let mut pos = at;
+        let mut outermost = None;
+        loop {
+            let mut depth = 0i32;
+            let mut opener = None;
+            for (i, c) in code[..pos].char_indices().rev() {
+                match c {
+                    '}' | ']' => depth += 1,
+                    '{' | '[' if depth == 0 => {
+                        opener = Some(i);
+                        break;
+                    }
+                    '{' | '[' => depth -= 1,
+                    ';' | '(' if depth == 0 => break,
+                    _ => {}
+                }
+            }
+            let Some(open) = opener else { break };
+            outermost = Some(open);
+            pos = open;
+        }
+        let Some(open) = outermost else { continue };
+        let head = code[..open].trim_end();
+        let declared = ["const", "let", "var"].iter().any(|kw| {
+            head.ends_with(kw)
+                && head[..head.len() - kw.len()].chars().last().map_or(true, |c| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+        });
+        if declared {
+            continue;
+        }
+        let (open_c, close_c) = if bytes[open] == b'{' { ('{', '}') } else { ('[', ']') };
+        let mut depth = 0i32;
+        let mut close = None;
+        for (i, c) in code[open..].char_indices() {
+            match c {
+                x if x == open_c => depth += 1,
+                x if x == close_c => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(open + i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(close) = close else { continue };
+        let tail = code[close + 1..].trim_start();
+        let assigned = (tail.starts_with('=') && !tail.starts_with("==") && !tail.starts_with("=>"))
+            || (re!(r"^(?:of|in)(?![\w$])").is_match(tail) && re!(r"\bfor\s*(?:await\s*)?\($").is_match(head));
+        if assigned {
+            out.push(at);
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// The `(` that opens the innermost unclosed parenthesis before `at`, within 2000 units.
