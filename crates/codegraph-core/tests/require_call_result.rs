@@ -176,6 +176,7 @@ fn false_typing_cases_abstain() {
         ("use-receiver-rest-arrow-comment.js", &format!("const srv = require('./factory')()\nconst run = (... /*c*/ srv) => srv.listen()\nmodule.exports = run\n")),
         ("use-receiver-rest-line-comment.js", &format!("const srv = require('./factory')()\nfunction run (... //c\nsrv) {{ return srv.listen() }}\nmodule.exports = run\n")),
         ("use-receiver-rest-ts-comment.ts", &format!("const srv = require('./factory')()\nfunction run (... /*c*/ srv: any[]) {{ return srv.listen() }}\nmodule.exports = run\n")),
+        ("other-ts.ts", DECOY),
         ("use-pow-assign.js", &format!("let srv = require('./factory')()\nsrv **= makeThing()\n{USE}")),
         ("use-pow-assign-closure.js", &format!("let srv = require('./factory')()\nfunction reset () {{ srv **= makeThing() }}\n{USE}")),
         ("use-pow-assign-comment.js", &format!("let srv = require('./factory')()\nsrv /*c*/ **= makeThing()\n{USE}")),
