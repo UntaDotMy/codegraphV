@@ -1,10 +1,10 @@
 # Binary size and memory budget
 
-Status: proposal, pending owner decision. The CI ceilings below are
-provisional regression ceilings derived from measurement, not an
-approved product budget.
+Status: approved. The budget tiers below were approved by the
+owner on 20 December 2026. The CI ceilings are regression
+ceilings derived from measurement.
 Owner role: Engineering with Testing
-Review date: 18 December 2026
+Review date: 20 December 2026
 
 ## Measured baseline (18 December 2026)
 
@@ -42,7 +42,7 @@ search tool (ripgrep 16.0.0) at about 4.2 MB. Neither bundles
 dozens of grammars plus a SQLite database engine, so the gap is
 explained by scope; it is still large enough that download size
 (about 19.6 MiB zipped) and install footprint deserve an explicit
-owner decision rather than silent growth.
+budget rather than silent growth; that budget is recorded below.
 
 ## Measured peak memory (corpus-v1)
 
@@ -68,20 +68,20 @@ number to watch: it is roughly 190 times the source size, so
 larger real repositories need the same measurement before any
 memory claim is made.
 
-## Proposed budget (owner decision pending)
+## Approved budget (owner decision, 20 December 2026)
 
 | Tier | Value | Meaning |
 | --- | ---: | --- |
-| Provisional CI ceiling, Linux binary | 82 MiB (85,983,232 bytes) | Measured size plus about 11% headroom; growth past this fails CI until the owner accepts it. |
-| Proposed target, Linux binary | 64 MiB | Needs a grammar packaging decision; not reachable by flags alone. |
-| Proposed stretch, Linux binary | 48 MiB | Needs compressed or on-demand grammar tables. |
-| Proposed gzip ceiling | 22 MiB (23,068,672 bytes) | Download-size guard, about 15% above the measured gzip size. |
-| Proposed index peak RSS, corpus-v1 | 320 MiB (327,680 KiB) | About 1.5x the measured median; catches order-of-magnitude regressions without flaking. |
-| Proposed broad-explore peak RSS, corpus-v1 | 96 MiB (98,304 KiB) | About 1.9x the measured median, median of 3 runs. |
+| CI ceiling, Linux binary | 82 MiB (85,983,232 bytes) | Measured size plus about 11% headroom; growth past this fails CI until a new owner decision accepts it. |
+| Target, Linux binary | 64 MiB | Needs a grammar packaging decision; not reachable by flags alone. |
+| Stretch, Linux binary | 48 MiB | Needs compressed or on-demand grammar tables. |
+| Gzip ceiling | 22 MiB (23,068,672 bytes) | Download-size guard, about 15% above the measured gzip size. |
+| Index peak RSS ceiling, corpus-v1 | 320 MiB (327,680 KiB) | About 1.5x the measured median; catches order-of-magnitude regressions without flaking. |
+| Broad-explore peak RSS ceiling, corpus-v1 | 96 MiB (98,304 KiB) | About 1.9x the measured median, median of 3 runs. |
 
-No tier above is approved until the owner records a decision.
-Raising a ceiling in the same change that breaches it requires
-that decision to be stated in the pull request.
+All tiers above were approved by the owner on 20 December 2026.
+Raising a ceiling in the same change that breaches it requires a
+new owner decision stated in the pull request.
 
 ## CI gate
 

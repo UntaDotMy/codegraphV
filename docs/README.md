@@ -51,9 +51,9 @@ current release. In particular:
 - `viewer-launch-changelog.md` describes a browser viewer that the Rust
   release does not ship. There is no `codegraphV ui` command.
 - [`benchmarks/binary-memory-budget.md`](benchmarks/binary-memory-budget.md)
-  — measured binary-size and peak-memory baseline with proposed budget
-  tiers pending owner decision; the provisional CI ceilings are
-  regression guards, not an approved budget.
+  — measured binary-size and peak-memory baseline with budget tiers
+  approved by the owner on 20 December 2026; the CI ceilings are
+  regression guards.
 - Benchmark and audit reports are dated measurements. Retrieval accuracy
   remains below the project's 1.0 gate (latest measured recall 0.7262,
   precision 0.7993, completeness 0.7632); no historical table in this

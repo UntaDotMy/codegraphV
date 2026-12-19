@@ -89,12 +89,12 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`scripts/check_binary_budget.py` with tests): deterministic
   size and gzip ceilings, plus peak-RSS ceilings for indexing and
   broad explore on the deterministic 500-file `corpus-v1` fixture.
-  Ceilings are provisional regression ceilings from the
+  Ceilings are regression ceilings from the
   18 December 2026 measured baseline (Linux binary 77,656,128
   bytes; index peak RSS median 217,236 KiB, broad-explore median
-  52,128 KiB, n=3 each); the proposed budget tiers in
-  `docs/benchmarks/binary-memory-budget.md` are pending owner
-  decision.
+  52,128 KiB, n=3 each); the budget tiers in
+  `docs/benchmarks/binary-memory-budget.md` were approved by the
+  owner on 20 December 2026.
 - Silent 18-second product video on the documentation-site landing hero and
   in the README, where the poster links to the Pages-hosted MP4: callers,
   callees and impact answered from the index, with compact MCP discovery
