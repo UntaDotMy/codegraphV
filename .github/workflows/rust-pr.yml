@@ -53,6 +53,14 @@ jobs:
       - run: cargo test --workspace --locked --no-fail-fast
       - name: Release build smoke
         run: cargo build --release --locked -p codegraph-cli
+      - name: Binary size and memory budget
+        if: runner.os == 'Linux'
+        run: |
+          python3 scripts/test_check_binary_budget.py
+          python3 scripts/check_binary_budget.py target/release/codegraphV \
+            --max-bytes 85983232 --max-gzip-bytes 23068672 \
+            --index-fixture --max-index-rss-kib 327680 \
+            --max-explore-rss-kib 98304
       # Release binary for the Part 2 deep-test (B-05-R1): testers install
       # the CI-built PR-head binary instead of building locally.
       - uses: actions/upload-artifact@v7
