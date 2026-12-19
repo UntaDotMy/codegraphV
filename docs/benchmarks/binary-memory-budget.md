@@ -85,8 +85,8 @@ that decision to be stated in the pull request.
 
 ## CI gate
 
-The non-Windows leg of `.github/workflows/rust-pr.yml` runs, after
-the release build smoke:
+The Linux legs (x64 and arm64) of `.github/workflows/rust-pr.yml`
+run, after the release build smoke:
 
 ```sh
 python3 scripts/test_check_binary_budget.py

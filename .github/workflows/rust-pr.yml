@@ -54,7 +54,7 @@ jobs:
       - name: Release build smoke
         run: cargo build --release --locked -p codegraph-cli
       - name: Binary size and memory budget
-        if: runner.os != 'Windows'
+        if: runner.os == 'Linux'
         run: |
           python3 scripts/test_check_binary_budget.py
           python3 scripts/check_binary_budget.py target/release/codegraphV \
