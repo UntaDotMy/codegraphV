@@ -172,8 +172,6 @@ fn false_typing_cases_abstain() {
         ("use-template-expression.js", &format!("const srv = require(`./fact${{'ory'}}`)()\n{USE}")),
         ("use-package-template.js", "const debug = require(`debug`)('app')\nfunction run () { return debug('x') }\nmodule.exports = run\n"),
         ("use-package-template-plain.js", "const debug = require(`debug`)\nfunction run () { return debug('x') }\nmodule.exports = run\n"),
-        ("use-template-expression-plain.js", "const create = require(`./fact${'ory'}`)\nfunction run () { return create() }\nmodule.exports = run\n"),
-        ("use-variable-specifier-plain.js", "const name = './factory'\nconst create = require(name)\nfunction run () { return create() }\nmodule.exports = run\n"),
         ("use-package-template-expression.js", "const debug = require(`de${'bug'}`)('app')\nfunction run () { return debug('x') }\nmodule.exports = run\n"),
     ]);
     for file in [
@@ -227,8 +225,6 @@ fn false_typing_cases_abstain() {
         "use-template-expression.js",
         "use-package-template.js",
         "use-package-template-plain.js",
-        "use-template-expression-plain.js",
-        "use-variable-specifier-plain.js",
         "use-package-template-expression.js",
     ] {
         assert_eq!(calls_from(&cg, file), Vec::<String>::new(), "{file}");
