@@ -507,7 +507,7 @@ pub(crate) fn js_called_require_tail() -> String {
     )
 }
 
-/// A value that binds an import: a relative require called on the spot is a plain local; a package require stays bound to the package. On blanked code every called require is plain, which can only lose a package edge.
+/// A value that binds an import: a relative require called on the spot is a plain local; a package require stays bound to the package; a computed specifier is a plain local of unknown module. On blanked code every called require is plain, which can only lose a package edge.
 /// @param text: declaration value text; @param blanked_specifier: specifier contents are blanked.
 pub(crate) fn js_import_binding_value(text: &str, blanked_specifier: bool) -> bool {
     let quoted = if blanked_specifier { r#"(['"])[^'"\n]*\1"# } else { r#"(['"])\.[^'"\n]*\1"# };
@@ -523,7 +523,10 @@ pub(crate) fn js_import_binding_value(text: &str, blanked_specifier: bool) -> bo
     if Re::cached(&called, "").is_match(text) {
         return false;
     }
-    Re::cached(&format!(r"^{JS_GAP}(?:await(?![\w$]){JS_GAP})?(?:import|require){JS_GAP}\("), "").is_match(text)
+    let bound = format!(
+        r#"^{JS_GAP}(?:await(?![\w$]){JS_GAP})?(?:import{JS_GAP}\(|require{JS_GAP}\({JS_GAP}(?:(['"])[^'"\n]*\1|`(?:[^`\\$]|\\.|\$(?!\{{))*`){JS_GAP}\))"#
+    );
+    Re::cached(&bound, "").is_match(text)
 }
 
 /// Byte offsets where `name` is assigned in blanked code: plain, compound, update, `for`-of/`in`, or in a destructuring pattern assigned as a whole; declaration initializers included, callers filter their own.
