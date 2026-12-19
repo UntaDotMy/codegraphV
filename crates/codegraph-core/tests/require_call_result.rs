@@ -497,6 +497,8 @@ fn non_whole_shadow_and_assignment_abstain_with_a_unique_decoy() {
         ("use-assign-logical.js", &format!("let srv\nsrv ||= require('./factory')()\n{USE}")),
         ("use-assign-destructured.js", &format!("let srv\n;[srv] = [require('./fact' + 'ory')()]\n{USE}")),
         ("use-decl-destructured.js", &format!("const {{ srv }} = require('./factory')()\n{USE}")),
+        ("use-assign-object-destructured.js", &format!("let srv\n;({{ srv }} = {{ srv: require('./fact' + 'ory')() }})\n{USE}")),
+        ("use-object-no-method.js", &format!("const srv = {{ x: require('./fact' + 'ory')() }}\n{USE}")),
     ]);
     for file in [
         "use-ternary.js",
@@ -542,6 +544,8 @@ fn non_whole_shadow_and_assignment_abstain_with_a_unique_decoy() {
         "use-assign-logical.js",
         "use-assign-destructured.js",
         "use-decl-destructured.js",
+        "use-assign-object-destructured.js",
+        "use-object-no-method.js",
     ] {
         assert_eq!(calls_from(&cg, file), Vec::<String>::new(), "{file}");
     }

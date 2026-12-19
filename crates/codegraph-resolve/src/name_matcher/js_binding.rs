@@ -1053,7 +1053,7 @@ fn js_called_require_whole(file: &JsScopeFile, close: usize, open_parens: usize)
     }
 }
 
-/// Whether a receiver with no whole called-require declaration still holds or is shadowed by a called-require value: a non-whole declaration, an assignment, or another binding of the name, so it abstains rather than name-guessing; a typed, object-literal, class, function, or plain-import value of its own is left to its own reader.
+/// Whether a receiver with no whole called-require declaration still holds or is shadowed by a called-require value: a non-whole declaration, an assignment, or another binding of the name, so it abstains rather than name-guessing; a typed, object-literal, class, or plain-import value of its own is left to its own reader.
 /// @param receiver: local name; @param file: scope file; @param sites: binding sites; @param current: site in scope at the call.
 fn js_called_require_abstains(receiver: &str, file: &JsScopeFile, sites: &[Site], current: usize) -> bool {
     if !file.code.contains("require") || js_binding_reading(receiver, &sites[current], file).is_some() {
@@ -1089,7 +1089,7 @@ fn js_called_require_abstains(receiver: &str, file: &JsScopeFile, sites: &[Site]
     ];
     let mut shadowed = false;
     let mut own_value = false;
-    for pattern in &patterns {
+    for (kind, pattern) in patterns.iter().enumerate() {
         for m in pattern.captures_iter(&file.code) {
             let (Some(name), Some(whole)) = (m.get(1), m.get(0)) else { continue };
             let name_at = file.unit(name.start());
@@ -1099,9 +1099,11 @@ fn js_called_require_abstains(receiver: &str, file: &JsScopeFile, sites: &[Site]
                 || js_binding_at(receiver, file, name_at).is_some_and(|(_, i)| i == current);
             let has_called = called.is_match(segment);
             if tied
-                && (segment.trim_start().starts_with('{')
-                    || re!(r"^(?:async\s+)?(?:function|class)\b").is_match(segment.trim_start())
-                    || re!(r"^(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]*)?=>").is_match(segment.trim_start())
+                && kind != 2
+                && ((segment.trim_start().starts_with('{')
+                    && re!(r"[A-Za-z_$][\w$]*\s*(?:\([^)]*\)\s*\{|:\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>))")
+                        .is_match(segment))
+                    || re!(r"^class\b").is_match(segment.trim_start())
                     || (!has_called && js_import_binding_value(segment, true)))
             {
                 own_value = true;
