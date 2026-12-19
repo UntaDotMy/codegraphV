@@ -341,7 +341,10 @@ fn js_binding_encloses_reference(name: &str, func: &Node, r: &UnresolvedRef, ctx
     let unit_at = |byte: usize| utf16_len(&code[..byte]);
     let n = escape_regex(name);
     let declaration = Re::cached(
-        &format!(r#"\b(?:(?:const|let|var)\s+{n}(?![\w$])(?!\s*[,\]}}])(\s*=\s*(?:await\s+)?(?:import\s*\(|require\s*\((?!\s*['\"][^'\"\n]*['\"]\s*\)\s*\()))?|(?:function|class)\s+{n}(?![\w$]))"#),
+        &format!(
+            r#"\b(?:(?:const|let|var)\s+{n}(?![\w$])(?!\s*[,\]}}])(\s*=\s*(?:await\s+)?(?:import{JS_GAP}\(|require{JS_GAP}\((?!{JS_GAP}['\"][^'\"\n]*['\"]{JS_GAP}\){})))?|(?:function|class)\s+{n}(?![\w$]))"#,
+            js_called_require_tail()
+        ),
         "g",
     );
     for m in declaration.captures_iter(&code) {
@@ -485,10 +488,34 @@ fn has_word_in(source: &str, (start, end): (usize, usize), name: &str) -> bool {
     })
 }
 
-/// A value that binds an import; a project module called on the spot binds a plain local instead
-/// (`require('./app')(opts)`, upstream 19f906a7). @param text: declaration value text.
-fn import_binding_value(text: &str) -> bool {
-    re!(r#"^\s*(?:await\s+)?(?:import\s*\(|require\s*\((?!\s*(['"])\.[^'"\n]*\1\s*\)\s*\())"#).is_match(text)
+/// Whitespace and comments between JS tokens, for the called-require patterns below.
+pub(crate) const JS_GAP: &str = r"\s*(?:(?:/\*[\s\S]*?\*/|//[^\n]*\n)\s*)*";
+
+/// The tail that calls a required module on the spot: member chain, optional call, comment, or
+/// tagged template (`require('./m') /*c*/ .create?.()`, upstream 19f906a7).
+pub(crate) fn js_called_require_tail() -> String {
+    format!(
+        r"{JS_GAP}(?:(?:\?\.|\.){JS_GAP}[A-Za-z_$][\w$]*{JS_GAP}|(?:\?\.)?{JS_GAP}\[[^\]\n]*\]{JS_GAP})*(?:\?\.)?{JS_GAP}(?:\(|`)"
+    )
+}
+
+/// A value that binds an import. One definition everywhere: a relative require called on the
+/// spot binds a plain local; a package require, called or not, stays bound to the package, and a
+/// plain relative require binds the module. On blanked code the specifier text is gone, so
+/// `blanked_specifier` treats every called require as plain there; the import mapping and the
+/// receiver reader still keep a package result from linking to a project namesake, so that path
+/// can only lose an edge, never invent one.
+/// @param text: declaration value text; @param blanked_specifier: specifier contents are blanked.
+pub(crate) fn js_import_binding_value(text: &str, blanked_specifier: bool) -> bool {
+    let specifier = if blanked_specifier { r"[^'"\n]*" } else { r"\.[^'"\n]*" };
+    let called = format!(
+        r"^\s*(?:await\s+)?require{JS_GAP}\({JS_GAP}(['"]){specifier}\1{JS_GAP}\){}",
+        js_called_require_tail()
+    );
+    if Re::cached(&called, "").is_match(text) {
+        return false;
+    }
+    Re::cached(&format!(r"^\s*(?:await\s+)?(?:import|require){JS_GAP}\("), "").is_match(text)
 }
 
 /// The `(` that opens the innermost unclosed parenthesis before `at`, within 2000 units.
@@ -529,7 +556,7 @@ fn binds_at_sites(source: &str, name: &str, sites: &LocalBindingSites) -> bool {
         let Some(m) = patterns.decl.captures_at(source, at) else { continue };
         let whole = m.get(0).unwrap();
         from = at + (whole.end() - whole.start());
-        if !import_binding_value(m.text(1).unwrap_or("")) {
+        if !js_import_binding_value(m.text(1).unwrap_or(""), false) {
             return true;
         }
     }
@@ -575,7 +602,7 @@ fn binds_at_sites(source: &str, name: &str, sites: &LocalBindingSites) -> bool {
 fn binds_anywhere(source: &str, name: &str) -> bool {
     let patterns = local_binding_patterns(name, "");
     for m in patterns.decl.captures_iter(source) {
-        if !import_binding_value(m.text(1).unwrap_or("")) {
+        if !js_import_binding_value(m.text(1).unwrap_or(""), false) {
             return true;
         }
     }

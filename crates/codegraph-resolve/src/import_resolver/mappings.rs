@@ -1,6 +1,7 @@
 //! Import-mapping and re-export extraction — `extractImportMappings` / `extractReExports` of
 //! `import-resolver.ts` and the per-language readers behind them.
 
+use crate::name_matcher::js_scope::{js_called_require_tail, JS_GAP};
 use crate::types::{ImportMapping, ReExport};
 use codegraph_extract::strip_comments::strip_comments_for_regex;
 use codegraph_jsre::{re, Re};
@@ -205,16 +206,18 @@ fn extract_js_imports(content: &str) -> Vec<ImportMapping> {
 
     // Require statements — each declarator of a list too, and a member of the module
     // (`require('./utils').methods`).
-    let require_re = re!(
-        r#"(?:\b(?:const|let|var)\s+|,\s*)(?:([A-Za-z_$][\w$]*)|{([^}]+)})\s*=\s*require\(\s*['"]([^'"]+)['"]\s*\)(?:\s*\.\s*([A-Za-z_$][\w$]*))?"#,
-        "g"
+    let require_re = Re::cached(
+        &format!(
+            r#"(?:\b(?:const|let|var)\s+|,\s*)(?:([A-Za-z_$][\w$]*)|{{([^}}]+)}})\s*=\s*(?:await\s+)?require{JS_GAP}\({JS_GAP}['"]([^'"]+)['"]{JS_GAP}\)(?:{JS_GAP}(?:\?\.|\.){JS_GAP}([A-Za-z_$][\w$]*))?"#
+        ),
+        "g",
     );
+    let called_tail = Re::cached(&format!(r"^{}", js_called_require_tail()), "");
     for m in require_re.captures_iter(content) {
         let source = m.text(3).unwrap().to_string();
         let member = m.text(4);
         let after = m.get(0).map_or(content.len(), |g| g.end());
-        let tail: String = content[after..].chars().take(40).collect();
-        if source.starts_with('.') && re!(r"^\s*\(").is_match(&tail) {
+        if source.starts_with('.') && called_tail.is_match(&content[after..]) {
             continue;
         }
         if let Some(default_name) = m.text(1).filter(|s| !s.is_empty()) {

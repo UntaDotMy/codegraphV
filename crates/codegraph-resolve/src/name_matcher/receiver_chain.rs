@@ -26,7 +26,7 @@ use super::java_receiver::{
 };
 use super::js_binding::js_receiver_called_require;
 use super::js_imports::is_out_of_repo_binding;
-use super::js_scope::is_locally_bound_js_name;
+use super::js_scope::{blanked_code_units, is_locally_bound_js_name, JS_GAP};
 use super::js_store::enclosing_scope_start_line;
 use super::members::declared_supertypes;
 use super::method::resolve_method_on_type;
@@ -1939,44 +1939,232 @@ fn declared_function_param_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri
     }
 }
 
-/// Type of a called-require local: what the module's exported function returns, when known
-/// (upstream 19f906a7). @param receiver: local name; @param r: reference; @param ctx: context.
-fn called_require_type(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Typed> {
-    let Some(called) = js_receiver_called_require(receiver, r, ctx) else {
-        return Tri::Undefined;
-    };
-    if !called.whole {
-        return Tri::Undefined;
+/// Unit offset of a byte offset in blanked code. @param code: blanked code; @param byte: offset.
+fn factory_unit_offset(code: &str, byte: usize) -> usize {
+    code[..byte.min(code.len())].encode_utf16().count()
+}
+
+/// Byte offset of a unit offset in blanked code. @param code: blanked code; @param unit: offset.
+fn factory_byte_offset(code: &str, unit: usize) -> usize {
+    let mut seen = 0usize;
+    for (byte, c) in code.char_indices() {
+        if seen >= unit {
+            return byte;
+        }
+        seen += c.len_utf16();
     }
-    if called.member.is_some() || !called.specifier.starts_with('.') {
-        return Tri::Null;
+    code.len()
+}
+
+/// The original source between two unit offsets, where blanked code hid a specifier.
+/// @param source: original source; @param from: start unit; @param to: end unit.
+fn factory_original_slice(source: &str, from: usize, to: usize) -> String {
+    let units: Vec<u16> = source.encode_utf16().collect();
+    let (a, b) = (from.min(units.len()), to.min(units.len()));
+    if a >= b {
+        String::new()
+    } else {
+        String::from_utf16_lossy(&units[a..b]).into_owned()
     }
-    let Some(module) = ctx.resolve_module_file(&called.specifier, &r.file_path, r.language) else {
-        return Tri::Null;
+}
+
+/// Matching close bracket for the open bracket at `open`, on blanked code.
+/// @param code: blanked code; @param open: byte offset of the open bracket;
+/// @param open_c: open bracket; @param close_c: close bracket.
+fn factory_matching_close(code: &str, open: usize, open_c: char, close_c: char) -> Option<usize> {
+    let mut depth = 0i32;
+    for (at, c) in code[open..].char_indices() {
+        if c == open_c {
+            depth += 1;
+        } else if c == close_c {
+            depth -= 1;
+            if depth == 0 {
+                return Some(open + at);
+            }
+        }
+    }
+    None
+}
+
+/// Brace depth just before `at` in blanked code. @param code: blanked code; @param at: byte offset.
+fn factory_brace_depth(code: &str, at: usize) -> i32 {
+    code[..at.min(code.len())].chars().fold(0i32, |depth, c| match c {
+        '{' => depth + 1,
+        '}' => depth - 1,
+        _ => depth,
+    })
+}
+
+/// End of the statement expression starting at `start`: a semicolon, the enclosing close brace,
+/// or an ASI newline before a token that cannot continue the expression.
+/// @param code: blanked code; @param start: byte offset; @param limit: byte offset limit.
+fn factory_statement_end(code: &str, start: usize, limit: usize) -> usize {
+    let limit = limit.min(code.len());
+    let mut depth = 0i32;
+    for (rel, c) in code[start..limit].char_indices() {
+        let at = start + rel;
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' => depth -= 1,
+            '}' => {
+                if depth == 0 {
+                    return at;
+                }
+                depth -= 1;
+            }
+            ';' if depth == 0 => return at,
+            '\n' if depth == 0 => {
+                let rest = code[at..limit].trim_start();
+                let word: String =
+                    rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '$').collect();
+                if word != "instanceof"
+                    && word != "in"
+                    && !rest.starts_with(['.', '(', '[', '?', ':', '+', '-', '*', '/', '%', '&', '|', '^', '<', '>', '=', '!', '`'])
+                {
+                    return at;
+                }
+            }
+            _ => {}
+        }
+    }
+    limit
+}
+
+/// The type an expression makes with `new`, when that is the whole expression.
+/// @param expr: blanked expression text.
+fn factory_exact_new_type(expr: &str) -> Option<String> {
+    let mut text = expr.trim();
+    while text.starts_with('(') {
+        let close = factory_matching_close(text, 0, '(', ')')?;
+        if text[close + 1..].trim().is_empty() {
+            text = text[1..close].trim();
+        } else {
+            break;
+        }
+    }
+    let made = re!(r"^new\s+([A-Za-z_$][\w$.]*)\s*(\()?").captures(text)?;
+    let ty = made.text(1)?.to_string();
+    let whole = made.get(0)?;
+    if made.text(2).is_some() {
+        let open = whole.end() - 1;
+        let close = factory_matching_close(text, open, '(', ')')?;
+        if !text[close + 1..].trim().is_empty() {
+            return None;
+        }
+    } else if !text[whole.end()..].trim().is_empty() {
+        return None;
+    }
+    Some(ty)
+}
+
+/// Type from a factory body: every return that belongs to the factory must be a top-level,
+/// unconditional `return new T()` for one `T`. A conditional, blocked, nested-block, bare, or
+/// other return abstains; a return inside a nested function or method is not the factory's.
+/// Strings and comments are blanked, so neither can fake a return.
+/// @param code: blanked module code; @param body_open: byte offset of the body brace;
+/// @param body_close: byte offset of its close; @param nested: nested callable spans in bytes;
+/// @param module: module file.
+fn factory_body_type(code: &str, body_open: usize, body_close: usize, nested: &[(usize, usize)], module: &str) -> Tri<Typed> {
+    let mut made: Option<String> = None;
+    for m in re!(r"\breturn\b", "g").captures_iter(&code[body_open..body_close]) {
+        let at = body_open + m.get(0).map_or(0, |g| g.start());
+        if nested.iter().any(|(from, to)| at > body_open && *from > body_open && *to <= body_close + 2 && at >= *from && at < *to) {
+            continue;
+        }
+        if factory_brace_depth(&code[body_open..], at - body_open) != 1 {
+            return Tri::Null;
+        }
+        let before = code[body_open..at].trim_end();
+        if !before.ends_with(['{', ';', '}']) {
+            return Tri::Null;
+        }
+        let after = at + "return".len();
+        let rest = &code[after..body_close];
+        let gap: String = rest.chars().take_while(|c| c.is_whitespace()).collect();
+        if gap.contains('\n') || rest.trim_start().starts_with([';', '}']) {
+            return Tri::Null;
+        }
+        let end = factory_statement_end(code, after, body_close);
+        let Some(ty) = factory_exact_new_type(&code[after..end]) else {
+            return Tri::Null;
+        };
+        if made.as_deref().is_some_and(|known| known != ty) {
+            return Tri::Null;
+        }
+        made = Some(ty);
+    }
+    match made.and_then(|ty| Typed::new(&ty, module)) {
+        Some(typed) => Tri::Value(typed),
+        None => Tri::Null,
+    }
+}
+
+/// Nested callable spans of a module in blanked-code bytes.
+/// @param code: blanked module code; @param nodes: module nodes.
+fn factory_nested_spans(code: &str, nodes: &[NodeRef]) -> Vec<(usize, usize)> {
+    let mut line_starts = vec![0usize];
+    let mut unit = 0usize;
+    for c in code.chars() {
+        unit += c.len_utf16();
+        if c == '\n' {
+            line_starts.push(unit);
+        }
+    }
+    let offset = |line: u32, column: u32| {
+        let start = line_starts.get((line as usize).saturating_sub(1)).copied().unwrap_or(unit);
+        factory_byte_offset(code, start + column as usize)
     };
-    let Some(source) = ctx.read_file(&module) else {
-        return Tri::Null;
-    };
-    let name = re!(r"(?:^|[^\w$.])module\.exports\s*=\s*(?:(?:async\s+)?function\s*\*?\s*)?([A-Za-z_$][\w$]*)\s*[;(\r\n]", "m")
-        .captures(&source)
-        .and_then(|m| m.text(1).map(String::from))
-        .or_else(|| {
-            re!(r"^[ \t]*export\s+default\s+(?:(?:async\s+)?function\s*\*?\s*)?([A-Za-z_$][\w$]*)", "m")
-                .captures(&source)
-                .and_then(|m| m.text(1).map(String::from))
+    nodes
+        .iter()
+        .filter(|n| matches!(n.kind, NodeKind::Function | NodeKind::Method))
+        .map(|n| (offset(n.start_line, n.start_column), offset(n.end_line, n.end_column)))
+        .collect()
+}
+
+/// Whether a named factory is assigned besides its declaration, or is async or a generator,
+/// either of which makes its call result something other than what its body returns.
+/// @param code: blanked module code; @param name: factory name.
+fn factory_name_unstable(code: &str, name: &str) -> bool {
+    let n = escape_regex(name);
+    let unstable = Re::cached(
+        &format!(
+            r"\basync\s+function\s*\*?\s*{n}\b|\bfunction\s*\*\s*{n}\b|\b(?:const|let|var)\s+{n}\s*(?::[^=;]*)?=\s*(?:async\b|function\s*\*)"
+        ),
+        "",
+    );
+    if unstable.is_match(code) {
+        return true;
+    }
+    let assign = Re::cached(
+        &format!(r"(?<![\w$.]){n}(?![\w$])\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>>?|&&|\|\||\?\?)=|=(?![=>]))"),
+        "g",
+    );
+    for m in assign.captures_iter(code) {
+        let at = m.get(0).map_or(0, |g| g.start());
+        let before = code[..at].trim_end();
+        let declared = ["const", "let", "var"].iter().any(|kw| {
+            before.ends_with(kw)
+                && before[..before.len() - kw.len()].chars().last().map_or(true, |c| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
         });
-    let Some(name) = name else {
+        if !declared {
+            return true;
+        }
+    }
+    false
+}
+
+/// Type from a named factory function in a module: its declared return, or its body's consistent
+/// top-level `return new T()`. @param name: factory name; @param module: module file;
+/// @param code: blanked module code; @param nodes: module nodes.
+fn named_factory_type(name: &str, module: &str, code: &str, nodes: &[NodeRef]) -> Tri<Typed> {
+    if factory_name_unstable(code, name) {
         return Tri::Null;
-    };
-    let fns: Vec<NodeRef> = ctx
-        .get_nodes_in_file_named(&module, &name)
-        .into_iter()
-        .filter(|n| n.kind == NodeKind::Function && n.name == name)
-        .collect();
+    }
+    let fns: Vec<&NodeRef> = nodes.iter().filter(|n| n.kind == NodeKind::Function && n.name == name).collect();
     if fns.len() != 1 {
         return Tri::Null;
     }
-    let factory = &fns[0];
+    let factory = fns[0];
     let declared = factory.return_type.clone().filter(|t| !t.is_empty()).or_else(|| {
         factory
             .signature
@@ -1985,31 +2173,239 @@ fn called_require_type(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Type
             .filter(|t| !t.is_empty())
     });
     if let Some(text) = declared {
-        if let Some(typed) = Typed::new(&text, &module) {
+        if let Some(typed) = Typed::new(&text, module) {
             if re!(r"^[A-Z]").is_match(&typed.ty) {
                 return Tri::Value(typed);
             }
         }
         return Tri::Null;
     }
-    let lines = lines_of(ctx, &module);
-    let from = (factory.start_line as usize).saturating_sub(1).min(lines.len());
-    let to = (factory.end_line as usize).min(lines.len());
-    let mut made: Vec<String> = Vec::new();
-    for line in &lines[from..to] {
-        for m in re!(r"(?:^|[;{}])\s*return\s+new\s+([A-Za-z_$][\w$.]*)\s*\(").captures_iter(line) {
-            let ty = m.text(1).unwrap_or("").to_string();
-            if !made.contains(&ty) {
-                made.push(ty);
-            }
+    let nested = factory_nested_spans(code, nodes);
+    let mut line_starts = vec![0usize];
+    let mut unit = 0usize;
+    for c in code.chars() {
+        unit += c.len_utf16();
+        if c == '\n' {
+            line_starts.push(unit);
         }
     }
-    if made.len() == 1 {
-        if let Some(typed) = Typed::new(&made[0], &module) {
-            return Tri::Value(typed);
+    let start_unit = line_starts.get((factory.start_line as usize).saturating_sub(1)).copied().unwrap_or(unit)
+        + factory.start_column as usize;
+    let end_unit =
+        line_starts.get((factory.end_line as usize).saturating_sub(1)).copied().unwrap_or(unit) + factory.end_column as usize;
+    let (from, to) = (factory_byte_offset(code, start_unit), factory_byte_offset(code, end_unit));
+    factory_span_type(code, from, to, &nested, module)
+}
+
+/// Type from a factory span: an arrow body, or a function body brace and its returns.
+/// @param code: blanked module code; @param from: span start byte; @param to: span end byte;
+/// @param nested: nested callable spans in bytes; @param module: module file.
+fn factory_span_type(code: &str, from: usize, to: usize, nested: &[(usize, usize)], module: &str) -> Tri<Typed> {
+    let text = &code[from..to.min(code.len())];
+    if let Some(arrow) = factory_top_level_arrow(text) {
+        let head = text[..arrow].trim();
+        if !head.contains("function") {
+            if head.starts_with("async") && head != "async" {
+                return Tri::Null;
+            }
+            let body_at = from + arrow + 2;
+            let body = code[body_at..to.min(code.len())].trim_start();
+            let body_start = to.min(code.len()) - body.len();
+            if body.starts_with('{') {
+                if let Some(close) = factory_matching_close(code, body_start, '{', '}') {
+                    if code[close + 1..to.min(code.len())].trim().trim_end_matches(';').trim().is_empty() {
+                        return factory_body_type(code, body_start, close, nested, module);
+                    }
+                }
+                return Tri::Null;
+            }
+            return match factory_exact_new_type(body.trim_end_matches(';')) {
+                Some(ty) => match Typed::new(&ty, module) {
+                    Some(typed) => Tri::Value(typed),
+                    None => Tri::Null,
+                },
+                None => Tri::Null,
+            };
+        }
+    }
+    let mut depth = 0i32;
+    for (rel, c) in text.char_indices() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            '{' if depth == 0 => {
+                let open = from + rel;
+                return match factory_matching_close(code, open, '{', '}') {
+                    Some(close) => factory_body_type(code, open, close, nested, module),
+                    None => Tri::Null,
+                };
+            }
+            ';' if depth == 0 => return Tri::Null,
+            _ => {}
         }
     }
     Tri::Null
+}
+
+/// Byte offset of a top-level `=>` in a factory span, if any. @param text: blanked span text.
+fn factory_top_level_arrow(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut depth = 0i32;
+    let mut at = 0usize;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b'=' if depth == 0 && bytes.get(at + 1) == Some(&b'>') => return Some(at),
+            _ => {}
+        }
+        at += 1;
+    }
+    None
+}
+
+/// Type from an exported factory expression: a name, a function expression, or an arrow.
+/// Anything else (a class, a member, a call, a conditional) abstains.
+/// @param code: blanked module code; @param from: expression start byte; @param to: end byte;
+/// @param module: module file; @param nodes: module nodes.
+fn factory_expr_type(code: &str, from: usize, to: usize, module: &str, nodes: &[NodeRef]) -> Tri<Typed> {
+    let raw = &code[from..to.min(code.len())];
+    let text = raw.trim();
+    let start = from + (raw.len() - raw.trim_start().len());
+    let end = start + text.len();
+    if text.starts_with('(') {
+        if let Some(close) = factory_matching_close(code, start, '(', ')') {
+            if code[close + 1..end].trim().is_empty() {
+                return factory_expr_type(code, start + 1, close, module, nodes);
+            }
+        }
+    }
+    if re!(r"^[A-Za-z_$][\w$]*$").is_match(text) {
+        return named_factory_type(text, module, code, nodes);
+    }
+    if re!(r"^(?:async\s+)?function\b").is_match(text) {
+        if text.starts_with("async") || re!(r"^function\s*\*").is_match(text) {
+            return Tri::Null;
+        }
+        let nested = factory_nested_spans(code, nodes);
+        return factory_span_type(code, start, end, &nested, module);
+    }
+    if factory_top_level_arrow(text).is_some() {
+        let nested = factory_nested_spans(code, nodes);
+        return factory_span_type(code, start, end, &nested, module);
+    }
+    Tri::Null
+}
+
+/// Type of what a module's default export returns when called. Exactly one top-level default
+/// export must be written (`module.exports = …`, `export default …`, or a direct re-export of a
+/// relative module, followed at most four hops); an overwritten, conditional, or second export
+/// abstains, as does a factory whose returns are not one consistent top-level `new`.
+/// @param module: module file; @param r: reference; @param ctx: context; @param depth: hop count;
+/// @param visited: modules already followed.
+fn module_factory_type(module: &str, r: &UnresolvedRef, ctx: &Ctx, depth: usize, visited: &mut Vec<String>) -> Tri<Typed> {
+    if depth > 4 || visited.iter().any(|seen| seen == module) {
+        return Tri::Null;
+    }
+    visited.push(module.to_string());
+    let Some(source) = ctx.read_file(module) else {
+        return Tri::Null;
+    };
+    let units = blanked_code_units(&source, Some("javascript"));
+    let code = String::from_utf16_lossy(&units).into_owned();
+    let nodes = ctx.get_nodes_in_file(module);
+    let mut exports: Vec<(usize, usize, bool)> = Vec::new();
+    for (pattern, is_default) in [
+        (Re::cached(&format!(r"(?<![\w$.])module{JS_GAP}\.{JS_GAP}exports{JS_GAP}=(?![=>])"), "g"), false),
+        (re!(r"(?<![\w$.])export\s+default\b", "g"), true),
+    ] {
+        for m in pattern.captures_iter(&code) {
+            let whole = m.get(0).unwrap();
+            if factory_brace_depth(&code, whole.start()) != 0 {
+                return Tri::Null;
+            }
+            if !is_default {
+                let before = code[..whole.start()].trim_end();
+                let conditional_head =
+                    re!(r"\b(?:if|for|while|with)\s*\([^()]*\)$|\b(?:else|do)$").is_match(before);
+                let statement_start = before.is_empty()
+                    || before.ends_with([';', '}', '\'', '"', ')', ']', '`'])
+                    || before.chars().last().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
+                if conditional_head || !statement_start {
+                    return Tri::Null;
+                }
+            }
+            exports.push((whole.start(), whole.end(), is_default));
+        }
+    }
+    let re_export = re!(r#"(?<![\w$.])export\s*\{\s*default(?:\s+as\s+default)?\s*\}\s*from\s*['"][^'"]*['"]"#, "g");
+    let mut re_exports: Vec<(usize, usize)> = Vec::new();
+    for m in re_export.captures_iter(&code) {
+        let whole = m.get(0).unwrap();
+        re_exports.push((whole.start(), whole.end()));
+    }
+    if exports.len() + re_exports.len() != 1 {
+        return Tri::Null;
+    }
+    if let Some((from, to)) = re_exports.first() {
+        let original = factory_original_slice(&source, factory_unit_offset(&code, *from), factory_unit_offset(&code, *to));
+        let Some(specifier) = re!(r#"from\s*['"]([^'"]+)['"]"#).captures(&original).and_then(|m| m.text(1).map(String::from))
+        else {
+            return Tri::Null;
+        };
+        if !specifier.starts_with('.') {
+            return Tri::Null;
+        }
+        let Some(target) = ctx.resolve_module_file(&specifier, module, r.language) else {
+            return Tri::Null;
+        };
+        return module_factory_type(&target, r, ctx, depth + 1, visited);
+    }
+    let (_, expr_at, is_default) = exports[0];
+    let end = factory_statement_end(&code, expr_at, code.len());
+    let original = factory_original_slice(&source, factory_unit_offset(&code, expr_at), factory_unit_offset(&code, end));
+    let trimmed = original.trim();
+    let require_re = Re::cached(
+        &format!(r#"^\(?\s*require{JS_GAP}\({JS_GAP}(['"])([^'"\n]*)\1{JS_GAP}\)\s*\)?$"#,),
+        "",
+    );
+    if let Some(m) = require_re.captures(trimmed) {
+        let specifier = m.text(2).unwrap_or("");
+        if !specifier.starts_with('.') {
+            return Tri::Null;
+        }
+        let Some(target) = ctx.resolve_module_file(specifier, module, r.language) else {
+            return Tri::Null;
+        };
+        return module_factory_type(&target, r, ctx, depth + 1, visited);
+    }
+    if is_default {
+        let expr = code[expr_at..end].trim_start();
+        if let Some(name) = re!(r"^function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(")
+            .captures(expr)
+            .and_then(|m| m.text(1).map(String::from))
+        {
+            return named_factory_type(&name, module, &code, &nodes);
+        }
+    }
+    factory_expr_type(&code, expr_at, end, module, &nodes)
+}
+
+/// Type of a called-require local: what the module's exported function returns, when known
+/// (upstream 19f906a7). A value that is not the whole, stable call result abstains rather than
+/// falling through to name guessing, as do member-called, package, and unknown results.
+/// @param receiver: local name; @param r: reference; @param ctx: context.
+fn called_require_type(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Typed> {
+    let Some(called) = js_receiver_called_require(receiver, r, ctx) else {
+        return Tri::Undefined;
+    };
+    if !called.whole || called.member.is_some() || !called.specifier.starts_with('.') {
+        return Tri::Null;
+    }
+    let Some(module) = ctx.resolve_module_file(&called.specifier, &r.file_path, r.language) else {
+        return Tri::Null;
+    };
+    module_factory_type(&module, r, ctx, 0, &mut Vec::new())
 }
 
 /// Resolve a call on a TS/JS local set from a call or element value.
