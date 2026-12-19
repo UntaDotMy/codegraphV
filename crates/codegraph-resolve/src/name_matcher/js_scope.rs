@@ -345,7 +345,7 @@ fn js_binding_encloses_reference(name: &str, func: &Node, r: &UnresolvedRef, ctx
     let n = escape_regex(name);
     let declaration = Re::cached(
         &format!(
-            r#"\b(?:(?:const|let|var){JS_SEP}{JS_GAP}{n}(?![\w$])(?!{JS_GAP}[,\]}}])({JS_GAP}={JS_GAP}(?:await(?![\w$]){JS_GAP})?(?:import{JS_GAP}\(|require{JS_GAP}\((?!{JS_GAP}(?:['\"][^'\"\n]*['\"]|{JS_TEMPLATE_SPECIFIER}){JS_GAP}\){})))?|(?:function|class){JS_SEP}{JS_GAP}{n}(?![\w$]))"#,
+            r#"\b(?:(?:const|let|var){JS_SEP}{JS_GAP}{n}(?![\w$])(?!{JS_GAP}[,\]}}])({JS_GAP}={JS_GAP}(?:await(?![\w$]){JS_GAP})?(?:import{JS_GAP}\(|require{JS_GAP}\((?!(?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)(?:{}|(?:{JS_GAP}(?:(?:\?\.)|\.){JS_GAP}[A-Za-z_$][\w$]*|{JS_GAP}(?:\?\.)?{JS_GAP}\[[^\]\n]*\]){{2}}))))?|(?:function|class){JS_SEP}{JS_GAP}{n}(?![\w$]))"#,
             js_called_require_tail()
         ),
         "g",
@@ -510,7 +510,7 @@ pub(crate) fn js_called_require_tail() -> String {
     )
 }
 
-/// A value that binds an import: a relative require called on the spot is a plain local; a package require stays bound to the package; a static concatenation of string or template parts binds as its joined specifier, and any other computed specifier is a plain local of unknown module. On blanked code every called require is plain, which can only lose a package edge.
+/// A value that binds an import: a relative require called on the spot, or read past a member, is a plain local; a package require stays bound to the package; a static concatenation of string or template parts (an empty first part included) binds as its joined specifier, and any other computed specifier is a plain local of unknown module. On blanked code every called require is plain, which can only lose a package edge.
 /// @param text: declaration value text; @param blanked_specifier: specifier contents are blanked.
 pub(crate) fn js_import_binding_value(text: &str, blanked_specifier: bool) -> bool {
     let part = r#"(?:'[^'\n]*'|"[^"\n]*"|`(?:[^`\\$]|\\.|\$(?!\{))*`)"#;
@@ -520,11 +520,21 @@ pub(crate) fn js_import_binding_value(text: &str, blanked_specifier: bool) -> bo
         r#"(?:'\.[^'\n]*'|"\.[^"\n]*"|`\.(?:[^`\\$]|\\.|\$(?!\{))*`)"#.to_string()
     };
     let concat = format!(r"(?:{JS_GAP}\+{JS_GAP}{part})*");
+    let empty = r#"(?:''|""|``)"#;
+    let relative_concat = format!(
+        r"(?:{relative}{concat}|{empty}(?:{JS_GAP}\+{JS_GAP}{empty})*{JS_GAP}\+{JS_GAP}{relative}{concat})"
+    );
     let called = format!(
-        r"^{JS_GAP}(?:await(?![\w$]){JS_GAP})?require{JS_GAP}\({JS_GAP}{relative}{concat}{JS_GAP}\){}",
+        r"^{JS_GAP}(?:await(?![\w$]){JS_GAP})?require{JS_GAP}\({JS_GAP}{relative_concat}{JS_GAP}\){}",
         js_called_require_tail()
     );
     if Re::cached(&called, "").is_match(text) {
+        return false;
+    }
+    let chained = format!(
+        r"^{JS_GAP}(?:await(?![\w$]){JS_GAP})?require{JS_GAP}\({JS_GAP}{relative_concat}{JS_GAP}\)(?:{JS_GAP}(?:(?:\?\.)|\.){JS_GAP}[A-Za-z_$][\w$]*|{JS_GAP}(?:\?\.)?{JS_GAP}\[[^\]\n]*\]){{2}}"
+    );
+    if Re::cached(&chained, "").is_match(text) {
         return false;
     }
     let bound = format!(

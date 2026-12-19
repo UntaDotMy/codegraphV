@@ -195,6 +195,25 @@ fn false_typing_cases_abstain() {
         ("use-class-rest-param-comment.js", &format!("const srv = require('./class-rest-param-comment')()\n{USE}")),
         ("use-package-concat.js", "const debug = require('deb' + 'ug')('app')\nfunction run () { return debug('x') }\nmodule.exports = run\n"),
         ("use-package-concat-plain.js", "const debug = require('deb' + 'ug')\nfunction run () { return debug('x') }\nmodule.exports = run\n"),
+        ("unknown-member.js", "function create () { return makeThing() }\nmodule.exports = { create }\n"),
+        ("use-concat-unknown.js", &format!("const srv = require('./unk' + 'nown')()\n{USE}")),
+        ("use-concat-unknown-optional.js", &format!("const srv = require('./unk' + 'nown')?.()\n{USE}")),
+        ("use-concat-unknown-comment.js", &format!("const srv = require('./unk' + 'nown') /*c*/ ()\n{USE}")),
+        ("use-concat-unknown-await.js", "async function run () {\n  const srv = await require('./unk' + 'nown')()\n  return srv.listen()\n}\nmodule.exports = run\n"),
+        ("use-concat-unknown-template.js", &format!("const srv = require(`./unk` + `nown`)()\n{USE}")),
+        ("use-concat-unknown-triple.js", &format!("const srv = require('./un' + 'kno' + 'wn')()\n{USE}")),
+        ("use-concat-member-unknown.js", &format!("const srv = require('./unknown-' + 'member').create()\n{USE}")),
+        ("use-concat-bracket-unknown.js", &format!("const srv = require('./unknown-' + 'member')['create']()\n{USE}")),
+        ("use-computed-unknown.js", &format!("const srv = require('./unk' + name)()\n{USE}")),
+        ("use-variable-specifier.js", &format!("const srv = require(name)()\n{USE}")),
+        ("use-ternary-specifier.js", &format!("const srv = require(flag ? './unknown' : './factory')()\n{USE}")),
+        ("use-concat-empty-first-unknown.js", &format!("const srv = require('' + './unknown')()\n{USE}")),
+        ("use-concat-paren-unknown.js", &format!("const srv = require(('./unk') + ('nown'))()\n{USE}")),
+        ("use-concat-head-over32-unknown.js", &format!("const srv =\n{}\nrequire('./unk' + 'nown')()\n{USE}", "\n".repeat(40))),
+        ("use-chain-bracket.js", "const x = require('./member')['create'].x\nfunction run () { return x() }\nmodule.exports = run\n"),
+        ("use-chain-dot.js", "const x = require('./member').create.x\nfunction run () { return x() }\nmodule.exports = run\n"),
+        ("use-chain-named-bracket.js", "const create = require('./member')['create'].x\nfunction run () { return create() }\nmodule.exports = run\n"),
+        ("use-chain-named-dot.js", "const create = require('./member').create.x\nfunction run () { return create() }\nmodule.exports = run\n"),
     ]);
     for file in [
         "use-nested.js",
@@ -266,6 +285,24 @@ fn false_typing_cases_abstain() {
         "use-class-rest-param-comment.js",
         "use-package-concat.js",
         "use-package-concat-plain.js",
+        "use-concat-unknown.js",
+        "use-concat-unknown-optional.js",
+        "use-concat-unknown-comment.js",
+        "use-concat-unknown-await.js",
+        "use-concat-unknown-template.js",
+        "use-concat-unknown-triple.js",
+        "use-concat-member-unknown.js",
+        "use-concat-bracket-unknown.js",
+        "use-computed-unknown.js",
+        "use-variable-specifier.js",
+        "use-ternary-specifier.js",
+        "use-concat-empty-first-unknown.js",
+        "use-concat-paren-unknown.js",
+        "use-concat-head-over32-unknown.js",
+        "use-chain-bracket.js",
+        "use-chain-dot.js",
+        "use-chain-named-bracket.js",
+        "use-chain-named-dot.js",
     ] {
         assert_eq!(calls_from(&cg, file), Vec::<String>::new(), "{file}");
     }
@@ -318,6 +355,9 @@ fn called_require_variants_type_from_the_factory() {
         ("use-concat-template.js", "const create = require(`./fact` + 'ory')\nfunction run () { return create() }\nmodule.exports = run\n"),
         ("use-rest-other-comment.js", &format!("const srv = require('./factory')()\nfunction run (... /*c*/ other) {{ return srv.listen() }}\nmodule.exports = run\n")),
         ("use-equality.js", &format!("const srv = require('./factory')()\nconst same = srv === srv\n{USE}")),
+        ("use-concat-empty-first-plain.js", "const create = require('' + './factory')\nfunction run () { return create() }\nmodule.exports = run\n"),
+        ("use-concat-empty-first-destructured.js", "const { create } = require('' + './member')\nfunction run () { return create() }\nmodule.exports = run\n"),
+        ("use-concat-empty-first-bracket.js", "const create = require('' + './member')['create']\nfunction run () { return create() }\nmodule.exports = run\n"),
     ]);
     for (file, target) in [
         ("use-optional.js", "factory.js:Server::listen"),
@@ -355,7 +395,47 @@ fn called_require_variants_type_from_the_factory() {
         ("use-concat-template.js", "factory.js:create"),
         ("use-rest-other-comment.js", "factory.js:Server::listen"),
         ("use-equality.js", "factory.js:Server::listen"),
+        ("use-concat-empty-first-plain.js", "factory.js:create"),
+        ("use-concat-empty-first-destructured.js", "member.js:create"),
+        ("use-concat-empty-first-bracket.js", "member.js:create"),
     ] {
         assert_eq!(calls_from(&cg, file), [format!("run -> {target}")], "{file}");
+    }
+}
+
+#[test]
+fn concatenated_or_computed_call_result_abstains_without_a_decoy() {
+    let factory = format!("{SERVER}function create () {{ return new Server() }}\nmodule.exports = create\n");
+    let (_dir, cg) = index(&[
+        ("factory.js", &factory),
+        ("member.js", &format!("{SERVER}function create () {{ return new Server() }}\nmodule.exports = {{ create }}\n")),
+        ("use-concat.js", &format!("const srv = require('./fact' + 'ory')()\n{USE}")),
+        ("use-concat-optional.js", &format!("const srv = require('./fact' + 'ory')?.()\n{USE}")),
+        ("use-concat-comment.js", &format!("const srv = require('./fact' + 'ory') /*c*/ ()\n{USE}")),
+        ("use-concat-await.js", "async function run () {\n  const srv = await require('./fact' + 'ory')()\n  return srv.listen()\n}\nmodule.exports = run\n"),
+        ("use-concat-template.js", &format!("const srv = require(`./fact` + `ory`)()\n{USE}")),
+        ("use-concat-triple.js", &format!("const srv = require('./fa' + 'ct' + 'ory')()\n{USE}")),
+        ("use-concat-member.js", &format!("const srv = require('./mem' + 'ber').create()\n{USE}")),
+        ("use-concat-bracket.js", &format!("const srv = require('./mem' + 'ber')['create']()\n{USE}")),
+        ("use-computed.js", &format!("const srv = require('./fact' + name)()\n{USE}")),
+        ("use-concat-empty-first.js", &format!("const srv = require('' + './factory')()\n{USE}")),
+        ("use-concat-paren.js", &format!("const srv = require(('./fact') + ('ory'))()\n{USE}")),
+        ("use-variable.js", &format!("const srv = require(name)()\n{USE}")),
+    ]);
+    for file in [
+        "use-concat.js",
+        "use-concat-optional.js",
+        "use-concat-comment.js",
+        "use-concat-await.js",
+        "use-concat-template.js",
+        "use-concat-triple.js",
+        "use-concat-member.js",
+        "use-concat-bracket.js",
+        "use-computed.js",
+        "use-concat-empty-first.js",
+        "use-concat-paren.js",
+        "use-variable.js",
+    ] {
+        assert_eq!(calls_from(&cg, file), Vec::<String>::new(), "{file}");
     }
 }

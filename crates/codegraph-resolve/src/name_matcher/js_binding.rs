@@ -983,7 +983,7 @@ pub fn js_receiver_binding_reading(receiver: &str, r: &UnresolvedRef, ctx: &Ctx)
     js_binding_reading(receiver, &sites[i], &file)
 }
 
-/// A receiver bound to a required module called on the spot: specifier, member called (empty for tagged, bracketed, or `new`), and whole-value stability.
+/// A receiver bound to a required module called on the spot: specifier (empty for a concatenated or computed specifier, which abstains), member called (empty for tagged, bracketed, or `new`), and whole-value stability.
 pub struct CalledRequire {
     pub specifier: String,
     pub member: Option<String>,
@@ -1053,7 +1053,7 @@ fn js_called_require_whole(file: &JsScopeFile, close: usize, open_parens: usize)
     }
 }
 
-/// The called-require declaration binding `receiver` where `r` is written (upstream 19f906a7): head read across blank/comment lines to 512 lines, then abstained; arguments and tail on blanked code uncapped.
+/// The called-require declaration binding `receiver` where `r` is written (upstream 19f906a7): head read across blank/comment lines to 512 lines, then abstained; a concatenated or computed specifier abstains without name guessing; arguments and tail on blanked code uncapped.
 /// @param receiver: receiver name; @param r: call reference; @param ctx: context.
 pub fn js_receiver_called_require(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<CalledRequire> {
     let file = js_scope_file(&r.file_path, ctx)?;
@@ -1076,6 +1076,14 @@ pub fn js_receiver_called_require(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) 
     );
     let decl_line = file.line_of(site.decl.unwrap_or(site.at));
     let first = (site_line.min(decl_line) as usize).saturating_sub(1);
+    let arg = r#"(?:'[^'\n]*'|"[^"\n]*"|`(?:[^`\\]|\\.|\$\{[^{}]*\})*`|/\*[\s\S]*?\*/|//[^\n]*\n|\((?:'[^'\n]*'|"[^"\n]*"|`(?:[^`\\]|\\.|\$\{[^{}]*\})*`|/\*[\s\S]*?\*/|//[^\n]*\n|[^()'"`/]|/(?![*/])|\([^()]*\))*\)|[^()'"`/]+|/(?![*/]))"#;
+    let computed_pattern = Re::cached(
+        &format!(
+            r#"(?:\b(?:const|let|var){JS_SEP}{JS_GAP}|,{JS_GAP}){}(?![\w$]){JS_GAP}(?::(?:/\*[\s\S]*?\*/|//[^\n]*\n|[^=;{{}}]|\{{[^{{}}]*\}})*{JS_GAP})?={JS_GAP}(?:await(?![\w$]){JS_GAP})?(?:new(?![\w$]){JS_GAP})?(?:\({JS_GAP})*require{JS_GAP}\((?:{arg})*\)((?:\s*\))*)((?:{JS_GAP}(?:(?:\?\.|\.){JS_GAP}[A-Za-z_$][\w$]*|(?:\?\.)?{JS_GAP}\[[^\]\n]*\]))*){JS_GAP}(?:\?\.)?{JS_GAP}(\(|`)"#,
+            escape_regex(receiver)
+        ),
+        "g",
+    );
     let head_open = Re::cached(
         &format!(
             r"(?:\b(?:const|let|var){JS_SEP}{JS_GAP}|,{JS_GAP}){}(?![\w$]){JS_GAP}(?::(?:/\*[\s\S]*?\*/|//[^\n]*\n|[^=;{{}}]|\{{[^{{}}]*\}})*{JS_GAP})?={JS_GAP}(?:await(?![\w$]){JS_GAP})?(?:new(?![\w$]){JS_GAP})?(?:\({JS_GAP})*(?:/[/*][\s\S]*)?$",
@@ -1134,6 +1142,28 @@ pub fn js_receiver_called_require(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) 
                 candidates.push((
                     dist,
                     CalledRequire { specifier: m.text(4).or_else(|| m.text(5)).unwrap_or("").to_string(), member, whole: whole_value },
+                    decl_name_at,
+                ));
+            }
+        }
+        if candidates.is_empty() && window.contains("require") {
+            for m in computed_pattern.captures_iter(&window) {
+                let Some(whole) = m.get(0) else { continue };
+                let line = first as u32 + window[..whole.start()].matches('\n').count() as u32 + 1;
+                if line != site_line && line != decl_line {
+                    continue;
+                }
+                let col = window[..whole.start()].rsplit('\n').next().map_or(0, |t| t.encode_utf16().count());
+                let dist = col.abs_diff(site_col);
+                let head = Re::cached(&format!(r"^(?:(?:const|let|var){JS_SEP}{JS_GAP}|,{JS_GAP})"), "");
+                let head_len = match head.captures(m.text(0).unwrap_or("")) {
+                    Some(h) => h.text(0).unwrap_or("").len(),
+                    None => 0,
+                };
+                let decl_name_at = js_window_unit(&file, first, &window, whole.start() + head_len);
+                candidates.push((
+                    dist,
+                    CalledRequire { specifier: String::new(), member: Some(String::new()), whole: false },
                     decl_name_at,
                 ));
             }

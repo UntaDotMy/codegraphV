@@ -71,15 +71,23 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   plain member read through brackets with a static name
   (`require('./app')['create']`, including the optional, commented,
   template-specifier, and template-member spellings) links that member as the
-  dotted form does, and a plain, destructured, or package require whose
+  dotted form does, while a value read past a member
+  (`require('./app')['create'].x`, `require('./app').create.x`) binds no member
+  and stays a plain local. A plain, destructured, or package require whose
   specifier is a static concatenation of string or template parts
-  (`require('./ap' + 'p')`, `require('deb' + 'ug')`) binds as the joined
-  specifier. A package's call result (`require('debug')('app')`, including the
-  template and concatenated forms) stays bound to the package. Typing stays
-  narrow: a class imported into the factory, `import create = require(…)`, an
-  import-default call result, and the call result of a concatenated relative
-  require abstain; a plain require of a missing module, a bracket member with a
-  non-static key, and any other computed specifier may still link the local
+  (`require('./ap' + 'p')`, `require('' + './app')`, `require('deb' + 'ug')`)
+  binds as the joined specifier. A package's call result
+  (`require('debug')('app')`, including the template and concatenated forms)
+  stays bound to the package. Typing stays narrow: a class imported into the
+  factory, `import create = require(…)`, an import-default call result, and
+  the call result of a concatenated or computed relative require
+  (`require('./ap' + 'p')()`, `require('./ap' + name)()`, parenthesised parts,
+  including the optional, commented, awaited, template-part, member-called,
+  and bracket-called spellings) abstain instead of guessing a namesake,
+  whether the factory is known or not. A plain require of a missing module, a
+  member the module does not export (`require('./app').nope`,
+  `require('./app')['nope']`), a bracket member with a non-static key, and a
+  plain require with any other computed specifier may still link the local
   constant that holds it rather than the module. Re-index projects after
   upgrading.
 - A background daemon now exits once the project it serves is gone (upstream

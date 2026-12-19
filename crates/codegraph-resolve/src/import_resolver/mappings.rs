@@ -207,7 +207,7 @@ fn extract_js_imports(content: &str) -> Vec<ImportMapping> {
     // Require statements — each declarator of a list too, and a member of the module
     // (`require('./utils').methods`).
     let template = r"`(?:[^`\\$]|\\.|\$(?!\{)|\$\{[^{}]*\})*`";
-    let part = format!(r#"(?:['"][^'"]+['"]|{template})"#);
+    let part = format!(r#"(?:['"][^'"]*['"]|{template})"#);
     let require_re = Re::cached(
         &format!(
             r#"(?:\b(?:const|let|var){JS_SEP}{JS_GAP}|,{JS_GAP})(?:([A-Za-z_$][\w$]*)|{{([^}}]+)}}){JS_GAP}(?::(?:/\*[\s\S]*?\*/|//[^\n]*\n|[^=;{{}}]|\{{[^{{}}]*\}})*{JS_GAP})?={JS_GAP}(?:await(?![\w$]){JS_GAP})?require{JS_GAP}\({JS_GAP}({part}(?:{JS_GAP}\+{JS_GAP}(?:['"][^'"]*['"]|{template}))*){JS_GAP}\)(?:{JS_GAP}(?:(?:\?\.|\.){JS_GAP}([A-Za-z_$][\w$]*)|(?:\?\.)?{JS_GAP}\[{JS_GAP}(?:['"]([A-Za-z_$][\w$]*)['"]|`([A-Za-z_$][\w$]*)`){JS_GAP}\]))?"#
@@ -242,6 +242,13 @@ fn extract_js_imports(content: &str) -> Vec<ImportMapping> {
         let member = m.text(4).or_else(|| m.text(5)).or_else(|| m.text(6));
         let after = m.get(0).map_or(content.len(), |g| g.end());
         if source.starts_with('.') && called_tail.is_match(&content[after..]) {
+            continue;
+        }
+        let chain_beyond = Re::cached(
+            &format!(r"^{JS_GAP}(?:(?:\?\.)|\.){JS_GAP}[A-Za-z_$][\w$]*|^{JS_GAP}(?:\?\.)?{JS_GAP}\[[^\]\n]*\]"),
+            "",
+        );
+        if member.is_some() && chain_beyond.is_match(&content[after..]) {
             continue;
         }
         if let Some(default_name) = m.text(1).filter(|s| !s.is_empty()) {
