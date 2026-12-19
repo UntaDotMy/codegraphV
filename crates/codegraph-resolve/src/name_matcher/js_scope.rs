@@ -326,8 +326,8 @@ pub fn safe_slice(text: &str, from: usize, to: usize) -> &str {
     }
 }
 
-/// Does a declaration of `name` that is still open at the reference enclose it? (An inner block
-/// scope, a parameter list whose body is still open, or a lone arrow parameter.)
+/// Does an open declaration of `name` enclose the reference (inner block, parameter list, arrow)?
+/// @param name: binding name; @param func: enclosing function; @param r: reference; @param ctx: context.
 fn js_binding_encloses_reference(name: &str, func: &Node, r: &UnresolvedRef, ctx: &Ctx) -> bool {
     let through = js_function_code_through(func, &r.file_path, r.line, ctx);
     let line_start = through.rfind('\n').map_or(0, |p| p + 1);

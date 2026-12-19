@@ -167,7 +167,8 @@ pub fn parse_specifier(raw: &str) -> Option<Specifier> {
     None
 }
 
-/// Extract JS/TS import mappings.
+/// Extract JS/TS import mappings; a project module called on the spot binds no import
+/// (upstream 19f906a7). @param content: file source text.
 fn extract_js_imports(content: &str) -> Vec<ImportMapping> {
     let mut mappings = Vec::new();
 
@@ -211,8 +212,6 @@ fn extract_js_imports(content: &str) -> Vec<ImportMapping> {
     for m in require_re.captures_iter(content) {
         let source = m.text(3).unwrap().to_string();
         let member = m.text(4);
-        // `const app = require('./app')(opts)` holds what the module's export returns, not the
-        // module (upstream 19f906a7); a package's call result stays bound to the package.
         let after = m.get(0).map_or(content.len(), |g| g.end());
         let tail: String = content[after..].chars().take(40).collect();
         if source.starts_with('.') && re!(r"^\s*\(").is_match(&tail) {

@@ -355,6 +355,7 @@ fn destructured_parameter_body(file: &JsScopeFile, at: usize) -> Option<(i64, us
 }
 
 /// Every binding of `name` in the file, read once per file and name.
+/// @param name: binding name; @param file: scope file.
 fn js_binding_sites(name: &str, file: &JsScopeFile) -> Rc<Vec<Site>> {
     if let Some(known) = file.bindings.borrow().get(name) {
         return Rc::clone(known);
@@ -371,8 +372,6 @@ fn js_binding_sites(name: &str, file: &JsScopeFile) -> Rc<Vec<Site>> {
     let patterns = local_binding_patterns(name, "y");
     let in_for_head = |at: usize| re!(r"\bfor\s*(?:await\s*)?\(\s*$").is_match(file.slice(at.saturating_sub(16), at));
     let open_paren_before = |at: usize| file.units[..at].iter().rposition(|&c| c == b'(' as u16).map_or(-1, |p| p as i64);
-    // A required module called on the spot binds a plain local, not an import (upstream
-    // 19f906a7); string contents are blanked here, so any specifier counts.
     let import_binding_value = re!(r#"^\s*(?:await\s+)?(?:import\s*\(|require\s*\((?!\s*['\"][^'\"\n]*['\"]\s*\)\s*\())"#);
     let mut resume = 0usize;
     let mut matched: HashSet<usize> = HashSet::new();
