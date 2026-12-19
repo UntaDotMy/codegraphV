@@ -656,9 +656,10 @@ fn is_word(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_'
 }
 
-fn owner_of(nodes: &[NodeRef], line: u32, column: u32) -> Option<NodeRef> {
+/// @param nodes: file nodes; @param line: queried line; @param column: queried column.
+fn owner_of(nodes: &NodeList, line: u32, column: u32) -> Option<NodeRef> {
     let mut best: Option<&NodeRef> = None;
-    for n in nodes {
+    for n in nodes.iter() {
         if !is_fn_kind(n.kind) || n.start_line > line || n.end_line < line {
             continue;
         }

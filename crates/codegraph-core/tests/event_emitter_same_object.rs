@@ -329,3 +329,79 @@ fn a_sync_that_makes_a_barrel_hand_on_the_class_a_parameter_names_links_it() {
     let edits: &[(&str, &str)] = &[("src/index.ts", "export const version = 1;\nexport { Server } from './server';\n")];
     assert_eq!(hops(&sync_matches_fresh_index(before, edits)), ["start@src/server.ts -> onUp@src/app.ts"]);
 }
+
+#[test]
+fn resolves_named_handlers_on_a_script_minified_to_one_line() {
+    let mut filler = String::new();
+    for i in 0..90 {
+        filler.push_str(&format!("function pad{i}(t){{return t+{i}}}"));
+    }
+    let bundle = format!(
+        "import{{onSaved,onGone}}from\"./handlers\";{filler}function onMoved(t){{return t}}function wire(bus){{bus.on(\"saved\",onSaved);bus.on(\"moved\",onMoved);bus.on(\"gone\",onGone);bus.on(\"saved\",onSaved)}}function fire(bus){{bus.emit(\"saved\",1);bus.emit(\"moved\",2);bus.emit(\"gone\",3)}}"
+    );
+    let edges = edges_of(&[
+        ("src/handlers.js", "export function onSaved(doc) { return doc; }\nexport function onGone(doc) { return doc; }\n"),
+        ("src/bundle.js", &bundle),
+    ]);
+    let mut targets: Vec<String> = Vec::new();
+    for e in &edges {
+        targets.push(format!("{}: {}@{}", e.event, e.to, e.to_file));
+    }
+    targets.sort();
+    assert_eq!(targets, ["gone: onGone@src/handlers.js", "moved: onMoved@src/bundle.js", "saved: onSaved@src/handlers.js"]);
+    for e in &edges {
+        assert_eq!(e.line, Some(1));
+        assert_eq!(e.registered_at, "src/bundle.js:1");
+    }
+}
+
+#[test]
+fn takes_no_handler_from_an_anonymous_inline_function_or_a_word_that_is_no_name() {
+    let mut filler = String::new();
+    for i in 0..90 {
+        filler.push_str(&format!("function pad{i}(t){{return t+{i}}}"));
+    }
+    let bundle = format!(
+        "{filler}function wire(bus){{bus.on(\"saved\",function(doc){{return doc}});bus.on(\"moved\",function (doc){{return doc}});bus.on(\"gone\",null);bus.on(\"lost\",new Listener())}}function fire(bus){{bus.emit(\"saved\",1);bus.emit(\"moved\",2);bus.emit(\"gone\",3);bus.emit(\"lost\",4)}}"
+    );
+    assert_eq!(edges_of(&[("src/bundle.js", &bundle)]), []);
+}
+
+#[test]
+fn still_takes_a_this_method_named_like_a_keyword_and_a_named_inline_function() {
+    let edges = edges_of(&[
+        (
+            "lib/ticker.ts",
+            "import { EventEmitter } from 'events';\nexport class Ticker extends EventEmitter {\n  fire() { this.emit('tick'); }\n}\nexport class Clock extends Ticker {\n  constructor() { super(); this.on('tick', this.delete); }\n  delete() { return 1; }\n}",
+        ),
+        (
+            "lib/application.js",
+            "var app = exports = module.exports = {};\napp.init = function init() {\n  this.on('mount', function onmount(parent) { return parent; });\n};\napp.use = function use(fn) {\n  fn.emit('mount', this);\n};",
+        ),
+    ]);
+    assert_eq!(hops(&edges), ["use@lib/application.js -> onmount@lib/application.js", "fire@lib/ticker.ts -> delete@lib/ticker.ts"]);
+}
+
+#[test]
+fn indexes_a_minified_event_listener_bundle_without_the_quadratic_stall() {
+    let count = 400;
+    let mut bundle = String::new();
+    for i in 0..count {
+        bundle.push_str(&format!(
+            "function f{i}(t,e){{var n=this;t.on(\"click\",function(t){{return e(t)}});t.on(\"move\",u);t.on(\"up\",this._end,this);t.on(\"log\",console.log);t.on(\"change\",u);n.emit(\"change\",e)}}"
+        ));
+    }
+    bundle.push_str("function u(t){return t}\n");
+    assert_eq!(bundle.matches('\n').count(), 1);
+    let started = std::time::Instant::now();
+    let (_dir, cg) = index(&[("package.json", "{\"name\":\"big\"}\n"), ("static/lib/bundle.min.js", &bundle)]);
+    let elapsed = started.elapsed();
+    assert!(elapsed < std::time::Duration::from_secs(20), "minified bundle index took {elapsed:?}");
+    let edges = emitter_edges(&cg);
+    assert_eq!(edges.len(), 1, "{edges:?}");
+    assert_eq!(edges[0].to, "u");
+    assert_eq!(edges[0].to_file, "static/lib/bundle.min.js");
+    assert_eq!(edges[0].line, Some(1));
+    assert_eq!(edges[0].registered_at, "static/lib/bundle.min.js:1");
+    assert!(edges[0].from.starts_with('f'), "{edges:?}");
+}
