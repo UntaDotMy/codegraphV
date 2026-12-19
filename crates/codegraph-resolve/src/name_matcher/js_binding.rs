@@ -956,19 +956,23 @@ pub fn js_receiver_binding_reading(receiver: &str, r: &UnresolvedRef, ctx: &Ctx)
     js_binding_reading(receiver, &sites[i], &file)
 }
 
-/// A receiver bound to a required module called on the spot: its specifier, the member called
-/// (`require('./m').create()`; empty for a tagged, bracketed, or `new` result), and whether that
-/// call is the declaration's whole, stable value.
+/// A receiver bound to a required module called on the spot: specifier, member called (empty for tagged, bracketed, or `new`), and whole-value stability.
 pub struct CalledRequire {
     pub specifier: String,
     pub member: Option<String>,
     pub whole: bool,
 }
 
-/// Whether the binding at `site` is assigned anywhere besides its declaration initializer, which
-/// would make a called-require type stale (`srv = makeThing()`).
-/// @param file: scope file; @param receiver: receiver name; @param site: binding site;
-/// @param decl_name_at: unit offset of the declared name.
+/// Unit offset in the file of a byte offset in the declaration window starting at line `first`.
+/// @param file: scope file; @param first: first window line; @param window: window text; @param byte: byte offset.
+fn js_window_unit(file: &JsScopeFile, first: usize, window: &str, byte: usize) -> usize {
+    let line = first + window[..byte].matches('\n').count();
+    let col = window[..byte].rsplit('\n').next().map_or(0, |t| t.encode_utf16().count());
+    file.line_starts.get(line).copied().unwrap_or(file.units.len()) + col
+}
+
+/// Whether the binding at `site` is assigned besides its declaration initializer, making a called-require type stale.
+/// @param file: scope file; @param receiver: receiver name; @param site: binding site; @param decl_name_at: declared name unit offset.
 fn js_receiver_reassigned(file: &JsScopeFile, receiver: &str, site: &Site, decl_name_at: usize) -> bool {
     let n = escape_regex(receiver);
     let patterns = [
@@ -994,11 +998,8 @@ fn js_receiver_reassigned(file: &JsScopeFile, receiver: &str, site: &Site, decl_
     false
 }
 
-/// Whether a called require ending at `close` is the declaration's whole value: a terminator, an
-/// `as`/`satisfies` assertion, or an ASI newline before a token that cannot continue the
-/// expression (a template literal can, as a tagged template). Closing parentheses that match
-/// `open_parens` written before `require` are consumed first.
-/// @param file: scope file; @param close: unit offset just after the call; @param open_parens: count.
+/// Whether a called require ending at `close` is the whole value: terminator, assertion, or ASI before a non-continuing token (a template literal continues it).
+/// @param file: scope file; @param close: unit offset after the call; @param open_parens: parentheses before `require`.
 fn js_called_require_whole(file: &JsScopeFile, close: usize, open_parens: usize) -> bool {
     let mut text = file.slice(close, close + 5000);
     let mut parens = open_parens;
@@ -1025,11 +1026,7 @@ fn js_called_require_whole(file: &JsScopeFile, close: usize, open_parens: usize)
     }
 }
 
-/// The called-require declaration binding `receiver` where `r` is written, if that is its binding
-/// (upstream 19f906a7). The declaration head through the call's opening parenthesis is read from
-/// 32 lines; the call's arguments and what follows are read on blanked code without a line cap,
-/// so a multiline call still counts and a comment or string cannot fake its end. A reassigned
-/// receiver, or two different called requires for one name on the declaration line, is not whole.
+/// The called-require declaration binding `receiver` where `r` is written (upstream 19f906a7): head from 32 lines, arguments and tail on blanked code uncapped.
 /// @param receiver: receiver name; @param r: call reference; @param ctx: context.
 pub fn js_receiver_called_require(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<CalledRequire> {
     let file = js_scope_file(&r.file_path, ctx)?;
@@ -1056,11 +1053,6 @@ pub fn js_receiver_called_require(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) 
     if !window.contains("require") {
         return None;
     }
-    let unit_at_window = |byte: usize| {
-        let line = first + window[..byte].matches('\n').count();
-        let col = window[..byte].rsplit('\n').next().map_or(0, |t| t.encode_utf16().count());
-        file.line_starts.get(line).copied().unwrap_or(file.units.len()) + col
-    };
     let mut candidates: Vec<(usize, CalledRequire, usize)> = Vec::new();
     for m in pattern.captures_iter(&window) {
         let whole = m.get(0)?;
@@ -1071,7 +1063,7 @@ pub fn js_receiver_called_require(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) 
         let col = window[..whole.start()].rsplit('\n').next().map_or(0, |t| t.encode_utf16().count());
         let dist = col.abs_diff(site_col);
         let head_len = re!(r"^(?:(?:const|let|var)\s+|,\s*)").captures(m.text(0).unwrap_or("")).map_or(0, |h| h.text(0).unwrap_or("").len());
-        let decl_name_at = unit_at_window(whole.start() + head_len);
+        let decl_name_at = js_window_unit(&file, first, &window, whole.start() + head_len);
         let chain = m.text(6).unwrap_or("");
         let member = if m.text(1).is_some() || m.text(8) == Some("`") || !chain.trim().is_empty() {
             Some(m.text(7).unwrap_or("").to_string())
@@ -1081,7 +1073,7 @@ pub fn js_receiver_called_require(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) 
         let open_parens = m.text(2).map_or(0, |t| t.matches('(').count());
         let pre_closed = m.text(5).map_or(0, |t| t.matches(')').count());
         let whole_value = if m.text(8) == Some("(") && pre_closed <= open_parens {
-            let call_open = unit_at_window(whole.end() - 1);
+            let call_open = js_window_unit(&file, first, &window, whole.end() - 1);
             let mut depth = 0i32;
             let mut close = None;
             for at in call_open..file.units.len() {

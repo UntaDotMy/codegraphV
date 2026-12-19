@@ -1969,8 +1969,7 @@ fn factory_original_slice(source: &str, from: usize, to: usize) -> String {
 }
 
 /// Matching close bracket for the open bracket at `open`, on blanked code.
-/// @param code: blanked code; @param open: byte offset of the open bracket;
-/// @param open_c: open bracket; @param close_c: close bracket.
+/// @param code: blanked code; @param open: open byte offset; @param open_c: open bracket; @param close_c: close bracket.
 fn factory_matching_close(code: &str, open: usize, open_c: char, close_c: char) -> Option<usize> {
     let mut depth = 0i32;
     for (at, c) in code[open..].char_indices() {
@@ -1995,8 +1994,7 @@ fn factory_brace_depth(code: &str, at: usize) -> i32 {
     })
 }
 
-/// End of the statement expression starting at `start`: a semicolon, the enclosing close brace,
-/// or an ASI newline before a token that cannot continue the expression.
+/// End of the statement expression at `start`: semicolon, enclosing close brace, or ASI newline before a non-continuing token.
 /// @param code: blanked code; @param start: byte offset; @param limit: byte offset limit.
 fn factory_statement_end(code: &str, start: usize, limit: usize) -> usize {
     let limit = limit.min(code.len());
@@ -2057,13 +2055,8 @@ fn factory_exact_new_type(expr: &str) -> Option<String> {
     Some(ty)
 }
 
-/// Type from a factory body: every return that belongs to the factory must be a top-level,
-/// unconditional `return new T()` for one `T`. A conditional, blocked, nested-block, bare, or
-/// other return abstains; a return inside a nested function or method is not the factory's.
-/// Strings and comments are blanked, so neither can fake a return.
-/// @param code: blanked module code; @param body_open: byte offset of the body brace;
-/// @param body_close: byte offset of its close; @param nested: nested callable spans in bytes;
-/// @param module: module file.
+/// Type from a factory body: every factory return must be a top-level, unconditional `return new T()` for one `T`; any other factory return abstains.
+/// @param code: blanked code; @param body_open: body brace byte; @param body_close: close byte; @param nested: nested spans; @param module: module file.
 fn factory_body_type(code: &str, body_open: usize, body_close: usize, nested: &[(usize, usize)], module: &str) -> Tri<Typed> {
     let mut made: Option<String> = None;
     for m in re!(r"\breturn\b", "g").captures_iter(&code[body_open..body_close]) {
@@ -2110,19 +2103,21 @@ fn factory_nested_spans(code: &str, nodes: &[NodeRef]) -> Vec<(usize, usize)> {
             line_starts.push(unit);
         }
     }
-    let offset = |line: u32, column: u32| {
-        let start = line_starts.get((line as usize).saturating_sub(1)).copied().unwrap_or(unit);
-        factory_byte_offset(code, start + column as usize)
-    };
     nodes
         .iter()
         .filter(|n| matches!(n.kind, NodeKind::Function | NodeKind::Method))
-        .map(|n| (offset(n.start_line, n.start_column), offset(n.end_line, n.end_column)))
+        .map(|n| {
+            let from = line_starts.get((n.start_line as usize).saturating_sub(1)).copied().unwrap_or(unit);
+            let to = line_starts.get((n.end_line as usize).saturating_sub(1)).copied().unwrap_or(unit);
+            (
+                factory_byte_offset(code, from + n.start_column as usize),
+                factory_byte_offset(code, to + n.end_column as usize),
+            )
+        })
         .collect()
 }
 
-/// Whether a named factory is assigned besides its declaration, or is async or a generator,
-/// either of which makes its call result something other than what its body returns.
+/// Whether a named factory is assigned besides its declaration, or is async or a generator.
 /// @param code: blanked module code; @param name: factory name.
 fn factory_name_unstable(code: &str, name: &str) -> bool {
     let n = escape_regex(name);
@@ -2153,9 +2148,8 @@ fn factory_name_unstable(code: &str, name: &str) -> bool {
     false
 }
 
-/// Type from a named factory function in a module: its declared return, or its body's consistent
-/// top-level `return new T()`. @param name: factory name; @param module: module file;
-/// @param code: blanked module code; @param nodes: module nodes.
+/// Type from a named factory: its declared return, or its body's consistent top-level `return new T()`.
+/// @param name: factory name; @param module: module file; @param code: blanked code; @param nodes: module nodes.
 fn named_factory_type(name: &str, module: &str, code: &str, nodes: &[NodeRef]) -> Tri<Typed> {
     if factory_name_unstable(code, name) {
         return Tri::Null;
@@ -2198,8 +2192,7 @@ fn named_factory_type(name: &str, module: &str, code: &str, nodes: &[NodeRef]) -
 }
 
 /// Type from a factory span: an arrow body, or a function body brace and its returns.
-/// @param code: blanked module code; @param from: span start byte; @param to: span end byte;
-/// @param nested: nested callable spans in bytes; @param module: module file.
+/// @param code: blanked code; @param from: span start byte; @param to: span end byte; @param nested: nested spans; @param module: module file.
 fn factory_span_type(code: &str, from: usize, to: usize, nested: &[(usize, usize)], module: &str) -> Tri<Typed> {
     let text = &code[from..to.min(code.len())];
     if let Some(arrow) = factory_top_level_arrow(text) {
@@ -2264,10 +2257,8 @@ fn factory_top_level_arrow(text: &str) -> Option<usize> {
     None
 }
 
-/// Type from an exported factory expression: a name, a function expression, or an arrow.
-/// Anything else (a class, a member, a call, a conditional) abstains.
-/// @param code: blanked module code; @param from: expression start byte; @param to: end byte;
-/// @param module: module file; @param nodes: module nodes.
+/// Type from an exported factory expression: a name, a function expression, or an arrow; anything else abstains.
+/// @param code: blanked code; @param from: expression start byte; @param to: end byte; @param module: module file; @param nodes: module nodes.
 fn factory_expr_type(code: &str, from: usize, to: usize, module: &str, nodes: &[NodeRef]) -> Tri<Typed> {
     let raw = &code[from..to.min(code.len())];
     let text = raw.trim();
@@ -2297,12 +2288,8 @@ fn factory_expr_type(code: &str, from: usize, to: usize, module: &str, nodes: &[
     Tri::Null
 }
 
-/// Type of what a module's default export returns when called. Exactly one top-level default
-/// export must be written (`module.exports = …`, `export default …`, or a direct re-export of a
-/// relative module, followed at most four hops); an overwritten, conditional, or second export
-/// abstains, as does a factory whose returns are not one consistent top-level `new`.
-/// @param module: module file; @param r: reference; @param ctx: context; @param depth: hop count;
-/// @param visited: modules already followed.
+/// Type of a module's default export call result: exactly one top-level default export, or a direct relative re-export followed at most four hops.
+/// @param module: module file; @param r: reference; @param ctx: context; @param depth: hop count; @param visited: modules followed.
 fn module_factory_type(module: &str, r: &UnresolvedRef, ctx: &Ctx, depth: usize, visited: &mut Vec<String>) -> Tri<Typed> {
     if depth > 4 || visited.iter().any(|seen| seen == module) {
         return Tri::Null;
@@ -2391,9 +2378,7 @@ fn module_factory_type(module: &str, r: &UnresolvedRef, ctx: &Ctx, depth: usize,
     factory_expr_type(&code, expr_at, end, module, &nodes)
 }
 
-/// Type of a called-require local: what the module's exported function returns, when known
-/// (upstream 19f906a7). A value that is not the whole, stable call result abstains rather than
-/// falling through to name guessing, as do member-called, package, and unknown results.
+/// Type of a called-require local (upstream 19f906a7); a non-whole, member-called, package, or unknown result abstains, never name-guesses.
 /// @param receiver: local name; @param r: reference; @param ctx: context.
 fn called_require_type(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Typed> {
     let Some(called) = js_receiver_called_require(receiver, r, ctx) else {

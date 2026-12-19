@@ -491,23 +491,17 @@ fn has_word_in(source: &str, (start, end): (usize, usize), name: &str) -> bool {
 /// Whitespace and comments between JS tokens, for the called-require patterns below.
 pub(crate) const JS_GAP: &str = r"\s*(?:(?:/\*[\s\S]*?\*/|//[^\n]*\n)\s*)*";
 
-/// The tail that calls a required module on the spot: member chain, optional call, comment, or
-/// tagged template (`require('./m') /*c*/ .create?.()`, upstream 19f906a7).
+/// The tail that calls a required module on the spot: member chain, optional or commented call, or tagged template.
 pub(crate) fn js_called_require_tail() -> String {
     format!(
         r"{JS_GAP}(?:(?:\?\.|\.){JS_GAP}[A-Za-z_$][\w$]*{JS_GAP}|(?:\?\.)?{JS_GAP}\[[^\]\n]*\]{JS_GAP})*(?:\?\.)?{JS_GAP}(?:\(|`)"
     )
 }
 
-/// A value that binds an import. One definition everywhere: a relative require called on the
-/// spot binds a plain local; a package require, called or not, stays bound to the package, and a
-/// plain relative require binds the module. On blanked code the specifier text is gone, so
-/// `blanked_specifier` treats every called require as plain there; the import mapping and the
-/// receiver reader still keep a package result from linking to a project namesake, so that path
-/// can only lose an edge, never invent one.
+/// A value that binds an import: a relative require called on the spot is a plain local; a package require stays bound to the package. On blanked code every called require is plain, which can only lose a package edge.
 /// @param text: declaration value text; @param blanked_specifier: specifier contents are blanked.
 pub(crate) fn js_import_binding_value(text: &str, blanked_specifier: bool) -> bool {
-    let specifier = if blanked_specifier { r"[^'"\n]*" } else { r"\.[^'"\n]*" };
+    let specifier = if blanked_specifier { r#"[^'"\n]*"# } else { r#"\.[^'"\n]*"# };
     let called = format!(
         r"^\s*(?:await\s+)?require{JS_GAP}\({JS_GAP}(['"]){specifier}\1{JS_GAP}\){}",
         js_called_require_tail()
