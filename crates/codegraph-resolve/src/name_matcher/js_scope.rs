@@ -503,7 +503,7 @@ pub(crate) fn js_called_require_tail() -> String {
 pub(crate) fn js_import_binding_value(text: &str, blanked_specifier: bool) -> bool {
     let specifier = if blanked_specifier { r#"[^'"\n]*"# } else { r#"\.[^'"\n]*"# };
     let called = format!(
-        r"^\s*(?:await\s+)?require{JS_GAP}\({JS_GAP}(['"]){specifier}\1{JS_GAP}\){}",
+        r#"^\s*(?:await\s+)?require{JS_GAP}\({JS_GAP}(['"]){specifier}\1{JS_GAP}\){}"#,
         js_called_require_tail()
     );
     if Re::cached(&called, "").is_match(text) {
