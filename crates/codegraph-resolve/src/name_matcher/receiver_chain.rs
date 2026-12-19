@@ -24,6 +24,7 @@ use super::infer::{
 use super::java_receiver::{
     java_receiver_declared_type, java_type_name, java_type_ref, resolve_on_java_type, JavaDeclared,
 };
+use super::js_binding::js_receiver_called_require;
 use super::js_imports::is_out_of_repo_binding;
 use super::js_scope::is_locally_bound_js_name;
 use super::js_store::enclosing_scope_start_line;
@@ -1938,6 +1939,79 @@ fn declared_function_param_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri
     }
 }
 
+/// Type of a called-require local: what the module's exported function returns, when known
+/// (upstream 19f906a7). @param receiver: local name; @param r: reference; @param ctx: context.
+fn called_require_type(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Typed> {
+    let Some(called) = js_receiver_called_require(receiver, r, ctx) else {
+        return Tri::Undefined;
+    };
+    if !called.whole {
+        return Tri::Undefined;
+    }
+    if called.member.is_some() || !called.specifier.starts_with('.') {
+        return Tri::Null;
+    }
+    let Some(module) = ctx.resolve_module_file(&called.specifier, &r.file_path, r.language) else {
+        return Tri::Null;
+    };
+    let Some(source) = ctx.read_file(&module) else {
+        return Tri::Null;
+    };
+    let name = re!(r"(?:^|[^\w$.])module\.exports\s*=\s*(?:(?:async\s+)?function\s*\*?\s*)?([A-Za-z_$][\w$]*)\s*[;(\r\n]", "m")
+        .captures(&source)
+        .and_then(|m| m.text(1).map(String::from))
+        .or_else(|| {
+            re!(r"^[ \t]*export\s+default\s+(?:(?:async\s+)?function\s*\*?\s*)?([A-Za-z_$][\w$]*)", "m")
+                .captures(&source)
+                .and_then(|m| m.text(1).map(String::from))
+        });
+    let Some(name) = name else {
+        return Tri::Null;
+    };
+    let fns: Vec<NodeRef> = ctx
+        .get_nodes_in_file_named(&module, &name)
+        .into_iter()
+        .filter(|n| n.kind == NodeKind::Function && n.name == name)
+        .collect();
+    if fns.len() != 1 {
+        return Tri::Null;
+    }
+    let factory = &fns[0];
+    let declared = factory.return_type.clone().filter(|t| !t.is_empty()).or_else(|| {
+        factory
+            .signature
+            .as_deref()
+            .and_then(|sig| sig.rfind("):").map(|at| sig[at + 2..].trim().to_string()))
+            .filter(|t| !t.is_empty())
+    });
+    if let Some(text) = declared {
+        if let Some(typed) = Typed::new(&text, &module) {
+            if re!(r"^[A-Z]").is_match(&typed.ty) {
+                return Tri::Value(typed);
+            }
+        }
+        return Tri::Null;
+    }
+    let lines = lines_of(ctx, &module);
+    let from = (factory.start_line as usize).saturating_sub(1).min(lines.len());
+    let to = (factory.end_line as usize).min(lines.len());
+    let mut made: Vec<String> = Vec::new();
+    for line in &lines[from..to] {
+        if let Some(m) = re!(r"^\s*return\s+new\s+([A-Za-z_$][\w$.]*)\s*\(").captures(line) {
+            let ty = m.text(1).unwrap_or("").to_string();
+            if !made.contains(&ty) {
+                made.push(ty);
+            }
+        }
+    }
+    if made.len() == 1 {
+        if let Some(typed) = Typed::new(&made[0], &module) {
+            return Tri::Value(typed);
+        }
+    }
+    Tri::Null
+}
+
 /// Resolve a call on a TS/JS local set from a call or element value.
 /// @param receiver: local name; @param method: called name; @param r: reference; @param ctx: graph context.
 pub fn match_ts_local_propagated_call(
@@ -1948,6 +2022,11 @@ pub fn match_ts_local_propagated_call(
 ) -> Tri<ResolvedRef> {
     if !is_ts_family(r.language) || !re!(r"^[A-Za-z_$][\w$]*$").is_match(receiver) {
         return Tri::Undefined;
+    }
+    match called_require_type(receiver, r, ctx) {
+        Tri::Value(typed) => return resolve_on_typed(&typed, method, r, ctx),
+        Tri::Null => return Tri::Null,
+        Tri::Undefined => {}
     }
     match ts_local_propagated_type(receiver, r, ctx) {
         Tri::Value(typed) => resolve_on_typed(&typed, method, r, ctx),

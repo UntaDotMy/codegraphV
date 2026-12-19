@@ -371,7 +371,9 @@ fn js_binding_sites(name: &str, file: &JsScopeFile) -> Rc<Vec<Site>> {
     let patterns = local_binding_patterns(name, "y");
     let in_for_head = |at: usize| re!(r"\bfor\s*(?:await\s*)?\(\s*$").is_match(file.slice(at.saturating_sub(16), at));
     let open_paren_before = |at: usize| file.units[..at].iter().rposition(|&c| c == b'(' as u16).map_or(-1, |p| p as i64);
-    let import_binding_value = re!(r"^\s*(?:await\s+)?(?:require|import)\s*\(");
+    // A required module called on the spot binds a plain local, not an import (upstream
+    // 19f906a7); string contents are blanked here, so any specifier counts.
+    let import_binding_value = re!(r#"^\s*(?:await\s+)?(?:import\s*\(|require\s*\((?!\s*['\"][^'\"\n]*['\"]\s*\)\s*\())"#);
     let mut resume = 0usize;
     let mut matched: HashSet<usize> = HashSet::new();
     for &at in &file.var_decls {
@@ -951,6 +953,94 @@ pub fn js_receiver_binding_reading(receiver: &str, r: &UnresolvedRef, ctx: &Ctx)
     let line_start = file.line_starts.get((r.line as usize).wrapping_sub(1)).copied().unwrap_or(file.units.len());
     let (sites, i) = js_binding_at(receiver, &file, line_start + r.column as usize)?;
     js_binding_reading(receiver, &sites[i], &file)
+}
+
+/// A receiver bound to a required module called on the spot: its specifier, the member called
+/// (`require('./m').create()`), and whether that call is the declaration's whole value.
+pub struct CalledRequire {
+    pub specifier: String,
+    pub member: Option<String>,
+    pub whole: bool,
+}
+
+/// The called-require declaration binding `receiver` where `r` is written, if that is its binding
+/// (upstream 19f906a7). @param receiver: receiver name; @param r: call reference; @param ctx: context.
+pub fn js_receiver_called_require(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<CalledRequire> {
+    let file = js_scope_file(&r.file_path, ctx)?;
+    let line_start = file.line_starts.get((r.line as usize).wrapping_sub(1)).copied().unwrap_or(file.units.len());
+    let offset = line_start + r.column as usize;
+    let (sites, i) = js_binding_at(receiver, &file, offset)?;
+    let site = &sites[i];
+    if !matches!(site.kind, SiteKind::Declaration | SiteKind::Other) || site.at > offset {
+        return None;
+    }
+    let source = ctx.read_file(&r.file_path)?;
+    let site_line = file.line_of(site.at);
+    let site_col = site.at - file.line_starts.get((site_line as usize - 1)).copied().unwrap_or(0);
+    let pattern = Re::cached(
+        &format!(
+            r#"(?:\b(?:const|let|var)\s+|,\s*){}(?![\w$])\s*(?::[^=;\n]*)?=\s*(?:await\s+)?require\s*\(\s*(['\"])([^'\"\n]*)\1\s*\)\s*(?:\.\s*([A-Za-z_$][\w$]*)\s*)?\("#,
+            escape_regex(receiver)
+        ),
+        "g",
+    );
+    let decl_line = file.line_of(site.decl.unwrap_or(site.at));
+    let first = (site_line.min(decl_line) as usize).saturating_sub(1);
+    let window: String = source.lines().skip(first).take(8).collect::<Vec<_>>().join("\n");
+    if !window.contains("require") {
+        return None;
+    }
+    let mut best: Option<(usize, CalledRequire)> = None;
+    for m in pattern.captures_iter(&window) {
+        let whole = m.get(0)?;
+        let line = first as u32 + window[..whole.start()].matches('\n').count() as u32 + 1;
+        if line != site_line && line != decl_line {
+            continue;
+        }
+        let col = window[..whole.start()].rsplit('\n').next().map_or(0, |t| t.encode_utf16().count());
+        let dist = col.abs_diff(site_col);
+        let call_open = whole.end() - 1;
+        let mut depth = 0i32;
+        let mut quote: Option<char> = None;
+        let mut escaped = false;
+        let mut close = None;
+        for (at, c) in window[call_open..].char_indices() {
+            if let Some(q) = quote {
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == q {
+                    quote = None;
+                }
+                continue;
+            }
+            match c {
+                '\'' | '"' | '`' => quote = Some(c),
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(call_open + at + 1);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let rest = close.map_or("", |end| window[end..].trim_start());
+        let whole_value = close.is_some()
+            && (rest.is_empty() || rest.starts_with([';', ',', ')', ']', '}']) || rest.starts_with("as "));
+        let found = CalledRequire {
+            specifier: m.text(2).unwrap_or("").to_string(),
+            member: m.text(3).map(String::from),
+            whole: whole_value,
+        };
+        if best.as_ref().map_or(true, |(d, _)| dist < *d) {
+            best = Some((dist, found));
+        }
+    }
+    best.map(|(_, found)| found)
 }
 
 /// Whether a binding of `r`'s name holds where `r` is written: a declaration, a parameter, a

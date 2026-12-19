@@ -341,7 +341,7 @@ fn js_binding_encloses_reference(name: &str, func: &Node, r: &UnresolvedRef, ctx
     let unit_at = |byte: usize| utf16_len(&code[..byte]);
     let n = escape_regex(name);
     let declaration = Re::cached(
-        &format!(r"\b(?:(?:const|let|var)\s+{n}(?![\w$])(?!\s*[,\]}}])(\s*=\s*(?:await\s+)?(?:require|import)\s*\()?|(?:function|class)\s+{n}(?![\w$]))"),
+        &format!(r#"\b(?:(?:const|let|var)\s+{n}(?![\w$])(?!\s*[,\]}}])(\s*=\s*(?:await\s+)?(?:import\s*\(|require\s*\((?!\s*['\"][^'\"\n]*['\"]\s*\)\s*\()))?|(?:function|class)\s+{n}(?![\w$]))"#),
         "g",
     );
     for m in declaration.captures_iter(&code) {
@@ -485,8 +485,10 @@ fn has_word_in(source: &str, (start, end): (usize, usize), name: &str) -> bool {
     })
 }
 
+/// A value that binds an import; a project module called on the spot binds a plain local instead
+/// (`require('./app')(opts)`, upstream 19f906a7). @param text: declaration value text.
 fn import_binding_value(text: &str) -> bool {
-    re!(r"^\s*(?:await\s+)?(?:require|import)\s*\(").is_match(text)
+    re!(r#"^\s*(?:await\s+)?(?:import\s*\(|require\s*\((?!\s*(['"])\.[^'"\n]*\1\s*\)\s*\())"#).is_match(text)
 }
 
 /// The `(` that opens the innermost unclosed parenthesis before `at`, within 2000 units.

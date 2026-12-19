@@ -46,6 +46,13 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- In JavaScript, a variable that holds what a required module's function
+  returns, like `const app = require('./app')()`, no longer counts as the
+  module itself (upstream `19f906a7`): `app.listen()` no longer links to the
+  module's factory function, and links to the method of the class the factory
+  returns when that is known (`return new Server()`). A package's call result
+  (`require('debug')('app')`) stays bound to the package. Re-index projects
+  after upgrading.
 - A background daemon now exits once the project it serves is gone (upstream
   `96abf099`): a removed git worktree or deleted project folder no longer keeps
   its watcher, index and endpoint record alive until the last client leaves
