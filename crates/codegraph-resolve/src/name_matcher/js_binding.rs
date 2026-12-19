@@ -8,7 +8,7 @@
 use super::infer::normalize_inferred_type_name;
 use super::js_scope::{
     blanked_code_units, js_block_end, js_body_end, js_import_binding_value, js_name_reassigned_at,
-    local_binding_patterns, operand_end, operand_start, JS_GAP,
+    local_binding_patterns, operand_end, operand_start, JS_GAP, JS_SEP, JS_TEMPLATE_SPECIFIER,
 };
 use super::util::{lines_of, memo_map};
 use crate::ctx::Ctx;
@@ -1005,6 +1005,13 @@ fn js_called_require_whole(file: &JsScopeFile, close: usize, open_parens: usize)
             return parens == 0;
         }
         let word: String = trimmed.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '$').collect();
+        if trimmed.starts_with('!')
+            && !trimmed.starts_with("!=")
+            && !matches!(trimmed[1..].chars().next(), Some(c) if c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '('))
+        {
+            text = &trimmed[1..];
+            continue;
+        }
         if word == "as" {
             return false;
         }
@@ -1035,7 +1042,7 @@ pub fn js_receiver_called_require(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) 
     let site_col = site.at - file.line_starts.get(site_line as usize - 1).copied().unwrap_or(0);
     let pattern = Re::cached(
         &format!(
-            r#"(?:\b(?:const|let|var)\s+|,\s*){}(?![\w$])\s*(?::(?:[^=;{{}}]|\{{[^{{}}]*\}})*)?={JS_GAP}(?:await(?![\w$]){JS_GAP})?(new(?![\w$]){JS_GAP})?((?:\({JS_GAP})+)?require{JS_GAP}\({JS_GAP}(['"])([^'"\n]*)\3{JS_GAP}\)((?:\s*\))*)((?:{JS_GAP}(?:(?:\?\.|\.){JS_GAP}([A-Za-z_$][\w$]*)|(?:\?\.)?{JS_GAP}\[[^\]\n]*\]))*){JS_GAP}(?:\?\.)?{JS_GAP}(\(|`)"#,
+            r#"(?:\b(?:const|let|var){JS_SEP}{JS_GAP}|,{JS_GAP}){}(?![\w$]){JS_GAP}(?::(?:/\*[\s\S]*?\*/|//[^\n]*\n|[^=;{{}}]|\{{[^{{}}]*\}})*{JS_GAP})?={JS_GAP}(?:await(?![\w$]){JS_GAP})?(new(?![\w$]){JS_GAP})?((?:\({JS_GAP})+)?require{JS_GAP}\({JS_GAP}(?:(['"])([^'"\n]*)\3|{JS_TEMPLATE_SPECIFIER}){JS_GAP}\)((?:\s*\))*)((?:{JS_GAP}(?:(?:\?\.|\.){JS_GAP}([A-Za-z_$][\w$]*)|(?:\?\.)?{JS_GAP}\[[^\]\n]*\]))*){JS_GAP}(?:\?\.)?{JS_GAP}(\(|`)"#,
             escape_regex(receiver)
         ),
         "g",
@@ -1044,7 +1051,7 @@ pub fn js_receiver_called_require(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) 
     let first = (site_line.min(decl_line) as usize).saturating_sub(1);
     let head_open = Re::cached(
         &format!(
-            r"(?:\b(?:const|let|var)\s+|,\s*){}(?![\w$])\s*(?::(?:[^=;{{}}]|\{{[^{{}}]*\}})*)?={JS_GAP}(?:await(?![\w$]){JS_GAP})?(?:new(?![\w$]){JS_GAP})?(?:\({JS_GAP})*(?:/[/*][\s\S]*)?$",
+            r"(?:\b(?:const|let|var){JS_SEP}{JS_GAP}|,{JS_GAP}){}(?![\w$]){JS_GAP}(?::(?:/\*[\s\S]*?\*/|//[^\n]*\n|[^=;{{}}]|\{{[^{{}}]*\}})*{JS_GAP})?={JS_GAP}(?:await(?![\w$]){JS_GAP})?(?:new(?![\w$]){JS_GAP})?(?:\({JS_GAP})*(?:/[/*][\s\S]*)?$",
             escape_regex(receiver)
         ),
         "",
@@ -1062,17 +1069,21 @@ pub fn js_receiver_called_require(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) 
                 }
                 let col = window[..whole.start()].rsplit('\n').next().map_or(0, |t| t.encode_utf16().count());
                 let dist = col.abs_diff(site_col);
-                let head_len = re!(r"^(?:(?:const|let|var)\s+|,\s*)").captures(m.text(0).unwrap_or("")).map_or(0, |h| h.text(0).unwrap_or("").len());
+                let head = Re::cached(&format!(r"^(?:(?:const|let|var){JS_SEP}{JS_GAP}|,{JS_GAP})"), "");
+                let head_len = match head.captures(m.text(0).unwrap_or("")) {
+                    Some(h) => h.text(0).unwrap_or("").len(),
+                    None => 0,
+                };
                 let decl_name_at = js_window_unit(&file, first, &window, whole.start() + head_len);
-                let chain = m.text(6).unwrap_or("");
-                let member = if m.text(1).is_some() || m.text(8) == Some("`") || !chain.trim().is_empty() {
-                    Some(m.text(7).unwrap_or("").to_string())
+                let chain = m.text(7).unwrap_or("");
+                let member = if m.text(1).is_some() || m.text(9) == Some("`") || !chain.trim().is_empty() {
+                    Some(m.text(8).unwrap_or("").to_string())
                 } else {
                     None
                 };
-                let open_parens = m.text(2).map_or(0, |t| t.matches('(').count());
-                let pre_closed = m.text(5).map_or(0, |t| t.matches(')').count());
-                let whole_value = if m.text(8) == Some("(") && pre_closed <= open_parens {
+                let open_parens = m.text(2).unwrap_or("").matches('(').count();
+                let pre_closed = m.text(6).unwrap_or("").matches(')').count();
+                let whole_value = if m.text(9) == Some("(") && pre_closed <= open_parens {
                     let call_open = js_window_unit(&file, first, &window, whole.end() - 1);
                     let mut depth = 0i32;
                     let mut close = None;
@@ -1095,7 +1106,7 @@ pub fn js_receiver_called_require(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) 
                 };
                 candidates.push((
                     dist,
-                    CalledRequire { specifier: m.text(4).unwrap_or("").to_string(), member, whole: whole_value },
+                    CalledRequire { specifier: m.text(4).or_else(|| m.text(5)).unwrap_or("").to_string(), member, whole: whole_value },
                     decl_name_at,
                 ));
             }

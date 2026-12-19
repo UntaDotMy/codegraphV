@@ -57,21 +57,23 @@ pub struct LocalBindingPatterns {
     pub param: Arc<Re>,
 }
 
+/// Parameter-list pattern binding `n`, rest parameters included. @param n: binding name pattern.
 fn param_source(n: &str) -> String {
     let part = param_part();
     format!(
-        r"\(\s*(?:(?:{PARAM_MODIFIERS}(?:\.\.\.)?[\w$]+|{PARAM_BRACE}|{PARAM_BRACKET})(?:\s*(?:\?\s*)?:{part}+|\s*={part}+|\s*),\s*)*{PARAM_MODIFIERS}{n}(?![\w$])(?:\s*\??\s*:{part}*)?(?:\s*={part}*)?(?:\s*,(?:[^()]|{PARAM_PAREN})*)?\)\s*(?::[^=;{{]*)?(?:=>|\{{)"
+        r"\(\s*(?:(?:{PARAM_MODIFIERS}(?:\.\.\.)?[\w$]+|{PARAM_BRACE}|{PARAM_BRACKET})(?:\s*(?:\?\s*)?:{part}+|\s*={part}+|\s*),\s*)*{PARAM_MODIFIERS}(?:\.\.\.)?{n}(?![\w$])(?:\s*\??\s*:{part}*)?(?:\s*={part}*)?(?:\s*,(?:[^()]|{PARAM_PAREN})*)?\)\s*(?::[^=;{{]*)?(?:=>|\{{)"
     )
 }
 
+/// Declaration, function and parameter patterns binding a name. @param name: binding name; @param flags: regex flags.
 pub fn local_binding_patterns(name: &str, flags: &str) -> LocalBindingPatterns {
     // A sticky pattern is only tried at the sites the scan picks, a few per name: compiling it to
     // machine code costs more than those matches gain (BUG-307).
     let cached = |source: &str| if flags.contains('y') { Re::cached_interpreted(source, flags) } else { Re::cached(source, flags) };
     let n = escape_regex(name);
     LocalBindingPatterns {
-        decl: cached(&format!(r"\b(?:const|let|var)\s+(?:{n}(?![\w$])|[{{\[][^;=]*?\b{n}(?![\w$])[^;=]*?[}}\]])\s*(?:=\s*([^;\n]*))?")),
-        fn_: cached(&format!(r"\b(?:function|class)\s+{n}(?![\w$])")),
+        decl: cached(&format!(r"\b(?:const|let|var){JS_SEP}{JS_GAP}(?:{n}(?![\w$])|[{{\[][^;=]*?\b{n}(?![\w$])[^;=]*?[}}\]]){JS_GAP}(?:={JS_GAP}([^;\n]*))?")),
+        fn_: cached(&format!(r"\b(?:function|class){JS_SEP}{JS_GAP}{n}(?![\w$])")),
         param: cached(&param_source(&n)),
     }
 }
@@ -153,12 +155,13 @@ pub fn js_function_code_through(func: &Node, file_path: &str, line: u32, ctx: &C
 }
 
 /// Is `name` declared by `func` (before `line`) as a local `const`/`let`/`var` or a parameter?
+/// @param name: binding name; @param func: enclosing function; @param file_path: file; @param line: line; @param ctx: context.
 pub fn js_code_binds_name(name: &str, func: &Node, file_path: &str, line: u32, ctx: &Ctx) -> bool {
     let key = format!("{file_path}\0{}\0{line}\0{name}", func.start_line);
     memoized::<CodeBindsMemo>(ctx, key, || {
         let text = js_function_code_through(func, file_path, line, ctx);
         let n = escape_regex(name);
-        let declared = Re::cached(&format!(r"\b(?:const|let|var)\s+{n}(?![\w$])(?!\s*[,\]}}])"), "").is_match(&text);
+        let declared = Re::cached(&format!(r"\b(?:const|let|var){JS_SEP}{JS_GAP}{n}(?![\w$])(?!{JS_GAP}[,\]}}])"), "").is_match(&text);
         declared || has_param_list(name, &text)
     })
 }
@@ -342,7 +345,7 @@ fn js_binding_encloses_reference(name: &str, func: &Node, r: &UnresolvedRef, ctx
     let n = escape_regex(name);
     let declaration = Re::cached(
         &format!(
-            r#"\b(?:(?:const|let|var)\s+{n}(?![\w$])(?!\s*[,\]}}])(\s*={JS_GAP}(?:await(?![\w$]){JS_GAP})?(?:import{JS_GAP}\(|require{JS_GAP}\((?!{JS_GAP}['\"][^'\"\n]*['\"]{JS_GAP}\){})))?|(?:function|class)\s+{n}(?![\w$]))"#,
+            r#"\b(?:(?:const|let|var){JS_SEP}{JS_GAP}{n}(?![\w$])(?!{JS_GAP}[,\]}}])({JS_GAP}={JS_GAP}(?:await(?![\w$]){JS_GAP})?(?:import{JS_GAP}\(|require{JS_GAP}\((?!{JS_GAP}(?:['\"][^'\"\n]*['\"]|{JS_TEMPLATE_SPECIFIER}){JS_GAP}\){})))?|(?:function|class){JS_SEP}{JS_GAP}{n}(?![\w$]))"#,
             js_called_require_tail()
         ),
         "g",
@@ -491,6 +494,12 @@ fn has_word_in(source: &str, (start, end): (usize, usize), name: &str) -> bool {
 /// Whitespace and comments between JS tokens, for the called-require patterns below.
 pub(crate) const JS_GAP: &str = r"\s*(?:(?:/\*[\s\S]*?\*/|//[^\n]*\n)\s*)*";
 
+/// One required separator after a JS keyword: whitespace or a comment, never nothing.
+pub(crate) const JS_SEP: &str = r"(?:\s|/\*[\s\S]*?\*/|//[^\n]*\n)";
+
+/// A template-literal require specifier, capturing its text; a `${…}` part stays in the capture, so it resolves to no module and the result abstains.
+pub(crate) const JS_TEMPLATE_SPECIFIER: &str = r"`((?:[^`\\$]|\$(?!\{)|\\.|\$\{[^{}]*\})*)`";
+
 /// The tail that calls a required module on the spot: member chain, optional or commented call, or tagged template.
 pub(crate) fn js_called_require_tail() -> String {
     format!(
@@ -501,9 +510,14 @@ pub(crate) fn js_called_require_tail() -> String {
 /// A value that binds an import: a relative require called on the spot is a plain local; a package require stays bound to the package. On blanked code every called require is plain, which can only lose a package edge.
 /// @param text: declaration value text; @param blanked_specifier: specifier contents are blanked.
 pub(crate) fn js_import_binding_value(text: &str, blanked_specifier: bool) -> bool {
-    let specifier = if blanked_specifier { r#"[^'"\n]*"# } else { r#"\.[^'"\n]*"# };
+    let quoted = if blanked_specifier { r#"(['"])[^'"\n]*\1"# } else { r#"(['"])\.[^'"\n]*\1"# };
+    let template = if blanked_specifier {
+        JS_TEMPLATE_SPECIFIER.to_string()
+    } else {
+        format!(r"`(\.(?:[^`\\$]|\$(?!\{{)|\\.|\$\{{[^{{}}]*\}})*)`")
+    };
     let called = format!(
-        r#"^{JS_GAP}(?:await(?![\w$]){JS_GAP})?require{JS_GAP}\({JS_GAP}(['"]){specifier}\1{JS_GAP}\){}"#,
+        r"^{JS_GAP}(?:await(?![\w$]){JS_GAP})?require{JS_GAP}\({JS_GAP}(?:{quoted}|{template}){JS_GAP}\){}",
         js_called_require_tail()
     );
     if Re::cached(&called, "").is_match(text) {
@@ -534,7 +548,8 @@ pub(crate) fn js_name_reassigned_at(code: &str, name: &str) -> Vec<usize> {
         search = at + 1;
         let before = code[..at].chars().last();
         let after = code[at + name.len()..].chars().next();
-        if before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '.')
+        let rest = code[..at].ends_with("...");
+        if matches!(before, Some(c) if c.is_ascii_alphanumeric() || c == '_' || c == '$' || (c == '.' && !rest))
             || after.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
         {
             continue;

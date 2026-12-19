@@ -26,7 +26,7 @@ use super::java_receiver::{
 };
 use super::js_binding::js_receiver_called_require;
 use super::js_imports::is_out_of_repo_binding;
-use super::js_scope::{blanked_code_units, is_locally_bound_js_name, js_name_reassigned_at, JS_GAP};
+use super::js_scope::{blanked_code_units, is_locally_bound_js_name, js_name_reassigned_at, JS_GAP, JS_TEMPLATE_SPECIFIER};
 use super::js_store::enclosing_scope_start_line;
 use super::members::declared_supertypes;
 use super::method::resolve_method_on_type;
@@ -2149,7 +2149,7 @@ fn factory_type_name_unstable(code: &str, ty: &str, from: usize, to: usize) -> b
     let span = &code[from.min(code.len())..to.min(code.len())];
     let n = escape_regex(name);
     let shadow = Re::cached(
-        &format!(r"\b(?:const|let|var|class|function)\s+{n}(?![\w$])|\b(?:const|let|var)\s*[{{\[][^;=]*\b{n}(?![\w$])|\bcatch\s*\(\s*{n}(?![\w$])"),
+        &format!(r"\b(?:const|let|var|class|function)\s+{n}(?![\w$])|\b(?:const|let|var)\s*[{{\[][^;=]*\b{n}(?![\w$])|\bcatch\s*\(\s*(?:{n}(?![\w$])|[{{\[][^;=]*\b{n}(?![\w$]))"),
         "",
     );
     if shadow.is_match(span) {
@@ -2167,7 +2167,7 @@ fn factory_type_name_unstable(code: &str, ty: &str, from: usize, to: usize) -> b
     };
     params.split(',').any(|param| {
         let bound = param.split([':', '=']).next().unwrap_or("");
-        Re::cached(&format!(r"(?<![\w$.]){n}(?![\w$])"), "").is_match(bound)
+        Re::cached(&format!(r"(?:(?<![\w$.])|\.\.\.){n}(?![\w$])"), "").is_match(bound)
     })
 }
 
@@ -2385,11 +2385,11 @@ fn module_factory_type(module: &str, r: &UnresolvedRef, ctx: &Ctx, depth: usize,
     let original = factory_original_slice(&source, factory_unit_offset(&code, expr_at), factory_unit_offset(&code, end));
     let trimmed = original.trim();
     let require_re = Re::cached(
-        &format!(r#"^\(?\s*require{JS_GAP}\({JS_GAP}(['"])([^'"\n]*)\1{JS_GAP}\)\s*\)?$"#,),
+        &format!(r#"^\(?\s*require{JS_GAP}\({JS_GAP}(?:(['"])([^'"\n]*)\1|{JS_TEMPLATE_SPECIFIER}){JS_GAP}\)\s*\)?$"#,),
         "",
     );
     if let Some(m) = require_re.captures(trimmed) {
-        let specifier = m.text(2).unwrap_or("");
+        let specifier = m.text(2).or_else(|| m.text(3)).unwrap_or("");
         if !specifier.starts_with('.') {
             return Tri::Null;
         }
