@@ -975,7 +975,7 @@ pub fn js_receiver_called_require(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) 
     }
     let source = ctx.read_file(&r.file_path)?;
     let site_line = file.line_of(site.at);
-    let site_col = site.at - file.line_starts.get((site_line as usize - 1)).copied().unwrap_or(0);
+    let site_col = site.at - file.line_starts.get(site_line as usize - 1).copied().unwrap_or(0);
     let pattern = Re::cached(
         &format!(
             r#"(?:\b(?:const|let|var)\s+|,\s*){}(?![\w$])\s*(?::[^=;\n]*)?=\s*(?:await\s+)?require\s*\(\s*(['\"])([^'\"\n]*)\1\s*\)\s*(?:\.\s*([A-Za-z_$][\w$]*)\s*)?\("#,
@@ -1027,9 +1027,14 @@ pub fn js_receiver_called_require(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) 
                 _ => {}
             }
         }
-        let rest = close.map_or("", |end| window[end..].trim_start());
+        let raw_rest = close.map_or("", |end| &window[end..]);
+        let rest = raw_rest.trim_start();
+        let asi = (raw_rest.starts_with('\n') || raw_rest.starts_with('\r'))
+            && !rest.starts_with(['.', '(', '[', '?', ':', '+', '-', '*', '/', '%', '&', '|', '^', '<', '>', '=', '!'])
+            && !rest.starts_with("instanceof ")
+            && !rest.starts_with("in ");
         let whole_value = close.is_some()
-            && (rest.is_empty() || rest.starts_with([';', ',', ')', ']', '}']) || rest.starts_with("as "));
+            && (rest.is_empty() || rest.starts_with([';', ',', ')', ']', '}']) || rest.starts_with("as ") || asi);
         let found = CalledRequire {
             specifier: m.text(2).unwrap_or("").to_string(),
             member: m.text(3).map(String::from),
