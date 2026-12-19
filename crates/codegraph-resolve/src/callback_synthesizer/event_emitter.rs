@@ -50,6 +50,9 @@ const GLOBAL_OBJECTS: [&str; 5] = ["process", "window", "document", "globalThis"
 /// Types that say nothing about which object a parameter holds.
 const GENERIC_TYPES: [&str; 5] = ["EventEmitter", "Emitter", "EventTarget", "Object", "Function"];
 
+/// Words a bare handler name cannot be; `on('e', function (x) {})` reads as `function`.
+const NOT_A_NAME: [&str; 9] = ["function", "class", "new", "typeof", "void", "delete", "null", "true", "false"];
+
 /// Node kinds a class-typed receiver can name.
 fn is_class_kind(k: NodeKind) -> bool {
     matches!(k, NodeKind::Class | NodeKind::Struct | NodeKind::Component)
@@ -86,6 +89,13 @@ struct FileFacts {
     line_starts: Vec<usize>,
     /// name → the offsets of the file's `const|let|var` declarations of it.
     declarations: RefCell<HashMap<String, Rc<Vec<usize>>>>,
+    chains: RefCell<HashMap<u32, Rc<Vec<NodeRef>>>>,
+    declared: RefCell<HashMap<(u32, u32, String), HandlerDeclaration>>,
+    bindings: RefCell<HashMap<(u32, u32, String, String), Option<LocalBinding>>>,
+    handlers: RefCell<HashMap<(u32, bool, String), Option<(NodeRef, &'static str)>>>,
+    sources: RefCell<HashMap<u32, Rc<Vec<String>>>>,
+    resolved_at_line: RefCell<HashMap<u32, Rc<HashMap<String, Option<(NodeRef, &'static str)>>>>>,
+    resolved_any: RefCell<HashMap<u32, Rc<HashMap<String, Option<(NodeRef, &'static str)>>>>>,
 }
 
 struct Site {
@@ -94,7 +104,7 @@ struct Site {
     index: usize,
     line: u32,
     /// The function nodes around the call, innermost first.
-    chain: Vec<NodeRef>,
+    chain: Rc<Vec<NodeRef>>,
     /// The receiver's identities (see [`receiver_keys`]); `None` when the code ties it to nothing.
     keys: Option<Vec<String>>,
 }
@@ -150,7 +160,7 @@ pub fn event_emitter_edges(ctx: &Ctx) -> Vec<Edge> {
             for m in re!(r##"\.(?:emit|fire|dispatchEvent)\(\s*['"]([^'"]+)['"]"##, "g").captures_iter(&text) {
                 let index = m.get(0).map_or(0, |w| w.start());
                 let line = line_at(&facts, index);
-                let chain = fn_chain(&facts.nodes, line);
+                let chain = fn_chain(&facts, line);
                 let Some(dispatcher) = chain.first().cloned() else { continue };
                 let event = m.text(1).unwrap_or("").to_string();
                 emits_by_event.entry(event).or_default().push(EmitSite {
@@ -163,12 +173,20 @@ pub fn event_emitter_edges(ctx: &Ctx) -> Vec<Edge> {
             // 1 the event; 2 an inline `function name`, or 3 `this.` and 4 a name.
             let on_re = re!(r##"\.(?:on|once|addListener)\(\s*['"]([^'"]+)['"]\s*,\s*(?:function\s+(\w+)|(this\.)?(\w+))"##, "g");
             for m in on_re.captures_iter(&text) {
-                if m.text(2).is_none_or(str::is_empty) && m.text(4).is_none_or(str::is_empty) {
+                let bare = match m.text(4) {
+                    Some(name) if !name.is_empty() => Some(name),
+                    _ => None,
+                };
+                let inline = match m.text(2) {
+                    Some(name) if !name.is_empty() => Some(name),
+                    _ => None,
+                };
+                if inline.is_none() && (bare.is_none() || (m.get(3).is_none() && NOT_A_NAME.contains(&bare.unwrap()))) {
                     continue;
                 }
                 let index = m.get(0).map_or(0, |w| w.start());
                 let line = line_at(&facts, index);
-                let chain = fn_chain(&facts.nodes, line);
+                let chain = fn_chain(&facts, line);
                 let Some((handler, identity)) = handler_at(ctx, &mut env, &facts, &m, line, &chain) else { continue };
                 // A manual mock's function is a handler only test code registers (#2455).
                 if crate::ctx::is_manual_mock_hidden_from(&handler.file_path, &file) {
@@ -211,9 +229,11 @@ pub fn event_emitter_edges(ctx: &Ctx) -> Vec<Edge> {
 
     let mut edges: Vec<Edge> = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
-    for (event, emits, ons) in &channels {
+    for (event, channel_emits, channel_ons) in &channels {
+        let emits = first_of_each(channel_emits, emit_key);
+        let ons = first_of_each(channel_ons, on_key);
         for e in emits {
-            for o in ons {
+            for o in &ons {
                 let d = &e.dispatcher.id;
                 let h = &o.handler.id;
                 if d == h {
@@ -247,12 +267,57 @@ pub fn event_emitter_edges(ctx: &Ctx) -> Vec<Edge> {
     edges
 }
 
+/// @param items: sites in order; @param key: grouping key.
+fn first_of_each<T>(items: &[T], key: fn(&T) -> String) -> Vec<&T> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut first = Vec::new();
+    for item in items {
+        if seen.insert(key(item)) {
+            first.push(item);
+        }
+    }
+    first
+}
+
+/// @param keys: receiver identities, or none.
+fn keys_signature(keys: &Option<Vec<String>>) -> String {
+    match keys {
+        Some(keys) => keys.join("\u{1}"),
+        None => "\u{0}".to_string(),
+    }
+}
+
+/// @param e: emit site.
+fn emit_key(e: &EmitSite) -> String {
+    format!("{}\n{}\n{}", e.dispatcher.id, e.site.file, keys_signature(&e.site.keys))
+}
+
+/// @param o: registration site.
+fn on_key(o: &OnSite) -> String {
+    format!("{}\n{}\n{}\n{}", o.handler.id, o.site.file, keys_signature(&o.site.keys), o.identity)
+}
+
+/// @param ctx: resolution context; @param file: file path; @param content: file content.
 fn file_facts(ctx: &Ctx, file: &str, content: Rc<str>) -> FileFacts {
     let nodes = ctx.get_nodes_in_file(file);
     let language = nodes.iter().find(|n| n.kind == NodeKind::File).map_or(Language::JavaScript, |n| n.language);
     let mut line_starts = vec![0usize];
     line_starts.extend(content.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| i + 1));
-    FileFacts { file: file.to_string(), language, content, nodes, line_starts, declarations: RefCell::new(HashMap::new()) }
+    FileFacts {
+        file: file.to_string(),
+        language,
+        content,
+        nodes,
+        line_starts,
+        declarations: RefCell::new(HashMap::new()),
+        chains: RefCell::new(HashMap::new()),
+        declared: RefCell::new(HashMap::new()),
+        bindings: RefCell::new(HashMap::new()),
+        handlers: RefCell::new(HashMap::new()),
+        sources: RefCell::new(HashMap::new()),
+        resolved_at_line: RefCell::new(HashMap::new()),
+        resolved_any: RefCell::new(HashMap::new()),
+    }
 }
 
 /// The 1-based line of byte `index`.
@@ -272,94 +337,177 @@ fn node_text<'f>(facts: &'f FileFacts, n: &Node) -> (&'f str, usize) {
     text_of(facts, n.start_line, end_of(n))
 }
 
-/// The function/method nodes whose lines contain `line`, innermost first.
-fn fn_chain(nodes: &[NodeRef], line: u32) -> Vec<NodeRef> {
-    let mut chain: Vec<NodeRef> = nodes.iter().filter(|n| is_fn_kind(n.kind) && spans(n, line)).cloned().collect();
+/// The function/method nodes whose lines contain `line`, innermost first, kept by line.
+/// @param facts: file facts; @param line: queried line.
+fn fn_chain(facts: &FileFacts, line: u32) -> Rc<Vec<NodeRef>> {
+    if let Some(chain) = facts.chains.borrow().get(&line) {
+        return Rc::clone(chain);
+    }
+    let mut chain: Vec<NodeRef> = Vec::new();
+    for n in facts.nodes.iter() {
+        if is_fn_kind(n.kind) && spans(n, line) {
+            chain.push(Rc::clone(n));
+        }
+    }
     chain.sort_by(|a, b| b.start_line.cmp(&a.start_line).then(end_of(a).cmp(&end_of(b))));
+    let chain = Rc::new(chain);
+    facts.chains.borrow_mut().insert(line, Rc::clone(&chain));
     chain
+}
+
+/// @param a: first node; @param b: second node.
+fn same_lines(a: &Node, b: &Node) -> bool {
+    a.start_line == b.start_line && end_of(a) == end_of(b)
 }
 
 /// @param ctx: resolution context; @param env: synthesis cache; @param facts: file facts; @param m: registration match; @param line: registration line; @param chain: enclosing functions.
 fn handler_at(ctx: &Ctx, env: &mut Env, facts: &FileFacts, m: &Caps, line: u32, chain: &[NodeRef]) -> Option<(NodeRef, &'static str)> {
-    if let Some(inline) = m.text(2).filter(|s| !s.is_empty()) {
-        // `on('mount', function onmount(parent) {…})`: the function expression is its own node.
-        let end = m.get(0).map_or(0, |w| w.end());
-        let name_line = line_at(facts, end - inline.len());
-        return facts.nodes.iter().find(|n| is_fn_kind(n.kind) && n.name == inline && n.start_line == name_line).cloned().map(|n| (n, "unproven"));
+    if let Some(inline) = m.text(2) {
+        if !inline.is_empty() {
+            let end = match m.get(0) {
+                Some(w) => w.end(),
+                None => 0,
+            };
+            let name_line = line_at(facts, end - inline.len());
+            for n in facts.nodes.iter() {
+                if is_fn_kind(n.kind) && n.name == inline && n.start_line == name_line {
+                    return Some((Rc::clone(n), "unproven"));
+                }
+            }
+            return None;
+        }
     }
     let name = m.text(4)?;
     let via_this = m.get(3).is_some();
-    // The reference the resolver made for this very argument already went through the scope a bare
-    // call would: the file's own functions, its imports, `this`'s class and the classes it extends.
+    let key = (line, via_this, name.to_string());
+    if let Some(handler) = facts.handlers.borrow().get(&key) {
+        return handler.clone();
+    }
+    let handler = named_handler_at(ctx, env, facts, name, via_this, line, chain);
+    facts.handlers.borrow_mut().insert(key, handler.clone());
+    handler
+}
+
+/// @param ctx: resolution context; @param env: synthesis cache; @param facts: file facts; @param name: handler name; @param via_this: written as `this.name`; @param line: registration line; @param chain: enclosing functions.
+fn named_handler_at(ctx: &Ctx, env: &mut Env, facts: &FileFacts, name: &str, via_this: bool, line: u32, chain: &[NodeRef]) -> Option<(NodeRef, &'static str)> {
     let ref_name = if via_this { format!("this.{name}") } else { name.to_string() };
     let sources = reference_sources(facts, line, chain);
     if !via_this {
-        // A name a function around the registration declares is that local: `const onPacket =
-        // this.onPacket.bind(this)` is the method, a nested `const onReady = () => …` is its own
-        // node, and a parameter or any other local is no function this pass can name.
-        for (i, func) in chain.iter().enumerate() {
-            let (text, _) = node_text(facts, func);
-            let bound = named(r"\b(?:const|let|var)\s+@N@\s*=\s*this\.([A-Za-z_$][\w$]*)\.bind\s*\(", name, "").captures(text);
-            if let Some(bound) = bound {
-                let method = bound.text(1).unwrap_or("");
-                return method_or_reference(ctx, env, facts, method, &chain[i..], &sources);
+        let mut i = 0;
+        while i < chain.len() {
+            let func = &chain[i];
+            match handler_declaration(facts, func, name) {
+                HandlerDeclaration::Bound(method) => return method_or_reference(ctx, env, facts, &method, line, &chain[i..], &sources),
+                HandlerDeclaration::Function => {
+                    let end = end_of(func);
+                    for x in facts.nodes.iter() {
+                        if x.kind == NodeKind::Function && x.name == name && x.start_line >= func.start_line && end_of(x) <= end {
+                            return Some((Rc::clone(x), "unproven"));
+                        }
+                    }
+                    return None;
+                }
+                HandlerDeclaration::Other(Some(LocalBinding::Import)) => break,
+                HandlerDeclaration::Other(Some(LocalBinding::Field(field))) => {
+                    return method_or_reference(ctx, env, facts, &field, line, &chain[i..], &sources)
+                }
+                HandlerDeclaration::Other(Some(_)) => return None,
+                HandlerDeclaration::Other(None) => {
+                    while i + 1 < chain.len() && same_lines(&chain[i + 1], func) {
+                        i += 1;
+                    }
+                }
             }
-            let declares = named(
-                r"\b(?:const|let|var)\s+@N@\s*=\s*(?:async\s+)?(?:function\b|\([^()]*\)\s*(?::[^=]*)?=>|[\w$]+\s*=>)|\bfunction\s*\*?\s*@N@\s*\(",
-                name,
-                "",
-            );
-            if declares.is_match(text) {
-                let end = end_of(func);
-                return facts
-                    .nodes
-                    .iter()
-                    .find(|x| x.kind == NodeKind::Function && x.name == name && x.start_line >= func.start_line && end_of(x) <= end)
-                    .cloned()
-                    .map(|n| (n, "unproven"));
-            }
-            match local_binding(text, name, "") {
-                Some(LocalBinding::Import) => break,
-                // `const onEnd = this.onEnd`: the method, when the class has one.
-                Some(LocalBinding::Field(field)) => return method_or_reference(ctx, env, facts, &field, &chain[i..], &sources),
-                Some(_) => return None,
-                None => {}
-            }
+            i += 1;
         }
     }
-    if let Some(at_line) = resolved_reference(ctx, env, &sources, &ref_name, |r| r.line == Some(line)) {
+    if let Some(at_line) = resolved_on_line(ctx, env, facts, line, &sources, &ref_name, true) {
         return Some(at_line);
     }
-    // The extractor keeps one reference per scope and name, at its first use. A later registration
-    // names the same function unless the file defines several of that name — one per test callback,
-    // say — so the file's own definitions are read first.
     let own = if via_this { own_method(ctx, env, facts, name, chain) } else { own_function(facts, name, line, chain) };
     match own {
         Tri::Value(n) => return Some((n, "unproven")),
         Tri::Null => return None,
         Tri::Undefined => {}
     }
-    resolved_reference(ctx, env, &sources, &ref_name, |_| true)
-        .map(|(n, _)| (n, "unproven"))
-        .or_else(|| if via_this { None } else { imported_function(ctx, facts, name).map(|n| (n, "unproven")) })
-}
-
-/// @param ctx: resolution context; @param env: synthesis cache; @param facts: file facts; @param method: method name; @param chain: enclosing functions; @param sources: reference source ids.
-fn method_or_reference(ctx: &Ctx, env: &mut Env, facts: &FileFacts, method: &str, chain: &[NodeRef], sources: &[String]) -> Option<(NodeRef, &'static str)> {
-    match own_method(ctx, env, facts, method, chain) {
-        Tri::Value(n) => Some((n, "unproven")),
-        _ => resolved_reference(ctx, env, sources, &format!("this.{method}"), |_| true)
-            .map(|(n, _)| (n, "unproven")),
+    if let Some((n, _)) = resolved_on_line(ctx, env, facts, line, &sources, &ref_name, false) {
+        return Some((n, "unproven"));
+    }
+    if via_this {
+        None
+    } else {
+        match imported_function(ctx, facts, name) {
+            Some(n) => Some((n, "unproven")),
+            None => None,
+        }
     }
 }
 
-/// @param ctx: resolution context; @param env: synthesis cache; @param sources: reference source ids; @param ref_name: written reference name; @param accept: edge predicate.
-fn resolved_reference(ctx: &Ctx, env: &mut Env, sources: &[String], ref_name: &str, accept: impl Fn(&Edge) -> bool) -> Option<(NodeRef, &'static str)> {
+#[derive(Clone)]
+enum HandlerDeclaration {
+    Bound(String),
+    Function,
+    Other(Option<LocalBinding>),
+}
+
+/// @param facts: file facts; @param func: enclosing function; @param name: handler name.
+fn handler_declaration(facts: &FileFacts, func: &Node, name: &str) -> HandlerDeclaration {
+    let key = (func.start_line, end_of(func), name.to_string());
+    if let Some(declared) = facts.declared.borrow().get(&key) {
+        return declared.clone();
+    }
+    let (text, _) = node_text(facts, func);
+    let bound = named(r"\b(?:const|let|var)\s+@N@\s*=\s*this\.([A-Za-z_$][\w$]*)\.bind\s*\(", name, "").captures(text);
+    let declared = if let Some(bound) = bound {
+        HandlerDeclaration::Bound(bound.text(1).unwrap_or("").to_string())
+    } else if named(
+        r"\b(?:const|let|var)\s+@N@\s*=\s*(?:async\s+)?(?:function\b|\([^()]*\)\s*(?::[^=]*)?=>|[\w$]+\s*=>)|\bfunction\s*\*?\s*@N@\s*\(",
+        name,
+        "",
+    )
+    .is_match(text)
+    {
+        HandlerDeclaration::Function
+    } else {
+        HandlerDeclaration::Other(local_binding_in(facts, func, name, ""))
+    };
+    facts.declared.borrow_mut().insert(key, declared.clone());
+    declared
+}
+
+/// @param facts: file facts; @param func: enclosing function; @param name: binding name; @param js_doc: doc comment.
+fn local_binding_in(facts: &FileFacts, func: &Node, name: &str, js_doc: &str) -> Option<LocalBinding> {
+    let key = (func.start_line, end_of(func), name.to_string(), js_doc.to_string());
+    if let Some(binding) = facts.bindings.borrow().get(&key) {
+        return binding.clone();
+    }
+    let binding = local_binding(node_text(facts, func).0, name, js_doc);
+    facts.bindings.borrow_mut().insert(key, binding.clone());
+    binding
+}
+
+/// @param ctx: resolution context; @param env: synthesis cache; @param facts: file facts; @param method: method name; @param line: registration line; @param chain: enclosing functions; @param sources: reference source ids.
+fn method_or_reference(ctx: &Ctx, env: &mut Env, facts: &FileFacts, method: &str, line: u32, chain: &[NodeRef], sources: &[String]) -> Option<(NodeRef, &'static str)> {
+    match own_method(ctx, env, facts, method, chain) {
+        Tri::Value(n) => Some((n, "unproven")),
+        _ => match resolved_on_line(ctx, env, facts, line, sources, &format!("this.{method}"), false) {
+            Some((n, _)) => Some((n, "unproven")),
+            None => None,
+        },
+    }
+}
+
+/// @param ctx: resolution context; @param env: synthesis cache; @param sources: reference source ids; @param ref_name: written reference name; @param only_line: required edge line, if any.
+fn resolved_reference(ctx: &Ctx, env: &mut Env, sources: &[String], ref_name: &str, only_line: Option<u32>) -> Option<(NodeRef, &'static str)> {
     let mut accepted = Vec::new();
     for source in sources {
         let refs = fn_refs_of(ctx, env, source);
         if let Some(list) = refs.get(ref_name) {
-            accepted.extend(list.iter().filter(|e| accept(e)).cloned());
+            for e in list {
+                if only_line.is_none() || e.line == only_line {
+                    accepted.push(e.clone());
+                }
+            }
         }
     }
     for r in &accepted {
@@ -377,20 +525,68 @@ fn resolved_reference(ctx: &Ctx, env: &mut Env, sources: &[String], ref_name: &s
     None
 }
 
-/// The nodes a reference at `line` can be attributed to: the enclosing functions, then whatever
-/// else spans the line, then the file.
-fn reference_sources(facts: &FileFacts, line: u32, chain: &[NodeRef]) -> Vec<String> {
+const MANY_SOURCES: usize = 64;
+
+/// @param ctx: resolution context; @param env: synthesis cache; @param facts: file facts; @param line: registration line; @param sources: reference source ids; @param ref_name: written reference name; @param at_line: only references on the line.
+fn resolved_on_line(ctx: &Ctx, env: &mut Env, facts: &FileFacts, line: u32, sources: &[String], ref_name: &str, at_line: bool) -> Option<(NodeRef, &'static str)> {
+    if sources.len() <= MANY_SOURCES {
+        return resolved_reference(ctx, env, sources, ref_name, if at_line { Some(line) } else { None });
+    }
+    let memo = if at_line { &facts.resolved_at_line } else { &facts.resolved_any };
+    if let Some(by_name) = memo.borrow().get(&line) {
+        return by_name.get(ref_name).cloned().flatten();
+    }
+    let mut found: HashMap<String, (usize, Option<(NodeRef, bool)>)> = HashMap::new();
+    for source in sources {
+        for (name, refs) in fn_refs_of(ctx, env, source).iter() {
+            for r in refs.iter() {
+                if at_line && r.line != Some(line) {
+                    continue;
+                }
+                let entry = found.entry(name.clone()).or_default();
+                entry.0 += 1;
+                if entry.1.is_none() {
+                    if let Some(target) = node(ctx, &r.target) {
+                        if matches!(target.kind, NodeKind::Function | NodeKind::Method) {
+                            let proven = match &r.metadata {
+                                Some(metadata) => metadata.get("fnRefIdentity").and_then(Value::as_str) == Some("proven"),
+                                None => false,
+                            };
+                            entry.1 = Some((target, proven));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut by_name: HashMap<String, Option<(NodeRef, &'static str)>> = HashMap::new();
+    for (name, (count, first)) in found {
+        let answer = match first {
+            Some((target, proven)) => Some((target, if count == 1 && proven { "proven" } else { "unproven" })),
+            None => None,
+        };
+        by_name.insert(name, answer);
+    }
+    let answer = by_name.get(ref_name).cloned().flatten();
+    memo.borrow_mut().insert(line, Rc::new(by_name));
+    answer
+}
+
+/// @param facts: file facts; @param line: queried line; @param chain: enclosing functions.
+fn reference_sources(facts: &FileFacts, line: u32, chain: &[NodeRef]) -> Rc<Vec<String>> {
+    if let Some(sources) = facts.sources.borrow().get(&line) {
+        return Rc::clone(sources);
+    }
     let mut ids: Vec<String> = chain.iter().map(|n| n.id.clone()).collect();
     for n in facts.nodes.iter() {
-        if n.kind == NodeKind::File || is_fn_kind(n.kind) {
-            continue;
-        }
-        if spans(n, line) {
+        if n.kind != NodeKind::File && !is_fn_kind(n.kind) && spans(n, line) {
             ids.push(n.id.clone());
         }
     }
     ids.push(format!("file:{}", facts.file));
-    ids
+    let sources = Rc::new(ids);
+    facts.sources.borrow_mut().insert(line, Rc::clone(&sources));
+    sources
 }
 
 fn fn_refs_of(ctx: &Ctx, env: &mut Env, source: &str) -> Rc<HashMap<String, Vec<Edge>>> {
@@ -437,9 +633,8 @@ fn own_method(ctx: &Ctx, env: &mut Env, facts: &FileFacts, name: &str, chain: &[
     }
 }
 
-/// A bare name: the file's function of that name in the registration's scope. Several of one name
-/// (a `listener` per test callback) pick the one declared where the registration is, nearest before
-/// it. `Undefined` when the file defines none.
+/// A bare name: the file's function of that name in the registration's scope, or `Undefined`.
+/// @param facts: file facts; @param name: handler name; @param line: registration line; @param chain: enclosing functions.
 fn own_function(facts: &FileFacts, name: &str, line: u32, chain: &[NodeRef]) -> Tri<NodeRef> {
     let local: Vec<&NodeRef> = facts.nodes.iter().filter(|n| n.kind == NodeKind::Function && n.name == name).collect();
     if local.len() <= 1 {
@@ -449,7 +644,7 @@ fn own_function(facts: &FileFacts, name: &str, line: u32, chain: &[NodeRef]) -> 
     let mut in_scope: Vec<&NodeRef> = local
         .into_iter()
         .filter(|n| {
-            let around = fn_chain(&facts.nodes, n.start_line);
+            let around = fn_chain(facts, n.start_line);
             around.iter().find(|f| f.id != n.id).map(|f| f.id.as_str()) == scope
         })
         .collect();
@@ -696,17 +891,20 @@ fn field_class(ctx: &Ctx, env: &mut Env, owner: &Node, field: &str) -> Option<No
     cls
 }
 
-/// The identities of a receiver whose path starts with the binding `name` (then `.tail`). The
-/// innermost function that declares the name decides what it is; a name no named function declares
-/// is a local of an anonymous callback (a test's `it(() => { const r = new Receiver() … })`), a
-/// module binding or import, or a global.
+/// The identities of a receiver whose path starts with the binding `name` (then `.tail`).
+/// @param ctx: resolution context; @param env: synthesis cache; @param facts: file facts; @param site: call site; @param name: binding name; @param tail: receiver path tail.
 fn binding_keys(ctx: &Ctx, env: &mut Env, facts: &FileFacts, site: &Site, name: &str, tail: &str) -> Option<Vec<String>> {
-    for (i, func) in site.chain.iter().enumerate() {
-        let (text, start) = node_text(facts, func);
-        let doc = js_doc_before(facts, func);
-        if let Some(binding) = local_binding(text, name, doc) {
+    let mut i = 0;
+    while i < site.chain.len() {
+        let func = &site.chain[i];
+        if let Some(binding) = local_binding_in(facts, func, name, js_doc_before(facts, func)) {
+            let start = node_text(facts, func).1;
             return binding_identity(ctx, env, facts, site.index, &site.chain[i..], &func.id, start, binding, name, tail);
         }
+        while i + 1 < site.chain.len() && same_lines(&site.chain[i + 1], func) {
+            i += 1;
+        }
+        i += 1;
     }
     if let Some(decl) = anonymous_local(facts, site, name) {
         let line_end = facts.content[decl..].find('\n').map_or(facts.content.len(), |p| decl + p);
@@ -729,6 +927,7 @@ fn dotted(name: &str, tail: &str) -> String {
     }
 }
 
+#[derive(Clone)]
 enum LocalBinding {
     This,
     Field(String),
