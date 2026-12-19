@@ -522,7 +522,6 @@ fn non_whole_shadow_and_assignment_abstain_with_a_unique_decoy() {
         "use-new-ternary.js",
         "use-second-ternary.js",
         "use-annotation-ternary.ts",
-        "use-nested-decl.js",
         "use-shadow-param.js",
         "use-shadow-param-concat.js",
         "use-shadow-local.js",
@@ -532,7 +531,6 @@ fn non_whole_shadow_and_assignment_abstain_with_a_unique_decoy() {
         "use-shadow-catch.js",
         "use-shadow-forof.js",
         "use-shadow-block.js",
-        "use-shadow-nested.js",
         "use-shadow-destructured-param.js",
         "use-param-default.js",
         "use-assign.js",
@@ -547,6 +545,8 @@ fn non_whole_shadow_and_assignment_abstain_with_a_unique_decoy() {
     ] {
         assert_eq!(calls_from(&cg, file), Vec::<String>::new(), "{file}");
     }
+    assert_eq!(calls_from(&cg, "use-nested-decl.js"), ["run -> use-nested-decl.js:run::inner"]);
+    assert_eq!(calls_from(&cg, "use-shadow-nested.js"), ["outer -> use-shadow-nested.js:outer::run"]);
 }
 
 #[test]
@@ -585,7 +585,6 @@ fn non_whole_shadow_and_assignment_abstain_without_a_decoy() {
         "use-shadow-param.js",
         "use-shadow-param-concat.js",
         "use-shadow-local.js",
-        "use-shadow-nested.js",
         "use-param-default.js",
         "use-assign.js",
         "use-assign-concat.js",
@@ -593,6 +592,7 @@ fn non_whole_shadow_and_assignment_abstain_without_a_decoy() {
     ] {
         assert_eq!(calls_from(&cg, file), Vec::<String>::new(), "{file}");
     }
+    assert_eq!(calls_from(&cg, "use-shadow-nested.js"), ["outer -> use-shadow-nested.js:outer::run"]);
     for file in ["use-typed-shadow.ts", "use-new-shadow.js"] {
         assert_eq!(calls_from(&cg, file), [format!("run -> {file}:Server::listen")], "{file}");
     }
