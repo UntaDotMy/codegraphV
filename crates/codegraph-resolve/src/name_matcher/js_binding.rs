@@ -1077,6 +1077,7 @@ fn js_value_segment(file: &JsScopeFile, from: usize) -> String {
     while i < out.len() {
         let c = file.original[from + i];
         let next = file.original.get(from + i + 1).copied().unwrap_or(0);
+        let top = top;
         match stack.last_mut() {
             Some(Frame::Template) => {
                 if c == b'\\' as u16 {
@@ -1099,11 +1100,11 @@ fn js_value_segment(file: &JsScopeFile, from: usize) -> String {
                 }
             }
             Some(Frame::Code { braces, interp }) => {
-                if stack.len() == 1 && depth == 0 && matches!(c, 59 | 44 | 41 | 93 | 125) {
+                if top && depth == 0 && matches!(c, 59 | 44 | 41 | 93 | 125) {
                     out.truncate(i);
                     break;
                 }
-                if stack.len() == 1 && depth == 0 && c == b'\n' as u16 && seen {
+                if top && depth == 0 && c == b'\n' as u16 && seen {
                     let prev = out[..i].iter().rev().find(|&&x| !matches!(x, 9 | 13 | 32)).copied();
                     let next_sig = file.original[from + i + 1..].iter().find(|&&x| !matches!(x, 9 | 10 | 13 | 32)).copied();
                     let operand_end = prev.is_some_and(|x| x < 128 && ((x as u8).is_ascii_alphanumeric() || matches!(x, 36 | 41 | 93 | 125 | 39 | 34 | 96)));
@@ -1113,7 +1114,7 @@ fn js_value_segment(file: &JsScopeFile, from: usize) -> String {
                         break;
                     }
                 }
-                if stack.len() == 1 && !seen && !matches!(c, 9 | 10 | 13 | 32) {
+                if top && !seen && !matches!(c, 9 | 10 | 13 | 32) {
                     seen = true;
                     object_start = c == b'{' as u16;
                 }
@@ -1198,7 +1199,7 @@ fn js_value_segment(file: &JsScopeFile, from: usize) -> String {
                     operand = true;
                 } else if c == b'{' as u16 {
                     *braces += 1;
-                    if stack.len() == 1 {
+                    if top {
                         depth += 1;
                     }
                     operand = false;
@@ -1208,24 +1209,24 @@ fn js_value_segment(file: &JsScopeFile, from: usize) -> String {
                         stack.pop();
                     } else {
                         *braces -= 1;
-                        if stack.len() == 1 {
+                        if top {
                             depth -= 1;
                         }
                     }
                     operand = true;
                     i += 1;
-                    if object_start && stack.len() == 1 && depth == 0 {
+                    if object_start && top && depth == 0 {
                         out.truncate(i);
                         break;
                     }
                 } else if c == b'(' as u16 || c == b'[' as u16 {
-                    if stack.len() == 1 {
+                    if top {
                         depth += 1;
                     }
                     operand = false;
                     i += 1;
                 } else if c == b')' as u16 || c == b']' as u16 {
-                    if stack.len() == 1 {
+                    if top {
                         depth -= 1;
                     }
                     operand = true;
