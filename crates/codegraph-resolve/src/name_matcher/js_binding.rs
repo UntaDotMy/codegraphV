@@ -1077,7 +1077,7 @@ fn js_value_segment(file: &JsScopeFile, from: usize) -> String {
     while i < out.len() {
         let c = file.original[from + i];
         let next = file.original.get(from + i + 1).copied().unwrap_or(0);
-        let top = top;
+        let top = stack.len() == 1;
         match stack.last_mut() {
             Some(Frame::Template) => {
                 if c == b'\\' as u16 {
