@@ -1057,6 +1057,58 @@ impl<'t> Walker<'t> {
         true
     }
 
+    /// A `for`-of receiver over a one-element array of an object literal (`for (const srv of [{ listen() {…} }])`, assignment form included) owns that object's members as a declaration holding it would. False for any other head; the caller still walks the body.
+    /// @param node: the `for_in_statement` node.
+    pub(super) fn extract_for_of_object_owner(&mut self, node: Node<'t>) -> bool {
+        let mut is_of = false;
+        for i in 0..node.child_count() {
+            if node.child(i).is_some_and(|c| c.kind() == "of") {
+                is_of = true;
+            }
+        }
+        if !is_of {
+            return false;
+        }
+        let (Some(left), Some(right)) = (node.child_by_field_name("left"), node.child_by_field_name("right")) else {
+            return false;
+        };
+        let (name_node, span, kind): (Node<'t>, Node<'t>, &'static str) = if left.kind() == "identifier" {
+            (left, left, "variable")
+        } else if matches!(left.kind(), "lexical_declaration" | "variable_declaration") {
+            let Some(declarator) = left.named_child(0) else { return false };
+            if declarator.kind() != "variable_declarator" {
+                return false;
+            }
+            let Some(name_node) = declarator.child_by_field_name("name") else { return false };
+            (name_node, declarator, if self.is_const_decl(left) { "constant" } else { "variable" })
+        } else {
+            return false;
+        };
+        if name_node.kind() != "identifier" {
+            return false;
+        }
+        let mut iterable = right;
+        while iterable.kind() == "parenthesized_expression" {
+            let Some(inner) = iterable.named_child(0) else { return false };
+            iterable = inner;
+        }
+        if iterable.kind() != "array" || iterable.named_child_count() != 1 {
+            return false;
+        }
+        let Some(obj) = self.owned_object_value(iterable.named_child(0)) else { return false };
+        let name = self.text(name_node).to_string();
+        let extra = Extra {
+            docstring: crate::docstring::preceding_docstring(span, self.src),
+            signature: Some(util::init_signature(self.text(obj))),
+            is_exported: Some(false),
+            not_value_target: true,
+            ..Extra::default()
+        };
+        let Some(row) = self.create_node(kind, &name, span, extra) else { return false };
+        self.extract_owned_object_members(obj, row, kind, &name, false, false, false);
+        true
+    }
+
     /// extractAssignedObjectOwner: `window.App = {…}` / `App.utils = {…}` /
     /// `dw_page = {…}`. A plain identifier target is qualified like a
     /// declaration. A path's owner is named by its last link and qualified by

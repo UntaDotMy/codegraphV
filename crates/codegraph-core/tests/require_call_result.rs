@@ -712,3 +712,50 @@ fn non_whole_shadow_and_assignment_abstain_without_a_decoy() {
     }
     assert_eq!(calls_from(&cg, "use-object-global-shadow.js"), ["run -> use-object-global-shadow.js:run::srv::listen"]);
 }
+
+#[test]
+fn faked_backtick_inside_template_still_abstains_and_own_for_of_object_links() {
+    let factory = format!("{SERVER}function create () {{ return new Server() }}\nmodule.exports = create\n");
+    let unknown = "function create () { return makeThing() }\nmodule.exports = create\n";
+    // A backtick faked inside a string, comment or regex in an earlier interpolation
+    // must not end the template before the called require reads.
+    for (label, module, use_src) in [
+        ("decl-unknown", unknown, "const srv = `${\"`\"} ${require('./factory')()}`\nfunction run () { return srv.listen() }\n"),
+        ("decl-concat", unknown, "const srv = `${\"`\"} ${require('./fact' + 'ory')()}`\nfunction run () { return srv.listen() }\n"),
+        ("decl-known", &factory, "const srv = `${\"`\"} ${require('./factory')()}`\nfunction run () { return srv.listen() }\n"),
+        ("assign", unknown, "let srv\nsrv = `${\"`\"} ${require('./factory')()}`\nfunction run () { return srv.listen() }\n"),
+        ("global", unknown, "srv = `${\"`\"} ${require('./factory')()}`\nfunction run () { return srv.listen() }\n"),
+        ("shadow", unknown, "const srv = `${\"`\"} ${require('./factory')()}`\nfunction run (srv) { return srv.listen() }\n"),
+        ("forof", unknown, "function run () { for (const srv of [`${\"`\"} ${require('./factory')()}`]) { return srv.listen() } }\n"),
+        ("tagged", unknown, "const srv = tag`${\"`\"} ${require('./factory')()}`\nfunction run () { return srv.listen() }\n"),
+        ("single", unknown, "const srv = `${'`'} ${require('./factory')()}`\nfunction run () { return srv.listen() }\n"),
+        ("comment", unknown, "const srv = `${/* ` */ 1} ${require('./factory')()}`\nfunction run () { return srv.listen() }\n"),
+        ("regex", unknown, "const srv = `${/`/.source} ${require('./factory')()}`\nfunction run () { return srv.listen() }\n"),
+    ] {
+        let (_dir, cg) = index(&[("factory.js", module), ("other.js", DECOY), ("use.js", use_src)]);
+        assert_eq!(calls_from(&cg, "use.js"), Vec::<String>::new(), "{label}");
+    }
+    // An object literal a `for`-of receiver iterates holds its own method, even
+    // beside an unrelated or same-name called-require value.
+    for (label, module, use_src) in [
+        ("plain", &factory, "function run () { for (const srv of [{ listen () { return 1 } }]) { return srv.listen() } }\n"),
+        ("assign-form", &factory, "function run () { let srv; for (srv of [{ listen () { return 1 } }]) { return srv.listen() } }\n"),
+        ("unrelated-called", &factory, "function run () { for (const srv of [{ listen () { return 1 } }]) { return srv.listen() } }\nconst x = require('./factory')()\n"),
+        ("same-name-outer", &factory, "const srv = require('./factory')()\nfunction run () { for (const srv of [{ listen () { return 1 } }]) { return srv.listen() } }\n"),
+        ("unknown-decoy", unknown, "function run () { for (const srv of [{ listen () { return 1 } }]) { return srv.listen() } }\nconst x = require('./factory')()\n"),
+    ] {
+        let (_dir, cg) = index(&[("factory.js", module), ("other.js", DECOY), ("use.js", use_src)]);
+        assert_eq!(calls_from(&cg, "use.js"), ["run -> use.js:run::srv::listen"], "{label}");
+    }
+    // A class shadow holds no instance member; a static one still links.
+    let (_dir, cg) = index(&[
+        ("factory.js", &factory),
+        ("use.js", "const srv = `${require('./factory')()}`\nfunction run () { class srv { listen () { return 1 } } return srv.listen() }\n"),
+    ]);
+    assert_eq!(calls_from(&cg, "use.js"), Vec::<String>::new(), "class-instance-shadow");
+    let (_dir, cg) = index(&[
+        ("factory.js", &factory),
+        ("use.js", "const srv = `${require('./factory')()}`\nfunction run () { class srv { static listen () { return 1 } } return srv.listen() }\n"),
+    ]);
+    assert_eq!(calls_from(&cg, "use.js"), ["run -> use.js:srv::listen"], "class-static-shadow");
+}

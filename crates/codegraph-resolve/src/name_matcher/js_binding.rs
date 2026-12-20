@@ -1053,42 +1053,187 @@ fn js_called_require_whole(file: &JsScopeFile, close: usize, open_parens: usize)
     }
 }
 
-/// A value segment with template interiors restored from the original (blanking removes `${…}` too), so a called require inside one reads; faked backticks stay blanked.
+/// A value segment read on the original source with string, comment, regex and template-literal text blanked but template interpolations kept as code, so a called require inside one reads and a backtick faked inside a string, comment or regex cannot end the template early.
 /// @param file: scope file; @param from: start unit offset; @param to: end unit offset.
 fn js_value_segment(file: &JsScopeFile, from: usize, to: usize) -> String {
-    if !(from..to).any(|i| file.units[i] == b'`' as u16) {
-        return file.slice(from, to).to_string();
+    let end = to.min(file.original.len());
+    let mut out: Vec<u16> = file.original[from.min(end)..end].to_vec();
+    // Frame: template text, or code with its brace depth and whether a `}` returns to template text.
+    enum Frame {
+        Template,
+        Code { braces: i32, interp: bool },
     }
-    let mut out = String::new();
-    let mut at = from;
-    while at < to {
-        let Some(open) = (at..to).find(|&i| file.units[i] == b'`' as u16) else {
-            out.push_str(file.slice(at, to));
-            break;
-        };
-        out.push_str(file.slice(at, open));
-        let Some(close) = (open + 1..to).find(|&i| file.units[i] == b'`' as u16) else {
-            out.push_str(file.slice(open, to));
-            break;
-        };
-        out.push('`');
-        out.push_str(&file.slice_original(open + 1, close));
-        out.push('`');
-        at = close + 1;
+    let mut stack = vec![Frame::Code { braces: 0, interp: false }];
+    let mut operand = false;
+    let mut i = 0usize;
+    let blank = |out: &mut Vec<u16>, at: usize| {
+        if out[at] != b'\n' as u16 {
+            out[at] = b' ' as u16;
+        }
+    };
+    while i < out.len() {
+        let c = file.original[from + i];
+        let next = file.original.get(from + i + 1).copied().unwrap_or(0);
+        match stack.last_mut() {
+            Some(Frame::Template) => {
+                if c == b'\\' as u16 {
+                    blank(&mut out, i);
+                    if i + 1 < out.len() {
+                        blank(&mut out, i + 1);
+                    }
+                    i += 2;
+                } else if c == b'`' as u16 {
+                    stack.pop();
+                    operand = true;
+                    i += 1;
+                } else if c == b'$' as u16 && next == b'{' as u16 {
+                    stack.push(Frame::Code { braces: 0, interp: true });
+                    operand = false;
+                    i += 2;
+                } else {
+                    blank(&mut out, i);
+                    i += 1;
+                }
+            }
+            Some(Frame::Code { braces, interp }) => {
+                if c == b'/' as u16 && next == b'/' as u16 {
+                    while i < out.len() && file.original[from + i] != b'\n' as u16 {
+                        blank(&mut out, i);
+                        i += 1;
+                    }
+                } else if c == b'/' as u16 && next == b'*' as u16 {
+                    blank(&mut out, i);
+                    if i + 1 < out.len() {
+                        blank(&mut out, i + 1);
+                    }
+                    i += 2;
+                    while i < out.len() {
+                        let (a, b) = (file.original[from + i], file.original.get(from + i + 1).copied().unwrap_or(0));
+                        blank(&mut out, i);
+                        i += 1;
+                        if a == b'*' as u16 && b == b'/' as u16 {
+                            if i < out.len() {
+                                blank(&mut out, i);
+                                i += 1;
+                            }
+                            break;
+                        }
+                    }
+                } else if c == b'\'' as u16 || c == b'"' as u16 {
+                    i += 1;
+                    while i < out.len() {
+                        let a = file.original[from + i];
+                        if a == b'\\' as u16 {
+                            blank(&mut out, i);
+                            if i + 1 < out.len() {
+                                blank(&mut out, i + 1);
+                            }
+                            i += 2;
+                            continue;
+                        }
+                        if a == c {
+                            i += 1;
+                            break;
+                        }
+                        if a == b'\n' as u16 {
+                            break;
+                        }
+                        blank(&mut out, i);
+                        i += 1;
+                    }
+                    operand = true;
+                } else if c == b'`' as u16 {
+                    stack.push(Frame::Template);
+                    i += 1;
+                } else if c == b'/' as u16 && !operand {
+                    // A regex literal where an operand cannot precede it: blank its body.
+                    i += 1;
+                    let mut in_class = false;
+                    while i < out.len() {
+                        let a = file.original[from + i];
+                        if a == b'\\' as u16 {
+                            blank(&mut out, i);
+                            if i + 1 < out.len() {
+                                blank(&mut out, i + 1);
+                            }
+                            i += 2;
+                            continue;
+                        }
+                        if a == b'\n' as u16 {
+                            break;
+                        }
+                        if a == b'[' as u16 {
+                            in_class = true;
+                        }
+                        if a == b']' as u16 {
+                            in_class = false;
+                        }
+                        if a == b'/' as u16 && !in_class {
+                            i += 1;
+                            break;
+                        }
+                        blank(&mut out, i);
+                        i += 1;
+                    }
+                    operand = true;
+                } else if c == b'{' as u16 {
+                    *braces += 1;
+                    operand = false;
+                    i += 1;
+                } else if c == b'}' as u16 {
+                    if *interp && *braces == 0 {
+                        stack.pop();
+                    } else {
+                        *braces -= 1;
+                    }
+                    operand = true;
+                    i += 1;
+                } else {
+                    if c == b')' as u16 || c == b']' as u16 {
+                        operand = true;
+                    } else if c.is_ascii() && ((c as u8).is_ascii_alphanumeric() || c == b'_' as u16 || c == b'$' as u16) {
+                        operand = true;
+                    } else if !matches!(c, 9 | 10 | 13 | 32) {
+                        operand = false;
+                    }
+                    i += 1;
+                }
+            }
+            None => break,
+        }
     }
-    out
+    String::from_utf16_lossy(&out)
+}
+
+/// Whether the class written at `class_at` has a static member `method`: `None` when it extends another class or its body cannot be read, so an inherited static is never ruled out.
+/// @param file: scope file; @param class_at: unit offset of `class`; @param method: member name.
+fn js_class_static_member(file: &JsScopeFile, class_at: usize, method: &str) -> Option<bool> {
+    let open = (class_at..file.units.len()).find(|&i| file.units[i] == b'{' as u16)?;
+    if re!(r"\bextends\b").is_match(file.slice(class_at, open)) {
+        return None;
+    }
+    let body = file.slice(open, js_block_end(&file.units, open + 1));
+    let pattern = Re::cached(
+        &format!(r"(?<![\w$.])static(?![\w$]){JS_GAP}(?:async(?![\w$]){JS_GAP}|get(?![\w$]){JS_GAP}|set(?![\w$]){JS_GAP}|\*{JS_GAP})?{}(?![\w$]){JS_GAP}(?:\(|=|;)", escape_regex(method)),
+        "",
+    );
+    Some(pattern.is_match(body))
 }
 
 /// Whether a receiver with no whole called-require declaration still holds or is shadowed by a called-require value: a non-whole declaration, an assignment (a declaration-less global or `for`-of/`in` one included), or another binding of the name, so it abstains rather than name-guessing; a typed, object-literal, class, or plain-import value of its own is left to its own reader.
-/// @param receiver: local name; @param file: scope file; @param sites: binding sites; @param current: site in scope at the call, if any.
-fn js_called_require_abstains(receiver: &str, file: &JsScopeFile, sites: &[Site], current: Option<usize>) -> bool {
+/// @param receiver: local name; @param method: called member; @param file: scope file; @param sites: binding sites; @param current: site in scope at the call, if any.
+fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, sites: &[Site], current: Option<usize>) -> bool {
+    // A class receiver holds no instance member: only a static one links by its own value.
+    if let Some(i) = current {
+        if sites[i].kind == SiteKind::Function && file.slice(sites[i].at, sites[i].at + 5) == "class" {
+            let proto = Re::cached(&format!(r"(?<![\w$.]){}(?![\w$]){JS_GAP}\.{JS_GAP}prototype(?![\w$]){JS_GAP}\.{JS_GAP}{}(?![\w$])", escape_regex(receiver), escape_regex(method)), "");
+            return js_class_static_member(file, sites[i].at, method) == Some(false) && !proto.is_match(&file.code);
+        }
+    }
     const REQUIRE: [u16; 7] = [b'r' as u16, b'e' as u16, b'q' as u16, b'u' as u16, b'i' as u16, b'r' as u16, b'e' as u16];
     if !file.original.windows(7).any(|w| w == REQUIRE)
         || current.is_some_and(|i| js_binding_reading(receiver, &sites[i], file).is_some())
     {
-        return false;
-    }
-    if current.is_some_and(|i| sites[i].kind == SiteKind::Function && file.slice(sites[i].at, sites[i].at + 5) == "class") {
         return false;
     }
     let arg = r#"(?:'[^'\n]*'|"[^"\n]*"|`(?:[^`\\]|\\.|\$\{[^{}]*\})*`|/\*[\s\S]*?\*/|//[^\n]*\n|\((?:'[^'\n]*'|"[^"\n]*"|`(?:[^`\\]|\\.|\$\{[^{}]*\})*`|/\*[\s\S]*?\*/|//[^\n]*\n|[^()'"`/]|/(?![*/])|\([^()]*\))*\)|[^()'"`/]+|/(?![*/]))"#;
@@ -1140,16 +1285,48 @@ fn js_called_require_abstains(receiver: &str, file: &JsScopeFile, sites: &[Site]
                 name_at == sites[i].at || js_binding_at(receiver, file, name_at).is_some_and(|(_, j)| j == i)
             });
             let has_called = called.is_match(&segment);
-            if tied
-                && kind <= 1
-                && ((segment.trim_start().starts_with('{')
-                    && re!(r"[A-Za-z_$][\w$]*\s*(?:\([^)]*\)\s*\{|:\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>))")
-                        .is_match(&segment))
-                    || re!(r"^class\b").is_match(segment.trim_start())
-                    || (!has_called && js_import_binding_value(&segment, true)))
-            {
-                own_value = true;
-                continue;
+            if tied && matches!(kind, 0 | 1 | 3 | 5) {
+                let trimmed = segment.trim_start();
+                if re!(r"^class\b").is_match(trimmed) {
+                    let class_at = value_at + (segment.len() - trimmed.len());
+                    if js_class_static_member(file, class_at, method) == Some(false) {
+                        return true;
+                    }
+                    own_value = true;
+                    continue;
+                }
+                // A `for`-of receiver over a one-element array of an object literal holds that object.
+                let object = if matches!(kind, 3 | 5) {
+                    trimmed.strip_prefix('[').map(str::trim_start).filter(|rest| {
+                        rest.starts_with('{') && {
+                            let mut depth = 0i32;
+                            let mut close = None;
+                            for (at, ch) in rest.char_indices() {
+                                match ch {
+                                    '{' | '[' | '(' => depth += 1,
+                                    '}' | ']' | ')' => {
+                                        depth -= 1;
+                                        if depth == 0 {
+                                            close = Some(at + ch.len_utf8());
+                                            break;
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            close.is_some_and(|at| rest[at..].trim_start().starts_with(']'))
+                        }
+                    })
+                } else {
+                    trimmed.starts_with('{').then_some(trimmed)
+                };
+                if object.is_some_and(|object| {
+                    re!(r"[A-Za-z_$][\w$]*\s*(?:\([^)]*\)\s*\{|:\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>))").is_match(object)
+                }) || (kind <= 1 && !has_called && js_import_binding_value(&segment, true))
+                {
+                    own_value = true;
+                    continue;
+                }
             }
             if !has_called {
                 continue;
@@ -1166,18 +1343,18 @@ fn js_called_require_abstains(receiver: &str, file: &JsScopeFile, sites: &[Site]
 }
 
 /// The called-require declaration binding `receiver` where `r` is written (upstream 19f906a7): head read across blank/comment lines to 512 lines, then abstained; a concatenated or computed specifier, a non-whole, template-wrapped, parenthesised, assigned (global and `for`-of included), or shadowed called-require value abstains without name guessing; arguments and tail on blanked code uncapped.
-/// @param receiver: receiver name; @param r: call reference; @param ctx: context.
-pub fn js_receiver_called_require(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<CalledRequire> {
+/// @param receiver: receiver name; @param method: called member; @param r: call reference; @param ctx: context.
+pub fn js_receiver_called_require(receiver: &str, method: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<CalledRequire> {
     let file = js_scope_file(&r.file_path, ctx)?;
     let line_start = file.line_starts.get((r.line as usize).wrapping_sub(1)).copied().unwrap_or(file.units.len());
     let offset = line_start + r.column as usize;
     let Some((sites, i)) = js_binding_at(receiver, &file, offset) else {
-        return js_called_require_abstains(receiver, &file, &[], None)
+        return js_called_require_abstains(receiver, method, &file, &[], None)
             .then(|| CalledRequire { specifier: String::new(), member: Some(String::new()), whole: false });
     };
     let site = &sites[i];
     if !matches!(site.kind, SiteKind::Declaration | SiteKind::Other) || site.at > offset {
-        return js_called_require_abstains(receiver, &file, &sites, Some(i))
+        return js_called_require_abstains(receiver, method, &file, &sites, Some(i))
             .then(|| CalledRequire { specifier: String::new(), member: Some(String::new()), whole: false });
     }
     let source = ctx.read_file(&r.file_path)?;
@@ -1292,7 +1469,7 @@ pub fn js_receiver_called_require(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) 
         }
     }
     if candidates.is_empty() {
-        return js_called_require_abstains(receiver, &file, &sites, Some(i))
+        return js_called_require_abstains(receiver, method, &file, &sites, Some(i))
             .then(|| CalledRequire { specifier: String::new(), member: Some(String::new()), whole: false });
     }
     let ambiguous = candidates.iter().any(|(_, other, _)| {

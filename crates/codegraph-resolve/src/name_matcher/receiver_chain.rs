@@ -2411,9 +2411,9 @@ fn module_factory_type(module: &str, r: &UnresolvedRef, ctx: &Ctx, depth: usize,
 }
 
 /// Type of a called-require local (upstream 19f906a7); a non-whole, member-called, package, or unknown result abstains, never name-guesses.
-/// @param receiver: local name; @param r: reference; @param ctx: context.
-fn called_require_type(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Typed> {
-    let Some(called) = js_receiver_called_require(receiver, r, ctx) else {
+/// @param receiver: local name; @param method: called member; @param r: reference; @param ctx: context.
+fn called_require_type(receiver: &str, method: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Typed> {
+    let Some(called) = js_receiver_called_require(receiver, method, r, ctx) else {
         return Tri::Undefined;
     };
     if !called.whole || called.member.is_some() || !called.specifier.starts_with('.') {
@@ -2436,7 +2436,7 @@ pub fn match_ts_local_propagated_call(
     if !is_ts_family(r.language) || !re!(r"^[A-Za-z_$][\w$]*$").is_match(receiver) {
         return Tri::Undefined;
     }
-    match called_require_type(receiver, r, ctx) {
+    match called_require_type(receiver, method, r, ctx) {
         Tri::Value(typed) => return resolve_on_typed(&typed, method, r, ctx),
         Tri::Null => return Tri::Null,
         Tri::Undefined => {}

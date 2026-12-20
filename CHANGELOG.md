@@ -105,8 +105,15 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   member the module does not export (`require('./app').nope`,
   `require('./app')['nope']`), a bracket member with a non-static key, and a
   plain require with any other computed specifier may still link the local
-  constant that holds it rather than the module. Re-index projects after
-  upgrading.
+  constant that holds it rather than the module. A backtick faked inside a
+  string, comment or regex in an earlier template interpolation no longer
+  ends the template before a wrapped called require reads, so that result
+  abstains as the plain wrapped form does. A `for`-of receiver iterating a
+  one-element array of an object literal (`for (const srv of
+  [{ listen() {} }])`, assignment form included) owns that object's
+  members and links by them, and a class that shadows a called-require
+  receiver links only its static members, never an instance method.
+  Re-index projects after upgrading.
 - A background daemon now exits once the project it serves is gone (upstream
   `96abf099`): a removed git worktree or deleted project folder no longer keeps
   its watcher, index and endpoint record alive until the last client leaves
@@ -140,6 +147,16 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Binary size and memory budget gate in the Rust PR workflow
+  (`scripts/check_binary_budget.py` with tests): deterministic
+  size and gzip ceilings, plus peak-RSS ceilings for indexing and
+  broad explore on the deterministic 500-file `corpus-v1` fixture.
+  Ceilings are regression ceilings from the
+  18 December 2026 measured baseline (Linux binary 77,656,128
+  bytes; index peak RSS median 217,236 KiB, broad-explore median
+  52,128 KiB, n=3 each); the budget tiers in
+  `docs/benchmarks/binary-memory-budget.md` were approved by the
+  owner on 20 December 2026.
 - Silent 18-second product video on the documentation-site landing hero and
   in the README, where the poster links to the Pages-hosted MP4: callers,
   callees and impact answered from the index, with compact MCP discovery
