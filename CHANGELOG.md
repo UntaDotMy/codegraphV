@@ -108,9 +108,9 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   constant that holds it rather than the module. A backtick faked inside a
   string, comment or regex in an earlier template interpolation no longer
   ends the template before a wrapped called require reads, so that result
-  abstains as the plain wrapped form does. A `for`-of receiver iterating a
-  one-element array of an object literal (`for (const srv of
-  [{ listen() {} }])`, assignment form included) owns that object's
+  abstains as the plain wrapped form does. A `for`-of receiver iterating an
+  array of object literals (`for (const srv of
+  [{ listen() {} }])`, assignment form included) owns those objects'
   members and links by them, and a class that shadows a called-require
   receiver links only its static members, never an instance method.
   Re-index projects after upgrading.

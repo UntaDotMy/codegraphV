@@ -1053,7 +1053,7 @@ impl<'t> Walker<'t> {
         true
     }
 
-    /// A `for`-of receiver over a one-element array of an object literal owns that object's members as a declaration holding it would; false for any other head, and the caller still walks the body.
+    /// A `for`-of receiver over an array of object literals owns that object's members as a declaration holding it would; false for any other head, and the caller still walks the body.
     /// @param node: the `for_in_statement` node.
     pub(super) fn extract_for_of_object_owner(&mut self, node: Node<'t>) -> bool {
         let mut is_of = false;
@@ -1088,20 +1088,26 @@ impl<'t> Walker<'t> {
             let Some(inner) = iterable.named_child(0) else { return false };
             iterable = inner;
         }
-        if iterable.kind() != "array" || iterable.named_child_count() != 1 {
+        if iterable.kind() != "array" || iterable.named_child_count() == 0 {
             return false;
         }
-        let Some(obj) = self.owned_object_value(iterable.named_child(0)) else { return false };
+        let mut objects = Vec::new();
+        for i in 0..iterable.named_child_count() {
+            let Some(obj) = self.owned_object_value(iterable.named_child(i)) else { return false };
+            objects.push(obj);
+        }
         let name = self.text(name_node).to_string();
-        let extra = Extra {
-            docstring: crate::docstring::preceding_docstring(span, self.src),
-            signature: Some(util::init_signature(self.text(obj))),
-            is_exported: Some(false),
-            not_value_target: true,
-            ..Extra::default()
-        };
-        let Some(row) = self.create_node(kind, &name, iterable, extra) else { return false };
-        self.extract_owned_object_members(obj, row, kind, &name, false, false, false);
+        for obj in objects {
+            let extra = Extra {
+                docstring: crate::docstring::preceding_docstring(span, self.src),
+                signature: Some(util::init_signature(self.text(obj))),
+                is_exported: Some(false),
+                not_value_target: true,
+                ..Extra::default()
+            };
+            let Some(row) = self.create_node(kind, &name, obj, extra) else { return false };
+            self.extract_owned_object_members(obj, row, kind, &name, false, false, false);
+        }
         true
     }
 

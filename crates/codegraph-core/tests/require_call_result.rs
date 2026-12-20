@@ -753,5 +753,20 @@ fn faked_backtick_inside_template_still_abstains_and_own_for_of_object_links() {
         ("use.js", "const srv = `${require('./factory')()}`\nfunction run () { class srv { static listen () { return 1 } } return srv.listen() }\n"),
     ]);
     assert_eq!(calls_from(&cg, "use.js"), ["run -> use.js:run::srv::listen"], "class-static-shadow");
+    let (_dir, cg) = index(&[
+        ("factory.js", &factory),
+        ("use.js", "function run () { for (const srv of [{ listen () { return 1 } }, { listen () { return 2 } }]) { return srv.listen() } }\n"),
+    ]);
+    assert_eq!(calls_from(&cg, "use.js"), ["run -> use.js:run::srv::listen"], "own-object-forof-multi");
+    let (_dir, cg) = index(&[
+        ("factory.js", &factory),
+        ("use.js", "const srv = class { listen () { return 1 } }\nfunction run () { return srv.listen() }\n"),
+    ]);
+    assert_eq!(calls_from(&cg, "use.js"), Vec::<String>::new(), "class-expression-instance");
+    let (_dir, cg) = index(&[
+        ("factory.js", &factory),
+        ("use.js", "function run () { class srv {} srv.prototype.listen = function () { return 1 }; return srv.listen() }\n"),
+    ]);
+    assert_eq!(calls_from(&cg, "use.js"), Vec::<String>::new(), "class-prototype");
 }
 

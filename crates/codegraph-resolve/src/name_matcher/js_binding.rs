@@ -1263,13 +1263,28 @@ fn js_class_static_member(file: &JsScopeFile, class_at: usize, method: &str) -> 
     Some(pattern.is_match(body))
 }
 
+/// Whether a class receiver abstains for `method`: no static member and no static assignment of it, so an instance or prototype method never links from the class itself.
+/// @param file: scope file; @param receiver: local name; @param method: called member; @param class_at: unit offset of `class`.
+fn js_class_receiver_abstains(file: &JsScopeFile, receiver: &str, method: &str, class_at: usize) -> bool {
+    let assigned = Re::cached(&format!(r"(?<![\w$.]){}(?![\w$]){JS_GAP}\.{JS_GAP}{}(?![\w$]){JS_GAP}=(?![=>])", escape_regex(receiver), escape_regex(method)), "");
+    js_class_static_member(file, class_at, method) == Some(false) && !assigned.is_match(&file.code)
+}
+
 /// Whether a receiver with no whole called-require declaration still holds or is shadowed by a called-require value: a non-whole declaration, an assignment (a declaration-less global or `for`-of/`in` one included), or another binding of the name, so it abstains rather than name-guessing; a typed, object-literal, class, or plain-import value of its own is left to its own reader.
 /// @param receiver: local name; @param method: called member; @param file: scope file; @param sites: binding sites; @param current: site in scope at the call, if any.
 fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, sites: &[Site], current: Option<usize>) -> bool {
     if let Some(i) = current {
         if sites[i].kind == SiteKind::Function && file.slice(sites[i].at, sites[i].at + 5) == "class" {
-            let proto = Re::cached(&format!(r"(?<![\w$.]){}(?![\w$]){JS_GAP}\.{JS_GAP}prototype(?![\w$]){JS_GAP}\.{JS_GAP}{}(?![\w$])", escape_regex(receiver), escape_regex(method)), "");
-            return js_class_static_member(file, sites[i].at, method) == Some(false) && !proto.is_match(&file.code);
+            return js_class_receiver_abstains(file, receiver, method, sites[i].at);
+        }
+        if matches!(sites[i].kind, SiteKind::Declaration | SiteKind::Other) {
+            let declared = js_declared_names(file);
+            if let Some(value) = declared.get(receiver).and_then(|names| names.iter().find(|d| d.at == sites[i].at)).and_then(|d| d.value) {
+                let head = file.slice(value, value + 200);
+                if let Some(class_at) = head.find("class").filter(|at| head[..*at].trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '(')).is_empty()) {
+                    return js_class_receiver_abstains(file, receiver, method, value + class_at);
+                }
+            }
         }
     }
     const REQUIRE: [u16; 7] = [b'r' as u16, b'e' as u16, b'q' as u16, b'u' as u16, b'i' as u16, b'r' as u16, b'e' as u16];
@@ -1331,7 +1346,7 @@ fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, 
                 let trimmed = segment.trim_start();
                 if re!(r"^class\b").is_match(trimmed) {
                     let class_at = value_at + (segment.len() - trimmed.len());
-                    if js_class_static_member(file, class_at, method) == Some(false) {
+                    if js_class_receiver_abstains(file, receiver, method, class_at) {
                         return true;
                     }
                     own_value = true;
@@ -1355,7 +1370,7 @@ fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, 
                                     _ => {}
                                 }
                             }
-                            close.is_some_and(|at| rest[at..].trim_start().starts_with(']'))
+                            close.is_some_and(|at| rest[at..].trim_start().starts_with([']', ',']))
                         }
                     })
                 } else {
