@@ -1060,17 +1060,19 @@ fn js_blank_unit(out: &mut [u16], at: usize) {
     }
 }
 
-/// A value segment read on the original source with string, comment, regex and template-literal text blanked but template interpolations kept as code, so a called require inside one reads and a backtick faked inside a string, comment or regex cannot end the template early.
-/// @param file: scope file; @param from: start unit offset; @param to: end unit offset.
-fn js_value_segment(file: &JsScopeFile, from: usize, to: usize) -> String {
-    let end = to.min(file.original.len());
-    let mut out: Vec<u16> = file.original[from.min(end)..end].to_vec();
+/// The value segment starting at `from`, read on the original source with string, comment, regex and template-literal text blanked but template interpolations kept as code, ending at its terminator, so a called require inside one reads and a backtick faked inside a string, comment or regex cannot end the template early.
+/// @param file: scope file; @param from: start unit offset.
+fn js_value_segment(file: &JsScopeFile, from: usize) -> String {
+    let mut out: Vec<u16> = file.original[from.min(file.original.len())..].to_vec();
     enum Frame {
         Template,
         Code { braces: i32, interp: bool },
     }
     let mut stack = vec![Frame::Code { braces: 0, interp: false }];
     let mut operand = false;
+    let mut depth = 0i32;
+    let mut seen = false;
+    let mut object_start = false;
     let mut i = 0usize;
     while i < out.len() {
         let c = file.original[from + i];
@@ -1097,6 +1099,24 @@ fn js_value_segment(file: &JsScopeFile, from: usize, to: usize) -> String {
                 }
             }
             Some(Frame::Code { braces, interp }) => {
+                if stack.len() == 1 && depth == 0 && matches!(c, 59 | 44 | 41 | 93 | 125) {
+                    out.truncate(i);
+                    break;
+                }
+                if stack.len() == 1 && depth == 0 && c == b'\n' as u16 && seen {
+                    let prev = out[..i].iter().rev().find(|&&x| !matches!(x, 9 | 13 | 32)).copied();
+                    let next_sig = file.original[from + i + 1..].iter().find(|&&x| !matches!(x, 9 | 10 | 13 | 32)).copied();
+                    let operand_end = prev.is_some_and(|x| x < 128 && ((x as u8).is_ascii_alphanumeric() || matches!(x, 36 | 41 | 93 | 125 | 39 | 34 | 96)));
+                    let operand_start = next_sig.is_none_or(|x| x < 128 && ((x as u8).is_ascii_alphanumeric() || matches!(x, 36 | 39 | 34 | 96)));
+                    if operand_end && operand_start {
+                        out.truncate(i);
+                        break;
+                    }
+                }
+                if stack.len() == 1 && !seen && !matches!(c, 9 | 10 | 13 | 32) {
+                    seen = true;
+                    object_start = c == b'{' as u16;
+                }
                 if c == b'/' as u16 && next == b'/' as u16 {
                     while i < out.len() && file.original[from + i] != b'\n' as u16 {
                         js_blank_unit(&mut out, i);
@@ -1178,6 +1198,9 @@ fn js_value_segment(file: &JsScopeFile, from: usize, to: usize) -> String {
                     operand = true;
                 } else if c == b'{' as u16 {
                     *braces += 1;
+                    if stack.len() == 1 {
+                        depth += 1;
+                    }
                     operand = false;
                     i += 1;
                 } else if c == b'}' as u16 {
@@ -1185,6 +1208,25 @@ fn js_value_segment(file: &JsScopeFile, from: usize, to: usize) -> String {
                         stack.pop();
                     } else {
                         *braces -= 1;
+                        if stack.len() == 1 {
+                            depth -= 1;
+                        }
+                    }
+                    operand = true;
+                    i += 1;
+                    if object_start && stack.len() == 1 && depth == 0 {
+                        out.truncate(i);
+                        break;
+                    }
+                } else if c == b'(' as u16 || c == b'[' as u16 {
+                    if stack.len() == 1 {
+                        depth += 1;
+                    }
+                    operand = false;
+                    i += 1;
+                } else if c == b')' as u16 || c == b']' as u16 {
+                    if stack.len() == 1 {
+                        depth -= 1;
                     }
                     operand = true;
                     i += 1;
@@ -1279,7 +1321,7 @@ fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, 
             let (Some(name), Some(whole)) = (m.get(1), m.get(0)) else { continue };
             let name_at = file.unit(name.start());
             let value_at = file.unit(whole.end());
-            let segment = js_value_segment(file, value_at, js_body_end(&file.units, value_at));
+            let segment = js_value_segment(file, value_at);
             let tied = current.is_some_and(|i| {
                 name_at == sites[i].at || js_binding_at(receiver, file, name_at).is_some_and(|(_, j)| j == i)
             });

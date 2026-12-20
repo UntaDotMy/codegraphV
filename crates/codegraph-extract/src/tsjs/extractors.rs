@@ -997,12 +997,8 @@ impl<'t> Walker<'t> {
         self.stack.extend(rest);
     }
 
-    /// extractOwnedObjectMembers: each function member becomes its own node,
-    /// qualified under the owner (at file scope for one on the global object).
-    /// Every other member runs where the literal is written: under the owner
-    /// for a module-scope declaration (`values_under_owner`, #693), under the
-    /// enclosing scope for a local or an assignment. The literal's shorthand
-    /// members go to the function-as-value capture the same way.
+    /// extractOwnedObjectMembers: each function member becomes its own node qualified under the owner; other members run where the literal is written.
+    /// @param obj: object literal; @param row: owner row; @param kind: owner kind; @param name: owner name; @param values_under_owner: values run under the owner; @param global: global owner; @param exported: exported members; @param node: assignment or for-of node; @param module_level: at module level; @param declarator: declarator node.
     #[allow(clippy::too_many_arguments)]
     fn extract_owned_object_members(&mut self, obj: Node<'t>, row: u32, kind: &'static str, name: &str, values_under_owner: bool, global: bool, exported: bool) {
         let held = values_under_owner.then(|| self.enter_owner(row, kind, name, global));
