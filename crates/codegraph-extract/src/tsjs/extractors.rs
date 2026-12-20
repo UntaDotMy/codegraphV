@@ -1100,7 +1100,7 @@ impl<'t> Walker<'t> {
             not_value_target: true,
             ..Extra::default()
         };
-        let Some(row) = self.create_node(kind, &name, span, extra) else { return false };
+        let Some(row) = self.create_node(kind, &name, iterable, extra) else { return false };
         self.extract_owned_object_members(obj, row, kind, &name, false, false, false);
         true
     }
