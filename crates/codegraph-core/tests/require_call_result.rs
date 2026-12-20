@@ -752,6 +752,6 @@ fn faked_backtick_inside_template_still_abstains_and_own_for_of_object_links() {
         ("factory.js", &factory),
         ("use.js", "const srv = `${require('./factory')()}`\nfunction run () { class srv { static listen () { return 1 } } return srv.listen() }\n"),
     ]);
-    assert_eq!(calls_from(&cg, "use.js"), ["run -> use.js:srv::listen"], "class-static-shadow");
+    assert_eq!(calls_from(&cg, "use.js"), ["run -> use.js:run::srv::listen"], "class-static-shadow");
 }
 
