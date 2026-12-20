@@ -732,6 +732,7 @@ impl<'t> Walker<'t> {
 
     // --- the dispatcher (visitNode) --------------------------------------------
 
+    /// Walk one node at module level. @param node: node to walk.
     fn visit_node(&mut self, node: Node<'t>) {
         stack_guard!();
         if self.variant.is_cf() {
@@ -854,6 +855,7 @@ impl<'t> Walker<'t> {
         self.visit_for_calls_and_structure(body);
     }
 
+    /// Walk one node inside a function body. @param node: node to walk.
     fn visit_for_calls_and_structure(&mut self, node: Node<'t>) {
         stack_guard!();
         if self.variant.is_cf() {

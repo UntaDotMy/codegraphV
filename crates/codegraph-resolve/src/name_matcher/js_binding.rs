@@ -1053,12 +1053,18 @@ fn js_called_require_whole(file: &JsScopeFile, close: usize, open_parens: usize)
     }
 }
 
+/// Blank one unit of a value segment, keeping newlines. @param out: segment units; @param at: unit index.
+fn js_blank_unit(out: &mut [u16], at: usize) {
+    if out[at] != b'\n' as u16 {
+        out[at] = b' ' as u16;
+    }
+}
+
 /// A value segment read on the original source with string, comment, regex and template-literal text blanked but template interpolations kept as code, so a called require inside one reads and a backtick faked inside a string, comment or regex cannot end the template early.
 /// @param file: scope file; @param from: start unit offset; @param to: end unit offset.
 fn js_value_segment(file: &JsScopeFile, from: usize, to: usize) -> String {
     let end = to.min(file.original.len());
     let mut out: Vec<u16> = file.original[from.min(end)..end].to_vec();
-    // Frame: template text, or code with its brace depth and whether a `}` returns to template text.
     enum Frame {
         Template,
         Code { braces: i32, interp: bool },
@@ -1066,20 +1072,15 @@ fn js_value_segment(file: &JsScopeFile, from: usize, to: usize) -> String {
     let mut stack = vec![Frame::Code { braces: 0, interp: false }];
     let mut operand = false;
     let mut i = 0usize;
-    let blank = |out: &mut Vec<u16>, at: usize| {
-        if out[at] != b'\n' as u16 {
-            out[at] = b' ' as u16;
-        }
-    };
     while i < out.len() {
         let c = file.original[from + i];
         let next = file.original.get(from + i + 1).copied().unwrap_or(0);
         match stack.last_mut() {
             Some(Frame::Template) => {
                 if c == b'\\' as u16 {
-                    blank(&mut out, i);
+                    js_blank_unit(&mut out, i);
                     if i + 1 < out.len() {
-                        blank(&mut out, i + 1);
+                        js_blank_unit(&mut out, i + 1);
                     }
                     i += 2;
                 } else if c == b'`' as u16 {
@@ -1091,29 +1092,29 @@ fn js_value_segment(file: &JsScopeFile, from: usize, to: usize) -> String {
                     operand = false;
                     i += 2;
                 } else {
-                    blank(&mut out, i);
+                    js_blank_unit(&mut out, i);
                     i += 1;
                 }
             }
             Some(Frame::Code { braces, interp }) => {
                 if c == b'/' as u16 && next == b'/' as u16 {
                     while i < out.len() && file.original[from + i] != b'\n' as u16 {
-                        blank(&mut out, i);
+                        js_blank_unit(&mut out, i);
                         i += 1;
                     }
                 } else if c == b'/' as u16 && next == b'*' as u16 {
-                    blank(&mut out, i);
+                    js_blank_unit(&mut out, i);
                     if i + 1 < out.len() {
-                        blank(&mut out, i + 1);
+                        js_blank_unit(&mut out, i + 1);
                     }
                     i += 2;
                     while i < out.len() {
                         let (a, b) = (file.original[from + i], file.original.get(from + i + 1).copied().unwrap_or(0));
-                        blank(&mut out, i);
+                        js_blank_unit(&mut out, i);
                         i += 1;
                         if a == b'*' as u16 && b == b'/' as u16 {
                             if i < out.len() {
-                                blank(&mut out, i);
+                                js_blank_unit(&mut out, i);
                                 i += 1;
                             }
                             break;
@@ -1124,9 +1125,9 @@ fn js_value_segment(file: &JsScopeFile, from: usize, to: usize) -> String {
                     while i < out.len() {
                         let a = file.original[from + i];
                         if a == b'\\' as u16 {
-                            blank(&mut out, i);
+                            js_blank_unit(&mut out, i);
                             if i + 1 < out.len() {
-                                blank(&mut out, i + 1);
+                                js_blank_unit(&mut out, i + 1);
                             }
                             i += 2;
                             continue;
@@ -1138,7 +1139,7 @@ fn js_value_segment(file: &JsScopeFile, from: usize, to: usize) -> String {
                         if a == b'\n' as u16 {
                             break;
                         }
-                        blank(&mut out, i);
+                        js_blank_unit(&mut out, i);
                         i += 1;
                     }
                     operand = true;
@@ -1146,15 +1147,14 @@ fn js_value_segment(file: &JsScopeFile, from: usize, to: usize) -> String {
                     stack.push(Frame::Template);
                     i += 1;
                 } else if c == b'/' as u16 && !operand {
-                    // A regex literal where an operand cannot precede it: blank its body.
                     i += 1;
                     let mut in_class = false;
                     while i < out.len() {
                         let a = file.original[from + i];
                         if a == b'\\' as u16 {
-                            blank(&mut out, i);
+                            js_blank_unit(&mut out, i);
                             if i + 1 < out.len() {
-                                blank(&mut out, i + 1);
+                                js_blank_unit(&mut out, i + 1);
                             }
                             i += 2;
                             continue;
@@ -1172,7 +1172,7 @@ fn js_value_segment(file: &JsScopeFile, from: usize, to: usize) -> String {
                             i += 1;
                             break;
                         }
-                        blank(&mut out, i);
+                        js_blank_unit(&mut out, i);
                         i += 1;
                     }
                     operand = true;
@@ -1191,7 +1191,7 @@ fn js_value_segment(file: &JsScopeFile, from: usize, to: usize) -> String {
                 } else {
                     if c == b')' as u16 || c == b']' as u16 {
                         operand = true;
-                    } else if c.is_ascii() && ((c as u8).is_ascii_alphanumeric() || c == b'_' as u16 || c == b'$' as u16) {
+                    } else if c < 128 && ((c as u8).is_ascii_alphanumeric() || c == b'_' as u16 || c == b'$' as u16) {
                         operand = true;
                     } else if !matches!(c, 9 | 10 | 13 | 32) {
                         operand = false;
@@ -1223,7 +1223,6 @@ fn js_class_static_member(file: &JsScopeFile, class_at: usize, method: &str) -> 
 /// Whether a receiver with no whole called-require declaration still holds or is shadowed by a called-require value: a non-whole declaration, an assignment (a declaration-less global or `for`-of/`in` one included), or another binding of the name, so it abstains rather than name-guessing; a typed, object-literal, class, or plain-import value of its own is left to its own reader.
 /// @param receiver: local name; @param method: called member; @param file: scope file; @param sites: binding sites; @param current: site in scope at the call, if any.
 fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, sites: &[Site], current: Option<usize>) -> bool {
-    // A class receiver holds no instance member: only a static one links by its own value.
     if let Some(i) = current {
         if sites[i].kind == SiteKind::Function && file.slice(sites[i].at, sites[i].at + 5) == "class" {
             let proto = Re::cached(&format!(r"(?<![\w$.]){}(?![\w$]){JS_GAP}\.{JS_GAP}prototype(?![\w$]){JS_GAP}\.{JS_GAP}{}(?![\w$])", escape_regex(receiver), escape_regex(method)), "");
@@ -1295,7 +1294,6 @@ fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, 
                     own_value = true;
                     continue;
                 }
-                // A `for`-of receiver over a one-element array of an object literal holds that object.
                 let object = if matches!(kind, 3 | 5) {
                     trimmed.strip_prefix('[').map(str::trim_start).filter(|rest| {
                         rest.starts_with('{') && {

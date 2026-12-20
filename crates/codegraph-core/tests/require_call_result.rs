@@ -717,8 +717,6 @@ fn non_whole_shadow_and_assignment_abstain_without_a_decoy() {
 fn faked_backtick_inside_template_still_abstains_and_own_for_of_object_links() {
     let factory = format!("{SERVER}function create () {{ return new Server() }}\nmodule.exports = create\n");
     let unknown = "function create () { return makeThing() }\nmodule.exports = create\n";
-    // A backtick faked inside a string, comment or regex in an earlier interpolation
-    // must not end the template before the called require reads.
     for (label, module, use_src) in [
         ("decl-unknown", unknown, "const srv = `${\"`\"} ${require('./factory')()}`\nfunction run () { return srv.listen() }\n"),
         ("decl-concat", unknown, "const srv = `${\"`\"} ${require('./fact' + 'ory')()}`\nfunction run () { return srv.listen() }\n"),
@@ -735,8 +733,6 @@ fn faked_backtick_inside_template_still_abstains_and_own_for_of_object_links() {
         let (_dir, cg) = index(&[("factory.js", module), ("other.js", DECOY), ("use.js", use_src)]);
         assert_eq!(calls_from(&cg, "use.js"), Vec::<String>::new(), "{label}");
     }
-    // An object literal a `for`-of receiver iterates holds its own method, even
-    // beside an unrelated or same-name called-require value.
     for (label, module, use_src) in [
         ("plain", &factory, "function run () { for (const srv of [{ listen () { return 1 } }]) { return srv.listen() } }\n"),
         ("assign-form", &factory, "function run () { let srv; for (srv of [{ listen () { return 1 } }]) { return srv.listen() } }\n"),
@@ -747,7 +743,6 @@ fn faked_backtick_inside_template_still_abstains_and_own_for_of_object_links() {
         let (_dir, cg) = index(&[("factory.js", module), ("other.js", DECOY), ("use.js", use_src)]);
         assert_eq!(calls_from(&cg, "use.js"), ["run -> use.js:run::srv::listen"], "{label}");
     }
-    // A class shadow holds no instance member; a static one still links.
     let (_dir, cg) = index(&[
         ("factory.js", &factory),
         ("use.js", "const srv = `${require('./factory')()}`\nfunction run () { class srv { listen () { return 1 } } return srv.listen() }\n"),
@@ -759,3 +754,4 @@ fn faked_backtick_inside_template_still_abstains_and_own_for_of_object_links() {
     ]);
     assert_eq!(calls_from(&cg, "use.js"), ["run -> use.js:srv::listen"], "class-static-shadow");
 }
+

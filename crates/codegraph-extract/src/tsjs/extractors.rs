@@ -1057,8 +1057,7 @@ impl<'t> Walker<'t> {
         true
     }
 
-    /// A `for`-of receiver over a one-element array of an object literal (`for (const srv of [{ listen() {…} }])`, assignment form included) owns that object's members as a declaration holding it would. False for any other head; the caller still walks the body.
-    /// @param node: the `for_in_statement` node.
+    /// A `for`-of receiver over a one-element array of an object literal (`for (const srv of [{ listen() {…} }])`, assignment form included) owns that object's members as a declaration holding it would; false for any other head, and the caller still walks the body. @param node: the `for_in_statement` node.
     pub(super) fn extract_for_of_object_owner(&mut self, node: Node<'t>) -> bool {
         let mut is_of = false;
         for i in 0..node.child_count() {
@@ -1114,7 +1113,7 @@ impl<'t> Walker<'t> {
     /// declaration. A path's owner is named by its last link and qualified by
     /// the path as written, and so are its members (`window.App::init`); a
     /// path on the global object is global wherever it is written, so it is
-    /// contained by the file. False (nothing extracted) for any other assignment.
+    /// contained by the file. False (nothing extracted) for any other assignment. @param node: assignment node; @param module_level: at module level.
     pub(super) fn extract_assigned_object_owner(&mut self, node: Node<'t>, module_level: bool) -> bool {
         let Some(obj) = self.owned_object_value(node.child_by_field_name("right")) else { return false };
         let Some(path) = self.object_owner_path(node.child_by_field_name("left")) else { return false };
