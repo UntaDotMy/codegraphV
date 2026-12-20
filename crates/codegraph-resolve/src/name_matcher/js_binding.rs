@@ -1279,7 +1279,7 @@ fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, 
         }
         if matches!(sites[i].kind, SiteKind::Declaration | SiteKind::Other) {
             let declared = js_declared_names(file);
-            if let Some(value) = declared.get(receiver).and_then(|names| names.iter().find(|d| d.at == sites[i].at)).and_then(|d| d.value) {
+            if let Some(value) = declared.get(receiver).and_then(|names| names.iter().find(|d| d.at == sites[i].at || d.decl == sites[i].at || sites[i].decl == Some(d.decl))).and_then(|d| d.value) {
                 let head = file.slice(value, value + 200);
                 if let Some(class_at) = head.find("class").filter(|at| head[..*at].trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '(')).is_empty()) {
                     return js_class_receiver_abstains(file, receiver, method, value + class_at);
