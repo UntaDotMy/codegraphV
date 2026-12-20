@@ -734,10 +734,10 @@ fn faked_backtick_inside_template_still_abstains_and_own_for_of_object_links() {
         assert_eq!(calls_from(&cg, "use.js"), Vec::<String>::new(), "{label}");
     }
     for (label, module, use_src) in [
-        ("plain", &factory, "function run () { for (const srv of [{ listen () { return 1 } }]) { return srv.listen() } }\n"),
-        ("assign-form", &factory, "function run () { let srv; for (srv of [{ listen () { return 1 } }]) { return srv.listen() } }\n"),
-        ("unrelated-called", &factory, "function run () { for (const srv of [{ listen () { return 1 } }]) { return srv.listen() } }\nconst x = require('./factory')()\n"),
-        ("same-name-outer", &factory, "const srv = require('./factory')()\nfunction run () { for (const srv of [{ listen () { return 1 } }]) { return srv.listen() } }\n"),
+        ("plain", factory.as_str(), "function run () { for (const srv of [{ listen () { return 1 } }]) { return srv.listen() } }\n"),
+        ("assign-form", factory.as_str(), "function run () { let srv; for (srv of [{ listen () { return 1 } }]) { return srv.listen() } }\n"),
+        ("unrelated-called", factory.as_str(), "function run () { for (const srv of [{ listen () { return 1 } }]) { return srv.listen() } }\nconst x = require('./factory')()\n"),
+        ("same-name-outer", factory.as_str(), "const srv = require('./factory')()\nfunction run () { for (const srv of [{ listen () { return 1 } }]) { return srv.listen() } }\n"),
         ("unknown-decoy", unknown, "function run () { for (const srv of [{ listen () { return 1 } }]) { return srv.listen() } }\nconst x = require('./factory')()\n"),
     ] {
         let (_dir, cg) = index(&[("factory.js", module), ("other.js", DECOY), ("use.js", use_src)]);
