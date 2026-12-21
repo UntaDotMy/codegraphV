@@ -1395,7 +1395,7 @@ def preceding_doc(lines, start, suffix, column=None):
             break
         depth = sum(mask_strings(line).count("[") - mask_strings(line).count("]") for line in lines[probe:start + 1])
         segment = "\n".join(mask_strings(line) for line in lines[probe:start + 1])
-        if re.search(r"\]\s*(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|extern(?:\s+\"[^\"]*\")?)\s+)*fn\b", segment):
+        if re.search(r"\]\s*(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const|extern(?:\s+\"[^\"]*\")?)\s+)*fn\b[^\n]*\Z", segment):
             segment = segment[:segment.rfind("]") + 1]
         if depth > 0 or probe == index and "#[doc" in lines[probe] or "{" in segment or re.search(r"\b(mod|impl|trait|struct|enum|union|extern|macro_rules)\b", segment):
             break
@@ -3820,9 +3820,11 @@ def rust_enclosing_item_spans(code, pos):
     return [span for _, span, _ in stack if span]
 
 
-def include_declarations(path):
-    """@param path: Rust source path."""
+def include_declarations(path, enclosing=True):
+    """@param path: Rust source path. @param enclosing: also give the lines of the items around each declaration."""
     raw = path.read_text(errors="ignore").lstrip("\ufeff")
+    if "include" not in raw and not re.search(r"\bmod\s+[^\s;/{]+\s*[;/]|\bmod\s*/", raw):
+        return []
     marks = {}
     normalized = []
     for char in unicodedata.normalize("NFC", raw):
@@ -3854,13 +3856,13 @@ def include_declarations(path):
         start = rust_attribute_start(code, match.start())
         target = rust_include_target(original[match.start():end])
         own_span = (code.count("\n", 0, start) + 1, code.count("\n", 0, end) + 1)
-        span = tuple([own_span] + rust_enclosing_item_spans(code, match.start()))
+        span = tuple([own_span] + (rust_enclosing_item_spans(code, match.start()) if enclosing else []))
         declarations.append((target, span))
     for match in re.finditer(r"\bmod\s+(?:r#)?(\w+)\s*;", code):
         start = rust_declaration_start(code, match.start())
         own_span = (code.count("\n", 0, start) + 1, code.count("\n", 0, match.end()) + 1)
         inline = rust_inline_modules(code, original, match.start())
-        spans = tuple([own_span] + rust_enclosing_item_spans(code, match.start()))
+        spans = tuple([own_span] + (rust_enclosing_item_spans(code, match.start()) if enclosing else []))
         base = path.parent if path.stem in {"lib", "main", "mod"} else path.parent / path.stem
         folders = [base]
         for position, (name, _, _, path_values) in enumerate(inline):
@@ -3901,7 +3903,7 @@ def include_declarations(path):
 def include_targets(path):
     """@param path: source path."""
     targets = []
-    for target, _ in include_declarations(path):
+    for target, _ in include_declarations(path, enclosing=False):
         if target and target not in targets:
             targets.append(target)
     return targets

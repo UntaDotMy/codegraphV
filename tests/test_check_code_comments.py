@@ -1628,5 +1628,12 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan(name, text), text)
 
+    def test_doc_below_an_attributed_function(self):
+        earlier = "#[test]\nfn first() {\n    run();\n}\n\n"
+        documented = earlier + "/// Runs it.\n/// @param value: v.\nfn second(value: u8) {}\n"
+        self.assertEqual([], self.scan("lib.rs", documented))
+        self.assertEqual(["C003"], [item.code for item in self.scan("lib.rs", earlier + "fn second(value: u8) {}\n")])
+        self.assertEqual([], self.scan("lib.rs", "/// @param value: v.\n#[inline]\npub fn second(value: u8) {}\n"))
+
 if __name__ == "__main__":
     unittest.main()
