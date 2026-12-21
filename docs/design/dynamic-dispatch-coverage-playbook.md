@@ -687,3 +687,17 @@ For each language × framework: the canonical flow `trace`s end-to-end, an agent
 answer the flow question with Read 0 in at least some runs with the glue present, no node
 explosion, no regression — recorded in the matrix (§6) with the validating repo + numbers.
 Then ship-prep: tests per mechanism, CHANGELOG, wire incremental, commit.
+
+## Go method signature package identity
+
+A Go method using `one.Ticket` cannot satisfy an interface requiring `two.Ticket`
+when both are distinct [defined struct types](https://go.dev/ref/spec#Type_identity),
+even if the declarations have the same shape. The Go implementation pass checks
+that mismatch when each explicitly qualified parameter or result resolves to one
+known, in-project struct declaration. Negative evidence is restricted to
+direct methods and source without build-variant or cgo hints. Different aliases
+of the same import still name the same type. The qualifier is bound as Go binds
+it: to the import given that name, else to the unnamed import whose `package`
+clause is that name, never to a path that only ends like it and never to a dot
+import. Ambiguous declarations, true type
+aliases, promoted methods, and more complex signatures keep the prior inference.

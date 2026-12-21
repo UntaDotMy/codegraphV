@@ -60,6 +60,13 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   replacements are checked before attributing a call to the default. An
   untyped inner parameter hiding an outer optional default with unknown input
   no longer implies a call to an unrelated method of the same name.
+- In Go, a method that takes or returns another package's struct of the same
+  name no longer makes its type an implementation of the interface:
+  `Pack(*blue.Ticket)` does not satisfy `Pack(*red.Ticket)`. A qualifier is
+  matched to its import the way Go does it: the name the import is given, or
+  else the imported package's own `package` clause, so two imports that both
+  end in `/v1` stay apart. Aliases, build variants, cgo and promoted methods
+  keep the earlier comparison. Re-index projects after upgrading.
 - A JavaScript bundle minified to one line no longer stalls the pass that links
   emitted events to their listeners (upstream `0dddc9ae`). Anonymous inline
   handlers and other words that cannot name a handler are refused before a
@@ -120,6 +127,11 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and the existing index is left untouched instead of being deleted under the
   other writer. The rebuilt instance holds the lock until its first full
   index finishes — including when that index fails early — or it is closed.
+- In a native Astro index, tag-shaped text inside the `---` frontmatter fence
+  is no longer read as markup: a string holding a whole `<script>` block does
+  not add a function that is not there, and one holding only `<script>` does
+  not hide the component references after it. Line numbers stay those of the
+  original file.
 
 ### Added
 

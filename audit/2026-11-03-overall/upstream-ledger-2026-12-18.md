@@ -69,6 +69,11 @@
 - `07136dd4`: carian medan objek `default export` dan objek dihantar ke panggilan belum dijumpai (`partly`).
 - `d1679fea`: status fail tertinggal kerana saiz hanya sebahagian setara (`partly`).
 - `241ff6d7`: `<script>` dalam ungkapan, rentetan atau komen Svelte/Astro (`partly`).
+  Pembetulan native Astro ini mengehadkan imbasan markup kepada kandungan selepas
+  pagar frontmatter yang dikenali: rentetan bertag dalam frontmatter tidak mewujudkan
+  definisi hantu atau menyembunyikan pautan komponen sebenar. Kedudukan sumber asal
+  dikekalkan. Status masih `partly` kerana bentuk dalam markup dan Svelte berada di
+  luar skop pembetulan ini. Lihat [pemisahan frontmatter dan templat Astro](https://docs.astro.build/en/basics/astro-components/).
 - Empat commit explore `337a41f5`, `05a8d23c`, `a3d7c167`, `4b6a11a1`: perlu A/B retrieval bench sebelum port, bukan port terus.
 - Sembilan `unchecked` triage: `e4cc9662`, `98d722a4`, `d5f883cb`, `6c5366d5`, `07cdb0a4`, `22865d0f`, `3959757c`, `30468615`, `b3b52a80`.
 - Skop `pending` terbesar: kernel 9, mcp 6, explore 4, resolution 3, graph 3, prompt-hook 3, gate 2, regression 2.

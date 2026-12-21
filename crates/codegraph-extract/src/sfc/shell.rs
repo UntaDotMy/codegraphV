@@ -29,6 +29,8 @@ fn rune(name: &str) -> bool {
     )
 }
 
+/// Collect component declarations, script symbols and template references.
+/// @param file: project-relative path; @param source: source text; @param language: component format.
 pub fn extract_component(file: &str, source: &str, language: Language) -> ExtractionResult {
     if language == Language::Vue {
         return super::vue::extract(file, source);
@@ -36,15 +38,17 @@ pub fn extract_component(file: &str, source: &str, language: Language) -> Extrac
     let started = std::time::Instant::now();
     let lines = Lines::new(source);
     let (id, mut out) = component_result(file, source, language, &lines);
-    let mut covered = covered_lines(&lines);
+    let header = if language == Language::Astro { frontmatter(&lines) } else { None };
+    let markup_start = header.as_ref().map_or(0, |(_, _, close)| {
+        lines.starts.get(*close + 1).copied().unwrap_or(source.len())
+    });
+    let mut covered = covered_lines(&lines, markup_start);
     let mut blocks = Vec::new();
-    if language == Language::Astro {
-        if let Some((block, open, close)) = frontmatter(&lines) {
-            covered[open..=close].fill(true);
-            blocks.push(block);
-        }
+    if let Some((block, open, close)) = header {
+        covered[open..=close].fill(true);
+        blocks.push(block);
     }
-    blocks.extend(script_blocks(source, &lines, language));
+    blocks.extend(script_blocks(&lines, language, markup_start));
     for block in blocks {
         match crate::extract_file(file, block.content, block.script_language) {
             Ok(result) => fold_script_result(
@@ -126,13 +130,15 @@ pub(super) fn component_result(
     (id, out)
 }
 
+/// Read markup script blocks, keeping their lines relative to the original source.
+/// @param lines: indexed source; @param language: component format; @param markup_start: first markup byte.
 pub(super) fn script_blocks<'a>(
-    source: &'a str,
-    lines: &Lines<'_>,
+    lines: &Lines<'a>,
     language: Language,
+    markup_start: usize,
 ) -> Vec<ScriptBlock<'a>> {
     re!(r"<script(\s[^>]*?)?(?:/>|>(?<content>[\s\S]*?)</script>)", "g")
-        .captures_iter(source)
+        .captures_iter(&lines.source[markup_start..])
         .filter_map(|c| {
             let attrs = c.text(1).unwrap_or("");
             let content = c.get(2)?;
@@ -150,7 +156,7 @@ pub(super) fn script_blocks<'a>(
             };
             Some(ScriptBlock {
                 content: content.as_str(),
-                offset: lines.row(content.start()) as u32,
+                offset: lines.row(markup_start + content.start()) as u32,
                 per_instance,
                 script_language: if typescript {
                     Language::TypeScript
@@ -188,12 +194,14 @@ fn frontmatter<'a>(lines: &Lines<'a>) -> Option<(ScriptBlock<'a>, usize, usize)>
     ))
 }
 
-pub(super) fn covered_lines(lines: &Lines<'_>) -> Vec<bool> {
+/// The original-source lines occupied by markup scripts and styles.
+/// @param lines: indexed source; @param markup_start: first markup byte.
+pub(super) fn covered_lines(lines: &Lines<'_>, markup_start: usize) -> Vec<bool> {
     let mut covered = vec![false; lines.starts.len()];
-    for c in re!(r"<(script|style)(\s[^>]*?)?(?:/>|>([\s\S]*?)</\1>)", "g").captures_iter(lines.source) {
+    for c in re!(r"<(script|style)(\s[^>]*?)?(?:/>|>([\s\S]*?)</\1>)", "g").captures_iter(&lines.source[markup_start..]) {
         if c.get(3).is_none() { continue; }
         let m = c.get(0).unwrap();
-        covered[lines.row(m.start())..=lines.row(m.end())].fill(true);
+        covered[lines.row(markup_start + m.start())..=lines.row(markup_start + m.end())].fill(true);
     }
     covered
 }
