@@ -313,10 +313,8 @@ pub(crate) fn go_import_specs(content: &str) -> Vec<(Option<String>, String)> {
     specs
 }
 
-/// Extract Go import mappings. An import is bound to the name written before its path, or else
-/// to the name of the package it imports: an unaliased import keeps its last path element and
-/// also takes the name goimports assumes for the path, unless another of the file's imports is
-/// bound to that name.
+/// Go import mappings: an unaliased import keeps its last path element and the name goimports assumes, unless that is taken.
+/// @param content: Go source text.
 fn extract_go_imports(content: &str) -> Vec<ImportMapping> {
     let specs = go_import_specs(content);
 

@@ -62,8 +62,7 @@ pub fn go_import_package_dir(qualifier: &str, file_path: &str, ctx: &Ctx) -> Tri
 
 memo_map!(GoImportSpecsMemo, String, Rc<Vec<(Option<String>, String)>>);
 
-/// The one declaration of `name` in the project package that `qualifier` is bound to in a file: the
-/// import given that name, or else the unnamed import whose `package` clause is that name.
+/// The one `name` declared in the package an import binds to `qualifier`, by alias or else by `package` clause.
 /// @param qualifier: package name written; @param name: type name; @param file_path: importing file; @param ctx: graph context.
 pub(crate) fn go_proven_imported_type(qualifier: &str, name: &str, file_path: &str, ctx: &Ctx) -> Option<NodeRef> {
     let specs = memoized::<GoImportSpecsMemo>(ctx, file_path.to_string(), || {
