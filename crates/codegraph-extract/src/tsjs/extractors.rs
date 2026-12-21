@@ -181,11 +181,17 @@ impl<'t> Walker<'t> {
                 if let Some(key) = node.child_by_field_name("key").filter(|k| k.kind() == "computed_property_name") {
                     self.visit_function_body(key);
                 }
-                if let Some(value) = node.child_by_field_name("value") {
+                if let Some(value) = node.child_by_field_name("value").or_else(|| node.named_child(1)) {
                     self.visit_pattern_defaults(value);
                 }
             }
-            _ => {}
+            _ => {
+                for i in 0..node.named_child_count() {
+                    if let Some(child) = node.named_child(i) {
+                        self.visit_pattern_defaults(child);
+                    }
+                }
+            }
         }
     }
 
