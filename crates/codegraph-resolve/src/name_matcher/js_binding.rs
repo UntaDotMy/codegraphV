@@ -1748,6 +1748,7 @@ fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, 
                 };
                 let plain = kind != 1
                     || whole
+                        .as_str()
                         .trim_end()
                         .strip_suffix('=')
                         .is_some_and(|head| head.trim_end().ends_with(receiver));
