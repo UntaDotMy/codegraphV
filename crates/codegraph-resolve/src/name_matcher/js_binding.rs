@@ -1386,7 +1386,7 @@ fn js_array_element(segment: &str, index: usize) -> Option<String> {
 /// @param whole: destructured pattern match; @param name_rel: receiver offset in match; @param receiver: receiver name; @param segment: value segment.
 fn js_destructured_element(whole: &str, name_rel: usize, receiver: &str, segment: &str) -> Option<Option<String>> {
     let prefix = &whole[..name_rel];
-    let compact: String = prefix.chars().filter(|c| !c.is_whitespace()).collect();
+    let compact: String = whole.chars().filter(|c| !c.is_whitespace()).collect();
     if compact.contains(",,") || compact.contains("[,") {
         return Some(None);
     }
