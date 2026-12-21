@@ -564,16 +564,28 @@ impl<'t> Walker<'t> {
         self.stack.pop();
     }
 
-    /// Whether an assignment uses plain `=`, read from its operator so a comment between tokens still counts.
+    /// Whether an assignment uses plain `=`, read between its sides with comments stripped.
     /// @param node: assignment expression node.
     fn assignment_is_plain(&self, node: Node<'t>) -> bool {
-        if let Some(operator) = node.child_by_field_name("operator") {
-            return operator.kind() == "=";
-        }
         let (Some(left), Some(right)) = (node.child_by_field_name("left"), node.child_by_field_name("right")) else {
             return false;
         };
-        self.src[left.end_byte()..right.start_byte()].trim() == "="
+        let between = &self.src[left.end_byte()..right.start_byte()];
+        let mut operator = String::new();
+        let mut rest = between;
+        while let Some(at) = rest.find('/') {
+            operator.push_str(&rest[..at]);
+            rest = &rest[at..];
+            if let Some(end) = rest.strip_prefix("/*").and_then(|r| r.find("*/")) {
+                rest = &rest[end + 4..];
+            } else if rest.starts_with("//") {
+                rest = rest.find('\n').map_or("", |end| &rest[end..]);
+            } else {
+                break;
+            }
+        }
+        operator.push_str(rest);
+        operator.trim() == "="
     }
 
     /// Whole-value binding name of an anonymous class expression, if any.
