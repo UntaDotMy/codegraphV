@@ -147,22 +147,48 @@ fn end(lines: &[String], start: usize) -> usize {
         })
         .unwrap_or(lines.len())
 }
-pub fn yaml_configured(text: &str, server: &str) -> bool {
+/// How a client keeps its servers in YAML: under which top-level key, which key of an entry names the program, and what else a new entry says.
+pub struct YamlServers {
+    pub section: &'static str,
+    program: &'static str,
+    more: &'static [&'static str],
+}
+pub const HERMES: YamlServers = YamlServers { section: "mcp_servers", program: "command", more: &[] };
+/// goose-docs.ai/docs/guides/config-files: `timeout` is in seconds.
+pub const GOOSE: YamlServers = YamlServers {
+    section: "extensions",
+    program: "cmd",
+    more: &["name: codegraphV", "type: stdio", "enabled: true", "timeout: 300"],
+};
+/// The value of a `key: value` line, its comment left out. @param line: the line.
+fn scalar(line: &str) -> &str {
+    let value = line.split_once(':').map_or("", |(_, value)| value).trim();
+    if value.starts_with('#') { "" } else { value.split(" #").next().unwrap_or("").trim_end() }
+}
+/// The indentation of the first key in `lines`. @param lines: what is under a key.
+fn child_indent(lines: &[String]) -> Option<usize> {
+    lines.iter().find(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#')).map(|line| indent(line))
+}
+/// @param text: the configuration. @param shape: the client's. @param server: the entry's name.
+pub fn yaml_configured(text: &str, shape: &YamlServers, server: &str) -> bool {
     let lines: Vec<_> = text.lines().map(str::to_owned).collect();
     let Some(top) = lines
         .iter()
-        .position(|l| indent(l) == 0 && key(l, "mcp_servers"))
+        .position(|l| indent(l) == 0 && key(l, shape.section))
     else {
         return false;
     };
     (top + 1..end(&lines, top)).any(|i| key(&lines[i], server))
 }
-pub fn yaml(text: &str, server: &str, value: Option<&Value>) -> Result<String> {
+/// @param text: the configuration. @param shape: the client's. @param server: the entry's name.
+/// @param value: the entry, or `None` to remove it.
+pub fn yaml(text: &str, shape: &YamlServers, server: &str, value: Option<&Value>) -> Result<String> {
+    let section = shape.section;
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines: Vec<_> = text.lines().map(str::to_owned).collect();
     let top = lines
         .iter()
-        .position(|l| indent(l) == 0 && key(l, "mcp_servers"));
+        .position(|l| indent(l) == 0 && key(l, section));
     let top = match top {
         Some(i) => i,
         None => {
@@ -172,27 +198,15 @@ pub fn yaml(text: &str, server: &str, value: Option<&Value>) -> Result<String> {
             if !lines.is_empty() {
                 lines.push(String::new());
             }
-            lines.push("mcp_servers:".into());
+            lines.push(format!("{section}:"));
             lines.len() - 1
         }
     };
-    if lines[top]
-        .split_once(':')
-        .unwrap()
-        .1
-        .trim()
-        .trim_start_matches('#')
-        .trim()
-        .is_empty()
-        || lines[top]
-            .split_once(':')
-            .unwrap()
-            .1
-            .trim()
-            .starts_with('#')
-    {
-    } else {
-        return Err("mcp_servers uses an inline YAML value; add CodeGraphV manually or use block YAML. Nothing was changed.".into());
+    match scalar(&lines[top]) {
+        "" => {}
+        "{}" if value.is_none() => return Ok(text.into()),
+        "{}" => lines[top] = format!("{section}:"),
+        _ => return Err(format!("{section} uses an inline YAML value; add CodeGraphV manually or use block YAML. Nothing was changed.").into()),
     }
     let finish = end(&lines, top);
     let found = (top + 1..finish).find(|i| key(&lines[*i], server));
@@ -201,41 +215,45 @@ pub fn yaml(text: &str, server: &str, value: Option<&Value>) -> Result<String> {
         (None, Some(i)) => {
             let finish = end(&lines, i);
             lines.drain(i..finish);
+            if lines[top + 1..end(&lines, top)].iter().all(|line| line.trim().is_empty()) {
+                lines.remove(top);
+                if top == lines.len() && lines.last().is_some_and(|line| line.trim().is_empty()) {
+                    lines.pop();
+                }
+            }
+            if lines.is_empty() {
+                return Ok(String::new());
+            }
         }
         (Some(entry), Some(i)) => {
             // User-owned settings, including enabled:false and custom env, stay intact.
-            let tail = lines[i].split_once(':').unwrap().1.trim();
-            if !tail.is_empty() && !tail.starts_with('#') {
+            if !scalar(&lines[i]).is_empty() {
                 return Ok(text.into());
             }
             let finish = end(&lines, i);
-            let depth = indent(&lines[i]) + 2;
+            let depth = " ".repeat(child_indent(&lines[i + 1..finish]).unwrap_or(indent(&lines[i]) + 2));
+            let program = serde_json::to_string(&entry["command"])?;
             let mut missing = vec![];
-            if !(i + 1..finish).any(|j| key(&lines[j], "command")) {
-                missing.push(format!(
-                    "{}command: {}",
-                    " ".repeat(depth),
-                    serde_json::to_string(&entry["command"])?
-                ));
+            match (i + 1..finish).find(|j| key(&lines[*j], shape.program)) {
+                Some(j) if scalar(&lines[j]) == program || Some(scalar(&lines[j])) == entry["command"].as_str() => {}
+                Some(j) => lines[j] = format!("{}{}: {program}", " ".repeat(indent(&lines[j])), shape.program),
+                None => missing.push(format!("{depth}{}: {program}", shape.program)),
             }
             if !(i + 1..finish).any(|j| key(&lines[j], "args")) {
-                missing.push(format!("{}args: [serve, --mcp]", " ".repeat(depth)));
-            }
-            if missing.is_empty() {
-                return Ok(text.into());
+                missing.push(format!("{depth}args: [serve, --mcp]"));
             }
             lines.splice(finish..finish, missing);
         }
         (Some(entry), None) => {
-            lines.splice(
-                finish..finish,
-                [
-                    format!("  {server}:"),
-                    format!("    command: {}", serde_json::to_string(&entry["command"])?),
-                    "    args: [serve, --mcp]".into(),
-                ],
-            );
+            let depth = child_indent(&lines[top + 1..finish]).unwrap_or(2);
+            let (name, inner) = (" ".repeat(depth), " ".repeat(depth + 2));
+            let mut added = vec![format!("{name}{server}:")];
+            added.extend(shape.more.iter().map(|line| format!("{inner}{line}")));
+            added.push(format!("{inner}{}: {}", shape.program, serde_json::to_string(&entry["command"])?));
+            added.push(format!("{inner}args: [serve, --mcp]"));
+            lines.splice(finish..finish, added);
         }
     }
-    Ok(lines.join(eol) + eol)
+    let after = lines.join(eol) + eol;
+    Ok(if lines.iter().map(String::as_str).eq(text.lines()) { text.into() } else { after })
 }

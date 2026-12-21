@@ -339,14 +339,19 @@ enum Command {
     },
     /// Connect codegraphV to coding agents.
     Install {
-        #[arg(short, long, default_value = "auto")]
+        /// Agents to set up, separated by commas; `auto` is the ones found here, `all` every one.
+        #[arg(short, long, default_value = "auto", long_help = install_targets_help("Agents to set up"))]
         target: String,
+        /// `global` (default) writes your own agent settings, `local` this project's.
         #[arg(short,long,value_parser=["global","local"])]
         location: Option<String>,
+        /// Do not ask before writing.
         #[arg(short, long)]
         yes: bool,
+        /// Also index this project.
         #[arg(short, long)]
         init: bool,
+        /// Do not pre-approve the codegraphV tools in the agents that ask for each tool.
         #[arg(long)]
         no_permissions: bool,
         /// Prompt hook choice (Claude Code, Codex CLI); refresh preserves it by default.
@@ -356,6 +361,7 @@ enum Command {
         /// nothing.
         #[arg(long)]
         print_config: Option<String>,
+        /// Bring the agents already set up to this version, without asking.
         #[arg(long)]
         refresh: bool,
         /// Show the files install would change, and change nothing.
@@ -364,12 +370,16 @@ enum Command {
     },
     /// Remove codegraphV configuration from coding agents.
     Uninstall {
-        #[arg(short, long, default_value = "all")]
+        /// Agents to remove codegraphV from, separated by commas; `all` also removes the program.
+        #[arg(short, long, default_value = "all", long_help = install_targets_help("Agents to remove codegraphV from"))]
         target: String,
+        /// `global` (default) edits your own agent settings, `local` this project's.
         #[arg(short,long,value_parser=["global","local"])]
         location: Option<String>,
+        /// Do not ask before removing.
         #[arg(short, long)]
         yes: bool,
+        /// Keep the codegraphV program itself.
         #[arg(long)]
         keep_cli: bool,
     },
@@ -530,6 +540,10 @@ fn warn_if_built_by_older_engine(cg: &CodeGraph) {
 fn print_json(value: &impl serde::Serialize) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(value)?);
     Ok(())
+}
+/// The `--target` help with every name it takes. @param what: what the names are for.
+fn install_targets_help(what: &str) -> String {
+    format!("{what}, separated by commas, or `auto` (the ones found here), `all` or `none`:\n{}", codegraph_installer::TARGETS.join(", "))
 }
 /// What `install` says when target auto finds no supported client.
 const NO_CLIENT_FOUND: &str = "No supported coding agent was found on this machine, so nothing was changed. Name one with --target (for example --target claude); --print-config <target> shows its configuration.";
