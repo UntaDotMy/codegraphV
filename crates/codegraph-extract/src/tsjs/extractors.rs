@@ -140,6 +140,12 @@ impl<'t> Walker<'t> {
                         return;
                     }
                 }
+                if let (Some(p), Some(v)) = (pattern, value) {
+                    if p.kind() == "identifier" && v.kind() == "class" && self.extract_name(v) == "<anonymous>" {
+                        self.extract_class(v);
+                        return;
+                    }
+                }
                 if let Some(pattern) = pattern {
                     self.visit_pattern_defaults(pattern);
                 }
@@ -152,6 +158,15 @@ impl<'t> Walker<'t> {
                 let right = node.child_by_field_name("right");
                 if let (Some(l), Some(obj)) = (left, self.owned_object_value(right)) {
                     if l.kind() == "identifier" && self.extract_param_default_owner(l, obj) {
+                        return;
+                    }
+                }
+                if let (Some(l), Some(v)) = (left, right) {
+                    if l.kind() == "identifier" && v.kind() == "class" && self.extract_name(v) == "<anonymous>" {
+                        self.extract_class(v);
+                        return;
+                    }
+                    if l.kind() == "array_pattern" && v.kind() == "array" && self.extract_array_pattern_owners(l, v, "variable", false, false) {
                         return;
                     }
                 }
@@ -1189,6 +1204,12 @@ impl<'t> Walker<'t> {
         if name_node.kind() != "identifier" {
             return false;
         }
+        if let Some(v) = declarator.child_by_field_name("value") {
+            if v.kind() == "class" && self.extract_name(v) == "<anonymous>" {
+                self.extract_class(v);
+                return true;
+            }
+        }
         let Some(obj) = self.owned_object_value(declarator.child_by_field_name("value")) else {
             return false;
         };
@@ -1278,6 +1299,12 @@ impl<'t> Walker<'t> {
                 return self.extract_array_pattern_owners(left, right, "variable", module_level, false);
             }
         }
+        if let (Some(left), Some(right)) = (node.child_by_field_name("left"), node.child_by_field_name("right")) {
+            if left.kind() == "identifier" && right.kind() == "class" && self.extract_name(right) == "<anonymous>" {
+                self.extract_class(right);
+                return true;
+            }
+        }
         let Some(obj) = self.owned_object_value(node.child_by_field_name("right")) else { return false };
         let Some(path) = self.object_owner_path(node.child_by_field_name("left")) else { return false };
         let qualified_name = (path.len() > 1).then(|| path.join("."));
@@ -1327,9 +1354,10 @@ impl<'t> Walker<'t> {
             return false;
         }
         let mut owners: Vec<(String, Node<'t>)> = Vec::new();
+        let mut classes: Vec<Node<'t>> = Vec::new();
         let mut walks: Vec<Node<'t>> = Vec::new();
-        self.collect_array_owners(pattern, Some(value), &mut owners, &mut walks);
-        if owners.is_empty() {
+        self.collect_array_owners(pattern, Some(value), &mut owners, &mut classes, &mut walks);
+        if owners.is_empty() && classes.is_empty() {
             return false;
         }
         for (name, obj) in owners {
@@ -1343,6 +1371,9 @@ impl<'t> Walker<'t> {
                 self.extract_owned_object_members(obj, row, kind, &name, false, false, false);
             }
         }
+        for class in classes {
+            self.extract_class(class);
+        }
         for node in walks {
             if module_level {
                 self.visit_node(node);
@@ -1354,12 +1385,13 @@ impl<'t> Walker<'t> {
     }
 
     /// Collect index-matched owners and non-owner nodes to walk.
-    /// @param pattern: array pattern. @param value: array literal. @param owners: owners. @param walks: walks.
+    /// @param pattern: array pattern. @param value: array literal. @param owners: owners. @param classes: classes. @param walks: walks.
     fn collect_array_owners(
         &self,
         pattern: Node<'t>,
         value: Option<Node<'t>>,
         owners: &mut Vec<(String, Node<'t>)>,
+        classes: &mut Vec<Node<'t>>,
         walks: &mut Vec<Node<'t>>,
     ) {
         let Some(value) = value.filter(|v| v.kind() == "array") else { return };
@@ -1377,6 +1409,9 @@ impl<'t> Walker<'t> {
             match p.kind() {
                 "identifier" => match self.owned_object_value(v) {
                     Some(obj) => owners.push((self.text(p).to_string(), obj)),
+                    None if v.is_some_and(|x| x.kind() == "class" && self.extract_name(x) == "<anonymous>") => {
+                        classes.push(v.unwrap());
+                    }
                     None => walks.extend(v),
                 },
                 "assignment_pattern" => {
@@ -1395,6 +1430,17 @@ impl<'t> Walker<'t> {
                             continue;
                         }
                     }
+                    if left.is_some_and(|l| l.kind() == "identifier") {
+                        if default_used && right.is_some_and(|x| x.kind() == "class" && self.extract_name(x) == "<anonymous>") {
+                            classes.push(right.unwrap());
+                            continue;
+                        }
+                        if v.is_some_and(|x| x.kind() == "class" && self.extract_name(x) == "<anonymous>") {
+                            classes.push(v.unwrap());
+                            walks.extend(right);
+                            continue;
+                        }
+                    }
                     if let Some(l) = left.filter(|l| l.kind() == "array_pattern") {
                         let matched = if v.is_some_and(|x| x.kind() == "array") {
                             v
@@ -1404,7 +1450,7 @@ impl<'t> Walker<'t> {
                             None
                         };
                         if matched.is_some() {
-                            self.collect_array_owners(l, matched, owners, walks);
+                            self.collect_array_owners(l, matched, owners, classes, walks);
                             if matched.map(|x| x.id()) != v.map(|x| x.id()) {
                                 walks.extend(v);
                             } else {
@@ -1418,7 +1464,7 @@ impl<'t> Walker<'t> {
                     walks.extend(right);
                 }
                 "array_pattern" if v.is_some_and(|x| x.kind() == "array") => {
-                    self.collect_array_owners(p, v, owners, walks);
+                    self.collect_array_owners(p, v, owners, classes, walks);
                 }
                 _ => {
                     walks.extend(v);

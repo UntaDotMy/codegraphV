@@ -954,7 +954,11 @@ fn js_may_bind_outside(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool {
             }
             let names: HashSet<String> = nodes
                 .iter()
-                .filter(|n| (n.kind == NodeKind::Variable || n.kind == NodeKind::Constant) && n.qualified_name == n.name)
+                .filter(|n| {
+                    (n.kind == NodeKind::Variable || n.kind == NodeKind::Constant) && n.qualified_name == n.name
+                        || n.kind == NodeKind::Class
+                            && (n.qualified_name == n.name || n.qualified_name.ends_with(&format!("::{}", n.name)))
+                })
                 .map(|n| n.name.clone())
                 .collect();
             let scope = Rc::new((depth, names));
@@ -980,7 +984,51 @@ pub fn js_receiver_binding_reading(receiver: &str, r: &UnresolvedRef, ctx: &Ctx)
     let file = js_scope_file(&r.file_path, ctx)?;
     let line_start = file.line_starts.get((r.line as usize).wrapping_sub(1)).copied().unwrap_or(file.units.len());
     let (sites, i) = js_binding_at(receiver, &file, line_start + r.column as usize)?;
-    js_binding_reading(receiver, &sites[i], &file)
+    if let Some(reading) = js_binding_reading(receiver, &sites[i], &file) {
+        return Some(reading);
+    }
+    js_class_binding_reading(receiver, &file, &sites, i)
+}
+
+/// Reading for a receiver bound whole-value to a class expression: its own name is the type.
+/// @param receiver: receiver name; @param file: scope file; @param sites: binding sites; @param current: site in scope.
+fn js_class_binding_reading(receiver: &str, file: &JsScopeFile, sites: &[Site], current: usize) -> Option<JsBindingReading> {
+    let n = escape_regex(receiver);
+    let annotation = format!(r"(?::(?:/\*[\s\S]*?\*/|//[^\n]*\n|[^=;{{}}]|\{{[^{{}}]*\}})*{JS_GAP})?");
+    let destructured = format!(r"(?:\{{[^{{}}]*?|\[[^\[\]]*?)\b({n})(?![\w$])(?:[^{{}}]*?\}}|[^\[\]]*?\]){{1,3}}");
+    let patterns = [
+        Re::cached(&format!(r"(?<![\w$.])({n})(?![\w$]){JS_GAP}=(?![=>])"), "g"),
+        Re::cached(&format!(r"(?:\(|,)({n})(?![\w$]){JS_GAP}{annotation}=(?![=>])"), "g"),
+        Re::cached(&format!(r"{destructured}{JS_GAP}{annotation}=(?![=>])"), "g"),
+    ];
+    for (kind, pattern) in patterns.iter().enumerate() {
+        for m in pattern.captures_iter(&file.code) {
+            let (Some(name), Some(whole)) = (m.get(1), m.get(0)) else { continue };
+            let name_at = file.unit(name.start());
+            let tied = name_at == sites[current].at
+                || js_binding_at(receiver, file, name_at).is_some_and(|(_, j)| j == current);
+            if !tied || (kind == 1 && sites[current].at != name_at) {
+                continue;
+            }
+            let segment = js_value_segment(file, file.unit(whole.end()));
+            let effective = if kind == 2 {
+                match js_destructured_element(whole.as_str(), name.start() - whole.start(), receiver, &segment) {
+                    Some(Some(element)) => element,
+                    _ => continue,
+                }
+            } else {
+                segment
+            };
+            if re!(r"^class\b").is_match(effective.trim_start()) {
+                return Some(JsBindingReading {
+                    ty: receiver.to_string(),
+                    raw: receiver.to_string(),
+                    line: file.line_of(name_at),
+                });
+            }
+        }
+    }
+    None
 }
 
 /// A receiver bound to a required module called on the spot: specifier (empty for a concatenated or computed specifier, which abstains), member called (empty for tagged, bracketed, or `new`), and whole-value stability.
@@ -1454,6 +1502,18 @@ fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, 
                     return js_class_receiver_abstains(file, receiver, method, value + class_at)
                         || js_receiver_reassigned(file, receiver, &sites[i], js_site_name_at(file, receiver, &sites[i]));
                 }
+            }
+        }
+    }
+    if let Some(i) = current {
+        if sites[i].kind == SiteKind::Parameter {
+            let head = file.slice(sites[i].at, sites[i].at + 400);
+            if let Some(class_at) = head.find("class").filter(|at| {
+                let before = &head[..*at];
+                before.starts_with(receiver) && before.contains('=') && !before.contains([';', '{', '}'])
+            }) {
+                return js_class_receiver_abstains(file, receiver, method, sites[i].at + class_at)
+                    || js_receiver_reassigned(file, receiver, &sites[i], sites[i].at);
             }
         }
     }
