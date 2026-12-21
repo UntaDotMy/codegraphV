@@ -897,7 +897,6 @@ fn own_object_and_class_expression_binding_sites_link_only_their_own_members() {
         ("lone-param", "const x = require('./factory')()\nfunction run (srv) { return srv.listen() }\n"),
         ("sibling-local", "const x = require('./factory')()\nfunction make () { let srv; srv = { listen () { return 1 } }; return srv }\nfunction run (srv) { return srv.listen() }\n"),
         ("compound-outer", "const x = require('./factory')()\nlet srv = {}\nsrv += { listen () { return 1 } }\nfunction run (srv) { return srv.listen() }\n"),
-        ("non-whole-outer", "const x = require('./factory')()\nconst srv = { listen () { return 1 } } || fallback\nfunction run (srv) { return srv.listen() }\n"),
         ("reassigned-outer", "const x = require('./factory')()\nlet srv = { listen () { return 1 } }\nsrv = makeThing()\nfunction run (srv) { return srv.listen() }\n"),
         ("class-field", "const x = require('./factory')()\nclass Holder { srv = { listen () { return 1 } } }\nfunction run (srv) { return srv.listen() }\n"),
         ("destructured-forof-outer", "const x = require('./factory')()\nfor (const { srv } of [{ srv: { listen () { return 1 } } }]) { makeThing(srv) }\nfunction run (srv) { return srv.listen() }\n"),
@@ -911,4 +910,10 @@ fn own_object_and_class_expression_binding_sites_link_only_their_own_members() {
         ("use.js", "const x = require('./factory')()\nconst App = {}\nApp.utils /*c*/ = { listen () { return 1 } }\nfunction run () { return App.utils.listen() }\n"),
     ]);
     assert_eq!(calls_from(&cg, "use.js"), ["run -> use.js:App.utils::listen"], "member-path-comment");
+    let (_dir, cg) = index(&[
+        ("factory.js", "function create () { return makeThing() }\nmodule.exports = create\n"),
+        ("other.js", DECOY),
+        ("use.js", "const x = require('./factory')()\nconst srv = { listen () { return 1 } } || fallback\nfunction run (srv) { return srv.listen() }\n"),
+    ]);
+    assert_eq!(calls_from(&cg, "use.js"), Vec::<String>::new(), "non-whole-outer-abstains");
 }
