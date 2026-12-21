@@ -124,8 +124,8 @@ pub fn blank_string_contents(text: &str, mut regex_literals: Option<&mut Vec<usi
     from_units(&out)
 }
 
-/// Replace every char in a range with spaces, but keep newlines so line numbers
-/// computed downstream remain valid.
+/// Replace every char in a range with spaces, keeping line terminators.
+/// @param buf: output units; @param src: source units; @param start: range start; @param end: range end.
 fn blank_range(buf: &mut [u16], src: &[u16], start: usize, end: usize) {
     for i in start..end.min(buf.len()) {
         buf[i] = if matches!(src[i], NL | 13 | 0x2028 | 0x2029) { src[i] } else { u(' ') };
@@ -329,6 +329,8 @@ fn strip_ruby(text: &str) -> String {
 
 // ---------- C-style (JS/TS/Java/C#/Swift/C/C++) ----------
 
+/// Strip C-style comments, with JS line terminators for JS/TS.
+/// @param text: source text; @param allow_single_quote_strings: JS/TS flag.
 fn strip_c_style(text: &str, allow_single_quote_strings: bool) -> String {
     let src = units(text);
     let mut out = src.clone();

@@ -593,6 +593,10 @@ impl<'t> Walker<'t> {
     /// Whole-value binding name of an anonymous class expression, if any.
     /// @param node: anonymous class expression node.
     fn class_expression_bound_name(&self, node: Node<'t>) -> Option<String> {
+        let mut node = node;
+        while node.parent().is_some_and(|p| p.kind() == "parenthesized_expression") {
+            node = node.parent()?;
+        }
         let parent = node.parent()?;
         /// @param n: candidate node.
         let ident = |n: Option<Node<'t>>| {
@@ -1151,7 +1155,10 @@ impl<'t> Walker<'t> {
     /// ownedObjectValue: `value` when it is an object literal owning at least
     /// one function member.
     pub(super) fn owned_object_value(&self, value: Option<Node<'t>>) -> Option<Node<'t>> {
-        let value = value?;
+        let mut value = value?;
+        while value.kind() == "parenthesized_expression" {
+            value = value.named_child(0)?;
+        }
         if !matches!(value.kind(), "object" | "object_expression") || !self.owns_object_literals() {
             return None;
         }
@@ -1221,7 +1228,11 @@ impl<'t> Walker<'t> {
         if name_node.kind() != "identifier" {
             return false;
         }
-        if let Some(v) = declarator.child_by_field_name("value") {
+        if let Some(mut v) = declarator.child_by_field_name("value") {
+            while v.kind() == "parenthesized_expression" {
+                let Some(inner) = v.named_child(0) else { break };
+                v = inner;
+            }
             if v.kind() == "class" && self.extract_name(v) == "<anonymous>" {
                 self.extract_class(v);
                 return true;
@@ -1316,7 +1327,11 @@ impl<'t> Walker<'t> {
                 return self.extract_array_pattern_owners(left, right, "variable", module_level, false, node);
             }
         }
-        if let (Some(left), Some(right)) = (node.child_by_field_name("left"), node.child_by_field_name("right")) {
+        if let (Some(left), Some(mut right)) = (node.child_by_field_name("left"), node.child_by_field_name("right")) {
+            while right.kind() == "parenthesized_expression" {
+                let Some(inner) = right.named_child(0) else { break };
+                right = inner;
+            }
             if left.kind() == "identifier" && right.kind() == "class" && self.extract_name(right) == "<anonymous>" {
                 self.extract_class(right);
                 return true;
