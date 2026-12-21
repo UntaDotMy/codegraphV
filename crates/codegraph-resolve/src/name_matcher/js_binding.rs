@@ -955,9 +955,8 @@ fn js_may_bind_outside(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool {
             let names: HashSet<String> = nodes
                 .iter()
                 .filter(|n| {
-                    (n.kind == NodeKind::Variable || n.kind == NodeKind::Constant) && n.qualified_name == n.name
-                        || n.kind == NodeKind::Class
-                            && (n.qualified_name == n.name || n.qualified_name.ends_with(&format!("::{}", n.name)))
+                    matches!(n.kind, NodeKind::Variable | NodeKind::Constant | NodeKind::Class)
+                        && (n.qualified_name == n.name || n.qualified_name.ends_with(&format!("::{}", n.name)))
                 })
                 .map(|n| n.name.clone())
                 .collect();
@@ -986,12 +985,12 @@ pub fn js_receiver_binding_reading(receiver: &str, r: &UnresolvedRef, ctx: &Ctx)
     if let Some(reading) = js_binding_reading(receiver, &sites[i], &file) {
         return Some(reading);
     }
-    js_class_binding_reading(receiver, &file, &sites, i)
+    js_own_value_binding_reading(receiver, &file, &sites, i)
 }
 
-/// Reading for a receiver bound whole-value to a class expression: its own name is the type.
+/// Reading for a receiver bound whole-value to a class or object literal: its own name is the type.
 /// @param receiver: receiver name; @param file: scope file; @param sites: binding sites; @param current: site in scope.
-fn js_class_binding_reading(receiver: &str, file: &JsScopeFile, sites: &[Site], current: usize) -> Option<JsBindingReading> {
+fn js_own_value_binding_reading(receiver: &str, file: &JsScopeFile, sites: &[Site], current: usize) -> Option<JsBindingReading> {
     let n = escape_regex(receiver);
     let annotation = format!(r"(?::(?:/\*[\s\S]*?\*/|//[^\n]*\n|[^=;{{}}]|\{{[^{{}}]*\}})*{JS_GAP})?");
     let destructured = format!(r"(?:\{{[^{{}}]*?|\[[^\[\]]*?)\b({n})(?![\w$])(?:[^{{}}]*?\}}|[^\[\]]*?\]){{1,3}}");
@@ -1018,7 +1017,8 @@ fn js_class_binding_reading(receiver: &str, file: &JsScopeFile, sites: &[Site], 
             } else {
                 segment
             };
-            if re!(r"^class\b").is_match(effective.trim_start()) {
+            let trimmed = effective.trim_start();
+            if re!(r"^class\b").is_match(trimmed) || trimmed.starts_with('{') {
                 return Some(JsBindingReading {
                     ty: receiver.to_string(),
                     raw: receiver.to_string(),
