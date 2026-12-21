@@ -933,8 +933,8 @@ fn js_declaration_reading(name: &str, site: &Site, file: &JsScopeFile) -> Option
 #[derive(Default)]
 struct JsModuleValues(RefCell<IndexMap<String, Rc<(Vec<i32>, HashSet<String>)>>>);
 
-/// Whether the binding a call's receiver has may lie outside the function making the call: in a
-/// function around that one, or at module scope, which declares the name.
+/// Whether a receiver binding may lie outside the calling function.
+/// @param name: receiver name. @param r: reference. @param ctx: context.
 fn js_may_bind_outside(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool {
     let memo = ctx.memo::<JsModuleValues>();
     let cached = memo.0.borrow().get(&r.file_path).cloned();
@@ -974,9 +974,8 @@ fn js_may_bind_outside(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool {
     around > 1 || (around == 1 && scope.1.contains(name))
 }
 
-/// A JS/TS receiver the calling function doesn't type, read by its binding in scope at the call
-/// (#2589): a module's `let root: Root | null`, a `let popupRoot: Root` in the function around the
-/// one calling, or an outer function's typed parameter. `None` when the binding says nothing.
+/// A JS/TS receiver read by its binding in scope at the call (#2589).
+/// @param receiver: receiver name. @param r: reference. @param ctx: context.
 pub fn js_receiver_binding_reading(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<JsBindingReading> {
     if !js_may_bind_outside(receiver, r, ctx) {
         return None;

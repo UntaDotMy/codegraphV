@@ -538,6 +538,13 @@ impl<'t> Walker<'t> {
         };
         if let Some(bound_name) = &bound {
             name = bound_name.clone();
+            let owner = Extra {
+                signature: Some(util::init_signature(self.text(node))),
+                is_exported: Some(false),
+                not_value_target: true,
+                ..Extra::default()
+            };
+            self.create_node("variable", bound_name, node, owner);
         }
         let extra = Extra {
             docstring: crate::docstring::preceding_docstring(node, self.src),
