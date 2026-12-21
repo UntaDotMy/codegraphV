@@ -492,10 +492,10 @@ fn has_word_in(source: &str, (start, end): (usize, usize), name: &str) -> bool {
 }
 
 /// Whitespace and comments between JS tokens, for the called-require patterns below.
-pub(crate) const JS_GAP: &str = r"\s*(?:(?:/\*[\s\S]*?\*/|//[^\n]*\n)\s*)*";
+pub(crate) const JS_GAP: &str = r"\s*(?:(?:/\*[\s\S]*?\*/|//[^\n\r\u2028\u2029]*(?:\n|\r\n?|\u2028|\u2029|$))\s*)*";
 
 /// One required separator after a JS keyword: whitespace or a comment, never nothing.
-pub(crate) const JS_SEP: &str = r"(?:\s|/\*[\s\S]*?\*/|//[^\n]*\n)";
+pub(crate) const JS_SEP: &str = r"(?:\s|/\*[\s\S]*?\*/|//[^\n\r\u2028\u2029]*(?:\n|\r\n?|\u2028|\u2029|$))";
 
 /// A plain, compound (including `**=`, `>>>=`, `&&=`) or update assignment operator, never `==` or `=>`.
 pub(crate) const JS_ASSIGN_OP: &str = r"(?:(?:\*\*|<<|>>>?|&&|\|\||\?\?|[+\-*/%&|^])?=(?![=>])|\+\+|--)";

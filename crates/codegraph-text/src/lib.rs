@@ -128,7 +128,7 @@ pub fn blank_string_contents(text: &str, mut regex_literals: Option<&mut Vec<usi
 /// computed downstream remain valid.
 fn blank_range(buf: &mut [u16], src: &[u16], start: usize, end: usize) {
     for i in start..end.min(buf.len()) {
-        buf[i] = if src[i] == NL { NL } else { u(' ') };
+        buf[i] = if matches!(src[i], NL | 13 | 0x2028 | 0x2029) { src[i] } else { u(' ') };
     }
 }
 
@@ -161,6 +161,16 @@ pub fn strip_comments_for_regex(content: &str, lang: &str) -> String {
 fn skip_line(src: &[u16], mut i: usize) -> usize {
     let n = src.len();
     while i < n && src[i] != NL {
+        i += 1;
+    }
+    i
+}
+
+/// Skip to a JS line terminator (LF, CR, U+2028, or U+2029).
+/// @param src: source units; @param i: start offset.
+fn skip_js_line(src: &[u16], mut i: usize) -> usize {
+    let n = src.len();
+    while i < n && !matches!(src[i], NL | 13 | 0x2028 | 0x2029) {
         i += 1;
     }
     i
@@ -335,7 +345,7 @@ fn strip_c_style(text: &str, allow_single_quote_strings: bool) -> String {
         }
         if c == u('/') && c2 == u('/') {
             let start = i;
-            i = skip_line(&src, i);
+            i = if allow_single_quote_strings { skip_js_line(&src, i) } else { skip_line(&src, i) };
             blank_range(&mut out, &src, start, i);
             continue;
         }
@@ -348,7 +358,7 @@ fn strip_c_style(text: &str, allow_single_quote_strings: bool) -> String {
                     continue;
                 }
                 // Template literal can span lines; regular strings break on newline.
-                if quote != u('`') && src[i] == NL {
+                if quote != u('`') && (src[i] == NL || (allow_single_quote_strings && matches!(src[i], 13 | 0x2028 | 0x2029))) {
                     break;
                 }
                 i += 1;
@@ -607,6 +617,16 @@ mod tests {
         // Java has no single-quote strings, so `'` is left alone.
         let j = strip_comments_for_regex("char c = '/'; // x", "java");
         assert_eq!(j, format!("char c = '/'; {}", " ".repeat(4)));
+    }
+
+    #[test]
+    fn js_line_comment_terminators() {
+        for term in ["\r", "\u{2028}", "\u{2029}"] {
+            let s = strip_comments_for_regex(&format!("a // gone{term}b"), "javascript");
+            assert!(s.contains(term) && s.ends_with('b') && !s.contains("gone"), "{s:?}");
+        }
+        let j = strip_comments_for_regex("a // gone\rb", "java");
+        assert!(!j.ends_with('b') || j.contains("gone"), "{j:?}");
     }
 
     #[test]

@@ -116,10 +116,12 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   member of an anonymous class expression bound whole-value to a name, and an
   object literal held by an assignment, a parameter default, or an array
   destructuring, now link their own members, including with a comment
-  between the assignment tokens; a reassigned, shadowed (an untyped
-  parameter, arrow, destructured, or catch binding over a known whole-value
-  outer object or class included), non-whole, or instance receiver abstains
-  instead of guessing a namesake.
+  between the assignment tokens, including a line comment ending at CR,
+  U+2028, or U+2029; a reassigned, shadowed (an untyped parameter, arrow,
+  destructured, or catch binding over a known whole-value outer object or
+  class, parenthesised included, but not over a non-whole value or a plain
+  require, which keep the general reading), non-whole, or instance receiver
+  abstains instead of guessing a namesake.
   Re-index projects after upgrading.
 - A background daemon now exits once the project it serves is gone (upstream
   `96abf099`): a removed git worktree or deleted project folder no longer keeps

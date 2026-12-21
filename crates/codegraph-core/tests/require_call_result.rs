@@ -807,6 +807,11 @@ fn own_object_and_class_expression_binding_sites_link_only_their_own_members() {
         ("use-class-param-comment.js", format!("{x}function run (srv = /*c*/ class {{ static listen () {{ return 1 }} }}) {{ return srv.listen() }}\n"), "run::srv::listen"),
         ("use-object-assign-line-cr.js", format!("{x}function run () {{ let srv; srv //c\r= {own}; return srv.listen() }}\n"), "run::srv::listen"),
         ("use-object-assign-line-ls.js", format!("{x}function run () {{ let srv; srv //c\u{2028}= {own}; return srv.listen() }}\n"), "run::srv::listen"),
+        ("use-object-assign-line-ps.js", format!("{x}function run () {{ let srv; srv //c\u{2029}= {own}; return srv.listen() }}\n"), "run::srv::listen"),
+        ("use-paren-object.js", format!("{x}const srv = ({own})\n{USE}"), "srv::listen"),
+        ("use-paren-class.js", format!("{x}const srv = (class {{ static listen () {{ return 1 }} }})\n{USE}"), "srv::listen"),
+        ("use-destructured-default.js", format!("{x}function run ({{ srv = {own} }}) {{ return srv.listen() }}\n"), "run::srv::listen"),
+        ("use-array-param-default.js", format!("{x}function run ([srv = {own}]) {{ return srv.listen() }}\n"), "run::srv::listen"),
     ] {
         let (_dir, cg) = index(&[("factory.js", &factory), ("other.js", DECOY), ("use.js", &use_src)]);
         assert_eq!(calls_from(&cg, "use.js"), [format!("run -> use.js:{target}")], "{label}");
@@ -844,6 +849,12 @@ fn own_object_and_class_expression_binding_sites_link_only_their_own_members() {
         ("use-compound-comment-after.js", &format!("{x}function run () {{ let srv = {{}}; srv += /*c*/ {own}; return srv.listen() }}\n")),
         ("use-class-instance.js", &format!("{x}function run () {{ const srv = class {{ listen () {{ return 1 }} }}; return srv.listen() }}\n")),
         ("use-compound-assign.js", &format!("{x}function run () {{ let srv = {{}}; srv += {own}; return srv.listen() }}\n")),
+        ("use-shadow-paren.js", &format!("{x}const srv = ({own})\nfunction run (srv) {{ return srv.listen() }}\n")),
+        ("use-shadow-paren-class.js", &format!("{x}const srv = (class {{ static listen () {{ return 1 }} }})\nfunction run (srv) {{ return srv.listen() }}\n")),
+        ("use-shadow-commented-outer.js", &format!("{x}const /*c*/ srv /*c*/ = /*c*/ {own}\nfunction run (srv) {{ return srv.listen() }}\n")),
+        ("use-shadow-duplicate-whole.js", &format!("{x}const {{ srv }} = {{ srv: makeThing(), srv: {own} }}\nfunction run (srv) {{ return srv.listen() }}\n")),
+        ("use-shadow-return-asi-class.js", &format!("{x}function outer () {{ return\nclass srv {{ static listen () {{ return 1 }} }}\nfunction run (srv) {{ return srv.listen() }}\n}}\n")),
+        ("use-shadow-asi-object.js", &format!("{x}const srv = {own}\nfoo()\nfunction run (srv) {{ return srv.listen() }}\n")),
     ]);
     for file in [
         "use-class-reassigned.js",
@@ -876,6 +887,12 @@ fn own_object_and_class_expression_binding_sites_link_only_their_own_members() {
         "use-compound-comment-after.js",
         "use-class-instance.js",
         "use-compound-assign.js",
+        "use-shadow-paren.js",
+        "use-shadow-paren-class.js",
+        "use-shadow-commented-outer.js",
+        "use-shadow-duplicate-whole.js",
+        "use-shadow-return-asi-class.js",
+        "use-shadow-asi-object.js",
     ] {
         assert_eq!(calls_from(&cg, file), Vec::<String>::new(), "{file}");
     }
@@ -900,6 +917,26 @@ fn own_object_and_class_expression_binding_sites_link_only_their_own_members() {
         ("reassigned-outer", "const x = require('./factory')()\nlet srv = { listen () { return 1 } }\nsrv = makeThing()\nfunction run (srv) { return srv.listen() }\n"),
         ("class-field", "const x = require('./factory')()\nclass Holder { srv = { listen () { return 1 } } }\nfunction run (srv) { return srv.listen() }\n"),
         ("destructured-forof-outer", "const x = require('./factory')()\nfor (const { srv } of [{ srv: { listen () { return 1 } } }]) { makeThing(srv) }\nfunction run (srv) { return srv.listen() }\n"),
+        ("non-whole-outer", "const x = require('./factory')()\nconst srv = { listen () { return 1 } } || fallback\nfunction run (srv) { return srv.listen() }\n"),
+        ("non-whole-and", "const x = require('./factory')()\nconst srv = { listen () { return 1 } } && fallback\nfunction run (srv) { return srv.listen() }\n"),
+        ("non-whole-nullish", "const x = require('./factory')()\nconst srv = { listen () { return 1 } } ?? fallback\nfunction run (srv) { return srv.listen() }\n"),
+        ("non-whole-member", "const x = require('./factory')()\nconst srv = { listen () { return 1 } }.listen\nfunction run (srv) { return srv.listen() }\n"),
+        ("non-whole-class-tail", "const x = require('./factory')()\nconst srv = class { static listen () { return 1 } } || fallback\nfunction run (srv) { return srv.listen() }\n"),
+        ("non-whole-pattern-rhs", "const x = require('./factory')()\nconst { srv } = { srv: { listen () { return 1 } } } || fallback\nfunction run (srv) { return srv.listen() }\n"),
+        ("non-whole-property", "const x = require('./factory')()\nconst { srv } = { srv: { listen () { return 1 } } || fallback }\nfunction run (srv) { return srv.listen() }\n"),
+        ("non-whole-array-rhs", "const x = require('./factory')()\nconst [srv] = [{ listen () { return 1 } }] || fallback\nfunction run (srv) { return srv.listen() }\n"),
+        ("non-whole-paren-tail", "const x = require('./factory')()\nconst srv = ({ listen () { return 1 } }) || fallback\nfunction run (srv) { return srv.listen() }\n"),
+        ("pattern-default-unknown", "const x = require('./factory')()\nconst { srv = { listen () { return 1 } } } = unknown\nfunction run (srv) { return srv.listen() }\n"),
+        ("pattern-duplicate-nonwhole", "const x = require('./factory')()\nconst { srv } = { srv: { listen () { return 1 } }, srv: makeThing() }\nfunction run (srv) { return srv.listen() }\n"),
+        ("pattern-getter", "const x = require('./factory')()\nconst { srv } = { get srv () { return makeThing() } }\nfunction run (srv) { return srv.listen() }\n"),
+        ("pattern-method", "const x = require('./factory')()\nconst { srv } = { srv () { return 1 } }\nfunction run (srv) { return srv.listen() }\n"),
+        ("pattern-rest", "const x = require('./factory')()\nconst { other, ...srv } = { other: 1, listen () { return 1 } }\nfunction run (srv) { return srv.listen() }\n"),
+        ("pattern-spread-override", "const x = require('./factory')()\nconst { srv } = { srv: { listen () { return 1 } }, ...base }\nfunction run (srv) { return srv.listen() }\n"),
+        ("class-typeof-expression", "const x = require('./factory')()\nconst y = typeof class srv { static listen () { return 1 } }\nfunction run (srv) { return srv.listen() }\n"),
+        ("class-return-expression", "const x = require('./factory')()\nfunction outer () { return class srv { static listen () { return 1 } }\nfunction run (srv) { return srv.listen() } }\n"),
+        ("class-decl-reassigned", "const x = require('./factory')()\nclass srv { static listen () { return 1 } }\nsrv = makeThing()\nfunction run (srv) { return srv.listen() }\n"),
+        ("global-reassigned", "const x = require('./factory')()\nsrv = { listen () { return 1 } }\nsrv = makeThing()\nfunction run (srv) { return srv.listen() }\n"),
+        ("compound-commented-outer", "const x = require('./factory')()\nlet srv = {}\nsrv /*c*/ += { listen () { return 1 } }\nfunction run (srv) { return srv.listen() }\n"),
     ] {
         let (_dir, cg) = index(&[("factory.js", "function create () { return makeThing() }\nmodule.exports = create\n"), ("other.js", DECOY), ("use.js", use_src)]);
         assert_eq!(calls_from(&cg, "use.js"), ["run -> other.js:Decoy::listen"], "{label}");
@@ -910,10 +947,16 @@ fn own_object_and_class_expression_binding_sites_link_only_their_own_members() {
         ("use.js", "const x = require('./factory')()\nconst App = {}\nApp.utils /*c*/ = { listen () { return 1 } }\nfunction run () { return App.utils.listen() }\n"),
     ]);
     assert_eq!(calls_from(&cg, "use.js"), ["run -> use.js:App.utils::listen"], "member-path-comment");
-    let (_dir, cg) = index(&[
-        ("factory.js", "function create () { return makeThing() }\nmodule.exports = create\n"),
-        ("other.js", DECOY),
-        ("use.js", "const x = require('./factory')()\nconst srv = { listen () { return 1 } } || fallback\nfunction run (srv) { return srv.listen() }\n"),
-    ]);
-    assert_eq!(calls_from(&cg, "use.js"), Vec::<String>::new(), "non-whole-outer-abstains");
+    for (label, use_src) in [
+        ("typed-destructured-param", "const x = require('./factory')()\nconst srv = { listen () { return 1 } }\nclass Server { listen () { return 1 } }\nfunction run ({ srv }: { srv: Server }) { return srv.listen() }\n"),
+        ("typed-array-param", "const x = require('./factory')()\nconst srv = { listen () { return 1 } }\nclass Server { listen () { return 1 } }\nfunction run ([srv]: Server[]) { return srv.listen() }\n"),
+    ] {
+        let (_dir, cg) = index(&[("factory.js", "function create () { return makeThing() }\nmodule.exports = create\n"), ("other.js", DECOY), ("use.js", use_src)]);
+        assert_eq!(calls_from(&cg, "use.js"), ["run -> use.js:Server::listen"], "{label}");
+    }
+    let plain_factory = "module.exports = { listen () { return 1 } }\n";
+    let (_dir, cg) = index(&[("factory.js", plain_factory), ("other.js", DECOY), ("use.js", "const srv = require('./factory')\nfunction run (srv) { return srv.listen() }\n")]);
+    let shadowed = calls_from(&cg, "use.js");
+    let (_dir, cg) = index(&[("factory.js", plain_factory), ("other.js", DECOY), ("use.js", "function run (srv) { return srv.listen() }\n")]);
+    assert_eq!(shadowed, calls_from(&cg, "use.js"), "plain-require-factory-listen-general");
 }
