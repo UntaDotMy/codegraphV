@@ -7,13 +7,15 @@ use codegraph_types::{
 };
 use std::collections::{HashMap, HashSet};
 
+/// Extract a Vue component's script and template.
+/// @param file: project-relative path; @param source: source text.
 pub(super) fn extract(file: &str, source: &str) -> ExtractionResult {
     let started = std::time::Instant::now();
     let lines = Lines::new(source);
     let (id, mut out) = shell::component_result(file, source, Language::Vue, &lines);
     let owner = out.nodes[1].name.clone();
     let result = (|| -> Result<(), String> {
-        for block in shell::script_blocks(source, &lines, Language::Vue) {
+        for block in shell::script_blocks(&lines, Language::Vue, 0) {
             let mut script = crate::extract_file(file, block.content, block.script_language)
                 .map_err(|e| e.to_string())?;
             if !block.per_instance {
@@ -31,7 +33,7 @@ pub(super) fn extract(file: &str, source: &str) -> ExtractionResult {
                 &mut out,
             );
         }
-        let covered = shell::covered_lines(&lines);
+        let covered = shell::covered_lines(&lines, 0);
         for (row, covered) in covered.into_iter().enumerate() {
             if covered {
                 continue;
