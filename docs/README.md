@@ -9,7 +9,9 @@ Review date: 18 December 2026
 - [`../README.md`](../README.md) — install, upgrade, uninstall, migration,
   CLI, MCP tools, configuration, privacy and the current accuracy
   limitation. Current release: v0.0.16 (14 December 2026); release archives
-  are Windows x64, macOS x64 (Intel) and Linux x64 only.
+  are Windows x64, macOS x64 (Intel) and Linux x64 only; from the next
+  release archives are Windows and Linux (x64 and arm64) and macOS is not
+  supported, built or tested.
 - [`../CHANGELOG.md`](../CHANGELOG.md) — unreleased codegraphV changes,
   followed by inherited upstream history kept for provenance. The inherited
   `Fixes` subsection and the numbered upstream entries are not codegraphV

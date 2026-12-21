@@ -4,7 +4,7 @@
 //! src/upgrade/update-check.ts. An upgrade re-runs the same installer script a first
 //! install uses (install-rust.ps1 / install-rust.sh), pinned to the target release, so
 //! download, checksum and PATH handling never drift between install and upgrade. The
-//! network goes through `curl` (shipped with Windows 10+, macOS and Linux) rather than a TLS
+//! network goes through `curl` (shipped with Windows 10+ and Linux) rather than a TLS
 //! stack in the binary.
 use serde::{Deserialize, Serialize};
 use std::{
@@ -38,8 +38,6 @@ pub fn release_platform(os: &str, arch: &str) -> Option<&'static str> {
         ("windows", "aarch64") => Some("windows-arm64"),
         ("linux", "x86_64") => Some("linux-x64"),
         ("linux", "aarch64") => Some("linux-arm64"),
-        ("macos", "x86_64") => Some("macos-x64"),
-        ("macos", "aarch64") => Some("macos-arm64"),
         _ => None,
     }
 }
@@ -985,21 +983,20 @@ mod tests {
     }
 
     #[test]
-    fn release_platform_covers_exactly_the_six_archives() {
+    fn release_platform_covers_exactly_the_four_archives() {
         for (os, arch, platform) in [
             ("windows", "x86_64", "windows-x64"),
             ("windows", "aarch64", "windows-arm64"),
             ("linux", "x86_64", "linux-x64"),
             ("linux", "aarch64", "linux-arm64"),
-            ("macos", "x86_64", "macos-x64"),
-            ("macos", "aarch64", "macos-arm64"),
         ] {
             assert_eq!(release_platform(os, arch), Some(platform), "{os}/{arch}");
         }
         for (os, arch) in [
             ("windows", "x86"),
             ("linux", "arm"),
-            ("macos", "powerpc"),
+            ("macos", "x86_64"),
+            ("macos", "aarch64"),
             ("freebsd", "x86_64"),
             ("", ""),
         ] {

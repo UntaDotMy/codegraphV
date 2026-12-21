@@ -74,7 +74,7 @@ const stars = await getStarsLabel();
 				</p>
 				<GraphTrace />
 				<div class="install-row">
-					<InstallBar command={facts.installShell} label="macOS / Linux" />
+					<InstallBar command={facts.installShell} label="Linux" />
 					<nav class="text-links" aria-label="Install and documentation">
 						<a href={`${base}/getting-started/quickstart/`}>Get started</a>
 						<a href={`${base}/getting-started/installation/`}>Windows install</a>
@@ -108,7 +108,7 @@ const stars = await getStarsLabel();
 				<p class="section-no">01 — How it works</p>
 				<FeatureRow index="01" title="Parse" text="Tree-sitter symbols and edges, indexed locally in SQLite." />
 				<FeatureRow index="02" title="Query" text="Nine MCP tools answer callers, callees and impact questions." />
-				<FeatureRow index="03" title="Ship" text="One native binary for Windows, macOS and Linux, with local indexing and no telemetry." />
+				<FeatureRow index="03" title="Ship" text="One native binary for Windows and Linux, with local indexing and no telemetry." />
 			</section>
 
 			<AccuracyMeter />

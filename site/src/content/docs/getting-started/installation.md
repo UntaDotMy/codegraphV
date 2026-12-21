@@ -11,7 +11,7 @@ Windows (PowerShell):
 irm https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.ps1 | iex
 ```
 
-macOS / Linux:
+Linux:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.sh | sh
@@ -21,8 +21,10 @@ Both scripts download the release archive, check it against the release
 `SHA256SUMS` and delete their temporary files. Set `CODEGRAPHV_VERSION`
 (for example `v0.0.16`) to pin a version, or `CODEGRAPHV_INSTALL_DIR` to
 choose the folder. On Windows the binary goes in
-`%LOCALAPPDATA%\codegraphV\bin` and is added to the user PATH; on macOS and
-Linux it goes in `~/.local/bin`.
+`%LOCALAPPDATA%\codegraphV\bin` and is added to the user PATH; on Linux
+it goes in `~/.local/bin`. macOS is not supported: it is not built or
+tested, no macOS archive is published from the next release, and the shell
+installer refuses on macOS.
 
 ## Supported platforms
 
@@ -30,13 +32,12 @@ Linux it goes in `~/.local/bin`.
 |---|---|---|
 | Windows x64 | Yes | PowerShell installer |
 | Windows arm64 | Next release | PowerShell installer |
-| macOS x64 (Intel) | Yes | Shell installer |
-| Apple Silicon (macOS arm64) | Next release | Shell installer |
+| macOS (Intel and Apple Silicon) | No — not supported | Installer refuses |
 | Linux x64 | Yes | Shell installer |
 | Linux arm64 | Next release | Shell installer |
 
 The current release (v0.0.16) ships x64 archives only. From the next release, all
-six platforms ship together: a release publishes only when every archive is
+four platforms ship together: a release publishes only when every archive is
 present, with `SHA256SUMS` and a build-provenance attestation covering the complete
 set. The installers fail closed — installing nothing — when the selected release
 has no archive or no single `SHA256SUMS` entry for your platform, and

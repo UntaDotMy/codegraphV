@@ -4,7 +4,7 @@ repo=UntaDotMy/codegraphV
 
 case "$(uname -s)" in
   Linux) os=linux ;;
-  Darwin) os=macos ;;
+  Darwin) echo "macOS is not supported: codegraphV has no macOS release asset (Windows and Linux only). Nothing installed." >&2; exit 1 ;;
   *) echo "Unsupported OS $(uname -s); on Windows use install-rust.ps1." >&2; exit 1 ;;
 esac
 case "$(uname -m)" in

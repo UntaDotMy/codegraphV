@@ -33,10 +33,7 @@ jobs:
           - { os: ubuntu-22.04-arm, name: linux-arm64 }
           - { os: windows-latest, name: windows-x64 }
           - { os: windows-11-arm, name: windows-arm64 }
-          - { os: macos-26, name: macos-arm64 }
     runs-on: ${{ matrix.os }}
-    env:
-      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.name == 'macos-arm64' && '11.0' || '' }}
     steps:
       - name: Verify runner architecture
         shell: bash
@@ -70,11 +67,7 @@ jobs:
           - { os: windows-11-arm, target: aarch64-pc-windows-msvc, name: windows-arm64 }
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, name: linux-x64 }
           - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, name: linux-arm64 }
-          - { os: macos-15-intel, target: x86_64-apple-darwin, name: macos-x64 }
-          - { os: macos-26, target: aarch64-apple-darwin, name: macos-arm64 }
     runs-on: ${{ matrix.os }}
-    env:
-      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.name == 'macos-arm64' && '11.0' || '' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -137,19 +130,17 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Checksums (exact six-archive set)
+      - name: Checksums (exact four-archive set)
         run: |
           cd dist
           expected=$(printf '%s\n' \
             "codegraphV-${TAG}-linux-arm64.tar.gz" \
             "codegraphV-${TAG}-linux-x64.tar.gz" \
-            "codegraphV-${TAG}-macos-arm64.tar.gz" \
-            "codegraphV-${TAG}-macos-x64.tar.gz" \
             "codegraphV-${TAG}-windows-arm64.zip" \
             "codegraphV-${TAG}-windows-x64.zip" | sort)
           actual=$(ls -1 | sort)
           if [ "$actual" != "$expected" ]; then
-            echo "release archive set is not the exact six platforms; nothing will be published" >&2
+            echo "release archive set is not the exact four platforms; nothing will be published" >&2
             echo "expected:" >&2; printf '%s\n' "$expected" >&2
             echo "actual:" >&2; printf '%s\n' "$actual" >&2
             exit 1
@@ -165,8 +156,6 @@ jobs:
           subject-path: |
             dist/codegraphV-${{ env.TAG }}-linux-arm64.tar.gz
             dist/codegraphV-${{ env.TAG }}-linux-x64.tar.gz
-            dist/codegraphV-${{ env.TAG }}-macos-arm64.tar.gz
-            dist/codegraphV-${{ env.TAG }}-macos-x64.tar.gz
             dist/codegraphV-${{ env.TAG }}-windows-arm64.zip
             dist/codegraphV-${{ env.TAG }}-windows-x64.zip
             dist/SHA256SUMS
@@ -182,8 +171,6 @@ jobs:
           subject-path: |
             dist/codegraphV-${{ env.TAG }}-linux-arm64.tar.gz
             dist/codegraphV-${{ env.TAG }}-linux-x64.tar.gz
-            dist/codegraphV-${{ env.TAG }}-macos-arm64.tar.gz
-            dist/codegraphV-${{ env.TAG }}-macos-x64.tar.gz
             dist/codegraphV-${{ env.TAG }}-windows-arm64.zip
             dist/codegraphV-${{ env.TAG }}-windows-x64.zip
             dist/SHA256SUMS
@@ -197,8 +184,6 @@ jobs:
           subject-path: |
             dist/codegraphV-${{ env.TAG }}-linux-arm64.tar.gz
             dist/codegraphV-${{ env.TAG }}-linux-x64.tar.gz
-            dist/codegraphV-${{ env.TAG }}-macos-arm64.tar.gz
-            dist/codegraphV-${{ env.TAG }}-macos-x64.tar.gz
             dist/codegraphV-${{ env.TAG }}-windows-arm64.zip
             dist/codegraphV-${{ env.TAG }}-windows-x64.zip
             dist/SHA256SUMS
@@ -211,8 +196,6 @@ jobs:
           gh release create "$TAG" \
             "dist/codegraphV-${TAG}-linux-arm64.tar.gz" \
             "dist/codegraphV-${TAG}-linux-x64.tar.gz" \
-            "dist/codegraphV-${TAG}-macos-arm64.tar.gz" \
-            "dist/codegraphV-${TAG}-macos-x64.tar.gz" \
             "dist/codegraphV-${TAG}-windows-arm64.zip" \
             "dist/codegraphV-${TAG}-windows-x64.zip" \
             dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "codegraphV $TAG (Rust rewrite of codegraph)" --notes-file "$notes" --verify-tag

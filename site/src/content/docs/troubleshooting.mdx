@@ -51,6 +51,8 @@ again is safe, and configuration backups are saved before files change.
 
 ## Source-build platforms
 
-Release archives cover Windows x64, macOS x64 (Intel) and Linux x64.
-Apple Silicon and Linux arm64 use the source build:
+Release archives cover Windows x64, macOS x64 (Intel) and Linux x64 in
+v0.0.16; from the next release they cover Windows and Linux (x64 and
+arm64) only. macOS is not supported, built or tested, and the installer
+refuses there. Linux arm64 uses the source build until that release:
 `cargo build --release -p codegraph-cli`.

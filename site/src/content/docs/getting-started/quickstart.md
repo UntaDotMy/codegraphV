@@ -11,7 +11,7 @@ Windows (PowerShell):
 irm https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.ps1 | iex
 ```
 
-macOS / Linux:
+Linux:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.sh | sh
@@ -19,7 +19,9 @@ curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-r
 
 The scripts download the release archive for the platform, check it against
 the release `SHA256SUMS` and delete their temporary files. Release archives
-cover Windows x64, macOS x64 (Intel) and Linux x64. A source build uses
+cover Windows x64, macOS x64 (Intel) and Linux x64; from the next release
+they cover Windows and Linux only, and macOS is not supported, built or
+tested. A source build uses
 `cargo build --release -p codegraph-cli`.
 
 ## 2. Connect agents

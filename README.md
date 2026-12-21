@@ -12,9 +12,12 @@ One native executable: indexer, CLI and MCP server. No Node.js, no npm, no telem
 
 Current release: **v0.0.16** (14 December 2026). Its release archives are x64 only:
 Windows x64, macOS x64 (Intel) and Linux x64. From the next release, archives cover
-Windows, macOS and Linux in both x64 and arm64 (see [Install](#install)).
+Windows and Linux in both x64 and arm64 (see [Install](#install)). **macOS is not
+supported**: it is not built or tested, no macOS archive is published from the next
+release, and the installer refuses on macOS instead of guessing. macOS support is
+outside the product scope, not a known limitation or release gate.
 
-Windows · macOS · Linux · MIT
+Windows · Linux · MIT
 
 </div>
 
@@ -97,7 +100,7 @@ Everything runs on your machine. The rewrite keeps:
 irm https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.ps1 | iex
 ```
 
-**macOS / Linux:**
+**Linux:**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.sh | sh
@@ -106,9 +109,10 @@ curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-r
 Both scripts download the release archive for your platform, check it against the release's
 `SHA256SUMS`, verify its build-provenance attestation (below), and delete their temporary
 files. The GitHub CLI (`gh`) is required for that verification.
-From the next release, archives cover six platforms: Windows x64 and arm64, macOS
-x64 (Intel) and arm64 (Apple Silicon), and Linux x64 and arm64, each built and
-tested on a native runner. A release publishes only when all six archives are
+From the next release, archives cover four platforms: Windows x64 and arm64 and
+Linux x64 and arm64, each built and tested on a native runner. macOS is not
+supported, not built and not tested; the shell installer refuses on macOS and
+installs nothing. A release publishes only when all four archives are
 present, and `SHA256SUMS` and the build-provenance attestation cover the complete
 set. The installers select the archive for your exact platform and fail closed —
 installing nothing — when the selected release has no archive or no single
@@ -121,7 +125,7 @@ previous executable if activation fails.
 
 - **Windows:** the binary goes in `%LOCALAPPDATA%\codegraphV\bin`, which is added to your user
   PATH.
-- **macOS / Linux:** the binary goes in `~/.local/bin`.
+- **Linux:** the binary goes in `~/.local/bin`.
 - **Options:** set `CODEGRAPHV_VERSION` (for example `v0.0.16`) to pin a version, or
   `CODEGRAPHV_INSTALL_DIR` to pick the folder. `CODEGRAPHV_GH` names the GitHub CLI to
   verify with (default: `gh` on PATH).
@@ -211,7 +215,7 @@ The agent does the work and reports back.
 ```text
 Install codegraphV (https://github.com/UntaDotMy/codegraphV) for me:
 1. On Windows run in PowerShell: irm https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.ps1 | iex
-   On macOS/Linux run: curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.sh | sh
+   On Linux run: curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.sh | sh
 2. Run `codegraphV --version` (open a new shell if it is not found yet) and show me the output.
 3. Run `codegraphV install --yes` to connect my coding agents, and show me which config files it changed.
 4. In this project, run `codegraphV init` and then `codegraphV status`.
@@ -224,7 +228,7 @@ Tell me to restart my agent when you are done. Do not change anything else.
 Move me from the original codegraph to codegraphV (https://github.com/UntaDotMy/codegraphV):
 1. If `codegraphV --version` fails, install it first. On Windows run in PowerShell:
    irm https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.ps1 | iex
-   On macOS/Linux run: curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.sh | sh
+   On Linux run: curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.sh | sh
    (open a new shell if `codegraphV` is not found yet).
 2. Run `codegraphV migrate --dry-run` and show me the plan.
 3. Run `codegraphV migrate --yes` and show me its output.
@@ -451,7 +455,7 @@ deliberately not advanced on its own.
 ## How it stays in sync
 
 - **During a session:** the MCP server watches the project (native file events on Windows,
-  macOS and Linux) and re-indexes the files you change.
+  Linux) and re-indexes the files you change.
 - **Between sessions:** when a session starts, it first catches up on edits made while no
   session was running, so the first answer is already current.
 - **Several sessions on one project:** they share one background server per project

@@ -3,8 +3,8 @@
 This directory holds documentation-site content for codegraphV, the Rust
 rewrite of the original CodeGraph project. The canonical documentation is
 the repository [README](../README.md): current release v0.0.16
-(14 December 2026), release archives for Windows, macOS (Intel) and
-Linux, one native executable with local indexing and no telemetry.
+(14 December 2026), release archives for Windows and Linux from the next
+release (macOS is not supported, built or tested), one native executable with local indexing and no telemetry.
 
 The site configuration and landing page carry the codegraphV identity
 at https://untadotmy.github.io/codegraphV/. GitHub Pages deploys site

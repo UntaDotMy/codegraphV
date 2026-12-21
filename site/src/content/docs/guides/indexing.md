@@ -28,7 +28,7 @@ codegraphV sync            # incremental — only changed files
 
 ### 1. File watcher with debounced auto-sync (always on)
 
-`serve --mcp` spins up a native file watcher (FSEvents on macOS, inotify on Linux, ReadDirectoryChangesW on Windows) over the project root. Every source-file create / modify / delete is captured. A debounce timer collapses bursts of edits into a single sync.
+`serve --mcp` spins up a native file watcher (inotify on Linux, ReadDirectoryChangesW on Windows) over the project root. Every source-file create / modify / delete is captured. A debounce timer collapses bursts of edits into a single sync.
 
 ```
 agent writes src/Widget.ts

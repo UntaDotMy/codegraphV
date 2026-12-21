@@ -44,8 +44,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-14
-            targets: aarch64-apple-darwin x86_64-apple-darwin
           - runner: ubuntu-22.04 # oldest glibc runner → widest compatibility
             targets: x86_64-unknown-linux-gnu
           - runner: ubuntu-22.04-arm
@@ -196,7 +194,7 @@ jobs:
 
       - name: Build all platform bundles
         run: |
-          for t in darwin-arm64 darwin-x64 linux-x64 linux-arm64 win32-x64 win32-arm64; do
+          for t in linux-x64 linux-arm64 win32-x64 win32-arm64; do
             bash scripts/build-bundle.sh "$t"
           done
           ls -lh release

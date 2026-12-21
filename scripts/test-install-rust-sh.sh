@@ -36,9 +36,9 @@ check() {
   fi
 }
 
-check "macOS arm64 proceeds to the download" Darwin arm64 "Could not download" "Apple Silicon"
+check "macOS arm64 is refused as unsupported" Darwin arm64 "macOS is not supported" "Could not download"
 check "Linux arm64 proceeds to the download" Linux aarch64 "Could not download" "No Linux arm64"
-check "macOS x64 proceeds to the download" Darwin x86_64 "Could not download" "Apple Silicon"
+check "macOS x64 is refused as unsupported" Darwin x86_64 "macOS is not supported" "Could not download"
 check "an unsupported CPU still fails closed" Linux riscv64 "Unsupported CPU" ""
 
 # A whole install from a local release: curl serves the files from $work/release. The marker
