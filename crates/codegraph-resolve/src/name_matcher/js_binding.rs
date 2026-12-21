@@ -1402,8 +1402,8 @@ fn js_destructured_element(whole: &str, name_rel: usize, receiver: &str, segment
                     current = e.to_string();
                 }
                 Some(e) if !e.is_empty() && e != "undefined" => return Some(None),
-                _ => match default {
-                    Some(d) => current = d,
+                _ => match &default {
+                    Some(d) => current = d.clone(),
                     None => return Some(None),
                 },
             }

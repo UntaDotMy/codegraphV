@@ -120,8 +120,8 @@ impl<'t> Walker<'t> {
         }
     }
 
-    /// The defaults in a parameter list or a destructuring pattern, in source
-    /// order. Mirrors TreeSitterExtractor.visitPatternDefaults.
+    /// The defaults in a parameter list or a destructuring pattern, in source order.
+    /// @param node: parameter list or pattern node.
     fn visit_pattern_defaults(&mut self, node: Node<'t>) {
         stack_guard!();
         match node.kind() {
@@ -553,9 +553,11 @@ impl<'t> Walker<'t> {
     /// @param node: anonymous class expression node.
     fn class_expression_bound_name(&self, node: Node<'t>) -> Option<String> {
         let parent = node.parent()?;
+        /// @param n: candidate node.
         let ident = |n: Option<Node<'t>>| {
             n.filter(|x| x.kind() == "identifier").map(|x| self.text(x).to_string())
         };
+        /// @param n: candidate node.
         let is_node = |n: Option<Node<'t>>| n.is_some_and(|x| x.id() == node.id());
         match parent.kind() {
             "variable_declarator" if is_node(parent.child_by_field_name("value")) => {
@@ -624,6 +626,7 @@ impl<'t> Walker<'t> {
         if pattern.kind() != "array_pattern" || value.kind() != "array" {
             return None;
         }
+        /// @param n: pattern or value node.
         let hole = |n: Node<'t>| {
             let compact: String = self.text(n).chars().filter(|c| !c.is_whitespace()).collect();
             compact.contains(",,") || compact.starts_with("[,")
@@ -866,11 +869,8 @@ impl<'t> Walker<'t> {
         self.later_exports.get_or_init(|| util::later_exported_names(self.src)).contains(name)
     }
 
-    /// Returns the initializers it walked under the symbol they declare — a
-    /// constant's or a variable's (#693), a component wrapper's — whose fn-ref
-    /// candidates that walk already took for the symbol (the caller's scan of
-    /// the declaration skips them; it would take each again for the file).
-    /// Mirrors TreeSitterExtractor.extractVariable.
+    /// Returns the initializers walked under the symbol they declare (#693).
+    /// @param node: variable declaration node.
     pub(super) fn extract_variable(&mut self, node: Node<'t>) -> Option<HashSet<usize>> {
         let mut walked: Option<HashSet<usize>> = None;
         let is_const = self.is_const_decl(node);
@@ -1165,12 +1165,20 @@ impl<'t> Walker<'t> {
         }
     }
 
-    /// Owners from an array pattern matched against an array literal by index; false when none.
-    /// @param pattern: array pattern; @param value: array literal; @param kind: owner kind; @param module_level: at module level; @param exported: exported owner.
-    fn extract_array_pattern_owners(&mut self, pattern: Node<'t>, value: Node<'t>, kind: &'static str, module_level: bool, exported: bool) -> bool {
+    /// Owners from an array pattern matched by index; false when none.
+    /// @param pattern: array pattern. @param value: array literal. @param kind: owner kind. @param module_level: module level. @param exported: exported.
+    fn extract_array_pattern_owners(
+        &mut self,
+        pattern: Node<'t>,
+        value: Node<'t>,
+        kind: &'static str,
+        module_level: bool,
+        exported: bool,
+    ) -> bool {
         if value.kind() != "array" {
             return false;
         }
+        /// @param n: pattern or value node.
         let hole = |n: Node<'t>| {
             let compact: String = self.text(n).chars().filter(|c| !c.is_whitespace()).collect();
             compact.contains(",,") || compact.starts_with("[,")
@@ -1205,9 +1213,15 @@ impl<'t> Walker<'t> {
         true
     }
 
-    /// Collect index-matched owners and non-owner nodes to walk from a pattern.
-    /// @param pattern: array pattern; @param value: matched array literal; @param owners: collected owners; @param walks: nodes to walk.
-    fn collect_array_owners(&self, pattern: Node<'t>, value: Option<Node<'t>>, owners: &mut Vec<(String, Node<'t>)>, walks: &mut Vec<Node<'t>>) {
+    /// Collect index-matched owners and non-owner nodes to walk.
+    /// @param pattern: array pattern. @param value: array literal. @param owners: owners. @param walks: walks.
+    fn collect_array_owners(
+        &self,
+        pattern: Node<'t>,
+        value: Option<Node<'t>>,
+        owners: &mut Vec<(String, Node<'t>)>,
+        walks: &mut Vec<Node<'t>>,
+    ) {
         let Some(value) = value.filter(|v| v.kind() == "array") else { return };
         for i in 0..pattern.named_child_count() {
             let Some(p) = pattern.named_child(i) else { continue };

@@ -869,8 +869,6 @@ fn own_object_and_class_expression_binding_sites_link_only_their_own_members() {
     ] {
         assert_eq!(calls_from(&cg, file), Vec::<String>::new(), "{file}");
     }
-    // Named class expression and object destructuring are outside this slice:
-    // neither may guess the factory or decoy namesake.
     for (label, use_src) in [
         ("named-class", "const x = require('./factory')()\nconst srv = class Inner { static listen () { return 1 } }\nfunction run () { return srv.listen() }\n"),
         ("object-destructure", "const x = require('./factory')()\nconst { srv } = { srv: { listen () { return 1 } } }\nfunction run () { return srv.listen() }\n"),
@@ -879,8 +877,6 @@ fn own_object_and_class_expression_binding_sites_link_only_their_own_members() {
         let calls = calls_from(&cg, "use.js");
         assert!(!calls.iter().any(|c| c.contains("factory.js") || c.contains("other.js")), "{label}: {calls:?}");
     }
-    // Residual (S7): with no require anywhere in the file the abstain reader
-    // does not run, so a reassigned own object still links its stale owner.
     let (_dir, cg) = index(&[
         ("factory.js", &factory),
         ("other.js", DECOY),
