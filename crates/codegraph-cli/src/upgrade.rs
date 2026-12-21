@@ -241,6 +241,13 @@ fn prev_names() -> (&'static str, &'static str, &'static str) {
     }
 }
 
+/// What an upgrade keeps in `dir` to roll back with: the previous binary and its two records, those that are there.
+/// @param dir: the folder the binary is installed in.
+pub fn rollback_files(dir: &Path) -> Vec<PathBuf> {
+    let (binary, version, sha256) = prev_names();
+    [binary, version, sha256].into_iter().map(|name| dir.join(name)).filter(|path| path.is_file()).collect()
+}
+
 /// The version a `.prev.version` file records: its last word, so both `0.0.14` and
 /// `codegraphV 0.0.14` read the same.
 fn recorded_version(dir: &Path, name: &str) -> Option<String> {

@@ -214,7 +214,9 @@ enum Command {
         #[arg(short, long)]
         json: bool,
     },
+    /// List what calls a symbol.
     Callers(Symbol),
+    /// List what a symbol calls.
     Callees(Symbol),
     /// Show the symbols affected by a change.
     Impact {
