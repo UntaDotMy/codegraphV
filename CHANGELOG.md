@@ -88,6 +88,11 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and the existing index is left untouched instead of being deleted under the
   other writer. The rebuilt instance holds the lock until its first full
   index finishes — including when that index fails early — or it is closed.
+- In a native Astro index, tag-shaped text inside the `---` frontmatter fence
+  is no longer read as markup: a string holding a whole `<script>` block does
+  not add a function that is not there, and one holding only `<script>` does
+  not hide the component references after it. Line numbers stay those of the
+  original file.
 
 ### Added
 
