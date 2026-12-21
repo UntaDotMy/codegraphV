@@ -985,12 +985,12 @@ pub fn js_receiver_binding_reading(receiver: &str, r: &UnresolvedRef, ctx: &Ctx)
     if let Some(reading) = js_binding_reading(receiver, &sites[i], &file) {
         return Some(reading);
     }
-    js_own_value_binding_reading(receiver, &file, &sites, i)
+    js_class_binding_reading(receiver, &file, &sites, i)
 }
 
-/// Reading for a receiver bound whole-value to a class or object literal: its own name is the type.
+/// Reading for a receiver bound whole-value to a class expression: its own name is the type.
 /// @param receiver: receiver name; @param file: scope file; @param sites: binding sites; @param current: site in scope.
-fn js_own_value_binding_reading(receiver: &str, file: &JsScopeFile, sites: &[Site], current: usize) -> Option<JsBindingReading> {
+fn js_class_binding_reading(receiver: &str, file: &JsScopeFile, sites: &[Site], current: usize) -> Option<JsBindingReading> {
     let n = escape_regex(receiver);
     let annotation = format!(r"(?::(?:/\*[\s\S]*?\*/|//[^\n]*\n|[^=;{{}}]|\{{[^{{}}]*\}})*{JS_GAP})?");
     let destructured = format!(r"(?:\{{[^{{}}]*?|\[[^\[\]]*?)\b({n})(?![\w$])(?:[^{{}}]*?\}}|[^\[\]]*?\]){{1,3}}");
@@ -1017,8 +1017,7 @@ fn js_own_value_binding_reading(receiver: &str, file: &JsScopeFile, sites: &[Sit
             } else {
                 segment
             };
-            let trimmed = effective.trim_start();
-            if re!(r"^class\b").is_match(trimmed) || trimmed.starts_with('{') {
+            if re!(r"^class\b").is_match(effective.trim_start()) {
                 return Some(JsBindingReading {
                     ty: receiver.to_string(),
                     raw: receiver.to_string(),

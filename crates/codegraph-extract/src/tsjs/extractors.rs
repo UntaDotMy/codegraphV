@@ -136,7 +136,7 @@ impl<'t> Walker<'t> {
                 let pattern = node.child_by_field_name("pattern");
                 let value = node.child_by_field_name("value");
                 if let (Some(p), Some(obj)) = (pattern, self.owned_object_value(value)) {
-                    if p.kind() == "identifier" && self.extract_param_default_owner(p, obj) {
+                    if p.kind() == "identifier" && self.extract_param_default_owner(p, obj, node) {
                         return;
                     }
                 }
@@ -157,7 +157,7 @@ impl<'t> Walker<'t> {
                 let left = node.child_by_field_name("left");
                 let right = node.child_by_field_name("right");
                 if let (Some(l), Some(obj)) = (left, self.owned_object_value(right)) {
-                    if l.kind() == "identifier" && self.extract_param_default_owner(l, obj) {
+                    if l.kind() == "identifier" && self.extract_param_default_owner(l, obj, node) {
                         return;
                     }
                 }
@@ -166,7 +166,7 @@ impl<'t> Walker<'t> {
                         self.extract_class(v);
                         return;
                     }
-                    if l.kind() == "array_pattern" && v.kind() == "array" && self.extract_array_pattern_owners(l, v, "variable", false, false) {
+                    if l.kind() == "array_pattern" && v.kind() == "array" && self.extract_array_pattern_owners(l, v, "variable", false, false, node) {
                         return;
                     }
                 }
@@ -190,8 +190,8 @@ impl<'t> Walker<'t> {
     }
 
     /// Owner node for a parameter default object literal, members under it.
-    /// @param name_node: parameter identifier; @param obj: owned object literal.
-    fn extract_param_default_owner(&mut self, name_node: Node<'t>, obj: Node<'t>) -> bool {
+    /// @param name_node: parameter identifier; @param obj: owned object literal; @param span: owner span.
+    fn extract_param_default_owner(&mut self, name_node: Node<'t>, obj: Node<'t>, span: Node<'t>) -> bool {
         let name = self.text(name_node).to_string();
         let extra = Extra {
             signature: Some(util::init_signature(self.text(obj))),
@@ -199,7 +199,7 @@ impl<'t> Walker<'t> {
             not_value_target: true,
             ..Extra::default()
         };
-        let Some(row) = self.create_node("variable", &name, obj, extra) else { return false };
+        let Some(row) = self.create_node("variable", &name, span, extra) else { return false };
         self.extract_owned_object_members(obj, row, "variable", &name, false, false, false);
         true
     }
@@ -919,7 +919,7 @@ impl<'t> Walker<'t> {
                     self.extract_rtk_hook_bindings(name_node, is_exported);
                 }
                 if name_node.kind() == "array_pattern"
-                    && value.is_some_and(|v| self.extract_array_pattern_owners(name_node, v, kind, true, is_exported))
+                    && value.is_some_and(|v| self.extract_array_pattern_owners(name_node, v, kind, true, is_exported, child))
                 {
                     continue;
                 }
@@ -1199,7 +1199,7 @@ impl<'t> Walker<'t> {
             let kind: &'static str = if is_const { "constant" } else { "variable" };
             return declarator
                 .child_by_field_name("value")
-                .is_some_and(|v| self.extract_array_pattern_owners(name_node, v, kind, false, false));
+                .is_some_and(|v| self.extract_array_pattern_owners(name_node, v, kind, false, false, declarator));
         }
         if name_node.kind() != "identifier" {
             return false;
@@ -1296,7 +1296,7 @@ impl<'t> Walker<'t> {
         }
         if let (Some(left), Some(right)) = (node.child_by_field_name("left"), node.child_by_field_name("right")) {
             if left.kind() == "array_pattern" && right.kind() == "array" {
-                return self.extract_array_pattern_owners(left, right, "variable", module_level, false);
+                return self.extract_array_pattern_owners(left, right, "variable", module_level, false, node);
             }
         }
         if let (Some(left), Some(right)) = (node.child_by_field_name("left"), node.child_by_field_name("right")) {
@@ -1333,7 +1333,7 @@ impl<'t> Walker<'t> {
     }
 
     /// Owners from an array pattern matched by index; false when none.
-    /// @param pattern: array pattern. @param value: array literal. @param kind: owner kind. @param module_level: module level. @param exported: exported.
+    /// @param pattern: array pattern. @param value: array literal. @param kind: owner kind. @param module_level: module level. @param exported: exported. @param span: owner span.
     fn extract_array_pattern_owners(
         &mut self,
         pattern: Node<'t>,
@@ -1341,6 +1341,7 @@ impl<'t> Walker<'t> {
         kind: &'static str,
         module_level: bool,
         exported: bool,
+        span: Node<'t>,
     ) -> bool {
         if value.kind() != "array" {
             return false;
@@ -1367,7 +1368,7 @@ impl<'t> Walker<'t> {
                 not_value_target: !module_level,
                 ..Extra::default()
             };
-            if let Some(row) = self.create_node(kind, &name, obj, extra) {
+            if let Some(row) = self.create_node(kind, &name, span, extra) {
                 self.extract_owned_object_members(obj, row, kind, &name, false, false, false);
             }
         }
