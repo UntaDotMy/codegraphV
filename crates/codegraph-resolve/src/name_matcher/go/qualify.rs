@@ -60,6 +60,32 @@ pub fn go_import_package_dir(qualifier: &str, file_path: &str, ctx: &Ctx) -> Tri
     }
 }
 
+memo_map!(GoImportSpecsMemo, String, Rc<Vec<(Option<String>, String)>>);
+
+/// The one declaration of `name` in the project package that `qualifier` is bound to in a file: the
+/// import given that name, or else the unnamed import whose `package` clause is that name.
+/// @param qualifier: package name written; @param name: type name; @param file_path: importing file; @param ctx: graph context.
+pub(crate) fn go_proven_imported_type(qualifier: &str, name: &str, file_path: &str, ctx: &Ctx) -> Option<NodeRef> {
+    let specs = memoized::<GoImportSpecsMemo>(ctx, file_path.to_string(), || {
+        Rc::new(ctx.read_file(file_path).map(|text| crate::import_resolver::go_import_specs(&text)).unwrap_or_default())
+    });
+    let named = specs.iter().any(|(local, _)| local.as_deref() == Some(qualifier));
+    let bound = if named { Some(qualifier) } else { None };
+    let mut found = None;
+    for (_, source) in specs.iter().filter(|(local, _)| local.as_deref() == bound) {
+        let Some(dir) = ctx.get_go_package_dir(source, Some(file_path)) else { continue };
+        let types = go_package_types(name, &dir, ctx);
+        if !named && !types.iter().any(|t| go_package_clause(&t.file_path, ctx).as_deref() == Some(qualifier)) {
+            continue;
+        }
+        let [target] = types.as_slice() else { return None };
+        if found.replace(target.clone()).is_some() {
+            return None;
+        }
+    }
+    found
+}
+
 /// The directory of the package a declared (written) type belongs to.
 pub fn go_declared_type_package(raw: Option<&str>, file_path: &str, ctx: &Ctx) -> Option<String> {
     let raw = raw.filter(|r| !r.is_empty())?;

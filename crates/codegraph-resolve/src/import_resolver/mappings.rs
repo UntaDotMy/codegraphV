@@ -291,11 +291,9 @@ fn extract_python_imports(content: &str) -> Vec<ImportMapping> {
     mappings
 }
 
-/// Extract Go import mappings. An import is bound to the name written before its path, or else
-/// to the name of the package it imports: an unaliased import keeps its last path element and
-/// also takes the name goimports assumes for the path, unless another of the file's imports is
-/// bound to that name.
-fn extract_go_imports(content: &str) -> Vec<ImportMapping> {
+/// The imports a Go file writes: the name before the path, if any (`.` and `_` included), and the path.
+/// @param content: Go source text.
+pub(crate) fn go_import_specs(content: &str) -> Vec<(Option<String>, String)> {
     let mut specs: Vec<(Option<String>, String)> = Vec::new();
     // Only the imports, which Go puts before any other declaration, and without their comments.
     let end = go_imports_end(content);
@@ -312,6 +310,15 @@ fn extract_go_imports(content: &str) -> Vec<ImportMapping> {
             specs.push((l.text(1).map(String::from), l.text(2).unwrap().to_string()));
         }
     }
+    specs
+}
+
+/// Extract Go import mappings. An import is bound to the name written before its path, or else
+/// to the name of the package it imports: an unaliased import keeps its last path element and
+/// also takes the name goimports assumes for the path, unless another of the file's imports is
+/// bound to that name.
+fn extract_go_imports(content: &str) -> Vec<ImportMapping> {
+    let specs = go_import_specs(content);
 
     let mapping = |local: String, source: String| ImportMapping::new(local, "*", source, false, true);
     // Go binds a name to one import of a file, so a name another import is given explicitly is

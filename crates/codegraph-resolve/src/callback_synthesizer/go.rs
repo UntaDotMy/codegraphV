@@ -5,7 +5,7 @@ use super::common::*;
 use crate::ctx::Ctx;
 use crate::go_stdlib_methods::go_stdlib_methods;
 use crate::meta;
-use crate::name_matcher::go::qualify::{go_import_package_dir, go_package_types, go_ref_qualification, go_stable_signature_file};
+use crate::name_matcher::go::qualify::{go_proven_imported_type, go_ref_qualification, go_stable_signature_file};
 use crate::types::{NodeRef, UnresolvedRef};
 use codegraph_jsre::{re, Re};
 use codegraph_types::jscompat::js_trim;
@@ -227,13 +227,11 @@ fn go_qualified_struct_type(written: &str, file_path: &str, ctx: &Ctx) -> Option
     if !go_exported(name) {
         return None;
     }
-    let package = go_import_package_dir(qualified.text(1)?, file_path, ctx).value()?;
-    let types = go_package_types(name, &package, ctx);
-    let [target] = types.as_slice() else { return None };
+    let target = go_proven_imported_type(qualified.text(1)?, name, file_path, ctx)?;
     if target.kind != NodeKind::Struct || !go_stable_signature_file(&target.file_path, ctx) {
         return None;
     }
-    let text = go_declaration_text(target, ctx);
+    let text = go_declaration_text(&target, ctx);
     let defined = re!(r"^\s*(?:type\s+)?([A-Za-z_]\w*)\s+struct\b").captures(&text)?;
     (defined.text(1)? == name).then(|| target.id.clone())
 }

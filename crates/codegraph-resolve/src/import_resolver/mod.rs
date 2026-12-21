@@ -11,6 +11,7 @@ pub mod via_import;
 
 pub use find_exported::*;
 pub use cpp_include::{clear_cpp_include_dir_cache, load_cpp_include_dirs};
+pub(crate) use mappings::go_import_specs;
 pub use mappings::{extract_import_mappings, extract_re_exports};
 pub use python::{python_package_importers, python_reopen_scope, python_root_fingerprint, python_script_module_scope};
 pub use via_import::*;

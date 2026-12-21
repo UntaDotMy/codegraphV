@@ -280,3 +280,74 @@ func (MethodConstrained) Pack(item *red.Ticket) *red.Ticket { return item }
         ["HeaderConstrained", "IndexedTwins", "MethodConstrained", "SuffixConstrained"]
     );
 }
+
+#[test]
+fn an_import_path_that_ends_like_the_qualifier_is_not_proof_of_its_package() {
+    let (_dir, cg) = index(&[
+        ("go.mod", "module example.com/m\n\ngo 1.22\n"),
+        ("foo/v1/ticket.go", "package foov1\n\ntype Ticket struct { Count int }\n"),
+        ("bar/v1/ticket.go", "package v1\n\ntype Ticket struct { Count int }\n"),
+        ("dots/v1/ticket.go", "package dotted\n\ntype Ticket struct { Count int }\n"),
+        ("renamed/ticket.go", "package v1\n\ntype Ticket struct { Count int }\n"),
+        (
+            "api/packer.go",
+            r#"package api
+
+import "example.com/m/bar/v1"
+
+type Packer interface { Pack(item *v1.Ticket) *v1.Ticket }
+"#,
+        ),
+        (
+            "worker/two_versions.go",
+            r#"package worker
+
+import (
+    "example.com/m/foo/v1"
+    "example.com/m/bar/v1"
+)
+
+var _ foov1.Ticket
+
+type Same struct{}
+func (Same) Pack(item *v1.Ticket) *v1.Ticket { return item }
+"#,
+        ),
+        (
+            "worker/dot.go",
+            r#"package worker
+
+import (
+    . "example.com/m/dots/v1"
+    "example.com/m/bar/v1"
+)
+
+var _ Ticket
+
+type BesideDot struct{}
+func (BesideDot) Pack(item *v1.Ticket) *v1.Ticket { return item }
+"#,
+        ),
+        (
+            "worker/other.go",
+            r#"package worker
+
+import other "example.com/m/foo/v1"
+
+type Different struct{}
+func (Different) Pack(item *other.Ticket) *other.Ticket { return item }
+"#,
+        ),
+        (
+            "worker/clause.go",
+            r#"package worker
+
+import "example.com/m/renamed"
+
+type OtherClause struct{}
+func (OtherClause) Pack(item *v1.Ticket) *v1.Ticket { return item }
+"#,
+        ),
+    ]);
+    assert_eq!(implementers(&cg, "Packer"), ["BesideDot", "Same"]);
+}

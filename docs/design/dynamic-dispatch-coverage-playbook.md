@@ -696,5 +696,8 @@ even if the declarations have the same shape. The Go implementation pass checks
 that mismatch when each explicitly qualified parameter or result resolves to one
 known, in-project struct declaration. Negative evidence is restricted to
 direct methods and source without build-variant or cgo hints. Different aliases
-of the same import still name the same type. Ambiguous declarations, true type
+of the same import still name the same type. The qualifier is bound as Go binds
+it: to the import given that name, else to the unnamed import whose `package`
+clause is that name, never to a path that only ends like it and never to a dot
+import. Ambiguous declarations, true type
 aliases, promoted methods, and more complex signatures keep the prior inference.
