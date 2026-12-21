@@ -1650,9 +1650,13 @@ fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, 
                 let before = file.slice(site.at.saturating_sub(24), site.at);
                 let before = before.trim_end();
                 before.is_empty()
-                    || before.ends_with([';', '}', '{'])
+                    || before.ends_with([';', '}', '{', ')', ']', '\'', '"', '`'])
                     || before.ends_with("export")
                     || before.ends_with("default")
+                    || (before.chars().last().is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$')
+                        && !before.ends_with("return")
+                        && !before.ends_with("typeof")
+                        && !before.ends_with("extends"))
             })
         });
     let mut own_value = false;
@@ -1779,10 +1783,7 @@ fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, 
                             Some(None) => false,
                             None => js_object_pattern_known(whole.as_str(), receiver, &segment),
                         },
-                        0 | 1 => {
-                            js_whole_known_value(&segment)
-                                || (!has_called && js_import_binding_value(&segment, true))
-                        }
+                        0 | 1 => js_whole_known_value(&segment),
                         _ => js_whole_known_value(&segment),
                     };
                     if known {
