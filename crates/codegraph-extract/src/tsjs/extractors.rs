@@ -579,7 +579,9 @@ impl<'t> Walker<'t> {
             if let Some(end) = rest.strip_prefix("/*").and_then(|r| r.find("*/")) {
                 rest = &rest[end + 4..];
             } else if rest.starts_with("//") {
-                rest = rest.find('\n').map_or("", |end| &rest[end..]);
+                rest = rest
+                    .find(['\n', '\r', '\u{2028}', '\u{2029}'])
+                    .map_or("", |end| &rest[end..]);
             } else {
                 break;
             }
