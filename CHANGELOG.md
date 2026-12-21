@@ -46,6 +46,8 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Indexing JavaScript and TypeScript reads each file's assignments, brace
+  depths and factory modules once instead of once per reference. @@PERF@@
 - Native macOS tests on pull requests are temporarily deferred while hosted
   runner capacity is limited. macOS release checks, archives, installation
   and upgrades are unchanged.
@@ -65,76 +67,29 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   kept instead of repeated for every registration, and equivalent emit and
   registration sites pair once. The synthesized graph is unchanged.
 - In JavaScript, a variable that holds what a required module's function
-  returns, like `const app = require('./app')()`, no longer counts as the module
-  itself (upstream `19f906a7`), including optional and commented calls
-  (`require('./app')?.()`, `require('./app') /*c*/ ()`): `app.listen()` no
-  longer links to the module's factory function. It links to the method of the
-  class the factory returns only when that is known exactly — a declared return,
-  or every factory return a top-level `return new Server()` — and abstains for
-  conditional, nested, reassigned (including destructuring, rest destructuring,
-  compound assignment such as `**=` and `>>>=`, and `for`-of/`in` assignment of
-  the receiver, the factory, or the returned class, and a rest parameter or
-  local that shadows the receiver or that class, including a comment between
-  `...` and the rest name), overwritten, member-called, `as`-asserted, and
-  unknown results instead of guessing. Comments between declaration tokens and a
-  declaration head spanning blank or comment lines are read as written, as are a
-  static template-literal specifier (``require(`./app`)()``) and a non-null
-  assertion on the result; a template specifier with an expression abstains. A
-  plain member read through brackets with a static name
-  (`require('./app')['create']`, including the optional, commented,
-  template-specifier, and template-member spellings) links that member as the
-  dotted form does, while a value read past a member
-  (`require('./app')['create'].x`, `require('./app').create.x`) binds no member
-  and stays a plain local, so a call of it may link that local constant rather
-  than the member. A plain, destructured, or package require whose
-  specifier is a static concatenation of string or template parts
-  (`require('./ap' + 'p')`, `require('' + './app')`, `require('deb' + 'ug')`)
-  binds as the joined specifier. A package's call result
-  (`require('debug')('app')`, including the template and concatenated forms)
-  stays bound to the package. Typing stays narrow: a class imported into the
-  factory, `import create = require(…)`, an import-default call result, and
-  the call result of a concatenated or computed relative require
-  (`require('./ap' + 'p')()`, `require('./ap' + name)()`, parenthesised parts,
-  including the optional, commented, awaited, template-part, member-called,
-  and bracket-called spellings) abstain instead of guessing a namesake,
-  whether the factory is known or not. A called-require result that is not
-  the declaration's whole value — behind a conditional, logical, comma,
-  `void`, unary, or assignment expression, parenthesised or not, wrapped in
-  a template literal or passed as a tagged-template argument, or called
-  through a parenthesised require (`(require('./app'))()`,
-  `new (require('./app'))()`) in a non-whole, assigned, or shadowed
-  position — a result assigned to a variable rather than declared with it
-  (including inside a function, a logical assignment, a destructuring
-  assignment, a declaration-less global assignment, and a `for`-of or
-  `for await` declaration or assignment of the called result), and a
-  parameter or local that shadows a called-require receiver (including a
-  rest, destructured, catch, or `for`-of binding and a nested function)
-  likewise abstain instead of guessing a namesake, for a direct specifier
-  and for a concatenated or computed one, whether the factory is known or
-  not; a shadow written with its own type or `new` value still links by
-  that type, and a whole-value parenthesised called require still types
-  from the factory. A plain require of a missing module, a
-  member the module does not export (`require('./app').nope`,
-  `require('./app')['nope']`), a bracket member with a non-static key, and a
-  plain require with any other computed specifier may still link the local
-  constant that holds it rather than the module. A backtick faked inside a
-  string, comment or regex in an earlier template interpolation no longer
-  ends the template before a wrapped called require reads, so that result
-  abstains as the plain wrapped form does. A `for`-of receiver iterating an
-  array of object literals (`for (const srv of
-  [{ listen() {} }])`, assignment form included) owns those objects'
-  members and links by them, and a class that shadows a called-require
-  receiver links only its static members, never an instance method. A static
-  member of an anonymous class expression bound whole-value to a name, and an
-  object literal held by an assignment, a parameter default, or an array
-  destructuring, now link their own members, including with a comment
-  between the assignment tokens, including a line comment ending at CR,
-  U+2028, or U+2029; a reassigned, shadowed (an untyped parameter, arrow,
-  destructured, or catch binding over a known whole-value outer object or
-  class, parenthesised included, but not over a non-whole value or a plain
-  require, which keep the general reading), non-whole, or instance receiver
-  abstains instead of guessing a namesake.
-  Re-index projects after upgrading.
+  returns, like `const app = require('./app')()`, no longer counts as the
+  module itself (upstream `19f906a7`), so `app.listen()` no longer links to
+  the module's factory function. Re-index projects after upgrading.
+  - The call links to a method of the class the factory returns when that is
+    known exactly: a declared return type, or `return new Server()` as the
+    factory's every return. Optional (`require('./app')?.()`), awaited,
+    commented, parenthesised and template-literal spellings read the same way.
+  - When it is not known exactly, no call is recorded instead of a guess at a
+    method of the same name: a conditional or nested return, a variable, factory
+    or class that is assigned again or shadowed, a call through a member
+    (`require('./m').create()`), a computed specifier, an `as` assertion, or a
+    result that is only part of a larger expression.
+  - A package's call result (`require('debug')('app')`) stays bound to the
+    package. A specifier written as joined constant strings
+    (`require('./ap' + 'p')`) binds as the joined name, and a member read
+    through brackets (`require('./app')['create']`) links as the dotted form.
+  - An object literal or class expression that reaches a name through an
+    assignment, a parameter default, array destructuring or a `for`-of over an
+    array of object literals owns its members. A class used as the receiver links
+    its static members only.
+  - Still unresolved: a plain require of a missing module, a member the module
+    does not export, and a computed specifier may link the local constant that
+    holds the value.
 - A background daemon now exits once the project it serves is gone (upstream
   `96abf099`): a removed git worktree or deleted project folder no longer keeps
   its watcher, index and endpoint record alive until the last client leaves

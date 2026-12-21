@@ -688,7 +688,7 @@ fn binding_scopes(name: &str, file_path: &str, ctx: &Ctx) -> Rc<Vec<(i64, i64)>>
                 }
                 (start as i64, block_of(start).1)
             };
-            let patterns = super::js_scope::local_binding_patterns(name, "");
+            let patterns = super::js_scope::local_binding_patterns(name, false);
             for m in patterns.decl.captures_iter(&code) {
                 scopes.push(block_of(units.at(m.get(0).unwrap().start())));
             }

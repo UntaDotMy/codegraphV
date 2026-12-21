@@ -1005,8 +1005,7 @@ fn resolve_imported_instance_member(value: &Node, r: &UnresolvedRef, local_name:
     let from = (value.start_line as usize).saturating_sub(1).min(lines.len());
     let to = (value.end_line as usize).min(lines.len());
     let decl_slice = if from < to { lines[from..to].join("\n") } else { String::new() };
-    let receiver = codegraph_jsre::escape_regex(&value.name);
-    for pattern in local_receiver_type_patterns(value.language, &receiver).iter() {
+    for pattern in local_receiver_type_patterns(value.language, &value.name).iter() {
         let Some(m) = pattern.captures(&decl_slice) else { continue };
         let Some(raw) = m.text(1).filter(|s| !s.is_empty()) else { continue };
         // A Python value's class, read in the value's own file, must hold as the local scan's does

@@ -9,8 +9,60 @@
 
 use pcre2_sys::*;
 use std::cell::RefCell;
-use std::ffi::c_void;
+use std::ffi::{c_int, c_void};
 use std::ptr;
+
+/// The leading fields of `pcre2_callout_block`, which later PCRE2 versions only add to.
+#[repr(C)]
+struct CalloutBlock {
+    version: u32,
+    callout_number: u32,
+    capture_top: u32,
+    capture_last: u32,
+    offset_vector: *const usize,
+    mark: *const u8,
+    subject: *const u8,
+    subject_length: usize,
+    start_match: usize,
+    current_position: usize,
+}
+
+unsafe extern "C" {
+    /// In the PCRE2 library `pcre2-sys` links, but left out of its bindings.
+    fn pcre2_set_callout_8(
+        context: *mut pcre2_match_context_8,
+        callout: Option<unsafe extern "C" fn(*mut CalloutBlock, *mut c_void) -> c_int>,
+        data: *mut c_void,
+    ) -> c_int;
+}
+
+/// The name a pattern's `(?C1)` points stand for: a whole run of `[0-9A-Za-z_]`, or of those and `$`.
+pub(crate) struct Name {
+    pub text: Box<[u8]>,
+    pub dollar: bool,
+}
+
+impl Name {
+    /// Whether a byte continues a name of this kind. @param byte: a byte of the text.
+    pub fn continues(&self, byte: u8) -> bool {
+        byte.is_ascii_alphanumeric() || byte == b'_' || (self.dollar && byte == b'$')
+    }
+}
+
+/// Lets the match go on (0) only where the text reads the name, and no more of the same run.
+/// @param block: where the match is; @param data: the [`Name`].
+unsafe extern "C" fn reads_name(block: *mut CalloutBlock, data: *mut c_void) -> c_int {
+    // SAFETY: PCRE2 passes a block that is valid for this call, whose subject is the text being
+    // matched, and `data` is the name `captures_read_at` borrows for the whole match.
+    let (rest, name) = unsafe {
+        let block = &*block;
+        let left = block.subject_length - block.current_position;
+        (std::slice::from_raw_parts(block.subject.add(block.current_position), left), &*(data as *const Name))
+    };
+    let after = rest.get(name.text.len()).copied();
+    let whole = rest.starts_with(&name.text) && !after.is_some_and(|byte| name.continues(byte));
+    c_int::from(!whole)
+}
 
 #[cfg(test)]
 thread_local! {
@@ -46,9 +98,9 @@ impl Drop for JitStack {
 }
 
 thread_local! {
-    /// The JIT stack every JIT match on this thread runs on. Matching never re-enters (there are
-    /// no callouts), so one stack per thread serves every pattern, where a stack per match buffer
-    /// cost an allocation for each of the tens of thousands of patterns built from names.
+    /// The JIT stack every JIT match on this thread runs on. Matching never re-enters (the one
+    /// callout only compares bytes), so one stack per thread serves every pattern, where a stack
+    /// per match buffer cost an allocation for each of the thousands of patterns a run compiles.
     static THREAD_JIT_STACK: RefCell<Option<JitStack>> = const { RefCell::new(None) };
 }
 
@@ -110,8 +162,8 @@ fn info_u32(code: *const pcre2_code_8, what: u32) -> u32 {
 }
 
 impl Regex {
-    /// Compile `pattern`, JIT-compiled too when `jit` asks for it and PCRE2 has a JIT here.
-    pub fn new(pattern: &str, caseless: bool, jit: bool) -> Result<Regex, String> {
+    /// Compile `pattern`, to machine code too when PCRE2 has a JIT here.
+    pub fn new(pattern: &str, caseless: bool) -> Result<Regex, String> {
         let mut options = PCRE2_UTF;
         if caseless {
             options |= PCRE2_CASELESS;
@@ -122,15 +174,10 @@ impl Regex {
         if code.is_null() {
             return Err(format!("PCRE2: error compiling pattern at offset {off}: {}", error_message(err)));
         }
-        let jit = jit && unsafe { pcre2_jit_compile_8(code, PCRE2_JIT_COMPLETE) } == 0;
+        let jit = unsafe { pcre2_jit_compile_8(code, PCRE2_JIT_COMPLETE) } == 0;
         let mut re = Regex { code, jit, capture_names: Vec::new() };
         re.capture_names = re.read_capture_names();
         Ok(re)
-    }
-
-    /// Whether matching runs JIT-compiled machine code.
-    pub fn is_jit(&self) -> bool {
-        self.jit
     }
 
     /// One slot per group (0 = the whole match); `Some` for a named group.
@@ -172,13 +219,19 @@ impl Regex {
     }
 
     /// Match from `start`, filling `locs`. A match error (a limit hit) reads as no match.
-    pub fn captures_read_at(&self, locs: &mut CaptureLocations, subject: &str, start: usize) -> bool {
+    /// @param locs: the match buffer; @param subject: the text; @param start: where to start; @param name: what the pattern's `(?C1)` points read, if it has any.
+    pub fn captures_read_at(&self, locs: &mut CaptureLocations, subject: &str, start: usize, name: Option<&Name>) -> bool {
         if start > subject.len() || !subject.is_char_boundary(start) {
             return false;
         }
         // An empty subject still needs a dereferenceable pointer.
         static EMPTY: &[u8] = &[0];
         let ptr = if subject.is_empty() { EMPTY.as_ptr() } else { subject.as_ptr() };
+        if let Some(name) = name {
+            // SAFETY: the name outlives the match below, and a buffer is only ever used with
+            // patterns of its own pool, which all set the name before each match.
+            unsafe { pcre2_set_callout_8(locs.ctx, Some(reads_name), ptr::from_ref(name) as *mut c_void) };
+        }
         // SAFETY: `subject` is valid UTF-8 and `start` is a character boundary, which is
         // exactly the contract of PCRE2_NO_UTF_CHECK.
         let run = || unsafe { pcre2_match_8(self.code, ptr, subject.len(), start, PCRE2_NO_UTF_CHECK, locs.data, locs.ctx) };

@@ -5,7 +5,7 @@ use super::python_scope::{is_fixture_in_reach, is_python_locally_bound, is_pytho
 use super::util::*;
 use crate::ctx::Ctx;
 use crate::types::UnresolvedRef;
-use codegraph_jsre::{escape_regex, re, Re};
+use codegraph_jsre::{escape_regex, named_re, re, Re, NAME};
 use codegraph_types::{EdgeKind, Language, Node, NodeKind, ReferenceKind};
 
 /// `bareCallReceiver`'s result: the text before `.name(` and the `this.a.b` links when it is one.
@@ -41,11 +41,7 @@ pub fn bare_call_receiver(r: &UnresolvedRef, ctx: &Ctx) -> Option<BareReceiver> 
         return None;
     }
     let lines = ctx.get_file_lines(&r.file_path)?;
-    let name = r.reference_name.replace('$', "\\$");
-    let call = Re::cached(
-        &format!(r"(?<![\w$]){name}\s*(?:<[^<>()]*>|\[(?:[^\[\]]|\[[^\[\]]*\])*\])?\s*[({{]"),
-        "",
-    );
+    let call = named_re!(&r.reference_name, format!(r"(?<![\w$]){NAME}\s*(?:<[^<>()]*>|\[(?:[^\[\]]|\[[^\[\]]*\])*\])?\s*[({{]"));
     let from_line = (r.line as usize).saturating_sub(1);
     let span: Vec<&str> = lines.iter().skip(from_line).take(8).map(|s| s.as_str()).collect();
     let from = r.column;
@@ -152,8 +148,7 @@ pub fn is_lexical_binding_of_js_this_call(target: &Node, r: &UnresolvedRef, ctx:
         if !is_js_declared_function(target, ctx) {
             return false;
         }
-        let name = escape_regex(&target.name);
-        let handed = Re::cached(&format!(r"\.\s*{name}\s*=\s*{name}(?![\w$])"), "");
+        let handed = named_re!(&target.name, format!(r"\.\s*{NAME}\s*=\s*{NAME}(?![\w$])"));
         if ctx.read_file(&r.file_path).is_some_and(|text| handed.is_match(&text)) {
             return false;
         }

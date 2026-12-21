@@ -1030,3 +1030,32 @@ fn unknown_outer_default_does_not_supply_a_shadowing_formal() {
     let (_dir, cg) = index(&[("factory.js", factory), ("other.js", DECOY), ("use.ts", &typed_src)]);
     assert_eq!(calls_from(&cg, "use.ts"), ["run -> use.ts:Actual::listen"]);
 }
+
+#[test]
+fn a_comment_before_a_declared_value_does_not_change_how_its_calls_resolve() {
+    let (_dir, cg) = index(&[
+        ("use.js", "function plain () { const u = makeIt(); u.only() }\nfunction block () { const u = /* why */ makeIt(); u.only() }\nfunction line () {\n  const u = // why\n    makeIt()\n  u.only()\n}\nmodule.exports = { plain, block, line }\n"),
+        ("only.js", "class Only {\n  only () { return 1 }\n}\nmodule.exports = Only\n"),
+    ]);
+    assert_eq!(
+        calls_from(&cg, "use.js"),
+        ["block -> only.js:Only::only", "line -> only.js:Only::only", "plain -> only.js:Only::only"]
+    );
+}
+
+/// A value that falls back to a new instance is typed by it, whichever way the fallback is written.
+#[test]
+fn a_binding_that_falls_back_to_a_new_instance_takes_its_type() {
+    let (_dir, cg) = index(&[
+        ("koa.js", "class Koa {\n  ctx () { return 1 }\n}\nmodule.exports = Koa\n"),
+        ("other.js", "class Other {\n  ctx () { return 2 }\n}\nmodule.exports = Other\n"),
+        (
+            "use.js",
+            "const Koa = require('./koa')\nfunction or (app) { app = app || new Koa(); return app.ctx() }\nfunction nullish (app) { app = app ?? new Koa(); return app.ctx() }\nfunction logical (app) { app ||= new Koa(); return app.ctx() }\nfunction member (o) { const app = o.app || new Koa(); return app.ctx() }\nfunction unknown (app) { app = app || make(); return app.ctx() }\nmodule.exports = { or, nullish, logical, member, unknown }\n",
+        ),
+    ]);
+    assert_eq!(
+        calls_from(&cg, "use.js").into_iter().filter(|edge| edge.ends_with("::ctx")).collect::<Vec<_>>(),
+        ["logical -> koa.js:Koa::ctx", "member -> koa.js:Koa::ctx", "nullish -> koa.js:Koa::ctx", "or -> koa.js:Koa::ctx"]
+    );
+}
