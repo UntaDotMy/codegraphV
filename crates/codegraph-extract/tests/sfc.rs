@@ -153,3 +153,53 @@ fn vue_deep_markup_and_malformed_unicode_do_not_panic() {
         extract_source("Partial.vue", source, Language::Vue).unwrap();
     }
 }
+
+#[test]
+fn astro_frontmatter_script_literal_cannot_add_ghost_symbols() {
+    let source = r#"---
+const VisibleCard = 'div';
+const preview = `<script>
+function ghostPreview() { phantomCall(); }
+</script>`;
+function serverSummary() { return preview.length; }
+---
+<VisibleCard />
+<script>
+function clientStart() { realBrowserCall(); }
+</script>
+"#;
+    let result = extract_source("Preview.astro", source, Language::Astro).unwrap();
+    let actual: Vec<_> = result
+        .nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Function)
+        .map(|node| (node.name.as_str(), node.start_line))
+        .collect();
+    assert_eq!(actual, [("serverSummary", 6), ("clientStart", 10)]);
+    assert!(result.unresolved_references.iter().any(|reference| {
+        reference.reference_name == "realBrowserCall" && reference.line == 10
+    }));
+    assert!(!result
+        .unresolved_references
+        .iter()
+        .any(|reference| reference.reference_name == "phantomCall"));
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+}
+
+#[test]
+fn astro_frontmatter_opening_tag_literal_cannot_hide_template() {
+    let source = "\n---\nconst VisibleCard = 'div';\nconst sample = '<script>';\n---\n😀 <VisibleCard />\n<script>\nfunction realClient() { realBrowserCall(); }\n</script>\n";
+    for text in [source.to_owned(), source.replace('\n', "\r\n")] {
+        let result = extract_source("Card.astro", &text, Language::Astro).unwrap();
+        assert!(result.unresolved_references.iter().any(|reference| {
+            reference.reference_name == "VisibleCard"
+                && reference.line == 6
+                && reference.column == 4
+        }), "{:?}", result.unresolved_references);
+        assert!(result
+            .nodes
+            .iter()
+            .any(|node| node.name == "realClient" && node.start_line == 8));
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+    }
+}

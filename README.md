@@ -291,6 +291,11 @@ to the exported member they name; ambiguous or unproven bindings abstain.
 The older benchmark tables below measure narrower questions on named repositories and releases; a
 recall of 1.00 in one of those tables is not the current accuracy-gate result.
 
+In native Astro indexing, a `<script>`-shaped string inside a recognized
+`---` frontmatter fence is not a browser script. The markup scan starts after
+the fence and reports positions in the original file. Tag-like text within
+the markup itself is a separate case.
+
 ## Benchmarks
 
 Every number below was produced by a script in this repository, and each section names the script
