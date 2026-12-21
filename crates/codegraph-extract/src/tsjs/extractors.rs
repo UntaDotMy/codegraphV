@@ -960,7 +960,7 @@ impl<'t> Walker<'t> {
                     continue;
                 }
                 if self.unwrap_paren_node(v).kind() == "class" && self.extract_name(self.unwrap_paren_node(v)) == "<anonymous>" {
-                    self.extract_class(v);
+                    self.extract_class(self.unwrap_paren_node(v));
                     continue;
                 }
             }
