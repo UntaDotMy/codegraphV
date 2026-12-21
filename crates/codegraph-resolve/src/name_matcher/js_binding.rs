@@ -8,7 +8,7 @@
 use super::infer::normalize_inferred_type_name;
 use super::js_scope::{
     blanked_code_units, js_block_end, js_body_end, js_import_binding_value, js_name_reassigned_at,
-    local_binding_patterns, operand_end, operand_start, JS_GAP, JS_SEP, JS_TEMPLATE_SPECIFIER,
+    local_binding_patterns, operand_end, operand_start, JS_ASSIGN_OP, JS_GAP, JS_SEP, JS_TEMPLATE_SPECIFIER,
 };
 use super::util::{lines_of, memo_map};
 use crate::ctx::Ctx;
@@ -77,6 +77,8 @@ pub struct JsScopeFile {
     fn_decls: Vec<usize>,
     arrows: Vec<usize>,
     bindings: RefCell<HashMap<String, Rc<Vec<Site>>>>,
+    /// Possible writes to one destructured default, per binding location and member.
+    default_writes: RefCell<HashMap<(usize, String), Rc<Vec<usize>>>>,
     /// Per name, what every `const`/`let`/`var` of the file declares (js_declared_names), read
     /// when first asked.
     declared: RefCell<Option<Rc<HashMap<String, Vec<JsDeclaredName>>>>>,
@@ -90,6 +92,8 @@ struct JsDeclaredName {
     at: usize,
     decl: usize,
     plain: bool,
+    /// Complete object or array binding pattern, not its nested default initializer.
+    pattern: Option<(usize, usize)>,
     value: Option<usize>,
 }
 
@@ -133,6 +137,7 @@ impl JsScopeFile {
             fn_decls: Vec::new(),
             arrows: Vec::new(),
             bindings: RefCell::new(HashMap::new()),
+            default_writes: RefCell::new(HashMap::new()),
             declared: RefCell::new(None),
         };
         file.var_decls = re!(r"\b(?:const|let|var)\s", "g").captures_iter(&file.code).filter_map(|m| m.get(0)).map(|m| file.unit(m.start())).collect();
@@ -323,9 +328,14 @@ fn control_head_before(file: &JsScopeFile, open: usize) -> bool {
     re!(r"\b(?:if|while|for|switch|with)\s*$").is_match(file.slice(open.saturating_sub(12), open))
 }
 
-/// The body of the function whose parameter list destructures the name at `at`, or `None` when
-/// the name is in no parameter list.
+/// Determine the containing destructuring parameter body. @param file: scope file; @param at: bound identifier offset.
 fn destructured_parameter_body(file: &JsScopeFile, at: usize) -> Option<(i64, usize)> {
+    destructured_parameter_parts(file, at).map(|(_, from, to)| (from, to))
+}
+
+/// Opening parenthesis of a destructuring parameter list and the subsequent body scope.
+/// @param file: scope file; @param at: candidate name offset.
+fn destructured_parameter_parts(file: &JsScopeFile, at: usize) -> Option<(usize, i64, usize)> {
     let units = &file.units;
     let mut depth = 0i64;
     let mut nested = false;
@@ -365,7 +375,138 @@ fn destructured_parameter_body(file: &JsScopeFile, at: usize) -> Option<(i64, us
     }
     let head = re!(r"^\s*(?::(?:[^=;{}()\n]|\{(?:[^{}]|\{[^{}]*\})*\})*)?(=>|\{)").captures(file.slice(close, close + 2000))?;
     let end = close + JsScopeFile::len16(head.text(0).unwrap_or(""));
-    Some(if head.text(1) == Some("{") { (end as i64 - 1, js_block_end(units, end)) } else { (end as i64, js_body_end(units, end)) })
+    let (from, to) = if head.text(1) == Some("{") { (end as i64 - 1, js_block_end(units, end)) } else { (end as i64, js_body_end(units, end)) };
+    Some((open, from, to))
+}
+
+/// Whether this exact binding is an object literal default inside a formal destructuring pattern.
+/// @param file: masked scope file; @param site: binding; @param name: receiver identifier.
+fn js_parameter_object_default(file: &JsScopeFile, site: &Site, name: &str) -> bool {
+    if !matches!(site.kind, SiteKind::Other | SiteKind::Parameter) { return false }
+    let eq = js_skip_space(&file.units, site.at + JsScopeFile::len16(name), true);
+    if file.at(eq) != Some('=' as u16) || file.at(js_skip_space(&file.units, eq + 1, true)) != Some('{' as u16) {
+        return false;
+    }
+    js_formal_pattern(file, site, name).is_some()
+}
+
+/// Find the complete formal binding pattern that actually binds this specific identifier.
+/// @param file: scope file; @param site: binding; @param name: receiver identifier.
+fn js_formal_pattern(file: &JsScopeFile, site: &Site, name: &str) -> Option<(usize, usize)> {
+    let (open, from, to) = destructured_parameter_parts(file, site.at)?;
+    if (from, to) != (site.from, site.to) { return None }
+    let mut i = js_skip_space(&file.units, open + 1, true);
+    while i < site.at {
+        if matches!(file.at(i), Some(123 | 91)) {
+            let Some(end) = js_matching_bracket(&file.units, i) else { return None };
+            if site.at < end {
+                let mut names = Vec::new();
+                return (js_pattern_names(&file.units, i, end, &mut names, 0)
+                    && names.iter().any(|(bound, at)| *at == site.at && bound == name)).then_some((i, end));
+            }
+        }
+        while i < site.at && file.at(i) != Some(',' as u16) {
+            if matches!(file.at(i), Some(40 | 91 | 123)) {
+                let Some(close) = js_matching_bracket(&file.units, i) else { return None };
+                i = close + 1;
+            } else { i += 1; }
+        }
+        i = js_skip_space(&file.units, i + 1, true);
+    }
+    None
+}
+
+/// Element type of the direct single-name form `[srv]: Server[]`; other pattern/type shapes are not inferred.
+/// @param name: bound name; @param site: binding; @param file: scope file.
+fn js_array_formal_reading(name: &str, site: &Site, file: &JsScopeFile) -> Option<JsBindingReading> {
+    let right = js_skip_space(&file.units, site.at + JsScopeFile::len16(name), true);
+    if file.at(right) != Some(']' as u16) { return None }
+    let (start, end) = js_formal_pattern(file, site, name)?;
+    if end != right || file.at(start) != Some('[' as u16)
+        || js_skip_space(&file.units, start + 1, true) != site.at { return None }
+    let ty = re!(r"^\s*:\s*(?:readonly\s+)?([A-Z][\w$]*)\s*\[\s*\]\s*(?=[,)=])")
+        .captures(file.slice(end + 1, end + 250))?.text(1)?.to_string();
+    Some(JsBindingReading { raw: ty.clone(), ty, line: file.line_of(site.at) })
+}
+
+/// Whether the call reads a distinct formal that hides a same-named outer class declaration.
+/// @param name: receiver; @param r: call reference; @param ctx: resolution context.
+pub(super) fn js_formal_shadows_class(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool {
+    let Some(file) = js_scope_file(&r.file_path, ctx) else { return false };
+    let Some(&line) = file.line_starts.get((r.line as usize).saturating_sub(1)) else { return false };
+    let Some((sites, i)) = js_binding_at(name, &file, line + r.column as usize) else { return false };
+    let inner = &sites[i];
+    matches!(inner.kind, SiteKind::Parameter | SiteKind::Other) && sites.iter().any(|s| s.kind == SiteKind::Function
+        && s.from <= inner.at as i64 && s.to >= inner.at && file.slice(s.at, s.at + 5) == "class"
+        && js_class_is_declaration(&file, s.at))
+}
+
+/// Writes that can replace this exact parameter or its named member, cached for the body.
+/// @param file: scope file; @param name: receiver; @param method: requested member; @param site: declaration.
+fn js_default_writes(file: &JsScopeFile, name: &str, method: &str, site: &Site) -> Rc<Vec<usize>> {
+    let key = (site.at, method.to_string());
+    if let Some(writes) = file.default_writes.borrow().get(&key) { return Rc::clone(writes) }
+    let start = site.from.max(0) as usize;
+    let body = file.slice(start, site.to);
+    /// @param b: byte offset relative to the body.
+    let offset = |b| file.unit(file.byte(start) + b);
+    let mut writes: Vec<_> = js_name_reassigned_at(body, name).into_iter().map(offset).collect();
+    let ident = Re::cached(&format!(r"(?<![\w$.]){}(?![\w$])", escape_regex(name)), "g");
+    let op = Re::cached(&format!("^{JS_ASSIGN_OP}"), "");
+    for m in ident.captures_iter(body) {
+        let Some(id) = m.get(0) else { continue };
+        let id_at = offset(id.start());
+        let sep = js_skip_space(&file.units, offset(id.end()), true);
+        let end = match file.at(sep) {
+            Some(46) => {
+                let at = js_skip_space(&file.units, sep + 1, true);
+                let Some(end) = js_name_end(&file.units, at) else { continue };
+                if file.slice(at, end) != method { continue }
+                end
+            }
+            Some(91) => {
+                let Some(end) = js_matching_bracket(&file.units, sep) else { continue };
+                let original = file.slice_original(sep + 1, end);
+                if let Some(key) = re!(r#"^\s*(?:'([A-Za-z_$][\w$]*)'|"([A-Za-z_$][\w$]*)")\s*$"#).captures(&original) {
+                    if key.text(1).or_else(|| key.text(2)) != Some(method) { continue }
+                }
+                end + 1
+            }
+            _ => continue,
+        };
+        let next = js_skip_space(&file.units, end, true);
+        let prefix_write = re!(r"(?:\bdelete|\+\+|--)\s*$").is_match(&body[..id.start()]);
+        if prefix_write || op.is_match(file.slice(next, next + 5)) {
+            writes.push(id_at);
+        }
+    }
+    writes.retain(|&at| js_binding_at(name, file, at)
+        .is_some_and(|(sites, i)| sites[i].at == site.at && sites[i].decl == site.decl));
+    let writes = Rc::new(writes);
+    file.default_writes.borrow_mut().insert(key, Rc::clone(&writes));
+    writes
+}
+
+/// A lexically later write can still precede a read if either executes in a nested scope or loop.
+/// @param file: scope file; @param site: binding; @param name: receiver; @param method: member; @param call: read offset.
+fn js_default_may_have_changed(file: &JsScopeFile, site: &Site, name: &str, method: &str, call: usize) -> bool {
+    /// @param at: UTF-16 offset inside the calling file.
+    let direct = |at| file.scopes[file.scope_at(at)].start == site.from;
+    let writes = js_default_writes(file, name, method, site);
+    if writes.is_empty() { return false }
+    let body = file.slice(site.from.max(0) as usize, site.to);
+    let non_linear = re!(r"\b(?:for|while|do)\b|=>").is_match(body);
+    writes.iter().any(|&at| at <= call || !direct(at) || !direct(call) || non_linear)
+}
+
+/// The enclosing lexical depth of the same unmodified default candidate. @param name: receiver; @param method: member.
+/// @param path: calling file; @param holder: holder offset; @param call: reference offset in UTF-16; @param ctx: resolution context.
+pub(super) fn js_destructured_holder_scope(name: &str, method: &str, path: &str, holder: usize, call: usize, ctx: &Ctx) -> Option<i64> {
+    let file = js_scope_file(path, ctx)?;
+    let (sites, idx) = js_binding_at(name, &file, call)?;
+    let site = &sites[idx];
+    (site.at == holder && js_parameter_object_default(&file, site, name)
+        && !js_default_may_have_changed(&file, site, name, method, call)).then_some(site.from)
 }
 
 /// Every binding of `name` in the file, read once per file and name.
@@ -511,11 +652,8 @@ fn js_binding_sites(name: &str, file: &JsScopeFile) -> Rc<Vec<Site>> {
     sites
 }
 
-/// Every name the file's `const`/`let`/`var` declarations declare, by name (JsDeclaredName), read
-/// once per file. A declaration is read declarator by declarator: a name or a destructuring
-/// pattern, an optional type and `=` value, then a comma for the next one (upstream 46450bc3,
-/// their #3293). It stops where the reading can't follow the code (a value holding a JSX element,
-/// whose text can hold commas of its own), keeping what it read before.
+/// Index every binding declared by a `const`, `let` or `var`, preserving complete destructuring and initializer spans.
+/// @param file: scope file.
 fn js_declared_names(file: &JsScopeFile) -> Rc<HashMap<String, Vec<JsDeclaredName>>> {
     if let Some(known) = file.declared.borrow().as_ref() {
         return Rc::clone(known);
@@ -536,11 +674,13 @@ fn js_declared_names(file: &JsScopeFile) -> Rc<HashMap<String, Vec<JsDeclaredNam
             i = js_skip_space(code, i, true);
             let mut found: Vec<(String, usize)> = Vec::new();
             let mut plain = false;
+            let mut pattern = None;
             if is(i, '{') || is(i, '[') {
                 let Some(close) = js_matching_bracket(code, i) else { break };
                 if !js_pattern_names(code, i, close, &mut found, 0) {
                     break;
                 }
+                pattern = Some((i, close + 1));
                 i = close + 1;
             } else {
                 let Some(end) = js_name_end(code, i) else { break };
@@ -572,7 +712,7 @@ fn js_declared_names(file: &JsScopeFile) -> Rc<HashMap<String, Vec<JsDeclaredNam
                     Some(end) => i = end,
                     None => {
                         for (name, name_at) in found {
-                            declared.entry(name).or_default().push(JsDeclaredName { at: name_at, decl, plain, value });
+                            declared.entry(name).or_default().push(JsDeclaredName { at: name_at, decl, plain, pattern, value });
                         }
                         break;
                     }
@@ -585,7 +725,7 @@ fn js_declared_names(file: &JsScopeFile) -> Rc<HashMap<String, Vec<JsDeclaredNam
                 }
             }
             for (name, name_at) in found {
-                declared.entry(name).or_default().push(JsDeclaredName { at: name_at, decl, plain, value });
+                declared.entry(name).or_default().push(JsDeclaredName { at: name_at, decl, plain, pattern, value });
             }
             if !is(i, ',') {
                 break;
@@ -863,13 +1003,14 @@ fn js_binding_at(name: &str, file: &JsScopeFile, offset: usize) -> Option<(Rc<Ve
     best.map(|i| (sites, i))
 }
 
-/// What a binding of `name` says its value is, or `None` when it says nothing.
+/// The type or whole value known for a binding in scope. @param name: binding name; @param site: chosen binding; @param file: scope file.
 fn js_binding_reading(name: &str, site: &Site, file: &JsScopeFile) -> Option<JsBindingReading> {
     if let Some(known) = site.reading.borrow().as_ref() {
         return known.clone();
     }
     let reading = match site.kind {
-        SiteKind::Parameter => js_parameter_reading(name, site, file),
+        SiteKind::Parameter => js_parameter_reading(name, site, file).or_else(|| js_array_formal_reading(name, site, file)),
+        SiteKind::Other => js_array_formal_reading(name, site, file),
         SiteKind::Declaration => js_declaration_reading(name, site, file),
         _ => None,
     };
@@ -1571,15 +1712,15 @@ fn js_object_pattern_known(whole: &str, receiver: &str, segment: &str) -> bool {
             continue;
         }
         let (key, target) = match js_split_once_top(entry, ':') {
-            Some((key, target)) => (key.trim(), target.trim()),
-            None => (entry, entry),
+            Some((key, target)) => (Some(key.trim()), target.trim()),
+            None => (None, entry),
         };
         let (name, default) = match js_split_once_top(target, '=') {
             Some((name, default)) => (name.trim(), Some(default.trim().to_string())),
             None => (target, None),
         };
         if name == receiver {
-            found = Some((key.to_string(), default));
+            found = Some((key.unwrap_or(name).to_string(), default));
         }
     }
     let Some((key, default)) = found else { return false };
@@ -1965,12 +2106,8 @@ fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, 
                             && (name_at < sites[i].from.max(0) as usize || name_at > sites[i].to)
                     }
                 };
-                let plain = kind != 1
-                    || whole
-                        .as_str()
-                        .trim_end()
-                        .strip_suffix('=')
-                        .is_some_and(|head| head.trim_end().ends_with(receiver));
+                let plain = kind != 1 || whole.as_str().trim_end().strip_suffix('=')
+                    .is_some_and(|head| head.trim_end().ends_with(receiver));
                 if outer && plain {
                     let reassigned_after = match &binding {
                         Some((_, j)) => js_name_reassigned_at(&file.code, receiver).into_iter().any(|at| {
@@ -1983,8 +2120,24 @@ fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, 
                         }),
                     };
                     if !reassigned_after {
-                    let known = match kind {
-                        3 | 5 => {
+                    let declared = js_declared_names(file);
+                    let nested = (kind == 1).then(|| declared.get(receiver)
+                        .and_then(|v| v.iter().find(|d| d.at == name_at && d.pattern.is_some()))).flatten();
+                    let known = match (kind, nested) {
+                        (_, Some(d)) => match (d.pattern, d.value) {
+                            (Some((open, end)), Some(value)) => {
+                                let pat = file.slice(open, end);
+                                let rhs = js_value_segment(file, value);
+                                if pat.starts_with('{') {
+                                    js_object_pattern_known(pat, receiver, &rhs)
+                                } else {
+                                    js_destructured_element(pat, file.byte(name_at) - file.byte(open), receiver, &rhs)
+                                        .flatten().is_some_and(|v| js_whole_known_value(&v))
+                                }
+                            }
+                            _ => false,
+                        },
+                        (3 | 5, _) => {
                             let elements = if js_bracket_whole(&segment, '[', ']') {
                                 js_bracket_inner(segment.trim_start(), '[', ']')
                             } else {
@@ -1995,8 +2148,8 @@ fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, 
                             !elements.is_empty()
                                 && elements.iter().all(|e| js_whole_known_value(e))
                         }
-                        4 | 6 => false,
-                        2 => match js_destructured_element(
+                        (4 | 6, _) => false,
+                        (2, _) => match js_destructured_element(
                             whole.as_str(),
                             name.start() - whole.start(),
                             receiver,
@@ -2008,7 +2161,8 @@ fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, 
                         },
                         _ => js_whole_known_value(&segment),
                     };
-                    if known {
+                    let hidden_optional_default = nested.is_some() && js_whole_known_value(&segment);
+                    if known || hidden_optional_default {
                         shadowed = true;
                     }
                     }
@@ -2039,6 +2193,11 @@ pub fn js_receiver_called_require(receiver: &str, method: &str, r: &UnresolvedRe
             .then(|| CalledRequire { specifier: String::new(), member: Some(String::new()), whole: false });
     };
     let site = &sites[i];
+    if js_parameter_object_default(&file, site, receiver)
+        && js_default_may_have_changed(&file, site, receiver, method, offset) {
+        return Some(CalledRequire { specifier: String::new(), member: Some(String::new()), whole: false });
+    }
+
     if !matches!(site.kind, SiteKind::Declaration | SiteKind::Other) || site.at > offset {
         return js_called_require_abstains(receiver, method, &file, &sites, Some(i))
             .then(|| CalledRequire { specifier: String::new(), member: Some(String::new()), whole: false });

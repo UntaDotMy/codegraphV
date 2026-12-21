@@ -46,6 +46,12 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Calls such as `function run({srv = {listen() {}}}) { srv.listen() }` can
+  link to the method declared in that parameter default. A same-named parameter
+  in a different function is not its owner. Explicit receiver and method
+  replacements are checked before attributing a call to the default. An
+  untyped inner parameter hiding an outer optional default with unknown input
+  no longer implies a call to an unrelated method of the same name.
 - A JavaScript bundle minified to one line no longer stalls the pass that links
   emitted events to their listeners (upstream `0dddc9ae`). Anonymous inline
   handlers and other words that cannot name a handler are refused before a

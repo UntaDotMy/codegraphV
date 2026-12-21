@@ -926,7 +926,6 @@ fn own_object_and_class_expression_binding_sites_link_only_their_own_members() {
         ("non-whole-property", "const x = require('./factory')()\nconst { srv } = { srv: { listen () { return 1 } } || fallback }\nfunction run (srv) { return srv.listen() }\n"),
         ("non-whole-array-rhs", "const x = require('./factory')()\nconst [srv] = [{ listen () { return 1 } }] || fallback\nfunction run (srv) { return srv.listen() }\n"),
         ("non-whole-paren-tail", "const x = require('./factory')()\nconst srv = ({ listen () { return 1 } }) || fallback\nfunction run (srv) { return srv.listen() }\n"),
-        ("pattern-default-unknown", "const x = require('./factory')()\nconst { srv = { listen () { return 1 } } } = unknown\nfunction run (srv) { return srv.listen() }\n"),
         ("pattern-duplicate-nonwhole", "const x = require('./factory')()\nconst { srv } = { srv: { listen () { return 1 } }, srv: makeThing() }\nfunction run (srv) { return srv.listen() }\n"),
         ("pattern-getter", "const x = require('./factory')()\nconst { srv } = { get srv () { return makeThing() } }\nfunction run (srv) { return srv.listen() }\n"),
         ("pattern-method", "const x = require('./factory')()\nconst { srv } = { srv () { return 1 } }\nfunction run (srv) { return srv.listen() }\n"),
@@ -959,4 +958,75 @@ fn own_object_and_class_expression_binding_sites_link_only_their_own_members() {
     let shadowed = calls_from(&cg, "use.js");
     let (_dir, cg) = index(&[("factory.js", plain_factory), ("other.js", DECOY), ("use.js", "function run (srv) { return srv.listen() }\n")]);
     assert_eq!(shadowed, calls_from(&cg, "use.js"), "plain-require-factory-listen-general");
+}
+
+/// Same spelling in sibling parameter patterns is not the same source binding.
+#[test]
+fn object_parameter_defaults_do_not_cross_function_boundaries() {
+    let use_src = r#"
+function first({
+    srv = { listen() { return 1 } }
+}) { return srv.listen() }
+function second({
+    srv = { listen() { return 2 } }
+}) { return srv.listen() }
+"#;
+    let (_dir, cg) = index(&[("use.js", use_src), ("decoy.js", "class Decoy { listen() {} }")]);
+    assert_eq!(calls_from(&cg, "use.js"), [
+        "first -> use.js:first::srv::listen",
+        "second -> use.js:second::srv::listen",
+    ]);
+}
+
+
+/// A default object is a possible receiver only while this parameter still holds it.
+#[test]
+fn destructured_default_stops_at_a_write_to_the_same_binding() {
+    let cases = [
+        ("before", "srv = replacement; return srv.listen()", false),
+        ("captured", "function inner(){ return srv.listen() } srv = replacement; return inner()", false),
+        ("hoisted", "change(); return srv.listen(); function change(){srv = replacement}", false),
+        ("unchanged-captured", "function inner(){return srv.listen()} return inner()", true),
+        ("dot", "srv.listen = replacement.listen; return srv.listen()", false),
+        ("bracket", "srv['listen'] = replacement.listen; return srv.listen()", false),
+        ("delete", "delete srv.listen; return srv.listen()", false),
+        ("loop", "let i=0,result; while(i++<2) i===2 ? result=srv.listen() : srv=replacement; return result", false),
+        ("dynamic", "const key='listen'; srv[key] = replacement.listen; return srv.listen()", false),
+        ("other", "srv.other = replacement.listen; return srv.listen()", true),
+        ("other-bracket", "srv['other'] = replacement.listen; return srv.listen()", true),
+        ("member-after", "const result = srv.listen(); srv.listen = replacement.listen; return result", true),
+        ("after", "const answer = srv.listen(); srv = replacement; return answer", true),
+        ("shadow", "{ let srv; srv = replacement; } return srv.listen()", true),
+    ];
+    for (label, body, want_default) in cases {
+        let src = format!("function run({{ srv = {{ listen() {{ return 1 }} }} }}, replacement) {{ {body} }}");
+        let (_dir, cg) = index(&[("use.js", &src), ("decoy.js", "class Decoy{ listen(){return 99} }")]);
+        let calls = calls_from(&cg, "use.js");
+        assert!(!calls.iter().any(|edge| edge.contains("decoy.js:")), "{label}: {calls:?}");
+        let got_default = calls.iter().any(|edge| edge.ends_with(" -> use.js:run::srv::listen"));
+        assert_eq!(got_default, want_default, "{label}: {calls:?}");
+    }
+}
+
+/// Default expressions may contain local declarations that are not formal parameters.
+#[test]
+fn local_in_a_default_method_is_not_visible_to_the_enclosing_function() {
+    let source = "const outside={listen(){return 2}}; const foo=outside; function run({srv={inner(){const foo={listen(){return 1}}}}}){return foo.listen()}";
+    let (_dir, cg) = index(&[("use.js", source)]);
+    let calls = calls_from(&cg, "use.js");
+    assert!(!calls.iter().any(|edge| edge.contains("::inner::foo::listen")), "{calls:?}");
+}
+
+
+#[test]
+fn unknown_outer_default_does_not_supply_a_shadowing_formal() {
+    let use_src = "const x = require('./factory')()\nconst { srv = { listen () { return 1 } } } = unknown\nfunction run (srv) { return srv.listen() }\n";
+    let factory = "function create () { return makeThing() }\nmodule.exports = create\n";
+    for decoy in ["", DECOY] {
+        let (_dir, cg) = index(&[("factory.js", factory), ("other.js", decoy), ("use.js", use_src)]);
+        assert_eq!(calls_from(&cg, "use.js"), Vec::<String>::new());
+    }
+    let typed_src = use_src.replace("function run (srv)", "class Actual { listen() { return 42 } }\nfunction run (srv: Actual)");
+    let (_dir, cg) = index(&[("factory.js", factory), ("other.js", DECOY), ("use.ts", &typed_src)]);
+    assert_eq!(calls_from(&cg, "use.ts"), ["run -> use.ts:Actual::listen"]);
 }
