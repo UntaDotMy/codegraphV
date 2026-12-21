@@ -133,18 +133,32 @@ impl<'t> Walker<'t> {
                 }
             }
             "required_parameter" | "optional_parameter" => {
-                if let Some(pattern) = node.child_by_field_name("pattern") {
+                let pattern = node.child_by_field_name("pattern");
+                let value = node.child_by_field_name("value");
+                if let (Some(p), Some(obj)) = (pattern, self.owned_object_value(value)) {
+                    if p.kind() == "identifier" && self.extract_param_default_owner(p, obj) {
+                        return;
+                    }
+                }
+                if let Some(pattern) = pattern {
                     self.visit_pattern_defaults(pattern);
                 }
-                if let Some(value) = node.child_by_field_name("value") {
+                if let Some(value) = value {
                     self.visit_function_body(value);
                 }
             }
             "assignment_pattern" | "object_assignment_pattern" => {
-                if let Some(left) = node.child_by_field_name("left") {
+                let left = node.child_by_field_name("left");
+                let right = node.child_by_field_name("right");
+                if let (Some(l), Some(obj)) = (left, self.owned_object_value(right)) {
+                    if l.kind() == "identifier" && self.extract_param_default_owner(l, obj) {
+                        return;
+                    }
+                }
+                if let Some(left) = left {
                     self.visit_pattern_defaults(left);
                 }
-                if let Some(right) = node.child_by_field_name("right") {
+                if let Some(right) = right {
                     self.visit_function_body(right);
                 }
             }
@@ -158,6 +172,21 @@ impl<'t> Walker<'t> {
             }
             _ => {}
         }
+    }
+
+    /// Owner node for a parameter default object literal, members under it.
+    /// @param name_node: parameter identifier; @param obj: owned object literal.
+    fn extract_param_default_owner(&mut self, name_node: Node<'t>, obj: Node<'t>) -> bool {
+        let name = self.text(name_node).to_string();
+        let extra = Extra {
+            signature: Some(util::init_signature(self.text(obj))),
+            is_exported: Some(false),
+            not_value_target: true,
+            ..Extra::default()
+        };
+        let Some(row) = self.create_node("variable", &name, obj, extra) else { return false };
+        self.extract_owned_object_members(obj, row, "variable", &name, false, false, false);
+        true
     }
 
     /// The property a CommonJS export assignment binds a function to —
@@ -482,15 +511,23 @@ impl<'t> Walker<'t> {
     /// @param node: class declaration or expression node.
     pub(super) fn extract_class(&mut self, node: Node<'t>) {
         let resolved_body = body_of(node); // skipBodilessClass unset for TS/JS
-        let name = self.extract_name(node);
+        let mut name = self.extract_name(node);
         // A class expression's name is bound inside the expression alone:
         // never exported by it, and its head is its signature, which a
         // declaration lacks (#2499). Mirrors TreeSitterExtractor.extractClass.
         let expression = node.kind() == "class";
+        let bound = if expression && name == "<anonymous>" {
+            self.class_expression_bound_name(node)
+        } else {
+            None
+        };
+        if let Some(bound_name) = &bound {
+            name = bound_name.clone();
+        }
         let extra = Extra {
             docstring: crate::docstring::preceding_docstring(node, self.src),
             visibility: self.visibility_of(node),
-            is_exported: if expression { Some(false) } else { self.exported_flag(node) },
+            is_exported: if expression && bound.is_none() { Some(false) } else { self.exported_flag(node) },
             signature: if expression { resolved_body.map(|body| class_expression_head(self.src, node, body)) } else { None },
             ..Extra::default()
         };
@@ -510,6 +547,100 @@ impl<'t> Walker<'t> {
             }
         }
         self.stack.pop();
+    }
+
+    /// Whole-value binding name of an anonymous class expression, if any.
+    /// @param node: anonymous class expression node.
+    fn class_expression_bound_name(&self, node: Node<'t>) -> Option<String> {
+        let parent = node.parent()?;
+        let ident = |n: Option<Node<'t>>| {
+            n.filter(|x| x.kind() == "identifier").map(|x| self.text(x).to_string())
+        };
+        let is_node = |n: Option<Node<'t>>| n.is_some_and(|x| x.id() == node.id());
+        match parent.kind() {
+            "variable_declarator" if is_node(parent.child_by_field_name("value")) => {
+                ident(parent.child_by_field_name("name"))
+            }
+            "assignment_expression"
+                if is_node(parent.child_by_field_name("right"))
+                    && parent.child_by_field_name("operator").is_some_and(|op| op.kind() == "=") =>
+            {
+                ident(parent.child_by_field_name("left"))
+            }
+            "assignment_pattern" | "object_assignment_pattern"
+                if is_node(parent.child_by_field_name("right")) =>
+            {
+                ident(parent.child_by_field_name("left"))
+            }
+            "required_parameter" | "optional_parameter"
+                if is_node(parent.child_by_field_name("value")) =>
+            {
+                ident(parent.child_by_field_name("pattern"))
+            }
+            "array" => {
+                let mut top = parent;
+                while top.parent().is_some_and(|p| p.kind() == "array") {
+                    top = top.parent()?;
+                }
+                let holder = top.parent()?;
+                let pattern = match holder.kind() {
+                    "variable_declarator"
+                        if holder.child_by_field_name("value").is_some_and(|v| v.id() == top.id()) =>
+                    {
+                        holder.child_by_field_name("name")
+                    }
+                    "assignment_expression"
+                        if holder.child_by_field_name("right").is_some_and(|v| v.id() == top.id())
+                            && holder.child_by_field_name("operator").is_some_and(|op| op.kind() == "=") =>
+                    {
+                        holder.child_by_field_name("left")
+                    }
+                    "assignment_pattern" | "object_assignment_pattern"
+                        if holder.child_by_field_name("right").is_some_and(|v| v.id() == top.id()) =>
+                    {
+                        holder.child_by_field_name("left")
+                    }
+                    _ => None,
+                }?;
+                self.pattern_bound_name(pattern, top, node)
+            }
+            _ => None,
+        }
+    }
+
+    /// Binding name for `target` matched by `pattern` against `value` by index.
+    /// @param pattern: destructuring pattern; @param value: matched value; @param target: class node.
+    fn pattern_bound_name(&self, pattern: Node<'t>, value: Node<'t>, target: Node<'t>) -> Option<String> {
+        if value.id() == target.id() {
+            return (pattern.kind() == "identifier").then(|| self.text(pattern).to_string());
+        }
+        if pattern.kind() == "assignment_pattern" {
+            let left = pattern.child_by_field_name("left")?;
+            if value.id() == target.id() {
+                return (left.kind() == "identifier").then(|| self.text(left).to_string());
+            }
+            return self.pattern_bound_name(left, value, target);
+        }
+        if pattern.kind() != "array_pattern" || value.kind() != "array" {
+            return None;
+        }
+        let hole = |n: Node<'t>| {
+            let compact: String = self.text(n).chars().filter(|c| !c.is_whitespace()).collect();
+            compact.contains(",,") || compact.starts_with("[,")
+        };
+        if hole(pattern) || hole(value) {
+            return None;
+        }
+        for i in 0..pattern.named_child_count().min(value.named_child_count()) {
+            let (p, v) = (pattern.named_child(i)?, value.named_child(i)?);
+            if matches!(p.kind(), "rest_pattern" | "spread_element") || v.kind() == "spread_element" {
+                return None;
+            }
+            if let Some(name) = self.pattern_bound_name(p, v, target) {
+                return Some(name);
+            }
+        }
+        None
     }
 
     // --- extractMethod -------------------------------------------------------------
@@ -763,6 +894,11 @@ impl<'t> Walker<'t> {
                 {
                     self.extract_rtk_hook_bindings(name_node, is_exported);
                 }
+                if name_node.kind() == "array_pattern"
+                    && value.is_some_and(|v| self.extract_array_pattern_owners(name_node, v, kind, true, is_exported))
+                {
+                    continue;
+                }
                 // The initializer (and any default in the pattern) still runs:
                 // walk the declarator as a function body walks it, with the
                 // enclosing scope on the stack (#2340). Mirrors
@@ -776,6 +912,10 @@ impl<'t> Walker<'t> {
             if let Some(v) = value {
                 if matches!(v.kind(), "arrow_function" | "function_expression" | "generator_function") {
                     self.extract_function(v, None);
+                    continue;
+                }
+                if v.kind() == "class" && self.extract_name(v) == "<anonymous>" {
+                    self.extract_class(v);
                     continue;
                 }
             }
@@ -1025,11 +1165,132 @@ impl<'t> Walker<'t> {
         }
     }
 
+    /// Owners from an array pattern matched against an array literal by index; false when none.
+    /// @param pattern: array pattern; @param value: array literal; @param kind: owner kind; @param module_level: at module level; @param exported: exported owner.
+    fn extract_array_pattern_owners(&mut self, pattern: Node<'t>, value: Node<'t>, kind: &'static str, module_level: bool, exported: bool) -> bool {
+        if value.kind() != "array" {
+            return false;
+        }
+        let hole = |n: Node<'t>| {
+            let compact: String = self.text(n).chars().filter(|c| !c.is_whitespace()).collect();
+            compact.contains(",,") || compact.starts_with("[,")
+        };
+        if hole(pattern) || hole(value) {
+            return false;
+        }
+        let mut owners: Vec<(String, Node<'t>)> = Vec::new();
+        let mut walks: Vec<Node<'t>> = Vec::new();
+        self.collect_array_owners(pattern, Some(value), &mut owners, &mut walks);
+        if owners.is_empty() {
+            return false;
+        }
+        for (name, obj) in owners {
+            let extra = Extra {
+                signature: Some(util::init_signature(self.text(obj))),
+                is_exported: Some(exported),
+                not_value_target: !module_level,
+                ..Extra::default()
+            };
+            if let Some(row) = self.create_node(kind, &name, obj, extra) {
+                self.extract_owned_object_members(obj, row, kind, &name, false, false, false);
+            }
+        }
+        for node in walks {
+            if module_level {
+                self.visit_node(node);
+            } else {
+                self.visit_function_body(node);
+            }
+        }
+        true
+    }
+
+    /// Collect index-matched owners and non-owner nodes to walk from a pattern.
+    /// @param pattern: array pattern; @param value: matched array literal; @param owners: collected owners; @param walks: nodes to walk.
+    fn collect_array_owners(&self, pattern: Node<'t>, value: Option<Node<'t>>, owners: &mut Vec<(String, Node<'t>)>, walks: &mut Vec<Node<'t>>) {
+        let Some(value) = value.filter(|v| v.kind() == "array") else { return };
+        for i in 0..pattern.named_child_count() {
+            let Some(p) = pattern.named_child(i) else { continue };
+            let v = value.named_child(i);
+            if matches!(p.kind(), "rest_pattern" | "spread_element") || v.is_some_and(|x| x.kind() == "spread_element") {
+                for j in i..value.named_child_count() {
+                    if let Some(rest) = value.named_child(j) {
+                        walks.push(rest);
+                    }
+                }
+                return;
+            }
+            match p.kind() {
+                "identifier" => match self.owned_object_value(v) {
+                    Some(obj) => owners.push((self.text(p).to_string(), obj)),
+                    None => walks.extend(v),
+                },
+                "assignment_pattern" => {
+                    let (left, right) = (p.child_by_field_name("left"), p.child_by_field_name("right"));
+                    let default_used = v.is_none() || v.is_some_and(|x| x.kind() == "identifier" && self.text(x) == "undefined");
+                    if let (Some(l), Some(obj)) = (left, self.owned_object_value(right)) {
+                        if l.kind() == "identifier" && default_used {
+                            owners.push((self.text(l).to_string(), obj));
+                            continue;
+                        }
+                    }
+                    if let (Some(l), Some(obj)) = (left, self.owned_object_value(v)) {
+                        if l.kind() == "identifier" {
+                            owners.push((self.text(l).to_string(), obj));
+                            walks.extend(right);
+                            continue;
+                        }
+                    }
+                    if let Some(l) = left.filter(|l| l.kind() == "array_pattern") {
+                        let matched = if v.is_some_and(|x| x.kind() == "array") {
+                            v
+                        } else if default_used {
+                            right.filter(|x| x.kind() == "array")
+                        } else {
+                            None
+                        };
+                        if matched.is_some() {
+                            self.collect_array_owners(l, matched, owners, walks);
+                            if matched.map(|x| x.id()) != v.map(|x| x.id()) {
+                                walks.extend(v);
+                            } else {
+                                walks.extend(right);
+                            }
+                            continue;
+                        }
+                    }
+                    walks.extend(v);
+                    walks.extend(left.filter(|l| l.kind() != "identifier"));
+                    walks.extend(right);
+                }
+                "array_pattern" if v.is_some_and(|x| x.kind() == "array") => {
+                    self.collect_array_owners(p, v, owners, walks);
+                }
+                _ => {
+                    walks.extend(v);
+                    walks.push(p);
+                }
+            }
+        }
+        for j in pattern.named_child_count()..value.named_child_count() {
+            if let Some(extra) = value.named_child(j) {
+                walks.push(extra);
+            }
+        }
+    }
+
     /// extractLocalObjectOwner: `const api = { load() {…} }` in a function body
     /// or an IIFE gets the node a module-scope declaration would, with its
     /// members under it. False when the declarator holds no owned literal.
     pub(super) fn extract_local_object_owner(&mut self, declarator: Node<'t>) -> bool {
         let Some(name_node) = declarator.child_by_field_name("name") else { return false };
+        if name_node.kind() == "array_pattern" {
+            let is_const = declarator.parent().map(|d| self.is_const_decl(d)).unwrap_or(false);
+            let kind: &'static str = if is_const { "constant" } else { "variable" };
+            return declarator
+                .child_by_field_name("value")
+                .is_some_and(|v| self.extract_array_pattern_owners(name_node, v, kind, false, false));
+        }
         if name_node.kind() != "identifier" {
             return false;
         }
@@ -1114,13 +1375,16 @@ impl<'t> Walker<'t> {
     /// extractAssignedObjectOwner: `window.App = {…}` / `App.utils = {…}` / `dw_page = {…}` owns the object's members, qualified by the path as written; false for any other assignment.
     /// @param node: assignment node; @param module_level: at module level.
     pub(super) fn extract_assigned_object_owner(&mut self, node: Node<'t>, module_level: bool) -> bool {
-        let Some(obj) = self.owned_object_value(node.child_by_field_name("right")) else { return false };
-        let Some(path) = self.object_owner_path(node.child_by_field_name("left")) else { return false };
-        // A plain name assigned at module level is a global (`dw_page = {…}`);
-        // in a function it is a local being reassigned.
-        if path.len() == 1 && !module_level {
+        if !node.child_by_field_name("operator").is_some_and(|op| op.kind() == "=") {
             return false;
         }
+        if let (Some(left), Some(right)) = (node.child_by_field_name("left"), node.child_by_field_name("right")) {
+            if left.kind() == "array_pattern" && right.kind() == "array" {
+                return self.extract_array_pattern_owners(left, right, "variable", module_level, false);
+            }
+        }
+        let Some(obj) = self.owned_object_value(node.child_by_field_name("right")) else { return false };
+        let Some(path) = self.object_owner_path(node.child_by_field_name("left")) else { return false };
         let qualified_name = (path.len() > 1).then(|| path.join("."));
         let global = path.len() > 1 && is_host_global_root(&path[0]);
         let rest = if global { self.stack.split_off(1) } else { Vec::new() };
@@ -1132,7 +1396,7 @@ impl<'t> Walker<'t> {
             signature: Some(util::init_signature(self.text(obj))),
             is_exported: Some(false),
             qualified_name: qualified_name.clone(),
-            not_value_target: !(path.len() == 1 || global),
+            not_value_target: path.len() > 1 && !global || (path.len() == 1 && !module_level),
             ..Extra::default()
         };
         let row = self.create_node("variable", &name, node, extra);

@@ -770,3 +770,121 @@ fn faked_backtick_inside_template_still_abstains_and_own_for_of_object_links() {
     assert_eq!(calls_from(&cg, "use.js"), Vec::<String>::new(), "class-prototype");
 }
 
+
+#[test]
+fn own_object_and_class_expression_binding_sites_link_only_their_own_members() {
+    let factory = format!("{SERVER}function create () {{ return new Server() }}\nmodule.exports = create\n");
+    let x = "const x = require('./factory')()\n";
+    let own = "{ listen () { return 1 } }";
+    let other = "{ other () { return 1 } }";
+    let (_dir, cg) = index(&[
+        ("factory.js", &factory),
+        ("other.js", DECOY),
+        ("use-class-module.js", &format!("{x}const srv = class {{ static listen () {{ return 1 }} }}\n{USE}")),
+        ("use-class-export.js", &format!("{x}export const srv = class {{ static listen () {{ return 1 }} }}\n{USE}")),
+        ("use-class-local.js", &format!("{x}function run () {{ const srv = class {{ static listen () {{ return 1 }} }}; return srv.listen() }}\n")),
+        ("use-class-assign.js", &format!("{x}function run () {{ let srv; srv = class {{ static listen () {{ return 1 }} }}; return srv.listen() }}\n")),
+        ("use-class-param.js", &format!("{x}function run (srv = class {{ static listen () {{ return 1 }} }}) {{ return srv.listen() }}\n")),
+        ("use-class-array.js", &format!("{x}const [srv] = [class {{ static listen () {{ return 1 }} }}]\n{USE}")),
+        ("use-object-assign.js", &format!("{x}function run () {{ let srv; srv = {own}; return srv.listen() }}\n")),
+        ("use-object-assign-module.js", &format!("{x}srv = {own}\n{USE}")),
+        ("use-object-assign-shadow.js", &format!("const srv = require('./factory')()\nfunction run () {{ let srv; srv = {own}; return srv.listen() }}\n")),
+        ("use-param-default.js", &format!("{x}function run (srv = {own}) {{ return srv.listen() }}\n")),
+        ("use-param-default-second.js", &format!("{x}function run (flag, srv = {own}) {{ return srv.listen() }}\n")),
+        ("use-param-default-shadow.js", &format!("const srv = require('./factory')()\nfunction run (srv = {own}) {{ return srv.listen() }}\n")),
+        ("use-array-module.js", &format!("{x}const [srv] = [{own}]\n{USE}")),
+        ("use-array-export.js", &format!("{x}export const [srv] = [{own}]\n{USE}")),
+        ("use-array-local.js", &format!("{x}function run () {{ const [srv] = [{own}]; return srv.listen() }}\n")),
+        ("use-array-second.js", &format!("{x}const [flag, srv] = [0, {own}]\n{USE}")),
+        ("use-array-nested.js", &format!("{x}const [[srv]] = [[{own}]]\n{USE}")),
+        ("use-array-assign.js", &format!("{x}function run () {{ let srv; [srv] = [{own}]; return srv.listen() }}\n")),
+        ("use-array-default.js", &format!("{x}const [srv = {own}] = []\n{USE}")),
+        ("use-array-default-undefined.js", &format!("{x}const [srv = {own}] = [undefined]\n{USE}")),
+        ("use-call-arg-assign.js", &format!("{x}let srv\nfunction run () {{ foo(srv = {own}); return srv.listen() }}\n")),
+        ("use-class-reassigned.js", &format!("{x}let srv = class {{ static listen () {{ return 1 }} }}\nsrv = makeThing()\n{USE}")),
+        ("use-object-reassigned.js", &format!("{x}function run () {{ let srv; srv = {own}; srv = makeThing(); return srv.listen() }}\n")),
+        ("use-param-reassigned.js", &format!("{x}function run (srv = {own}) {{ srv = makeThing(); return srv.listen() }}\n")),
+        ("use-array-reassigned.js", &format!("{x}let [srv] = [{own}]\nsrv = makeThing()\n{USE}")),
+        ("use-object-missing.js", &format!("{x}function run () {{ let srv; srv = {other}; return srv.listen() }}\n")),
+        ("use-param-missing.js", &format!("{x}function run (srv = {other}) {{ return srv.listen() }}\n")),
+        ("use-array-missing.js", &format!("{x}const [srv] = [{other}]\n{USE}")),
+        ("use-decl-missing.js", &format!("{x}const srv = {other}\n{USE}")),
+        ("use-forof-missing.js", &format!("{x}function run () {{ for (const srv of [{other}]) {{ return srv.listen() }} }}\n")),
+        ("use-spread.js", &format!("{x}const srv = {{ ...base, other () {{ return 1 }} }}\n{USE}")),
+        ("use-computed.js", &format!("{x}const srv = {{ [key] () {{ return 1 }}, other () {{ return 1 }} }}\n{USE}")),
+        ("use-quoted.js", &format!("{x}const srv = {{ 'listen' () {{ return 1 }}, other () {{ return 1 }} }}\n{USE}")),
+        ("use-hole-leading.js", &format!("{x}const [, srv] = [0, {own}]\n{USE}")),
+        ("use-hole-middle.js", &format!("{x}const [srv, , flag] = [{own}, 0, 1]\n{USE}")),
+        ("use-array-default-unused.js", &format!("{x}const [srv = {own}] = [{other}]\n{USE}")),
+        ("use-non-whole.js", &format!("{x}let srv\nsrv = flag ? {own} : null\n{USE}")),
+        ("use-shadow-param.js", &format!("{x}let srv\nsrv = {own}\nfunction run (srv) {{ return srv.listen() }}\n")),
+        ("use-class-instance.js", &format!("{x}function run () {{ const srv = class {{ listen () {{ return 1 }} }}; return srv.listen() }}\n")),
+        ("use-compound-assign.js", &format!("{x}function run () {{ let srv = {{}}; srv += {own}; return srv.listen() }}\n")),
+    ]);
+    for (file, target) in [
+        ("use-class-module.js", "use-class-module.js:srv::listen"),
+        ("use-class-export.js", "use-class-export.js:srv::listen"),
+        ("use-class-local.js", "use-class-local.js:run::srv::listen"),
+        ("use-class-assign.js", "use-class-assign.js:run::srv::listen"),
+        ("use-class-param.js", "use-class-param.js:run::srv::listen"),
+        ("use-class-array.js", "use-class-array.js:srv::listen"),
+        ("use-object-assign.js", "use-object-assign.js:run::srv::listen"),
+        ("use-object-assign-module.js", "use-object-assign-module.js:srv::listen"),
+        ("use-object-assign-shadow.js", "use-object-assign-shadow.js:run::srv::listen"),
+        ("use-param-default.js", "use-param-default.js:run::srv::listen"),
+        ("use-param-default-second.js", "use-param-default-second.js:run::srv::listen"),
+        ("use-param-default-shadow.js", "use-param-default-shadow.js:run::srv::listen"),
+        ("use-array-module.js", "use-array-module.js:srv::listen"),
+        ("use-array-export.js", "use-array-export.js:srv::listen"),
+        ("use-array-local.js", "use-array-local.js:run::srv::listen"),
+        ("use-array-second.js", "use-array-second.js:srv::listen"),
+        ("use-array-nested.js", "use-array-nested.js:srv::listen"),
+        ("use-array-assign.js", "use-array-assign.js:run::srv::listen"),
+        ("use-array-default.js", "use-array-default.js:srv::listen"),
+        ("use-array-default-undefined.js", "use-array-default-undefined.js:srv::listen"),
+        ("use-call-arg-assign.js", "use-call-arg-assign.js:run::srv::listen"),
+    ] {
+        assert_eq!(calls_from(&cg, file), [format!("run -> {target}")], "{file}");
+    }
+    for file in [
+        "use-class-reassigned.js",
+        "use-object-reassigned.js",
+        "use-param-reassigned.js",
+        "use-array-reassigned.js",
+        "use-object-missing.js",
+        "use-param-missing.js",
+        "use-array-missing.js",
+        "use-decl-missing.js",
+        "use-forof-missing.js",
+        "use-spread.js",
+        "use-computed.js",
+        "use-quoted.js",
+        "use-hole-leading.js",
+        "use-hole-middle.js",
+        "use-array-default-unused.js",
+        "use-non-whole.js",
+        "use-shadow-param.js",
+        "use-class-instance.js",
+        "use-compound-assign.js",
+    ] {
+        assert_eq!(calls_from(&cg, file), Vec::<String>::new(), "{file}");
+    }
+    // Named class expression and object destructuring are outside this slice:
+    // neither may guess the factory or decoy namesake.
+    for (label, use_src) in [
+        ("named-class", "const x = require('./factory')()\nconst srv = class Inner { static listen () { return 1 } }\nfunction run () { return srv.listen() }\n"),
+        ("object-destructure", "const x = require('./factory')()\nconst { srv } = { srv: { listen () { return 1 } } }\nfunction run () { return srv.listen() }\n"),
+    ] {
+        let (_dir, cg) = index(&[("factory.js", &factory), ("other.js", DECOY), ("use.js", use_src)]);
+        let calls = calls_from(&cg, "use.js");
+        assert!(!calls.iter().any(|c| c.contains("factory.js") || c.contains("other.js")), "{label}: {calls:?}");
+    }
+    // Residual (S7): with no require anywhere in the file the abstain reader
+    // does not run, so a reassigned own object still links its stale owner.
+    let (_dir, cg) = index(&[
+        ("factory.js", &factory),
+        ("other.js", DECOY),
+        ("use.js", "function run () { let srv; srv = { listen () { return 1 } }; srv = makeThing(); return srv.listen() }\n"),
+    ]);
+    assert_eq!(calls_from(&cg, "use.js"), ["run -> use.js:run::srv::listen"], "no-require-residual");
+}

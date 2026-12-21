@@ -112,7 +112,11 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   array of object literals (`for (const srv of
   [{ listen() {} }])`, assignment form included) owns those objects'
   members and links by them, and a class that shadows a called-require
-  receiver links only its static members, never an instance method.
+  receiver links only its static members, never an instance method. A static
+  member of an anonymous class expression bound whole-value to a name, and an
+  object literal held by an assignment, a parameter default, or an array
+  destructuring, now link their own members; a reassigned, shadowed,
+  non-whole, or instance receiver abstains instead of guessing a namesake.
   Re-index projects after upgrading.
 - A background daemon now exits once the project it serves is gone (upstream
   `96abf099`): a removed git worktree or deleted project folder no longer keeps

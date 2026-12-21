@@ -1270,19 +1270,182 @@ fn js_class_receiver_abstains(file: &JsScopeFile, receiver: &str, method: &str, 
     js_class_static_member(file, class_at, method) == Some(false) && !assigned.is_match(&file.code)
 }
 
+/// Inner text of the bracket pair opening `text`, if it starts with one.
+/// @param text: segment text; @param open: opening bracket; @param close: closing bracket.
+fn js_bracket_inner<'a>(text: &'a str, open: char, close: char) -> Option<&'a str> {
+    let text = text.trim_start();
+    if !text.starts_with(open) {
+        return None;
+    }
+    let mut depth = 0i32;
+    for (at, ch) in text.char_indices() {
+        match ch {
+            '{' | '[' | '(' => depth += 1,
+            '}' | ']' | ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return (ch == close).then(|| &text[open.len_utf8()..at]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Split `inner` on top-level commas, keeping empty hole chunks.
+/// @param inner: bracket inner text.
+fn js_split_top_level(inner: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    for (at, ch) in inner.char_indices() {
+        match ch {
+            '{' | '[' | '(' => depth += 1,
+            '}' | ']' | ')' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(&inner[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&inner[start..]);
+    out
+}
+
+/// Whether an object literal segment proves a static `method` key at its top level.
+/// @param object: object literal segment; @param method: called member.
+fn js_object_has_method(object: &str, method: &str) -> bool {
+    let Some(inner) = js_bracket_inner(object, '{', '}') else { return false };
+    let pattern = Re::cached(
+        &format!(r"^\s*(?:(?:async|get|set)\s+|\*\s*|async\s*\*\s*)?{}(?![\w$])\s*(?:\(|:)", escape_regex(method)),
+        "",
+    );
+    js_split_top_level(inner).iter().any(|chunk| pattern.is_match(chunk))
+}
+
+/// Element `index` of an array literal segment; None for a hole, spread, or non-array.
+/// @param segment: value segment; @param index: element index.
+fn js_array_element(segment: &str, index: usize) -> Option<String> {
+    let inner = js_bracket_inner(segment, '[', ']')?;
+    let elements = js_split_top_level(inner);
+    if elements.iter().take(index + 1).any(|e| e.trim().is_empty() || e.trim_start().starts_with("...")) {
+        return None;
+    }
+    elements.get(index).map(|e| e.trim().to_string())
+}
+
+/// Element bound by an array-destructured receiver: outer None for an object pattern, inner None to abstain.
+/// @param whole: destructured pattern match; @param name_rel: receiver offset in match; @param receiver: receiver name; @param segment: value segment.
+fn js_destructured_element(whole: &str, name_rel: usize, receiver: &str, segment: &str) -> Option<Option<String>> {
+    let prefix = &whole[..name_rel];
+    let compact: String = prefix.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact.contains(",,") || compact.contains("[,") {
+        return Some(None);
+    }
+    let mut stack: Vec<char> = Vec::new();
+    let mut counts: Vec<usize> = vec![0; 32];
+    for ch in prefix.chars() {
+        match ch {
+            '[' | '{' => stack.push(ch),
+            ']' | '}' => {
+                stack.pop();
+                for count in counts.iter_mut().skip(stack.len() + 1) {
+                    *count = 0;
+                }
+            }
+            ',' if !stack.is_empty() && stack.len() < counts.len() => counts[stack.len()] += 1,
+            _ => {}
+        }
+    }
+    if stack.last() != Some(&'[') {
+        return None;
+    }
+    if stack.len() >= counts.len() {
+        return Some(None);
+    }
+    let indices: Vec<usize> = (1..=stack.len()).map(|depth| counts[depth]).collect();
+    let rest = whole[name_rel + receiver.len()..].trim_start();
+    let default = rest.strip_prefix('=').filter(|d| !d.starts_with('>')).map(|d| {
+        let mut depth = 0i32;
+        let mut end = d.len();
+        for (at, ch) in d.char_indices() {
+            match ch {
+                '{' | '[' | '(' => depth += 1,
+                '}' | ']' | ')' if depth == 0 => {
+                    end = at;
+                    break;
+                }
+                '}' | ']' | ')' => depth -= 1,
+                ',' if depth == 0 => {
+                    end = at;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        d[..end].trim().to_string()
+    });
+    let mut current = segment.to_string();
+    for (level, index) in indices.iter().enumerate() {
+        let last = level + 1 == indices.len();
+        if last {
+            let Some(inner) = js_bracket_inner(&current, '[', ']') else { return Some(None) };
+            let elements = js_split_top_level(inner);
+            let element = elements.get(*index).map(|e| e.trim());
+            if elements.iter().take(*index).any(|e| e.trim().is_empty() || e.trim_start().starts_with("...")) {
+                return Some(None);
+            }
+            match element {
+                Some(e) if !e.is_empty() && !e.starts_with("...") && e != "undefined" => {
+                    current = e.to_string();
+                }
+                Some(e) if !e.is_empty() && e != "undefined" => return Some(None),
+                _ => match default {
+                    Some(d) => current = d,
+                    None => return Some(None),
+                },
+            }
+        } else {
+            match js_array_element(&current, *index) {
+                Some(element) if !element.is_empty() => current = element,
+                _ => return Some(None),
+            }
+        }
+    }
+    Some(Some(current))
+}
+
+/// Whether a class segment has no static `method`, so a receiver holding it abstains.
+/// @param segment: class segment; @param method: called member.
+fn js_class_segment_abstains(segment: &str, method: &str) -> bool {
+    let Some(open) = segment.find('{') else { return true };
+    if re!(r"\bextends\b").is_match(&segment[..open]) {
+        return false;
+    }
+    let pattern = Re::cached(
+        &format!(r"(?<![\w$.])static(?![\w$]){JS_GAP}(?:async(?![\w$]){JS_GAP}|get(?![\w$]){JS_GAP}|set(?![\w$]){JS_GAP}|\*{JS_GAP})?{}(?![\w$]){JS_GAP}(?:\(|=|;)", escape_regex(method)),
+        "",
+    );
+    !pattern.is_match(segment)
+}
+
 /// Whether a receiver with no whole called-require declaration still holds or is shadowed by a called-require value: a non-whole declaration, an assignment (a declaration-less global or `for`-of/`in` one included), or another binding of the name, so it abstains rather than name-guessing; a typed, object-literal, class, or plain-import value of its own is left to its own reader.
 /// @param receiver: local name; @param method: called member; @param file: scope file; @param sites: binding sites; @param current: site in scope at the call, if any.
 fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, sites: &[Site], current: Option<usize>) -> bool {
     if let Some(i) = current {
         if sites[i].kind == SiteKind::Function && file.slice(sites[i].at, sites[i].at + 5) == "class" {
-            return js_class_receiver_abstains(file, receiver, method, sites[i].at);
+            return js_class_receiver_abstains(file, receiver, method, sites[i].at)
+                || js_receiver_reassigned(file, receiver, &sites[i], sites[i].at);
         }
         if matches!(sites[i].kind, SiteKind::Declaration | SiteKind::Other) {
             let declared = js_declared_names(file);
             if let Some(value) = declared.get(receiver).and_then(|names| names.iter().find(|d| d.at == sites[i].at || d.decl == sites[i].at || sites[i].decl == Some(d.decl))).and_then(|d| d.value) {
                 let head = file.slice(value, value + 200);
                 if let Some(class_at) = head.find("class").filter(|at| head[..*at].trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '(')).is_empty()) {
-                    return js_class_receiver_abstains(file, receiver, method, value + class_at);
+                    return js_class_receiver_abstains(file, receiver, method, value + class_at)
+                        || js_receiver_reassigned(file, receiver, &sites[i], sites[i].at);
                 }
             }
         }
@@ -1324,6 +1487,10 @@ fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, 
             &format!(r"{for_head}(?:const|let|var){JS_SEP}{JS_GAP}{destructured}{JS_GAP}(?:of|in)(?![\w$])"),
             "g",
         ),
+        Re::cached(
+            &format!(r"(?:\(|,)({n})(?![\w$]){JS_GAP}{annotation}=(?![=>])"),
+            "g",
+        ),
     ];
     let declared: Vec<usize> = if current.is_none() {
         js_declared_names(file).get(receiver).map(|v| v.iter().map(|d| d.at).collect()).unwrap_or_default()
@@ -1342,46 +1509,59 @@ fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, 
                 name_at == sites[i].at || js_binding_at(receiver, file, name_at).is_some_and(|(_, j)| j == i)
             });
             let has_called = called.is_match(&segment);
-            if tied && matches!(kind, 0 | 1 | 3 | 5) {
-                let trimmed = segment.trim_start();
-                if re!(r"^class\b").is_match(trimmed) {
-                    let class_at = value_at + (segment.len() - trimmed.len());
-                    if js_class_receiver_abstains(file, receiver, method, class_at) {
+            if tied && matches!(kind, 0 | 1 | 2 | 3 | 5 | 7) {
+                let mut effective = segment.clone();
+                let mut skip_own = kind == 7 && current.is_some_and(|i| sites[i].at != name_at);
+                if kind == 2 {
+                    match js_destructured_element(whole.as_str(), name.start() - whole.start(), receiver, &segment) {
+                        None => skip_own = true,
+                        Some(None) => return true,
+                        Some(Some(element)) => effective = element,
+                    }
+                }
+                if !skip_own {
+                    let trimmed = effective.trim_start();
+                    let reassigned = current.is_some_and(|i| js_receiver_reassigned(file, receiver, &sites[i], name_at));
+                    if re!(r"^class\b").is_match(trimmed) {
+                        let abstains = if kind == 2 {
+                            js_class_segment_abstains(trimmed, method)
+                        } else {
+                            let class_at = value_at + (effective.len() - trimmed.len());
+                            js_class_receiver_abstains(file, receiver, method, class_at)
+                        };
+                        if abstains || reassigned {
+                            return true;
+                        }
+                        own_value = true;
+                        continue;
+                    }
+                    let objects: Vec<&str> = if matches!(kind, 3 | 5) {
+                        match js_bracket_inner(trimmed, '[', ']') {
+                            Some(inner) => js_split_top_level(inner).iter().map(|e| e.trim()).collect(),
+                            None => Vec::new(),
+                        }
+                    } else if trimmed.starts_with('{') {
+                        vec![trimmed]
+                    } else {
+                        Vec::new()
+                    };
+                    if !objects.is_empty() && objects.iter().all(|o| o.starts_with('{')) {
+                        if !objects.iter().all(|o| js_object_has_method(o, method)) || reassigned {
+                            return true;
+                        }
+                        own_value = true;
+                        continue;
+                    }
+                    if kind <= 1 && !has_called && js_import_binding_value(&segment, true) {
+                        if reassigned {
+                            return true;
+                        }
+                        own_value = true;
+                        continue;
+                    }
+                    if matches!(kind, 2 | 7) {
                         return true;
                     }
-                    own_value = true;
-                    continue;
-                }
-                let object = if matches!(kind, 3 | 5) {
-                    trimmed.strip_prefix('[').map(str::trim_start).filter(|rest| {
-                        rest.starts_with('{') && {
-                            let mut depth = 0i32;
-                            let mut close = None;
-                            for (at, ch) in rest.char_indices() {
-                                match ch {
-                                    '{' | '[' | '(' => depth += 1,
-                                    '}' | ']' | ')' => {
-                                        depth -= 1;
-                                        if depth == 0 {
-                                            close = Some(at + ch.len_utf8());
-                                            break;
-                                        }
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            close.is_some_and(|at| rest[at..].trim_start().starts_with([']', ',']))
-                        }
-                    })
-                } else {
-                    trimmed.starts_with('{').then_some(trimmed)
-                };
-                if object.is_some_and(|object| {
-                    re!(r"[A-Za-z_$][\w$]*\s*(?:\([^)]*\)\s*\{|:\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>))").is_match(object)
-                }) || (kind <= 1 && !has_called && js_import_binding_value(&segment, true))
-                {
-                    own_value = true;
-                    continue;
                 }
             }
             if !has_called {
