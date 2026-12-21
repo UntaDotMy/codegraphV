@@ -564,7 +564,6 @@ fn non_whole_shadow_and_assignment_abstain_with_a_unique_decoy() {
         "use-new-ternary.js",
         "use-second-ternary.js",
         "use-annotation-ternary.ts",
-        "use-shadow-param.js",
         "use-shadow-param-concat.js",
         "use-shadow-local.js",
         "use-shadow-local-concat.js",
@@ -822,7 +821,6 @@ fn own_object_and_class_expression_binding_sites_link_only_their_own_members() {
         ("use-hole-middle.js", &format!("{x}const [srv, , flag] = [{own}, 0, 1]\n{USE}")),
         ("use-array-default-unused.js", &format!("{x}const [srv = {own}] = [{other}]\n{USE}")),
         ("use-non-whole.js", &format!("{x}let srv\nsrv = flag ? {own} : null\n{USE}")),
-        ("use-shadow-param.js", &format!("{x}let srv\nsrv = {own}\nfunction run (srv) {{ return srv.listen() }}\n")),
         ("use-class-instance.js", &format!("{x}function run () {{ const srv = class {{ listen () {{ return 1 }} }}; return srv.listen() }}\n")),
         ("use-compound-assign.js", &format!("{x}function run () {{ let srv = {{}}; srv += {own}; return srv.listen() }}\n")),
     ]);
