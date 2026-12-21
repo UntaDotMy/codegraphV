@@ -1556,6 +1556,7 @@ fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, 
             &format!(r"(?:\(|,)({n})(?![\w$]){JS_GAP}{annotation}=(?![=>])"),
             "g",
         ),
+        Re::cached(&format!(r"(?:\(|,)({n})(?![\w$]){JS_GAP}(?:,|\))"), "g"),
     ];
     let declared: Vec<usize> = if current.is_none() {
         js_declared_names(file).get(receiver).map(|v| v.iter().map(|d| d.at).collect()).unwrap_or_default()
@@ -1574,6 +1575,9 @@ fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, 
                 name_at == sites[i].at || js_binding_at(receiver, file, name_at).is_some_and(|(_, j)| j == i)
             });
             let has_called = called.is_match(&segment);
+            if tied && kind == 8 {
+                return true;
+            }
             if tied && matches!(kind, 0 | 1 | 2 | 3 | 5 | 7) {
                 let mut effective = segment.clone();
                 let mut skip_own = kind == 7 && current.is_some_and(|i| sites[i].at != name_at);
