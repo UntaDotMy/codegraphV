@@ -801,7 +801,8 @@ fn own_object_and_class_expression_binding_sites_link_only_their_own_members() {
         ("use-call-arg-assign.js", format!("{x}let srv\nfunction run () {{ foo(srv = {own}); return srv.listen() }}\n"), "run::srv::listen"),
     ] {
         let (_dir, cg) = index(&[("factory.js", &factory), ("other.js", DECOY), ("use.js", &use_src)]);
-        assert_eq!(calls_from(&cg, "use.js"), [format!("run -> use.js:{target}")], "{label}");
+        let nodes: Vec<String> = cg.get_all_nodes().unwrap().into_iter().filter(|n| n.file_path == "use.js").map(|n| format!("{:?}:{}:{}:{}-{}:{:?}", n.kind, n.name, n.qualified_name, n.start_line, n.end_line, n.signature)).collect();
+        assert_eq!(calls_from(&cg, "use.js"), [format!("run -> use.js:{target}")], "{label}: {nodes:?}");
     }
     let (_dir, cg) = index(&[
         ("factory.js", &factory),
