@@ -327,8 +327,6 @@ fn strip_ruby(text: &str) -> String {
     from_units(&out)
 }
 
-// ---------- C-style (JS/TS/Java/C#/Swift/C/C++) ----------
-
 /// Strip C-style comments, with JS line terminators for JS/TS.
 /// @param text: source text; @param allow_single_quote_strings: JS/TS flag.
 fn strip_c_style(text: &str, allow_single_quote_strings: bool) -> String {

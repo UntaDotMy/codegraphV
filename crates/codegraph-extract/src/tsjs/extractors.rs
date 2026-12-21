@@ -141,8 +141,8 @@ impl<'t> Walker<'t> {
                     }
                 }
                 if let (Some(p), Some(v)) = (pattern, value) {
-                    if p.kind() == "identifier" && v.kind() == "class" && self.extract_name(v) == "<anonymous>" {
-                        self.extract_class(v);
+                    if p.kind() == "identifier" && self.unwrap_paren_node(v).kind() == "class" && self.extract_name(self.unwrap_paren_node(v)) == "<anonymous>" {
+                        self.extract_class(self.unwrap_paren_node(v));
                         return;
                     }
                 }
@@ -162,8 +162,8 @@ impl<'t> Walker<'t> {
                     }
                 }
                 if let (Some(l), Some(v)) = (left, right) {
-                    if l.kind() == "identifier" && v.kind() == "class" && self.extract_name(v) == "<anonymous>" {
-                        self.extract_class(v);
+                    if l.kind() == "identifier" && self.unwrap_paren_node(v).kind() == "class" && self.extract_name(self.unwrap_paren_node(v)) == "<anonymous>" {
+                        self.extract_class(self.unwrap_paren_node(v));
                         return;
                     }
                     if l.kind() == "array_pattern" && v.kind() == "array" && self.extract_array_pattern_owners(l, v, "variable", false, false, node) {
@@ -959,7 +959,7 @@ impl<'t> Walker<'t> {
                     self.extract_function(v, None);
                     continue;
                 }
-                if v.kind() == "class" && self.extract_name(v) == "<anonymous>" {
+                if self.unwrap_paren_node(v).kind() == "class" && self.extract_name(self.unwrap_paren_node(v)) == "<anonymous>" {
                     self.extract_class(v);
                     continue;
                 }
@@ -1152,8 +1152,18 @@ impl<'t> Walker<'t> {
         Some((value, util::object_key_name(self.text(key))))
     }
 
-    /// ownedObjectValue: `value` when it is an object literal owning at least
-    /// one function member.
+    /// Node inside balanced parentheses.
+    /// @param node: candidate node.
+    fn unwrap_paren_node(&self, mut node: Node<'t>) -> Node<'t> {
+        while node.kind() == "parenthesized_expression" {
+            let Some(inner) = node.named_child(0) else { break };
+            node = inner;
+        }
+        node
+    }
+
+    /// ownedObjectValue: `value` when it is an object literal owning a function member.
+    /// @param value: candidate value node.
     pub(super) fn owned_object_value(&self, value: Option<Node<'t>>) -> Option<Node<'t>> {
         let mut value = value?;
         while value.kind() == "parenthesized_expression" {
@@ -1233,7 +1243,7 @@ impl<'t> Walker<'t> {
                 let Some(inner) = v.named_child(0) else { break };
                 v = inner;
             }
-            if v.kind() == "class" && self.extract_name(v) == "<anonymous>" {
+            if self.unwrap_paren_node(v).kind() == "class" && self.extract_name(self.unwrap_paren_node(v)) == "<anonymous>" {
                 self.extract_class(v);
                 return true;
             }
