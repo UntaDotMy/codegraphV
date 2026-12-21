@@ -108,3 +108,175 @@ fn compares_what_the_signatures_say_of_the_types() {
     assert_eq!(implementers(&cg, "Runner"), ["Job"]);
     assert_eq!(implementers(&cg, "KVClient"), ["kvServer"]);
 }
+
+#[test]
+fn distinguishes_named_signature_types_from_different_packages() {
+    let (_dir, cg) = index(&[
+        ("go.mod", "module example.com/ledger\n\ngo 1.22\n"),
+        ("red/ticket.go", "package red\n\ntype Ticket struct { Count int }\n"),
+        ("blue/ticket.go", "package blue\n\ntype Ticket struct { Count int }\n"),
+        (
+            "api/packer.go",
+            r#"package api
+
+import fixture "example.com/ledger/red"
+
+type Packer interface {
+    Pack(item *fixture.Ticket) *fixture.Ticket
+}
+"#,
+        ),
+        (
+            "worker/worker.go",
+            r#"package worker
+
+import (
+    known "example.com/ledger/red"
+    other "example.com/ledger/blue"
+)
+
+func (Correct) Pack(item *known.Ticket) *known.Ticket { return item }
+
+type WrongParameter struct{}
+func (WrongParameter) Pack(item *other.Ticket) *known.Ticket { return nil }
+
+type WrongResult struct{}
+func (WrongResult) Pack(item *known.Ticket) *other.Ticket { return nil }
+
+type TicketAlias = known.Ticket
+type ViaAlias struct{}
+func (ViaAlias) Pack(item *TicketAlias) *TicketAlias { return item }
+"#,
+        ),
+        (
+            "worker/same_spelling.go",
+            r#"package worker
+
+import fixture "example.com/ledger/blue"
+
+func (SameSpelling) Pack(item *fixture.Ticket) *fixture.Ticket { return item }
+"#,
+        ),
+        (
+            "shim/ticket.go",
+            r#"package shim
+
+import "example.com/ledger/red"
+
+type Ticket = red.Ticket
+"#,
+        ),
+        (
+            "worker/qualified_alias.go",
+            r#"package worker
+
+import compat "example.com/ledger/shim"
+
+type ViaQualifiedAlias struct{}
+func (ViaQualifiedAlias) Pack(item *compat.Ticket) *compat.Ticket { return item }
+"#,
+        ),
+        (
+            "worker/types.go",
+            r#"package worker
+
+import (
+    fixture "example.com/ledger/red"
+    known "example.com/ledger/blue"
+)
+
+var _ *fixture.Ticket
+var _ *known.Ticket
+type Correct struct{}
+type SameSpelling struct{}
+"#,
+        ),
+    ]);
+    assert_eq!(implementers(&cg, "Packer"), ["Correct", "ViaAlias", "ViaQualifiedAlias"]);
+}
+
+#[test]
+fn build_variants_are_not_definitive_evidence_of_incompatible_signatures() {
+    let (_dir, cg) = index(&[
+        ("go.mod", "module example.com/variantledger\n\ngo 1.22\n"),
+        (
+            "codegraph.json",
+            r#"{"exclude":["suffix/ticket_linux.go","tagged/ticket_linux.go","worker/method_linux.go"]}"#,
+        ),
+        ("red/ticket.go", "package red\n\ntype Ticket struct { Count int }\n"),
+        ("other/ticket.go", "package other\n\ntype Ticket struct { Count int }\n"),
+        ("suffix/ticket_windows.go", "package suffix\n\ntype Ticket struct { Count int }\n"),
+        (
+            "suffix/ticket_linux.go",
+            r#"package suffix
+import "example.com/variantledger/red"
+type Ticket = red.Ticket
+"#,
+        ),
+        (
+            "tagged/ticket.go",
+            r#"//go:build windows
+
+package tagged
+type Ticket struct { Count int }
+"#,
+        ),
+        (
+            "tagged/ticket_linux.go",
+            r#"package tagged
+import "example.com/variantledger/red"
+type Ticket = red.Ticket
+"#,
+        ),
+        ("twins/ticket_windows.go", "package twins\n\ntype Ticket struct { Count int }\n"),
+        (
+            "twins/ticket_linux.go",
+            r#"package twins
+import "example.com/variantledger/red"
+type Ticket = red.Ticket
+"#,
+        ),
+        (
+            "api/packer.go",
+            r#"package api
+import "example.com/variantledger/red"
+type Packer interface { Pack(*red.Ticket) *red.Ticket }
+"#,
+        ),
+        (
+            "worker/variants.go",
+            r#"package worker
+import (
+    "example.com/variantledger/suffix"
+    "example.com/variantledger/tagged"
+    "example.com/variantledger/twins"
+)
+type SuffixConstrained struct{}
+func (SuffixConstrained) Pack(item *suffix.Ticket) *suffix.Ticket { return item }
+type HeaderConstrained struct{}
+func (HeaderConstrained) Pack(item *tagged.Ticket) *tagged.Ticket { return item }
+type IndexedTwins struct{}
+func (IndexedTwins) Pack(item *twins.Ticket) *twins.Ticket { return item }
+type MethodConstrained struct{}
+"#,
+        ),
+        (
+            "worker/method_windows.go",
+            r#"package worker
+import "example.com/variantledger/other"
+func (MethodConstrained) Pack(item *other.Ticket) *other.Ticket { return item }
+"#,
+        ),
+        (
+            "worker/method_linux.go",
+            r#"package worker
+import "example.com/variantledger/red"
+func (MethodConstrained) Pack(item *red.Ticket) *red.Ticket { return item }
+"#,
+        ),
+    ]);
+    assert_eq!(
+        implementers(&cg, "Packer"),
+        ["HeaderConstrained", "IndexedTwins", "MethodConstrained", "SuffixConstrained"]
+    );
+}

@@ -5,7 +5,7 @@ use super::common::*;
 use crate::ctx::Ctx;
 use crate::go_stdlib_methods::go_stdlib_methods;
 use crate::meta;
-use crate::name_matcher::go::qualify::go_ref_qualification;
+use crate::name_matcher::go::qualify::{go_import_package_dir, go_package_types, go_ref_qualification, go_stable_signature_file};
 use crate::types::{NodeRef, UnresolvedRef};
 use codegraph_jsre::{re, Re};
 use codegraph_types::jscompat::js_trim;
@@ -203,13 +203,51 @@ fn go_comparable_type(written: &str) -> Option<String> {
     Some(re!(r"\bint32\b").replace_all_str(&flat, "rune"))
 }
 
-/// A Go method's parameter and result types, each as [`go_comparable_type`] gives it, one list.
-/// `None` when the signature doesn't read.
-fn go_method_types(signature: Option<&str>) -> Option<Vec<Option<String>>> {
+struct GoSignatureType {
+    comparable: Option<String>,
+    defined_struct: Option<String>,
+}
+
+impl GoSignatureType {
+    /// Compare signature slots without overriding a proven named-type mismatch.
+    /// @param other: corresponding slot; @param open: existing alias/generic uncertainty check.
+    fn matches(&self, other: &Self, open: &impl Fn(&Option<String>) -> bool) -> bool {
+        if self.defined_struct.as_ref().zip(other.defined_struct.as_ref()).is_some_and(|(left, right)| left != right) {
+            return false;
+        }
+        self.comparable == other.comparable || open(&self.comparable) || open(&other.comparable)
+    }
+}
+
+/// Prove identity only for a qualified type with one unconditional, defined struct.
+/// @param written: signature type; @param file_path: file owning the imports; @param ctx: graph context.
+fn go_qualified_struct_type(written: &str, file_path: &str, ctx: &Ctx) -> Option<String> {
+    let qualified = re!(r"^\s*(?:\*\s*)*([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*$").captures(written)?;
+    let name = qualified.text(2)?;
+    if !go_exported(name) {
+        return None;
+    }
+    let package = go_import_package_dir(qualified.text(1)?, file_path, ctx).value()?;
+    let types = go_package_types(name, &package, ctx);
+    let [target] = types.as_slice() else { return None };
+    if target.kind != NodeKind::Struct || !go_stable_signature_file(&target.file_path, ctx) {
+        return None;
+    }
+    let text = go_declaration_text(target, ctx);
+    let defined = re!(r"^\s*(?:type\s+)?([A-Za-z_]\w*)\s+struct\b").captures(&text)?;
+    (defined.text(1)? == name).then(|| target.id.clone())
+}
+
+/// Parameter and result types with the existing text comparison and any proven struct identity.
+/// @param signature: method signature; @param file_path: file owning the imports; @param ctx: graph context.
+fn go_method_types(signature: Option<&str>, file_path: Option<&str>, ctx: &Ctx) -> Option<Vec<GoSignatureType>> {
     let parts = go_signature_parts(signature)?;
     let mut types = go_item_types(&parts.params);
     types.extend(go_item_types(&parts.results));
-    Some(types.iter().map(|t| go_comparable_type(t)).collect())
+    Some(types.iter().map(|t| GoSignatureType {
+        comparable: go_comparable_type(t),
+        defined_struct: file_path.and_then(|file| go_qualified_struct_type(t, file, ctx)),
+    }).collect())
 }
 
 /// The source a Go type declaration starts with: its line, and the next two for a list that
@@ -273,12 +311,18 @@ struct Outside {
     opaque: Vec<String>,
 }
 
-type MethodTypes = HashMap<String, Option<Vec<Vec<Option<String>>>>>;
+struct GoMethodSignature {
+    text: Option<String>,
+    qualified_file: Option<String>,
+}
+
+type MethodSignatures = HashMap<String, Vec<GoMethodSignature>>;
+type MethodTypes = HashMap<String, Option<Vec<Vec<GoSignatureType>>>>;
 
 struct GoImplements<'a> {
     ctx: &'a Ctx,
     own_memo: RefCell<HashMap<String, Rc<HashSet<String>>>>,
-    own_signatures: RefCell<HashMap<String, Rc<HashMap<String, Vec<Option<String>>>>>>,
+    own_signatures: RefCell<HashMap<String, Rc<MethodSignatures>>>,
     embed_memo: HashMap<String, Vec<String>>,
     outside: IndexMap<String, Outside>,
     arity_memo: RefCell<HashMap<String, Rc<Arities>>>,
@@ -293,12 +337,13 @@ impl GoImplements<'_> {
     }
 
     /// A type's own methods, each by its `goMethodKey`.
+    /// @param id: declaring type.
     fn own_methods(&self, id: &str) -> Rc<HashSet<String>> {
         if let Some(names) = self.own_memo.borrow().get(id) {
             return Rc::clone(names);
         }
         let mut names = HashSet::new();
-        let mut signatures: HashMap<String, Vec<Option<String>>> = HashMap::new();
+        let mut signatures = MethodSignatures::new();
         for e in outgoing(self.ctx, id, &[EdgeKind::Contains]) {
             let Some(n) = node(self.ctx, &e.target) else { continue };
             if n.kind != NodeKind::Method {
@@ -306,7 +351,13 @@ impl GoImplements<'_> {
             }
             let key = go_method_key(&n);
             names.insert(key.clone());
-            signatures.entry(key).or_default().push(n.signature.clone());
+            let qualified_file = n.signature.as_deref()
+                .filter(|signature| signature.contains('.'))
+                .map(|_| n.file_path.clone());
+            signatures.entry(key).or_default().push(GoMethodSignature {
+                text: n.signature.clone(),
+                qualified_file,
+            });
         }
         let names = Rc::new(names);
         self.own_memo.borrow_mut().insert(id.to_string(), Rc::clone(&names));
@@ -314,7 +365,9 @@ impl GoImplements<'_> {
         names
     }
 
-    fn signatures_of(&self, id: &str) -> Rc<HashMap<String, Vec<Option<String>>>> {
+    /// Read a type's own method declarations.
+    /// @param id: declaring type.
+    fn signatures_of(&self, id: &str) -> Rc<MethodSignatures> {
         self.own_methods(id);
         Rc::clone(self.own_signatures.borrow().get(id).unwrap())
     }
@@ -364,8 +417,8 @@ impl GoImplements<'_> {
         GoMethodNames { methods: Rc::new(methods), opaque: Rc::new(opaque) }
     }
 
-    /// Each method in a type's method set → the arities its declarations there have, or `None`
-    /// when one of their signatures doesn't read.
+    /// Method arities, leaving unreadable signatures open.
+    /// @param id: type whose method set is counted.
     fn method_arities(&self, id: &str) -> Rc<Arities> {
         if let Some(a) = self.arity_memo.borrow().get(id) {
             return Rc::clone(a);
@@ -380,7 +433,7 @@ impl GoImplements<'_> {
                 arities.entry(name.clone()).or_insert_with(|| Some(HashSet::new()));
                 let mut poisoned = false;
                 for signature in signatures {
-                    match go_signature_arity(signature.as_deref()) {
+                    match go_signature_arity(signature.text.as_deref()) {
                         None => {
                             poisoned = true;
                             break;
@@ -410,8 +463,8 @@ impl GoImplements<'_> {
         arities
     }
 
-    /// The arities an implementer may declare each of an interface's methods with: the
-    /// interface's own, plus — for a gRPC client interface — its service's server side.
+    /// Interface arities, including a gRPC client's server shape where applicable.
+    /// @param iface: interface declaring the requested signatures.
     fn wanted_arities(&self, iface: &NodeRef) -> Rc<Arities> {
         let own = self.method_arities(&iface.id);
         let mut wanted: Arities = HashMap::new();
@@ -423,7 +476,7 @@ impl GoImplements<'_> {
                     wanted.insert(name.clone(), Some(start));
                 }
                 for signature in signatures {
-                    let Some(served) = go_grpc_server_arity(signature.as_deref()) else { return own };
+                    let Some(served) = go_grpc_server_arity(signature.text.as_deref()) else { return own };
                     wanted.get_mut(name).unwrap().as_mut().unwrap().insert(served);
                 }
             }
@@ -451,15 +504,17 @@ impl GoImplements<'_> {
         true
     }
 
-    /// Each method in a type's method set → the types of its declarations there; `None` when one
-    /// of them doesn't read or a standard-library embedding brings it, whose types the table
-    /// doesn't hold. Built only for the pairs whose counts already fit.
+    /// Signature types for candidates whose argument and result counts fit.
+    /// @param id: type whose own and promoted declarations are checked.
     fn method_types(&self, id: &str) -> Rc<MethodTypes> {
         if let Some(types) = self.method_types_memo.borrow().get(id) {
             return Rc::clone(types);
         }
         let mut types: MethodTypes = HashMap::new();
         for t in self.embed_closure(id) {
+            let direct = t == id && node(self.ctx, id).is_some_and(|owner| {
+                go_stable_signature_file(&owner.file_path, self.ctx)
+            });
             let signatures = self.signatures_of(&t);
             for (name, signatures) in signatures.iter() {
                 if types.get(name).is_some_and(Option::is_none) {
@@ -468,7 +523,10 @@ impl GoImplements<'_> {
                 types.entry(name.clone()).or_insert_with(|| Some(Vec::new()));
                 let mut poisoned = false;
                 for signature in signatures {
-                    match go_method_types(signature.as_deref()) {
+                    let file = signature.qualified_file.as_deref().filter(|path| {
+                        direct && go_stable_signature_file(path, self.ctx)
+                    });
+                    match go_method_types(signature.text.as_deref(), file, self.ctx) {
                         None => {
                             poisoned = true;
                             break;
@@ -507,9 +565,8 @@ impl GoImplements<'_> {
         names
     }
 
-    /// Go wants each method's types to be the interface's. A declaration at another count is the
-    /// gRPC server `wanted_arities` lets through: the parameters are its service's, not the
-    /// client's.
+    /// Reject a known type mismatch; a permitted gRPC server arity is handled separately.
+    /// @param s: candidate implementing type; @param iface: interface it may implement.
     fn types_fit(&self, s: &NodeRef, iface: &NodeRef) -> bool {
         let parameters: HashSet<String> = self
             .embed_closure(&s.id)
@@ -524,14 +581,13 @@ impl GoImplements<'_> {
             None => true,
             Some(ty) => re!(r"\W+").split(ty).into_iter().any(|word| self.aliases.contains(word) || parameters.contains(word)),
         };
-        let same_type = |a: &Option<String>, b: &Option<String>| a == b || open(a) || open(b);
         let have = self.method_types(&s.id);
         for (name, wanted_types) in self.method_types(&iface.id).iter() {
             let Some(wanted_types) = wanted_types else { continue };
             let Some(Some(got)) = have.get(name) else { continue };
             let fits = wanted_types.iter().any(|want| {
                 got.iter().any(|types| {
-                    types.len() != want.len() || types.iter().zip(want.iter()).all(|(a, b)| same_type(a, b))
+                    types.len() != want.len() || types.iter().zip(want.iter()).all(|(a, b)| a.matches(b, &open))
                 })
             });
             if !fits {

@@ -580,6 +580,32 @@ fn go_parse_plus_build(text: &str) -> Option<GoBuildConstraint> {
     }
 }
 
+memo_map!(GoStableSignatureFileMemo, String, bool);
+
+/// Whether a Go source file can supply platform-independent signature evidence.
+/// @param file_path: source file; @param ctx: graph context.
+pub(crate) fn go_stable_signature_file(file_path: &str, ctx: &Ctx) -> bool {
+    memoized::<GoStableSignatureFileMemo>(ctx, file_path.to_string(), || {
+        let base = file_path.rsplit(['/', '\\']).next().unwrap_or("");
+        let Some(stem) = base.strip_suffix(".go") else { return false };
+        if stem.starts_with('.') || stem.starts_with('_') || stem.ends_with("_test")
+            || stem.rsplit_once('_').is_some_and(|(_, suffix)| {
+                GO_KNOWN_OS.contains(&suffix) || GO_KNOWN_ARCH.contains(&suffix)
+            })
+        {
+            return false;
+        }
+        let lines = lines_of(ctx, file_path);
+        !lines.is_empty() && !lines.iter().any(|line| {
+            let text = js_trim(line.strip_prefix('\u{feff}').unwrap_or(line));
+            let build = text.strip_prefix("//").map(js_trim).is_some_and(|comment| {
+                comment.starts_with("go:build") || comment.starts_with("+build")
+            });
+            build || line.contains("\"C\"") || line.contains("\x60C\x60") || line.contains('\\')
+        })
+    })
+}
+
 memo_map!(BuildConstraintMemo, String, Option<Rc<GoBuildConstraint>>);
 memo_map!(BuildTwinsMemo, String, Rc<Vec<NodeRef>>);
 
