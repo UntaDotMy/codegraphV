@@ -1417,7 +1417,7 @@ impl<'t> Walker<'t> {
                 },
                 "assignment_pattern" => {
                     let (left, right) = (p.child_by_field_name("left"), p.child_by_field_name("right"));
-                    let default_used = v.is_none() || v.is_some_and(|x| x.kind() == "identifier" && self.text(x) == "undefined");
+                    let default_used = v.is_none() || v.is_some_and(|x| x.kind() == "undefined" || (x.kind() == "identifier" && self.text(x) == "undefined"));
                     if let (Some(l), Some(obj)) = (left, self.owned_object_value(right)) {
                         if l.kind() == "identifier" && default_used {
                             owners.push((self.text(l).to_string(), obj));
