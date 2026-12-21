@@ -449,6 +449,7 @@ fn enclosing_type(r: &UnresolvedRef, ctx: &Ctx) -> Option<Typed> {
 }
 
 /// `import { Maker as M } from './a'` → (`Maker`, resolved file of M).
+/// @param alias: `M`. @param r: the reference. @param ctx: the resolver's context.
 fn import_alias_original(alias: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<(String, String)> {
     let file = ts_imported_type_file(alias, r, ctx)?;
     let lines = lines_of(ctx, &r.file_path);
@@ -1203,10 +1204,9 @@ fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Typ
     // one). A declaration deeper than the call sits in a block the
     // call is outside of: its binding does not reach the call.
     let depths = brace_depths(&r.file_path, &lines, ctx);
-    let depth_at = |idx: usize| -> i32 { depths[idx] - depths[start_idx] };
-    // Depth at a byte position within a line: a same-line block
-    // (`if (a) { const a = m.make(); }`) is deeper than the call
-    // after it even though both share the line's starting depth.
+    let start_depth = depths[start_idx];
+    /// Depth at a byte position within a line: a same-line block (`if (a) { const a = m.make(); }`) is deeper than the call after it.
+    /// @param idx: a line of the file. @param pos: a byte offset in that line.
     let depth_at_pos = |idx: usize, pos: usize| -> i32 {
         let line = &lines[idx];
         // The recorded column may count characters, not bytes; never
@@ -1216,11 +1216,9 @@ fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Typ
             pos -= 1;
         }
         let upto = &line[..pos];
-        depth_at(idx) + upto.matches('{').count() as i32 - upto.matches('}').count() as i32
+        depths[idx] - start_depth + upto.matches('{').count() as i32 - upto.matches('}').count() as i32
     };
     let call_depth = depth_at_pos(call_idx, r.column as usize);
-    // `const a = [await] recv.factory(` / `const a = [await] factory(`
-    // (not `x.a = ...`: a property assignment binds no local)
     let from_call = named_re!(
         name,
         format!(
@@ -1253,7 +1251,7 @@ fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Typ
         let trimmed = line.trim_start();
         let comment = trimmed.starts_with("//") || trimmed.starts_with('*');
         if line.len() <= 10_000 && line.contains(name) && !comment {
-            let decl_depth = depth_at(idx);
+            let decl_depth = depths[idx] - start_depth;
             // A for-of / callback binding only reaches calls in its
             // body: same line, or a deeper block. After the loop or
             // callback it must not leak to an outer namesake.

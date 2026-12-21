@@ -91,9 +91,8 @@ pub fn local_binding_patterns(name: &str, sticky: bool) -> LocalBindingPatterns 
     LocalBindingPatterns { decl: bindings.decl.with(name), fn_: bindings.fn_.with(name), param: bindings.param.with(name) }
 }
 
-/// The parameter-list pattern with a return-type annotation that may hold braces, minus the
-/// `if (…) {` / `while (…) {` heads the TypeScript source excludes with a variable-length
-/// lookbehind (which PCRE2 cannot compile; `param_list_at` applies it as a filter).
+/// The parameter-list pattern with a return-type annotation that may hold braces. @param name: the parameter.
+/// It also takes `if (…) {` and `while (…) {` heads: PCRE2 cannot compile the lookbehind that excludes them, so `param_list_at` does.
 fn param_list_regex(name: &str) -> Arc<Re> {
     static PARAM_LIST: LazyLock<NamedRe> = LazyLock::new(|| {
         let return_type = format!(r"(?::(?:[^=;{{}}()\n]|{PARAM_BRACE})*)?");

@@ -103,7 +103,8 @@ fn memo_patterns(key: String, build: impl FnOnce() -> Vec<Arc<Re>>) -> Rc<Vec<Ar
     built
 }
 
-/// The declaration patterns that bind `r` to a type, for `language`.
+/// The declaration patterns that bind a receiver to a type. @param language: the file's.
+/// @param r: the receiver's name.
 pub fn local_receiver_type_patterns(language: Language, r: &str) -> Rc<Vec<Arc<Re>>> {
     memo_patterns(format!("{}|{r}", language.as_str()), || {
         build_local_receiver_type_patterns(language, r)
@@ -111,9 +112,9 @@ pub fn local_receiver_type_patterns(language: Language, r: &str) -> Rc<Vec<Arc<R
 }
 
 /// The TS/JS patterns that bind a receiver to a type, compiled once for every receiver.
+/// `x = given || new C()` and `x ??= new C()` build the same `C` as `if (!x) x = new C()`.
 static JS_RECEIVER_TYPES: LazyLock<Vec<NamedRe>> = LazyLock::new(|| {
     [
-        // `x = given || new C()` and `x ??= new C()` build the same `C` as `if (!x) x = new C()`.
         r"\b@R@\b\s*(?:\|\||\?\?)?=\s*(?:[\w$.?]+\s*(?:\|\||\?\?)\s*)?new\s+([A-Za-z_$][\w.$]*)",
         r"\b@R@\b\s*=\s*(?:inject|(?:this\.)?(?:[\w$#]+\.)*createInstance)\s*<\s*([A-Z][\w.$]*)[^;=(){}]*>\s*\((?![^;]*\)\s*(?:\?\.|\.|\[))",
         r"\b@R@\b\s*=\s*(?:inject|(?:this\.)?(?:[\w$#]+\.)*createInstance)\s*\(\s*([A-Z][\w.$]*)(?![^;]*\)\s*(?:\?\.|\.|\[))",
@@ -432,7 +433,8 @@ fn pascal_nested_spans(file_path: &str, start_idx: usize, ctx: &Ctx) -> Vec<(usi
     spans
 }
 
-/// Infer a receiver's type from its local declaration or initializer in the enclosing function.
+/// Infer a receiver's type from its local declaration or initializer in the enclosing function. @param receiver_name: the receiver.
+/// @param r: the call. @param ctx: the resolver's context. @param decl: takes where a Go receiver is declared.
 pub fn infer_local_receiver_type(
     receiver_name: &str,
     r: &UnresolvedRef,
@@ -754,6 +756,7 @@ pub fn infer_local_receiver_type(
 }
 
 /// `$this->prop = $var;` — the type `$var` was declared with, scanning back from the assignment.
+/// @param escaped_prop: the property, as a pattern. @param lines: the file. @param call_idx: the call's line.
 fn infer_php_assigned_property_type(
     escaped_prop: &str,
     lines: &[String],

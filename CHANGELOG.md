@@ -47,7 +47,11 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - Indexing JavaScript and TypeScript reads each file's assignments, brace
-  depths and factory modules once instead of once per reference. @@PERF@@
+  depths and factory modules once instead of once per reference, and compiles
+  one pattern for all names instead of one per name. Median of nine full
+  indexes on Linux x64, before and after: express-generator 0.196 s and 0.161 s, koa
+  0.552 s and 0.489 s, mocha 1.686 s and 1.411 s, express 0.768 s and 0.759 s,
+  fastify 4.49 s and 4.62 s.
 - Native macOS tests on pull requests are temporarily deferred while hosted
   runner capacity is limited. macOS release checks, archives, installation
   and upgrades are unchanged.

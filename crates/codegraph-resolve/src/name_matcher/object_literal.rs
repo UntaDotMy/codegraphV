@@ -661,6 +661,7 @@ pub fn resolve_object_literal_binding(container: &Node, member: &str, r: &Unreso
 
 // -- Binding scopes and holders ---------------------------------------------------------------
 
+/// @param name: the bound name. @param file_path: its file. @param ctx: the resolver's context.
 fn binding_scopes(name: &str, file_path: &str, ctx: &Ctx) -> Rc<Vec<(i64, i64)>> {
     let scan = js_file_scan(file_path, ctx);
     if let Some(hit) = scan.bindings.borrow().get(name) {

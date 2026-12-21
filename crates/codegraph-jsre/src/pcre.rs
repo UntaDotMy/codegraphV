@@ -28,7 +28,8 @@ struct CalloutBlock {
 }
 
 unsafe extern "C" {
-    /// In the PCRE2 library `pcre2-sys` links, but left out of its bindings.
+    /// In the PCRE2 library `pcre2-sys` links, but left out of its bindings. @param context: the match settings.
+    /// @param callout: runs at each `(?C)` point. @param data: what it is given.
     fn pcre2_set_callout_8(
         context: *mut pcre2_match_context_8,
         callout: Option<unsafe extern "C" fn(*mut CalloutBlock, *mut c_void) -> c_int>,
@@ -52,8 +53,7 @@ impl Name {
 /// Lets the match go on (0) only where the text reads the name, and no more of the same run.
 /// @param block: where the match is; @param data: the [`Name`].
 unsafe extern "C" fn reads_name(block: *mut CalloutBlock, data: *mut c_void) -> c_int {
-    // SAFETY: PCRE2 passes a block that is valid for this call, whose subject is the text being
-    // matched, and `data` is the name `captures_read_at` borrows for the whole match.
+    // SAFETY: PCRE2 passes a block valid for this call, and `data` is the name `captures_read_at` borrows for the whole match.
     let (rest, name) = unsafe {
         let block = &*block;
         let left = block.subject_length - block.current_position;
@@ -98,9 +98,8 @@ impl Drop for JitStack {
 }
 
 thread_local! {
-    /// The JIT stack every JIT match on this thread runs on. Matching never re-enters (the one
-    /// callout only compares bytes), so one stack per thread serves every pattern, where a stack
-    /// per match buffer cost an allocation for each of the thousands of patterns a run compiles.
+    /// The JIT stack every JIT match on this thread runs on. Matching never re-enters (the one callout only compares bytes), so one per thread serves every pattern.
+    /// A stack per match buffer cost an allocation for each of the thousands of patterns a run compiles.
     static THREAD_JIT_STACK: RefCell<Option<JitStack>> = const { RefCell::new(None) };
 }
 
@@ -163,6 +162,7 @@ fn info_u32(code: *const pcre2_code_8, what: u32) -> u32 {
 
 impl Regex {
     /// Compile `pattern`, to machine code too when PCRE2 has a JIT here.
+    /// @param pattern: PCRE2 syntax. @param caseless: match letters of either case.
     pub fn new(pattern: &str, caseless: bool) -> Result<Regex, String> {
         let mut options = PCRE2_UTF;
         if caseless {
@@ -228,8 +228,7 @@ impl Regex {
         static EMPTY: &[u8] = &[0];
         let ptr = if subject.is_empty() { EMPTY.as_ptr() } else { subject.as_ptr() };
         if let Some(name) = name {
-            // SAFETY: the name outlives the match below, and a buffer is only ever used with
-            // patterns of its own pool, which all set the name before each match.
+            // SAFETY: the name outlives the match below, and every pattern of this buffer's pool sets the name before it matches.
             unsafe { pcre2_set_callout_8(locs.ctx, Some(reads_name), ptr::from_ref(name) as *mut c_void) };
         }
         // SAFETY: `subject` is valid UTF-8 and `start` is a character boundary, which is

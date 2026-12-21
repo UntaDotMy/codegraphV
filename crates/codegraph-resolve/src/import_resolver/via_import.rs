@@ -989,6 +989,7 @@ fn resolve_object_literal_alias(container: &Node, member: &str, r: &UnresolvedRe
     })
 }
 
+/// @param value: the imported variable. @param r: the call. @param local_name: its name in this file. @param ctx: the resolver's context.
 fn resolve_imported_instance_member(value: &Node, r: &UnresolvedRef, local_name: &str, ctx: &Ctx) -> Option<ResolvedRef> {
     if !r.is_kind(EdgeKind::Calls) || !matches!(value.kind, NodeKind::Constant | NodeKind::Variable) {
         return None;

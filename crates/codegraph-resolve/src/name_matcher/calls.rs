@@ -36,6 +36,7 @@ fn trim_end_js(s: &str) -> &str {
 }
 
 /// What a call `x.name(` is written on: the receiver text and, for `this.a.b.name(`, the links.
+/// @param r: the call. @param ctx: the resolver's context.
 pub fn bare_call_receiver(r: &UnresolvedRef, ctx: &Ctx) -> Option<BareReceiver> {
     if !is_calls(r) || !is_js_ident(&r.reference_name) {
         return None;
@@ -128,14 +129,8 @@ pub fn is_bare_go_call(r: &UnresolvedRef, ctx: &Ctx) -> bool {
     r.language == Language::Go && is_receiver_less_call(r, ctx)
 }
 
-/// Whether `target` is a lexical binding, which a JS/TS call written on `this` never names
-/// (upstream 3b860721, their #3386). `this.cast(x)` (or `super.cast(x)`, or fields deep,
-/// `this.a.b.cast(x)`) is recorded by the bare name `cast` and reads a property of the object: no
-/// `const`/`let`/`var` (a `require` binding among them) and no `function` declaration, in this file
-/// or another, is that property. A function assigned to a property (`app.set = function set (…)`),
-/// an object literal's member and a class's member are properties, and stay answers, as does a
-/// declared function the calling file hands to a property of its name: fastify's
-/// `fastify.ready = ready`, then `this.ready()` in the instance's methods.
+/// Whether `target` is a lexical binding, which a JS/TS call written on `this` never names (upstream 3b860721): `this.cast(x)` reads a property. A declared function the file hands
+/// to a property of its name stays an answer (fastify's `fastify.ready = ready`). @param target: the candidate. @param r: the call. @param ctx: the resolver's context.
 pub fn is_lexical_binding_of_js_this_call(target: &Node, r: &UnresolvedRef, ctx: &Ctx) -> bool {
     if !is_js_family(r.language) || !is_calls(r) || !matches!(target.kind, NodeKind::Function | NodeKind::Constant | NodeKind::Variable) {
         return false;

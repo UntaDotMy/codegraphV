@@ -34,10 +34,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 static COMPILED: AtomicUsize = AtomicUsize::new(0);
 
-/// How many patterns [`Re::cached`] and [`Re::try_cached`] have compiled in this process (each
-/// one a cache miss). A pattern written out with a name in it compiles once per distinct name, so
-/// tests read this to keep such patterns off paths every reference takes; [`NamedRe`] compiles once
-/// for every name.
+/// How many patterns [`Re::cached`] and [`Re::try_cached`] have compiled in this process, each one a cache miss.
+/// Tests read this to keep patterns written out per name off paths every reference takes; a [`NamedRe`] compiles once for every name.
 pub fn compiled_count() -> usize {
     COMPILED.load(Ordering::Relaxed)
 }
@@ -428,6 +426,7 @@ pub struct Re {
 }
 
 impl std::fmt::Debug for Re {
+    /// @param f: where to write.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "/{}/", self.source())
     }
@@ -471,10 +470,8 @@ pub const NAME: &str = "\u{F0000}";
 /// Like [`NAME`] for a whole run of `\w`, for a pattern that ends its name with `\b`.
 pub const WORD: &str = "\u{F0001}";
 
-/// A pattern with a place for a name ([`NAME`] or [`WORD`]), compiled once for every name.
-///
-/// Compiling costs hundreds of microseconds, far more than most of the matches it is used for, and
-/// a project has thousands of names. The name is compared while matching instead.
+/// A pattern with a place for a name ([`NAME`] or [`WORD`]), compiled once for every name: the name is compared while matching.
+/// Compiling costs hundreds of microseconds, far more than most matches, and a project has thousands of names.
 pub struct NamedRe {
     template: String,
     flags: String,
@@ -559,18 +556,19 @@ fn name_in_every_alternative(c: &[char], i: &mut usize) -> (bool, bool) {
 }
 
 impl Re {
-    /// Compile `/source/flags`. Panics on an invalid pattern — a literal in the
-    /// source is a bug if it does not compile, and a regex built from data goes
-    /// through [`Re::try_new`].
+    /// Compile `/source/flags`, for a literal: it panics on an invalid pattern, so one built from data goes through [`Re::try_new`].
+    /// @param source: the pattern. @param flags: its JavaScript flags.
     pub fn new(source: &str, flags: &str) -> Re {
         Re::try_new(source, flags).unwrap_or_else(|e| panic!("bad regex /{source}/{flags}: {e}"))
     }
 
+    /// @param source: the pattern. @param flags: its JavaScript flags.
     pub fn try_new(source: &str, flags: &str) -> Result<Re, String> {
         Ok(Re { program: Arc::new(Program::new(source, flags)?), sought: None })
     }
 
     /// A shared compiled regex for a pattern built at run time.
+    /// @param source: the pattern. @param flags: its JavaScript flags.
     pub fn cached(source: &str, flags: &str) -> Arc<Re> {
         static CACHE: LazyLock<Mutex<HashMap<(String, String), Arc<Re>>>> = LazyLock::new(Default::default);
         let key = (source.to_string(), flags.to_string());
@@ -588,6 +586,7 @@ impl Re {
     }
 
     /// Like [`Re::cached`] for data-derived patterns that may be invalid.
+    /// @param source: the pattern. @param flags: its JavaScript flags.
     pub fn try_cached(source: &str, flags: &str) -> Option<Arc<Re>> {
         static CACHE: LazyLock<Mutex<HashMap<(String, String), Option<Arc<Re>>>>> = LazyLock::new(Default::default);
         let key = (source.to_string(), flags.to_string());
@@ -618,8 +617,8 @@ impl Re {
         self.captures_at(s, 0)
     }
 
-    /// `regex.exec(s)` with `lastIndex = pos`: the first match starting at or after
-    /// `pos` (exactly at `pos` for a sticky regex). Lookbehind sees the text before it.
+    /// `regex.exec(s)` with `lastIndex = pos`; lookbehind sees the text before it. @param s: the text.
+    /// @param pos: the first match starts at or after it, or exactly at it for a sticky regex.
     pub fn captures_at<'t>(&self, s: &'t str, pos: usize) -> Option<Caps<'t>> {
         if pos > s.len() {
             return None;
@@ -853,7 +852,8 @@ macro_rules! re {
     }};
 }
 
-/// The pattern of a `static` [`NamedRe`] for one name: `named_re!(name, format!(r"\b{WORD}\b\s*="))`, compiled at its first use.
+/// The pattern of a `static` [`NamedRe`] for one name: `named_re!(name, format!(r"\b{WORD}\b\s*="))`, compiled at its first use. @param $crate: this crate.
+/// @param $name: the name. @param $template: the pattern with a place for it. @param $flags: its JavaScript flags.
 #[macro_export]
 macro_rules! named_re {
     ($name:expr, $template:expr) => {

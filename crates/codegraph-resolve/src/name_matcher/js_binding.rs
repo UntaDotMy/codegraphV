@@ -1053,6 +1053,7 @@ fn js_binding_reading(name: &str, site: &Site, file: &JsScopeFile) -> Option<JsB
 }
 
 /// The type a parameter is written with (`root: Root`, `svc?: Store`).
+/// @param name: the parameter. @param site: where it is bound. @param file: the scope file.
 fn js_parameter_reading(name: &str, site: &Site, file: &JsScopeFile) -> Option<JsBindingReading> {
     let typed = named_re!(name, format!(r"{NAME}(?![\w$])\s*\??\s*:\s*{TS_ANNOTATED_TYPE}"), "y");
     let raw = typed.captures_at(&file.code, file.byte(site.at))?.text(1)?.to_string();
@@ -1060,8 +1061,8 @@ fn js_parameter_reading(name: &str, site: &Site, file: &JsScopeFile) -> Option<J
     Some(JsBindingReading { ty, raw, line: file.line_of(site.at) })
 }
 
-/// What a `const`/`let`/`var` says its value is: the type it is written with, or the class its
-/// whole value makes with `new` — not a `new` of a parameter or variable, which names no class.
+/// What a `const`/`let`/`var` says its value is: the type it is written with, or the class its whole value makes with `new`, unless a parameter or variable names it.
+/// @param name: the variable. @param site: where it is bound. @param file: the scope file.
 fn js_declaration_reading(name: &str, site: &Site, file: &JsScopeFile) -> Option<JsBindingReading> {
     // At the keyword, or at a later declarator's own name (js_declared_names).
     let head = named_re!(name, format!(r"(?:(?:const|let|var)\s+)?{NAME}(?![\w$])\s*(?:!?\s*:\s*{TS_ANNOTATED_TYPE})?"), "y");
@@ -2334,10 +2335,8 @@ fn js_declared_value_token(file: &JsScopeFile, receiver: &str, site: &Site) -> O
 fn js_called_require_at(receiver: &str, file: &JsScopeFile, site: &Site, source: &str) -> Option<CalledRequire> {
     let value = js_declared_value_token(file, receiver, site);
     let first = file.line_of(site.decl.unwrap_or(site.at)).min(file.line_of(site.at)).saturating_sub(1) as usize;
-    let starts_past = |lines: usize| {
-        value.is_some_and(|at| at >= file.line_starts.get(first + lines).copied().unwrap_or(file.units.len()))
-    };
-    if starts_past(512) {
+    let [near, far] = [32, 512].map(|lines| file.line_starts.get(first + lines).copied().unwrap_or(file.units.len()));
+    if value.is_some_and(|at| at >= far) {
         return Some(CalledRequire { specifier: String::new(), member: Some(String::new()), whole: false });
     }
     let requires = match value {
@@ -2366,7 +2365,7 @@ fn js_called_require_at(receiver: &str, file: &JsScopeFile, site: &Site, source:
         )
     );
     let mut candidates: Vec<(usize, CalledRequire, usize)> = Vec::new();
-    let window: String = source.lines().skip(first).take(if starts_past(32) { 512 } else { 32 }).collect::<Vec<_>>().join("\n");
+    let window: String = source.lines().skip(first).take(if value.is_some_and(|at| at >= near) { 512 } else { 32 }).collect::<Vec<_>>().join("\n");
     if window.contains("require") {
         for m in pattern.captures_iter(&window) {
             let Some(whole) = m.get(0) else { continue };

@@ -1,11 +1,5 @@
-//! What the JS/TS local-binding scans cost per distinct name, counted in regex compiles. A
-//! pattern built from a name compiles once per distinct name, with JIT (about half a millisecond
-//! each), so a check every reference takes must not add one.
-//!
-//! BUG-301: a call whose receiver is no browser host global must not run the scan at all, which
-//! made v0.0.10 resolve JavaScript and TypeScript about two thirds slower than v0.0.9.
-//! BUG-303: the scan itself must not compile a destructured-parameter pattern per name.
-//! A name now fills a shared pattern (`named_re!`), so no scan compiles anything per name.
+//! What the JS/TS local-binding scans cost per distinct name, counted in regex compiles: a name fills a shared pattern (`named_re!`), so no scan may compile one of its own.
+//! BUG-301 and BUG-303: such patterns, about half a millisecond each, made v0.0.10 resolve JavaScript and TypeScript about two thirds slower than v0.0.9.
 use codegraph_core::CodeGraph;
 use std::fs;
 use std::sync::Mutex;
@@ -49,6 +43,18 @@ fn cross_file_calls(names: usize) -> Vec<(&'static str, String)> {
     vec![("app.js", caller), ("helpers.js", callee)]
 }
 
+/// One file holding `names` variables, each declared from a call, assigned again and called on.
+/// @param names: how many variables the file declares.
+fn assigned_receivers(names: usize) -> Vec<(&'static str, String)> {
+    let mut source = String::from("function make() { return { go() {} }; }\n");
+    for i in 0..names {
+        source.push_str(&format!(
+            "function run{i}(flag) {{\n  let held{i} = make();\n  if (flag) held{i} = make();\n  held{i}.go();\n}}\n"
+        ));
+    }
+    vec![("app.js", source)]
+}
+
 #[test]
 fn receivers_that_are_no_host_global_compile_no_pattern_of_their_own() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -72,24 +78,11 @@ fn a_local_binding_scan_compiles_no_pattern_of_a_name() {
     let few = compiles_indexing(&cross_file_calls(20));
     let many = compiles_indexing(&cross_file_calls(220));
     let per_new_name = many.saturating_sub(few) as f64 / 200.0;
-    // v0.0.10 compiled 6.33 per name here; a pattern shared by every name compiles none.
     assert!(
         per_new_name < 1.0,
         "200 more called names compiled {} more regexes ({per_new_name:.2} per name; 20 names: {few}, 220: {many})",
         many.saturating_sub(few)
     );
-}
-
-/// One file holding `names` variables, each declared from a call, assigned again and called on.
-/// @param names: how many variables the file declares.
-fn assigned_receivers(names: usize) -> Vec<(&'static str, String)> {
-    let mut source = String::from("function make() { return { go() {} }; }\n");
-    for i in 0..names {
-        source.push_str(&format!(
-            "function run{i}(flag) {{\n  let held{i} = make();\n  if (flag) held{i} = make();\n  held{i}.go();\n}}\n"
-        ));
-    }
-    vec![("app.js", source)]
 }
 
 #[test]
