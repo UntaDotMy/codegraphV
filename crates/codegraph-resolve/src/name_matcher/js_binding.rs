@@ -1624,6 +1624,18 @@ fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, 
                         own_value = true;
                         continue;
                     }
+                    if kind <= 1 {
+                        let mut depth = 0i32;
+                        let bytes = effective.as_bytes();
+                        for (at, ch) in effective.char_indices() {
+                            match ch {
+                                '{' | '[' | '(' => depth += 1,
+                                '}' | ']' | ')' => depth -= 1,
+                                '?' | '|' | '&' if depth == 0 && bytes.get(at + 1).is_some_and(|b| *b == ch as u8 || (ch == '?' && *b != b'.')) => return true,
+                                _ => {}
+                            }
+                        }
+                    }
                     if matches!(kind, 2 | 7) {
                         return true;
                     }
