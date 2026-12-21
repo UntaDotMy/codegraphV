@@ -549,6 +549,15 @@ impl<'t> Walker<'t> {
         self.stack.pop();
     }
 
+    /// Whether an assignment uses plain `=`, read between its sides.
+    /// @param node: assignment expression node.
+    fn assignment_is_plain(&self, node: Node<'t>) -> bool {
+        let (Some(left), Some(right)) = (node.child_by_field_name("left"), node.child_by_field_name("right")) else {
+            return false;
+        };
+        self.src[left.end_byte()..right.start_byte()].trim() == "="
+    }
+
     /// Whole-value binding name of an anonymous class expression, if any.
     /// @param node: anonymous class expression node.
     fn class_expression_bound_name(&self, node: Node<'t>) -> Option<String> {
@@ -565,7 +574,7 @@ impl<'t> Walker<'t> {
             }
             "assignment_expression"
                 if is_node(parent.child_by_field_name("right"))
-                    && parent.child_by_field_name("operator").is_some_and(|op| op.kind() == "=") =>
+                    && self.assignment_is_plain(parent) =>
             {
                 ident(parent.child_by_field_name("left"))
             }
@@ -593,7 +602,7 @@ impl<'t> Walker<'t> {
                     }
                     "assignment_expression"
                         if holder.child_by_field_name("right").is_some_and(|v| v.id() == top.id())
-                            && holder.child_by_field_name("operator").is_some_and(|op| op.kind() == "=") =>
+                            && self.assignment_is_plain(holder) =>
                     {
                         holder.child_by_field_name("left")
                     }
@@ -1165,6 +1174,137 @@ impl<'t> Walker<'t> {
         }
     }
 
+    /// extractLocalObjectOwner: `const api = { load() {…} }` in a function body
+    /// or an IIFE gets the node a module-scope declaration would, with its
+    /// members under it. False when the declarator holds no owned literal.
+    pub(super) fn extract_local_object_owner(&mut self, declarator: Node<'t>) -> bool {
+        let Some(name_node) = declarator.child_by_field_name("name") else { return false };
+        if name_node.kind() == "array_pattern" {
+            let is_const = declarator.parent().map(|d| self.is_const_decl(d)).unwrap_or(false);
+            let kind: &'static str = if is_const { "constant" } else { "variable" };
+            return declarator
+                .child_by_field_name("value")
+                .is_some_and(|v| self.extract_array_pattern_owners(name_node, v, kind, false, false));
+        }
+        if name_node.kind() != "identifier" {
+            return false;
+        }
+        let Some(obj) = self.owned_object_value(declarator.child_by_field_name("value")) else {
+            return false;
+        };
+        let is_const = declarator.parent().map(|d| self.is_const_decl(d)).unwrap_or(false);
+        let kind: &'static str = if is_const { "constant" } else { "variable" };
+        let name = self.text(name_node).to_string();
+        // A local: never the target of another scope's value read.
+        let extra = Extra {
+            docstring: crate::docstring::preceding_docstring(declarator, self.src),
+            signature: Some(util::init_signature(self.text(obj))),
+            is_exported: Some(false),
+            not_value_target: true,
+            ..Extra::default()
+        };
+        let Some(row) = self.create_node(kind, &name, declarator, extra) else { return false };
+        self.extract_variable_type_annotation(declarator, row);
+        self.extract_owned_object_members(obj, row, kind, &name, false, false, false);
+        true
+    }
+
+    /// A `for`-of receiver over an array of object literals owns that object's members as a declaration holding it would; false for any other head, and the caller still walks the body.
+    /// @param node: the `for_in_statement` node.
+    pub(super) fn extract_for_of_object_owner(&mut self, node: Node<'t>) -> bool {
+        let mut is_of = false;
+        for i in 0..node.child_count() {
+            if node.child(i).is_some_and(|c| c.kind() == "of") {
+                is_of = true;
+            }
+        }
+        if !is_of {
+            return false;
+        }
+        let (Some(left), Some(right)) = (node.child_by_field_name("left"), node.child_by_field_name("right")) else {
+            return false;
+        };
+        let (name_node, span, kind): (Node<'t>, Node<'t>, &'static str) = if left.kind() == "identifier" {
+            (left, left, "variable")
+        } else if matches!(left.kind(), "lexical_declaration" | "variable_declaration") {
+            let Some(declarator) = left.named_child(0) else { return false };
+            if declarator.kind() != "variable_declarator" {
+                return false;
+            }
+            let Some(name_node) = declarator.child_by_field_name("name") else { return false };
+            (name_node, declarator, if self.is_const_decl(left) { "constant" } else { "variable" })
+        } else {
+            return false;
+        };
+        if name_node.kind() != "identifier" {
+            return false;
+        }
+        let mut iterable = right;
+        while iterable.kind() == "parenthesized_expression" {
+            let Some(inner) = iterable.named_child(0) else { return false };
+            iterable = inner;
+        }
+        if iterable.kind() != "array" || iterable.named_child_count() == 0 {
+            return false;
+        }
+        let mut objects = Vec::new();
+        for i in 0..iterable.named_child_count() {
+            let Some(obj) = self.owned_object_value(iterable.named_child(i)) else { return false };
+            objects.push(obj);
+        }
+        let name = self.text(name_node).to_string();
+        for obj in objects {
+            let extra = Extra {
+                docstring: crate::docstring::preceding_docstring(span, self.src),
+                signature: Some(util::init_signature(self.text(obj))),
+                is_exported: Some(false),
+                not_value_target: true,
+                ..Extra::default()
+            };
+            let Some(row) = self.create_node(kind, &name, obj, extra) else { return false };
+            self.extract_owned_object_members(obj, row, kind, &name, false, false, false);
+        }
+        true
+    }
+
+    /// extractAssignedObjectOwner: `window.App = {…}` / `App.utils = {…}` / `dw_page = {…}` owns the object's members, qualified by the path as written; false for any other assignment.
+    /// @param node: assignment node; @param module_level: at module level.
+    pub(super) fn extract_assigned_object_owner(&mut self, node: Node<'t>, module_level: bool) -> bool {
+        if !self.assignment_is_plain(node) {
+            return false;
+        }
+        if let (Some(left), Some(right)) = (node.child_by_field_name("left"), node.child_by_field_name("right")) {
+            if left.kind() == "array_pattern" && right.kind() == "array" {
+                return self.extract_array_pattern_owners(left, right, "variable", module_level, false);
+            }
+        }
+        let Some(obj) = self.owned_object_value(node.child_by_field_name("right")) else { return false };
+        let Some(path) = self.object_owner_path(node.child_by_field_name("left")) else { return false };
+        let qualified_name = (path.len() > 1).then(|| path.join("."));
+        let global = path.len() > 1 && is_host_global_root(&path[0]);
+        let rest = if global { self.stack.split_off(1) } else { Vec::new() };
+        let statement = node.parent().filter(|p| p.kind() == "expression_statement").unwrap_or(node);
+        let name = path.last().cloned().unwrap_or_default();
+        // `App.utils` is read as `App.utils`, never as a bare `utils`.
+        let extra = Extra {
+            docstring: crate::docstring::preceding_docstring(statement, self.src),
+            signature: Some(util::init_signature(self.text(obj))),
+            is_exported: Some(false),
+            qualified_name: qualified_name.clone(),
+            not_value_target: path.len() > 1 && !global || (path.len() == 1 && !module_level),
+            ..Extra::default()
+        };
+        let row = self.create_node("variable", &name, node, extra);
+        self.stack.extend(rest);
+        let Some(row) = row else { return false };
+        let exported = qualified_name.as_deref() == Some("module.exports");
+        if let Some(qualified_name) = qualified_name {
+            self.object_path_owners.insert(row, qualified_name);
+        }
+        self.extract_owned_object_members(obj, row, "variable", &name, false, global, exported);
+        true
+    }
+
     /// Owners from an array pattern matched by index; false when none.
     /// @param pattern: array pattern. @param value: array literal. @param kind: owner kind. @param module_level: module level. @param exported: exported.
     fn extract_array_pattern_owners(
@@ -1291,137 +1431,6 @@ impl<'t> Walker<'t> {
                 walks.push(extra);
             }
         }
-    }
-
-    /// extractLocalObjectOwner: `const api = { load() {…} }` in a function body
-    /// or an IIFE gets the node a module-scope declaration would, with its
-    /// members under it. False when the declarator holds no owned literal.
-    pub(super) fn extract_local_object_owner(&mut self, declarator: Node<'t>) -> bool {
-        let Some(name_node) = declarator.child_by_field_name("name") else { return false };
-        if name_node.kind() == "array_pattern" {
-            let is_const = declarator.parent().map(|d| self.is_const_decl(d)).unwrap_or(false);
-            let kind: &'static str = if is_const { "constant" } else { "variable" };
-            return declarator
-                .child_by_field_name("value")
-                .is_some_and(|v| self.extract_array_pattern_owners(name_node, v, kind, false, false));
-        }
-        if name_node.kind() != "identifier" {
-            return false;
-        }
-        let Some(obj) = self.owned_object_value(declarator.child_by_field_name("value")) else {
-            return false;
-        };
-        let is_const = declarator.parent().map(|d| self.is_const_decl(d)).unwrap_or(false);
-        let kind: &'static str = if is_const { "constant" } else { "variable" };
-        let name = self.text(name_node).to_string();
-        // A local: never the target of another scope's value read.
-        let extra = Extra {
-            docstring: crate::docstring::preceding_docstring(declarator, self.src),
-            signature: Some(util::init_signature(self.text(obj))),
-            is_exported: Some(false),
-            not_value_target: true,
-            ..Extra::default()
-        };
-        let Some(row) = self.create_node(kind, &name, declarator, extra) else { return false };
-        self.extract_variable_type_annotation(declarator, row);
-        self.extract_owned_object_members(obj, row, kind, &name, false, false, false);
-        true
-    }
-
-    /// A `for`-of receiver over an array of object literals owns that object's members as a declaration holding it would; false for any other head, and the caller still walks the body.
-    /// @param node: the `for_in_statement` node.
-    pub(super) fn extract_for_of_object_owner(&mut self, node: Node<'t>) -> bool {
-        let mut is_of = false;
-        for i in 0..node.child_count() {
-            if node.child(i).is_some_and(|c| c.kind() == "of") {
-                is_of = true;
-            }
-        }
-        if !is_of {
-            return false;
-        }
-        let (Some(left), Some(right)) = (node.child_by_field_name("left"), node.child_by_field_name("right")) else {
-            return false;
-        };
-        let (name_node, span, kind): (Node<'t>, Node<'t>, &'static str) = if left.kind() == "identifier" {
-            (left, left, "variable")
-        } else if matches!(left.kind(), "lexical_declaration" | "variable_declaration") {
-            let Some(declarator) = left.named_child(0) else { return false };
-            if declarator.kind() != "variable_declarator" {
-                return false;
-            }
-            let Some(name_node) = declarator.child_by_field_name("name") else { return false };
-            (name_node, declarator, if self.is_const_decl(left) { "constant" } else { "variable" })
-        } else {
-            return false;
-        };
-        if name_node.kind() != "identifier" {
-            return false;
-        }
-        let mut iterable = right;
-        while iterable.kind() == "parenthesized_expression" {
-            let Some(inner) = iterable.named_child(0) else { return false };
-            iterable = inner;
-        }
-        if iterable.kind() != "array" || iterable.named_child_count() == 0 {
-            return false;
-        }
-        let mut objects = Vec::new();
-        for i in 0..iterable.named_child_count() {
-            let Some(obj) = self.owned_object_value(iterable.named_child(i)) else { return false };
-            objects.push(obj);
-        }
-        let name = self.text(name_node).to_string();
-        for obj in objects {
-            let extra = Extra {
-                docstring: crate::docstring::preceding_docstring(span, self.src),
-                signature: Some(util::init_signature(self.text(obj))),
-                is_exported: Some(false),
-                not_value_target: true,
-                ..Extra::default()
-            };
-            let Some(row) = self.create_node(kind, &name, obj, extra) else { return false };
-            self.extract_owned_object_members(obj, row, kind, &name, false, false, false);
-        }
-        true
-    }
-
-    /// extractAssignedObjectOwner: `window.App = {…}` / `App.utils = {…}` / `dw_page = {…}` owns the object's members, qualified by the path as written; false for any other assignment.
-    /// @param node: assignment node; @param module_level: at module level.
-    pub(super) fn extract_assigned_object_owner(&mut self, node: Node<'t>, module_level: bool) -> bool {
-        if !node.child_by_field_name("operator").is_some_and(|op| op.kind() == "=") {
-            return false;
-        }
-        if let (Some(left), Some(right)) = (node.child_by_field_name("left"), node.child_by_field_name("right")) {
-            if left.kind() == "array_pattern" && right.kind() == "array" {
-                return self.extract_array_pattern_owners(left, right, "variable", module_level, false);
-            }
-        }
-        let Some(obj) = self.owned_object_value(node.child_by_field_name("right")) else { return false };
-        let Some(path) = self.object_owner_path(node.child_by_field_name("left")) else { return false };
-        let qualified_name = (path.len() > 1).then(|| path.join("."));
-        let global = path.len() > 1 && is_host_global_root(&path[0]);
-        let rest = if global { self.stack.split_off(1) } else { Vec::new() };
-        let statement = node.parent().filter(|p| p.kind() == "expression_statement").unwrap_or(node);
-        let name = path.last().cloned().unwrap_or_default();
-        // `App.utils` is read as `App.utils`, never as a bare `utils`.
-        let extra = Extra {
-            docstring: crate::docstring::preceding_docstring(statement, self.src),
-            signature: Some(util::init_signature(self.text(obj))),
-            is_exported: Some(false),
-            qualified_name: qualified_name.clone(),
-            not_value_target: path.len() > 1 && !global || (path.len() == 1 && !module_level),
-            ..Extra::default()
-        };
-        let row = self.create_node("variable", &name, node, extra);
-        self.stack.extend(rest);
-        let Some(row) = row else { return false };
-        let exported = qualified_name.as_deref() == Some("module.exports");
-        if let Some(qualified_name) = qualified_name {
-            self.object_path_owners.insert(row, qualified_name);
-        }
-        self.extract_owned_object_members(obj, row, "variable", &name, false, global, exported);
-        true
     }
 
     /// objectOwnerPath: an assignment target's links written as plain names

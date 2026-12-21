@@ -1431,13 +1431,20 @@ fn js_class_segment_abstains(segment: &str, method: &str) -> bool {
     !pattern.is_match(segment)
 }
 
+/// Name offset of a binding site whose `at` is its declaration keyword.
+/// @param file: scope file; @param receiver: receiver name; @param site: binding site.
+fn js_site_name_at(file: &JsScopeFile, receiver: &str, site: &Site) -> usize {
+    let head = file.slice(site.at, site.at + 200);
+    head.find(receiver).map_or(site.at, |at| site.at + at)
+}
+
 /// Whether a receiver with no whole called-require declaration still holds or is shadowed by a called-require value: a non-whole declaration, an assignment (a declaration-less global or `for`-of/`in` one included), or another binding of the name, so it abstains rather than name-guessing; a typed, object-literal, class, or plain-import value of its own is left to its own reader.
 /// @param receiver: local name; @param method: called member; @param file: scope file; @param sites: binding sites; @param current: site in scope at the call, if any.
 fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, sites: &[Site], current: Option<usize>) -> bool {
     if let Some(i) = current {
         if sites[i].kind == SiteKind::Function && file.slice(sites[i].at, sites[i].at + 5) == "class" {
             return js_class_receiver_abstains(file, receiver, method, sites[i].at)
-                || js_receiver_reassigned(file, receiver, &sites[i], sites[i].at);
+                || js_receiver_reassigned(file, receiver, &sites[i], js_site_name_at(file, receiver, &sites[i]));
         }
         if matches!(sites[i].kind, SiteKind::Declaration | SiteKind::Other) {
             let declared = js_declared_names(file);
@@ -1445,7 +1452,7 @@ fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, 
                 let head = file.slice(value, value + 200);
                 if let Some(class_at) = head.find("class").filter(|at| head[..*at].trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '(')).is_empty()) {
                     return js_class_receiver_abstains(file, receiver, method, value + class_at)
-                        || js_receiver_reassigned(file, receiver, &sites[i], sites[i].at);
+                        || js_receiver_reassigned(file, receiver, &sites[i], js_site_name_at(file, receiver, &sites[i]));
                 }
             }
         }
