@@ -183,7 +183,8 @@ fn delete_after_exit(paths: &[PathBuf], dirs: &[PathBuf]) -> std::io::Result<()>
     Ok(())
 }
 
-/// Carry out `plan`, printing one line per removal. Returns the paths left behind.
+/// Print one line per removal. Returns the paths left behind. @param plan: what to remove.
+/// @param exe: this program. @param env: reads a variable. @param home: the user's home directory.
 pub fn execute(plan: &Plan, exe: &Path, env: &dyn Fn(&str) -> Option<String>, home: &Path) -> Vec<PathBuf> {
     let dedicated = default_install_dir(env, home);
     let mut leftovers = Vec::new();
@@ -208,6 +209,7 @@ pub fn execute(plan: &Plan, exe: &Path, env: &dyn Fn(&str) -> Option<String>, ho
             if marker.is_file() {
                 stale.push(marker);
             }
+            stale.extend(crate::upgrade::rollback_files(&dir));
             println!("Removed the codegraphV CLI: {}", binary.display());
             if remove_from_user_path(&dir) {
                 println!("Removed {} from your user PATH.", dir.display());
@@ -264,6 +266,25 @@ mod tests {
         let mut expected = vec![old.clone(), old_stamped.clone(), staged_ps.clone(), staged_sh.clone()];
         expected.sort();
         assert_eq!(found, expected, "the running binary and unrelated files are not stale copies");
+    }
+
+    /// The previous binary an upgrade keeps is as large as the installed one; uninstall takes it and its records, and nothing else in a shared folder.
+    #[test]
+    #[cfg(unix)]
+    fn uninstall_removes_what_an_upgrade_kept_to_roll_back_with() {
+        let home = tempfile::tempdir().unwrap();
+        let env = |_: &str| None;
+        let dir = default_install_dir(&env, home.path());
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in [exe_name(), codegraph_mcp::handoff::VERIFIED_MARKER, "codegraphV.prev", "codegraphV.prev.version", "codegraphV.prev.sha256", "other-tool", "codegraphV.prev-notes"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        let exe = dir.join(exe_name());
+        assert_eq!(execute(&plan(&exe, &env, home.path()), &exe, &env, home.path()), Vec::<PathBuf>::new());
+        let mut left: Vec<String> =
+            std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["codegraphV.prev-notes", "other-tool"]);
     }
 
     #[test]

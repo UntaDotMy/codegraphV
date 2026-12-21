@@ -67,10 +67,11 @@ fi
 marker=$(cat "$work/local/codegraphV.sha256" 2>/dev/null || true)
 left=$(ls -A "$work/local" | grep -v '^codegraphV$' | grep -v '^codegraphV.sha256$' || true)
 mode=$(ls -l "$work/local/codegraphV.sha256" 2>/dev/null | cut -c1-10)
-if [ "$status" -eq 0 ] && [ "$marker" = "$(sha "$work/local/codegraphV")" ] && [ -z "$left" ] && [ "$mode" = "-rw-r--r--" ]; then
+binary_mode=$(ls -l "$work/local/codegraphV" 2>/dev/null | cut -c1-10)
+if [ "$status" -eq 0 ] && [ "$marker" = "$(sha "$work/local/codegraphV")" ] && [ -z "$left" ] && [ "$mode" = "-rw-r--r--" ] && [ "$binary_mode" = "-rwxr-xr-x" ]; then
   echo "ok   a local install writes the verified-install marker for the binary in place"
 else
-  echo "FAIL local install: exit $status, marker '$marker' ($mode), left '$left', output: $out"
+  echo "FAIL local install: exit $status, marker '$marker' ($mode), binary $binary_mode, left '$left', output: $out"
   failures=$((failures + 1))
 fi
 

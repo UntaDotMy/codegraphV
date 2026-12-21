@@ -71,6 +71,13 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `codegraphV uninstall` deletes a Hermes, Codex or Grok configuration file it
   made once nothing else is in it. It left an empty file, or for Hermes an empty
   `mcp_servers:` key.
+- `codegraphV uninstall` now also deletes the previous binary an upgrade keeps
+  for `upgrade --rollback` (`codegraphV.prev`, about 80 MB) and its two records.
+  On Windows they also kept the install folder from being removed.
+- `install-rust.sh` installs the binary with mode 755. It was 711, so in a shared
+  folder another user could run it but not read it, which the daemon handoff
+  needs to check its sha256.
+- `codegraphV --help` describes `callers` and `callees`.
 - In Go, a method that takes or returns another package's struct of the same
   name no longer makes its type an implementation of the interface:
   `Pack(*blue.Ticket)` does not satisfy `Pack(*red.Ticket)`. A qualifier is
