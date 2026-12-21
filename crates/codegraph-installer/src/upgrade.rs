@@ -1,11 +1,5 @@
 //! `codegraph upgrade` and the update notice, for the single native binary.
-//!
-//! Ports the version logic of src/upgrade/index.ts and the background check of
-//! src/upgrade/update-check.ts. An upgrade re-runs the same installer script a first
-//! install uses (install-rust.ps1 / install-rust.sh), pinned to the target release, so
-//! download, checksum and PATH handling never drift between install and upgrade. The
-//! network goes through `curl` (shipped with Windows 10+ and Linux) rather than a TLS
-//! stack in the binary.
+//! Re-runs the pinned installer script; network goes through `curl`.
 use serde::{Deserialize, Serialize};
 use std::{
     cmp::Ordering,
