@@ -1857,6 +1857,24 @@ fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, 
             })
         });
     let mut own_value = false;
+    if shadow_form {
+        if let Some(i) = current {
+            for m in patterns[1].captures_iter(&file.code) {
+                let (Some(name), Some(whole)) = (m.get(1), m.get(0)) else { continue };
+                let name_at = file.unit(name.start());
+                if name_at + receiver.len() + 2 < sites[i].at || name_at > sites[i].at + receiver.len() + 2 {
+                    continue;
+                }
+                let segment = js_value_segment(file, file.unit(whole.end()));
+                let trimmed = js_unwrap_parens(&segment);
+                if (trimmed.starts_with('{') && js_whole_known_value(&segment) && js_object_has_method(trimmed, method))
+                    || (re!(r"^class\b").is_match(trimmed) && js_whole_known_value(&segment) && !js_class_segment_abstains(trimmed, method))
+                {
+                    own_value = true;
+                }
+            }
+        }
+    }
     for (kind, pattern) in patterns.iter().enumerate() {
         for m in pattern.captures_iter(&file.code) {
             let (Some(name), Some(whole)) = (m.get(1), m.get(0)) else { continue };
