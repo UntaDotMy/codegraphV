@@ -154,8 +154,8 @@ impl<'t> Walker<'t> {
                 }
             }
             "assignment_pattern" | "object_assignment_pattern" => {
-                let left = node.child_by_field_name("left");
-                let right = node.child_by_field_name("right");
+                let left = node.child_by_field_name("left").or_else(|| node.named_child(0));
+                let right = node.child_by_field_name("right").or_else(|| node.named_child(1));
                 if let (Some(l), Some(obj)) = (left, self.owned_object_value(right)) {
                     if matches!(l.kind(), "identifier" | "shorthand_property_identifier_pattern") && self.extract_param_default_owner(l, obj, node) {
                         return;
