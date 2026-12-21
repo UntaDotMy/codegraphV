@@ -564,6 +564,7 @@ fn non_whole_shadow_and_assignment_abstain_with_a_unique_decoy() {
         "use-new-ternary.js",
         "use-second-ternary.js",
         "use-annotation-ternary.ts",
+        "use-shadow-param.js",
         "use-shadow-param-concat.js",
         "use-shadow-local.js",
         "use-shadow-local-concat.js",
@@ -798,6 +799,12 @@ fn own_object_and_class_expression_binding_sites_link_only_their_own_members() {
         ("use-array-default.js", format!("{x}const [srv = {own}] = []\n{USE}"), "srv::listen"),
         ("use-array-default-undefined.js", format!("{x}const [srv = {own}] = [undefined]\n{USE}"), "srv::listen"),
         ("use-call-arg-assign.js", format!("{x}let srv\nfunction run () {{ foo(srv = {own}); return srv.listen() }}\n"), "run::srv::listen"),
+        ("use-object-assign-comment.js", format!("{x}function run () {{ let srv; srv /*c*/ = {own}; return srv.listen() }}\n"), "run::srv::listen"),
+        ("use-object-assign-comment-after.js", format!("{x}function run () {{ let srv; srv = /*c*/ {own}; return srv.listen() }}\n"), "run::srv::listen"),
+        ("use-class-assign-comment.js", format!("{x}function run () {{ let srv; srv /*c*/ = class {{ static listen () {{ return 1 }} }}; return srv.listen() }}\n"), "run::srv::listen"),
+        ("use-array-assign-comment.js", format!("{x}function run () {{ let srv; [srv] /*c*/ = [{own}]; return srv.listen() }}\n"), "run::srv::listen"),
+        ("use-param-default-comment.js", format!("{x}function run (srv /*c*/ = {own}) {{ return srv.listen() }}\n"), "run::srv::listen"),
+        ("use-class-param-comment.js", format!("{x}function run (srv = /*c*/ class {{ static listen () {{ return 1 }} }}) {{ return srv.listen() }}\n"), "run::srv::listen"),
     ] {
         let (_dir, cg) = index(&[("factory.js", &factory), ("other.js", DECOY), ("use.js", &use_src)]);
         assert_eq!(calls_from(&cg, "use.js"), [format!("run -> use.js:{target}")], "{label}");
@@ -821,6 +828,10 @@ fn own_object_and_class_expression_binding_sites_link_only_their_own_members() {
         ("use-hole-middle.js", &format!("{x}const [srv, , flag] = [{own}, 0, 1]\n{USE}")),
         ("use-array-default-unused.js", &format!("{x}const [srv = {own}] = [{other}]\n{USE}")),
         ("use-non-whole.js", &format!("{x}let srv\nsrv = flag ? {own} : null\n{USE}")),
+        ("use-shadow-param.js", &format!("{x}let srv\nsrv = {own}\nfunction run (srv) {{ return srv.listen() }}\n")),
+        ("use-shadow-class-param.js", &format!("{x}let srv\nsrv = class {{ static listen () {{ return 1 }} }}\nfunction run (srv) {{ return srv.listen() }}\n")),
+        ("use-shadow-object-decl.js", &format!("{x}const srv = {own}\nfunction run (srv) {{ return srv.listen() }}\n")),
+        ("use-shadow-param-no-require.js", &format!("let srv\nsrv = {own}\nfunction run (srv) {{ return srv.listen() }}\n")),
         ("use-class-instance.js", &format!("{x}function run () {{ const srv = class {{ listen () {{ return 1 }} }}; return srv.listen() }}\n")),
         ("use-compound-assign.js", &format!("{x}function run () {{ let srv = {{}}; srv += {own}; return srv.listen() }}\n")),
     ]);
@@ -842,6 +853,9 @@ fn own_object_and_class_expression_binding_sites_link_only_their_own_members() {
         "use-array-default-unused.js",
         "use-non-whole.js",
         "use-shadow-param.js",
+        "use-shadow-class-param.js",
+        "use-shadow-object-decl.js",
+        "use-shadow-param-no-require.js",
         "use-class-instance.js",
         "use-compound-assign.js",
     ] {
@@ -861,4 +875,11 @@ fn own_object_and_class_expression_binding_sites_link_only_their_own_members() {
         ("use.js", "function run () { let srv; srv = { listen () { return 1 } }; srv = makeThing(); return srv.listen() }\n"),
     ]);
     assert_eq!(calls_from(&cg, "use.js"), ["run -> use.js:run::srv::listen"], "no-require-residual");
+    for (label, use_src) in [
+        ("lone-param", "const x = require('./factory')()\nfunction run (srv) { return srv.listen() }\n"),
+        ("sibling-local", "const x = require('./factory')()\nfunction make () { let srv; srv = { listen () { return 1 } }; return srv }\nfunction run (srv) { return srv.listen() }\n"),
+    ] {
+        let (_dir, cg) = index(&[("factory.js", "function create () { return makeThing() }\nmodule.exports = create\n"), ("other.js", DECOY), ("use.js", use_src)]);
+        assert_eq!(calls_from(&cg, "use.js"), ["run -> other.js:Decoy::listen"], "{label}");
+    }
 }

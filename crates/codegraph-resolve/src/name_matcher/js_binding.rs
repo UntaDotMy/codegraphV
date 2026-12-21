@@ -1484,7 +1484,7 @@ fn js_site_name_at(file: &JsScopeFile, receiver: &str, site: &Site) -> usize {
     head.find(receiver).map_or(site.at, |at| site.at + at)
 }
 
-/// Whether a receiver with no whole called-require declaration still holds or is shadowed by a called-require value: a non-whole declaration, an assignment (a declaration-less global or `for`-of/`in` one included), or another binding of the name, so it abstains rather than name-guessing; a typed, object-literal, class, or plain-import value of its own is left to its own reader.
+/// Whether a receiver with no whole called-require declaration still holds or is shadowed by a called-require value: a non-whole declaration, an assignment (a declaration-less global or `for`-of/`in` one included), or another binding of the name, so it abstains rather than name-guessing; a typed, object-literal, class, or plain-import value of its own is left to its own reader, and an untyped parameter shadowing a known outer object-literal or class value abstains while a lone parameter keeps the general unknown-receiver reading.
 /// @param receiver: local name; @param method: called member; @param file: scope file; @param sites: binding sites; @param current: site in scope at the call, if any.
 fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, sites: &[Site], current: Option<usize>) -> bool {
     if let Some(i) = current {
@@ -1516,7 +1516,8 @@ fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, 
         }
     }
     const REQUIRE: [u16; 7] = [b'r' as u16, b'e' as u16, b'q' as u16, b'u' as u16, b'i' as u16, b'r' as u16, b'e' as u16];
-    if !file.original.windows(7).any(|w| w == REQUIRE)
+    let param_shadow = sites.len() > 1 && current.is_some_and(|i| sites[i].kind == SiteKind::Parameter);
+    if (!param_shadow && !file.original.windows(7).any(|w| w == REQUIRE))
         || current.is_some_and(|i| js_binding_reading(receiver, &sites[i], file).is_some())
     {
         return false;
@@ -1638,6 +1639,40 @@ fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, 
                     }
                     if matches!(kind, 2 | 7) {
                         return true;
+                    }
+                }
+            }
+            if !tied && current.is_some_and(|i| sites[i].kind == SiteKind::Parameter) {
+                let i = current.unwrap();
+                let outer = match js_binding_at(receiver, file, name_at) {
+                    Some((all, j)) => {
+                        j != i && all[j].from <= sites[i].at as i64 && all[j].to >= sites[i].at
+                    }
+                    None => name_at < sites[i].from.max(0) as usize || name_at > sites[i].to,
+                };
+                if outer {
+                    let known = if matches!(kind, 3 | 5) {
+                        let elements = js_bracket_inner(segment.trim_start(), '[', ']')
+                            .map(js_split_top_level)
+                            .unwrap_or_default();
+                        !elements.is_empty()
+                            && elements.iter().all(|e| {
+                                let e = e.trim_start();
+                                e.starts_with('{') || re!(r"^class\b").is_match(e)
+                            })
+                    } else {
+                        let effective = if kind == 2 {
+                            js_destructured_element(whole.as_str(), name.start() - whole.start(), receiver, &segment)
+                                .and_then(|element| element)
+                                .unwrap_or_default()
+                        } else {
+                            segment.clone()
+                        };
+                        let trimmed = effective.trim_start();
+                        trimmed.starts_with('{') || re!(r"^class\b").is_match(trimmed)
+                    };
+                    if known {
+                        shadowed = true;
                     }
                 }
             }

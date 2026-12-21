@@ -564,9 +564,12 @@ impl<'t> Walker<'t> {
         self.stack.pop();
     }
 
-    /// Whether an assignment uses plain `=`, read between its sides.
+    /// Whether an assignment uses plain `=`, read from its operator so a comment between tokens still counts.
     /// @param node: assignment expression node.
     fn assignment_is_plain(&self, node: Node<'t>) -> bool {
+        if let Some(operator) = node.child_by_field_name("operator") {
+            return operator.kind() == "=";
+        }
         let (Some(left), Some(right)) = (node.child_by_field_name("left"), node.child_by_field_name("right")) else {
             return false;
         };
