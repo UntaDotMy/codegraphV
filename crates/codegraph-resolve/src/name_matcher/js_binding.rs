@@ -993,7 +993,7 @@ pub fn js_receiver_binding_reading(receiver: &str, r: &UnresolvedRef, ctx: &Ctx)
 fn js_class_binding_reading(receiver: &str, file: &JsScopeFile, sites: &[Site], current: usize) -> Option<JsBindingReading> {
     let n = escape_regex(receiver);
     let annotation = format!(r"(?::(?:/\*[\s\S]*?\*/|//[^\n]*\n|[^=;{{}}]|\{{[^{{}}]*\}})*{JS_GAP})?");
-    let destructured = format!(r"(?:\{{[^{{}}]*?|\[[^\[\]]*?)\b({n})(?![\w$])(?:[^{{}}]*?\}}|[^\[\]]*?\]){{1,3}}");
+    let destructured = format!(r"(?:\{{(?![^{{}}]*\b(?:const|let|var|function|return)\b)[^{{}}]*?|\[[^\[\]]*?)\b({n})(?![\w$])(?:[^{{}}]*?\}}|[^\[\]]*?\]){{1,3}}");
     let patterns = [
         Re::cached(&format!(r"(?<![\w$.])({n})(?![\w$]){JS_GAP}=(?![=>])"), "g"),
         Re::cached(&format!(r"(?:\(|,)({n})(?![\w$]){JS_GAP}{annotation}=(?![=>])"), "g"),
@@ -1530,7 +1530,7 @@ fn js_called_require_abstains(receiver: &str, method: &str, file: &JsScopeFile, 
     );
     let n = escape_regex(receiver);
     let annotation = format!(r"(?::(?:/\*[\s\S]*?\*/|//[^\n]*\n|[^=;{{}}]|\{{[^{{}}]*\}})*{JS_GAP})?");
-    let destructured = format!(r"(?:\{{[^{{}}]*?|\[[^\[\]]*?)\b({n})(?![\w$])(?:[^{{}}]*?\}}|[^\[\]]*?\]){{1,3}}");
+    let destructured = format!(r"(?:\{{(?![^{{}}]*\b(?:const|let|var|function|return)\b)[^{{}}]*?|\[[^\[\]]*?)\b({n})(?![\w$])(?:[^{{}}]*?\}}|[^\[\]]*?\]){{1,3}}");
     let for_head = format!(r"\bfor{JS_GAP}(?:await(?![\w$]){JS_GAP})?\({JS_GAP}");
     let patterns = [
         Re::cached(
