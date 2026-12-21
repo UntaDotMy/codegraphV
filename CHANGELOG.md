@@ -44,6 +44,12 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   so same-OS architectures no longer collide.
 
 
+### Changed
+
+- Native macOS tests on pull requests are temporarily deferred while hosted
+  runner capacity is limited. macOS release checks, archives, installation
+  and upgrades are unchanged.
+
 ### Fixed
 
 - A JavaScript bundle minified to one line no longer stalls the pass that links
