@@ -60,9 +60,13 @@ fn json_targets_write_upstreams_paths_and_entry_shapes() {
         assert_eq!(entry["command"], "/opt/cg/codegraphV", "{id}");
         assert_eq!(entry["args"], serde_json::json!(["serve", "--mcp"]), "{id}");
         assert_eq!(entry.get("type").is_some(), typed, "{id}: {entry}");
-        if id == "pi" {
-            assert_eq!(entry["exposure"], "direct");
-        }
+        let listed_from_the_start = match id {
+            "pi" => entry["exposure"] == "direct",
+            "qwen" => entry["alwaysLoadTools"] == true,
+            "kimi" => entry["deferred"] == false,
+            _ => true,
+        };
+        assert!(listed_from_the_start, "{id}: {entry}");
         assert_eq!(e.instructions_path(id, loc), instructions, "{id} {loc:?}");
         if let Some(path) = e.instructions_path(id, loc) {
             assert!(fs::read_to_string(path).unwrap().contains("<!-- CODEGRAPHV_START -->"), "{id}");

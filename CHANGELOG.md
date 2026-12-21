@@ -55,6 +55,10 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Qwen Code and Kimi Code list codegraphV's tools from the first prompt. Both
+  leave an MCP server's tools out until the model searches for them, so an agent
+  could miss that codegraphV was there. Run `codegraphV install` again to change
+  an entry that is already in place.
 - Native macOS tests on pull requests are temporarily deferred while hosted
   runner capacity is limited. macOS release checks, archives, installation
   and upgrades are unchanged.

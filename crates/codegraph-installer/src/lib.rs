@@ -165,7 +165,7 @@ impl Environment {
             "devin" if loc == Location::Global => self.roaming().join("devin"),
             "devin" => self.project.join(".devin"),
             "zed" => self.roaming().join(if cfg!(windows) { "Zed" } else { "zed" }),
-            "cline" => self.home.join(".cline"),
+            "cline" => self.env("CLINE_DIR", self.home.join(".cline")),
             "kilo" if loc == Location::Global => self.xdg().join("kilo"),
             "kilo" => self.project.join(".kilo"),
             "amp" if loc == Location::Global => self.xdg().join("amp"),
@@ -296,7 +296,10 @@ impl Environment {
             "droid" | "kimi" | "pi" => self.agent_dir(id, loc).unwrap().join("mcp.json"),
             "windsurf" | "devin" => self.agent_dir(id, loc).unwrap().join("mcp_config.json"),
             "zed" => self.agent_dir(id, loc).unwrap().join("settings.json"),
-            "cline" => self.env("CLINE_MCP_SETTINGS_PATH", self.home.join(".cline/data/settings/cline_mcp_settings.json")),
+            "cline" => {
+                let data = self.env("CLINE_DATA_DIR", self.agent_dir(id, loc).unwrap().join("data"));
+                self.env("CLINE_MCP_SETTINGS_PATH", data.join("settings/cline_mcp_settings.json"))
+            }
             "kilo" => {
                 let names = ["kilo.jsonc", "kilo.json"];
                 let root = Self::existing_or_first(&self.project, &names);
@@ -354,7 +357,7 @@ impl Environment {
                 self.agent_dir(id, loc)?.join("QWEN.md")
             }),
             "grok" => Some(self.agent_dir(id, loc)?.join("rules/codegraphV.md")),
-            "cline" => Some(self.home.join(".cline/rules/codegraphV.md")),
+            "cline" => Some(self.agent_dir(id, loc)?.join("rules/codegraphV.md")),
             "goose" => Some(self.agent_dir(id, loc)?.join(".goosehints")),
             "crush" if loc == Location::Global => Some(self.agent_dir(id, loc)?.join("CRUSH.md")),
             "zed" => Some(self.agent_dir(id, loc)?.join("AGENTS.md")),
@@ -397,6 +400,12 @@ impl Environment {
         }
         if id == "claude" {
             entry["alwaysLoad"] = json!(true);
+        }
+        if id == "qwen" {
+            entry["alwaysLoadTools"] = json!(true);
+        }
+        if id == "kimi" {
+            entry["deferred"] = json!(false);
         }
         if id == "copilot-cli" {
             entry["tools"] = json!(["*"]);

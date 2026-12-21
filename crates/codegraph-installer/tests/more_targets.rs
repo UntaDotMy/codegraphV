@@ -97,6 +97,13 @@ fn the_file_an_agent_already_uses_is_the_one_written() {
     let crushrc = e.project.join("crushrc");
     write(&crushrc, "");
     assert_eq!(e.config_path("crush", Location::Local).unwrap(), crushrc);
+    let cline = dir.path().join("cline");
+    e.vars.insert("CLINE_DIR".into(), cline.to_string_lossy().into_owned());
+    assert_eq!(e.config_path("cline", Location::Global).unwrap(), cline.join("data/settings/cline_mcp_settings.json"));
+    assert_eq!(e.instructions_path("cline", Location::Global).unwrap(), cline.join("rules/codegraphV.md"));
+    let data = dir.path().join("data");
+    e.vars.insert("CLINE_DATA_DIR".into(), data.to_string_lossy().into_owned());
+    assert_eq!(e.config_path("cline", Location::Global).unwrap(), data.join("settings/cline_mcp_settings.json"));
     let moved = dir.path().join("cline.json");
     e.vars.insert("CLINE_MCP_SETTINGS_PATH".into(), moved.to_string_lossy().into_owned());
     assert_eq!(e.config_path("cline", Location::Global).unwrap(), moved);

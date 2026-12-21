@@ -22,7 +22,7 @@ configuration, asking first. Restart the agent once after installing.
 ## Targets
 
 `~/.config` is `%APPDATA%` on Windows for Devin and Zed. A folder variable the
-agent itself reads (`CODEX_HOME`, `XDG_CONFIG_HOME`, `CLINE_MCP_SETTINGS_PATH`
+agent itself reads (`CODEX_HOME`, `XDG_CONFIG_HOME`, `CLINE_DIR`
 and so on) is honoured.
 
 | Agent | Target | Your configuration | Project configuration |
