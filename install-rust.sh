@@ -109,7 +109,7 @@ tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
 # is unique per process, so concurrent installers never share or overwrite a partial download.
 stage=$(mktemp "$dir/.codegraphV.new.XXXXXX")
 cp "$tmp/$name/codegraphV" "$stage"
-chmod +x "$stage"
+chmod 755 "$stage"
 # Name the checked binary beside the install before it goes in place: a running MCP daemon hands
 # its sessions only to the binary whose sha256 this names (codegraphV.sha256).
 marker="$dir/codegraphV.sha256"
