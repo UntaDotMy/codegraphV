@@ -777,30 +777,35 @@ fn own_object_and_class_expression_binding_sites_link_only_their_own_members() {
     let x = "const x = require('./factory')()\n";
     let own = "{ listen () { return 1 } }";
     let other = "{ other () { return 1 } }";
+    for (label, use_src, target) in [
+        ("use-class-module.js", format!("{x}const srv = class {{ static listen () {{ return 1 }} }}\n{USE}")), "listen"),
+        ("use-class-export.js", format!("{x}export const srv = class {{ static listen () {{ return 1 }} }}\n{USE}")), "listen"),
+        ("use-class-local.js", format!("{x}function run () {{ const srv = class {{ static listen () {{ return 1 }} }}; return srv.listen() }}\n")), "listen"),
+        ("use-class-assign.js", format!("{x}function run () {{ let srv; srv = class {{ static listen () {{ return 1 }} }}; return srv.listen() }}\n")), "listen"),
+        ("use-class-param.js", format!("{x}function run (srv = class {{ static listen () {{ return 1 }} }}) {{ return srv.listen() }}\n")), "listen"),
+        ("use-class-array.js", format!("{x}const [srv] = [class {{ static listen () {{ return 1 }} }}]\n{USE}")), "listen"),
+        ("use-object-assign.js", format!("{x}function run () {{ let srv; srv = {own}; return srv.listen() }}\n")), "listen"),
+        ("use-object-assign-module.js", format!("{x}srv = {own}\n{USE}")), "listen"),
+        ("use-object-assign-shadow.js", format!("const srv = require('./factory')()\nfunction run () {{ let srv; srv = {own}; return srv.listen() }}\n")), "listen"),
+        ("use-param-default.js", format!("{x}function run (srv = {own}) {{ return srv.listen() }}\n")), "listen"),
+        ("use-param-default-second.js", format!("{x}function run (flag, srv = {own}) {{ return srv.listen() }}\n")), "listen"),
+        ("use-param-default-shadow.js", format!("const srv = require('./factory')()\nfunction run (srv = {own}) {{ return srv.listen() }}\n")), "listen"),
+        ("use-array-module.js", format!("{x}const [srv] = [{own}]\n{USE}")), "listen"),
+        ("use-array-export.js", format!("{x}export const [srv] = [{own}]\n{USE}")), "listen"),
+        ("use-array-local.js", format!("{x}function run () {{ const [srv] = [{own}]; return srv.listen() }}\n")), "listen"),
+        ("use-array-second.js", format!("{x}const [flag, srv] = [0, {own}]\n{USE}")), "listen"),
+        ("use-array-nested.js", format!("{x}const [[srv]] = [[{own}]]\n{USE}")), "listen"),
+        ("use-array-assign.js", format!("{x}function run () {{ let srv; [srv] = [{own}]; return srv.listen() }}\n")), "listen"),
+        ("use-array-default.js", format!("{x}const [srv = {own}] = []\n{USE}")), "listen"),
+        ("use-array-default-undefined.js", format!("{x}const [srv = {own}] = [undefined]\n{USE}")), "listen"),
+        ("use-call-arg-assign.js", format!("{x}let srv\nfunction run () {{ foo(srv = {own}); return srv.listen() }}\n")), "listen"),
+    ] {
+        let (_dir, cg) = index(&[("factory.js", &factory), ("other.js", DECOY), ("use.js", &use_src)]);
+        assert_eq!(calls_from(&cg, "use.js"), [format!("run -> use.js:{target}")], "{label}");
+    }
     let (_dir, cg) = index(&[
         ("factory.js", &factory),
         ("other.js", DECOY),
-        ("use-class-module.js", &format!("{x}const srv = class {{ static listen () {{ return 1 }} }}\n{USE}")),
-        ("use-class-export.js", &format!("{x}export const srv = class {{ static listen () {{ return 1 }} }}\n{USE}")),
-        ("use-class-local.js", &format!("{x}function run () {{ const srv = class {{ static listen () {{ return 1 }} }}; return srv.listen() }}\n")),
-        ("use-class-assign.js", &format!("{x}function run () {{ let srv; srv = class {{ static listen () {{ return 1 }} }}; return srv.listen() }}\n")),
-        ("use-class-param.js", &format!("{x}function run (srv = class {{ static listen () {{ return 1 }} }}) {{ return srv.listen() }}\n")),
-        ("use-class-array.js", &format!("{x}const [srv] = [class {{ static listen () {{ return 1 }} }}]\n{USE}")),
-        ("use-object-assign.js", &format!("{x}function run () {{ let srv; srv = {own}; return srv.listen() }}\n")),
-        ("use-object-assign-module.js", &format!("{x}srv = {own}\n{USE}")),
-        ("use-object-assign-shadow.js", &format!("const srv = require('./factory')()\nfunction run () {{ let srv; srv = {own}; return srv.listen() }}\n")),
-        ("use-param-default.js", &format!("{x}function run (srv = {own}) {{ return srv.listen() }}\n")),
-        ("use-param-default-second.js", &format!("{x}function run (flag, srv = {own}) {{ return srv.listen() }}\n")),
-        ("use-param-default-shadow.js", &format!("const srv = require('./factory')()\nfunction run (srv = {own}) {{ return srv.listen() }}\n")),
-        ("use-array-module.js", &format!("{x}const [srv] = [{own}]\n{USE}")),
-        ("use-array-export.js", &format!("{x}export const [srv] = [{own}]\n{USE}")),
-        ("use-array-local.js", &format!("{x}function run () {{ const [srv] = [{own}]; return srv.listen() }}\n")),
-        ("use-array-second.js", &format!("{x}const [flag, srv] = [0, {own}]\n{USE}")),
-        ("use-array-nested.js", &format!("{x}const [[srv]] = [[{own}]]\n{USE}")),
-        ("use-array-assign.js", &format!("{x}function run () {{ let srv; [srv] = [{own}]; return srv.listen() }}\n")),
-        ("use-array-default.js", &format!("{x}const [srv = {own}] = []\n{USE}")),
-        ("use-array-default-undefined.js", &format!("{x}const [srv = {own}] = [undefined]\n{USE}")),
-        ("use-call-arg-assign.js", &format!("{x}let srv\nfunction run () {{ foo(srv = {own}); return srv.listen() }}\n")),
         ("use-class-reassigned.js", &format!("{x}let srv = class {{ static listen () {{ return 1 }} }}\nsrv = makeThing()\n{USE}")),
         ("use-object-reassigned.js", &format!("{x}function run () {{ let srv; srv = {own}; srv = makeThing(); return srv.listen() }}\n")),
         ("use-param-reassigned.js", &format!("{x}function run (srv = {own}) {{ srv = makeThing(); return srv.listen() }}\n")),
@@ -821,31 +826,6 @@ fn own_object_and_class_expression_binding_sites_link_only_their_own_members() {
         ("use-class-instance.js", &format!("{x}function run () {{ const srv = class {{ listen () {{ return 1 }} }}; return srv.listen() }}\n")),
         ("use-compound-assign.js", &format!("{x}function run () {{ let srv = {{}}; srv += {own}; return srv.listen() }}\n")),
     ]);
-    for (file, target) in [
-        ("use-class-module.js", "use-class-module.js:srv::listen"),
-        ("use-class-export.js", "use-class-export.js:srv::listen"),
-        ("use-class-local.js", "use-class-local.js:run::srv::listen"),
-        ("use-class-assign.js", "use-class-assign.js:run::srv::listen"),
-        ("use-class-param.js", "use-class-param.js:run::srv::listen"),
-        ("use-class-array.js", "use-class-array.js:srv::listen"),
-        ("use-object-assign.js", "use-object-assign.js:run::srv::listen"),
-        ("use-object-assign-module.js", "use-object-assign-module.js:srv::listen"),
-        ("use-object-assign-shadow.js", "use-object-assign-shadow.js:run::srv::listen"),
-        ("use-param-default.js", "use-param-default.js:run::srv::listen"),
-        ("use-param-default-second.js", "use-param-default-second.js:run::srv::listen"),
-        ("use-param-default-shadow.js", "use-param-default-shadow.js:run::srv::listen"),
-        ("use-array-module.js", "use-array-module.js:srv::listen"),
-        ("use-array-export.js", "use-array-export.js:srv::listen"),
-        ("use-array-local.js", "use-array-local.js:run::srv::listen"),
-        ("use-array-second.js", "use-array-second.js:srv::listen"),
-        ("use-array-nested.js", "use-array-nested.js:srv::listen"),
-        ("use-array-assign.js", "use-array-assign.js:run::srv::listen"),
-        ("use-array-default.js", "use-array-default.js:srv::listen"),
-        ("use-array-default-undefined.js", "use-array-default-undefined.js:srv::listen"),
-        ("use-call-arg-assign.js", "use-call-arg-assign.js:run::srv::listen"),
-    ] {
-        assert_eq!(calls_from(&cg, file), [format!("run -> {target}")], "{file}");
-    }
     for file in [
         "use-class-reassigned.js",
         "use-object-reassigned.js",
