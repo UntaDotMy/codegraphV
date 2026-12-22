@@ -2,7 +2,7 @@
 //! A statement it does not know costs every declaration around it, not only its own.
 
 use codegraph_extract::{extract_file, grammar_for, ts, with_error_tolerance};
-use codegraph_types::{Language, NodeKind};
+use codegraph_types::{EdgeKind, Language, NodeKind};
 
 /// The part of `source` the grammar cannot read, if any. @param language: the grammar's name; @param source: the text.
 fn refused(language: &str, source: &str) -> Option<String> {
@@ -127,4 +127,27 @@ fn what_binds_to_what_is_what_typescript_says() {
     for source in ["await (async () => {})()", "await (0, b.c)(d)"] {
         assert_eq!(texts("javascript", source, "call_expression"), [source.trim_start_matches("await ")], "{source}");
     }
+}
+
+/// What a class extends keeps its name whatever type arguments follow it.
+#[test]
+fn a_class_extends_a_generic_one_by_its_name() {
+    let cases = [
+        ("class A<T> extends C<T['a'] | undefined, D<T>, E> { }", "C"),
+        ("class A extends a.C<T> implements I<T> { }", "a.C"),
+        ("class A extends C<T>\n{ b: 1 }", "C"),
+        ("abstract class A extends C<{\n  readonly d: E\n}> { }", "C"),
+        ("class A extends C { }", "C"),
+    ];
+    for (path, language) in [("a.ts", Language::TypeScript), ("a.tsx", Language::Tsx)] {
+        for (source, base) in cases {
+            let result = extract_file(path, source, language).unwrap();
+            let bases: Vec<&str> = result.unresolved_references.iter().filter(|r| r.reference_kind == EdgeKind::Extends.into()).map(|r| r.reference_name.as_str()).collect();
+            assert_eq!(bases, [base], "{path}: {source}");
+        }
+    }
+    for source in ["class A extends C<T> { }", "class A extends f(a)<T, U<V>> { }"] {
+        assert_eq!(texts("typescript", source, "instantiation_expression"), [""; 0], "{source}");
+    }
+    assert_eq!(texts("typescript", "class A extends C<T>.b { }", "instantiation_expression"), ["C<T>"]);
 }

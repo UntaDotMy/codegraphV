@@ -8,10 +8,10 @@ tree-sitter-javascript **0.23.1**, the release 0.23.2 itself was generated from.
 
 | file | sha256 as vendored |
 |---|---|
-| `typescript/parser.c` | `2a7ee2ce29b95d2dfb6ba6b528a3ea8c0035660045b54b98dd01baa28a84482b` |
+| `typescript/parser.c` | `ff23d706e1348ea44f04760a8ecd7eb1ed9ad2d774340098cb96385dee1ad63d` |
 | `typescript/scanner.h` (`common/scanner.h`, patched) | `46cb33e560c44170df820e9fa449bb48b6be20e47cd1d0d935bda39ae46bcc27` |
 | `typescript/scanner.c` (its include path changed) | `130693070291aa35649133e35e813a975668a65d6f093b8098b97e4b1bad80ec` |
-| `tsx/parser.c` | `e11cceb76868472af53cc9431452dad9716d7bab855331ee5d2f66df30c08338` |
+| `tsx/parser.c` | `922a1d7117bb6740d98a6639b1f0b2889d3ea0ac498c4ad4773366b7e0e56da8` |
 | `tsx/scanner.c` (its include path changed) | `8d2e0ca55da91efba830c18e78edc3b2dc2e77649ced139f86ec2375299fa629` |
 
 sha256 of the files with LF line endings, as git stores them. The TypeScript reference's `.wasm`
@@ -63,6 +63,7 @@ agrees on the 257,463 calls of the same packages.
   operator before it, `as` and `satisfies` bind as `<` does and take a whole `A.B.C`, `readonly`
   covers one type and not the union it stands in, a constructor type returns the whole of what
   follows `=>`, and what type arguments follow is called before `await` or `!` applies.
+  In `class A extends B<T>` the type arguments stay the clause's, as in the published grammar.
 - A NUL character inside a template literal or a comment is text, not the end of the file.
 
 `crates/codegraph-extract/tests/typescript_syntax.rs` holds the cases.
