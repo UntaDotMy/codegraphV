@@ -377,6 +377,7 @@ dependencies = [
 name = "codegraph-jsre"
 version = "0.0.16"
 dependencies = [
+ "memchr",
  "pcre2-sys",
 ]
 

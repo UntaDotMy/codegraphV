@@ -106,6 +106,8 @@ approval. An exception expires on its stated date.
 
 Enforcement covers Go receivers, function types and literals, shell subshell and nested functions, Python lambdas and split documentation, strict licence/directive forms, and `.bash`, `.zsh`, `.pyi`, `.mjs`, `.cjs`, `.mts` and `.cts` sources. Parameter documentation must carry a description and live in one documentation unit of at most two lines.
 
+A doc comment belongs to the declaration directly below it. Attributes may stand between the two; an attribute on an earlier item has no effect.
+
 In Rust, an inline iterator or argument closure, including one formatted
 across lines, a turbofish argument, an `if`/`if let`/`match`/`unsafe`
 argument expression or an immediately invoked closure, is not a stored

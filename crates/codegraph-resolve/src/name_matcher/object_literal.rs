@@ -661,6 +661,7 @@ pub fn resolve_object_literal_binding(container: &Node, member: &str, r: &Unreso
 
 // -- Binding scopes and holders ---------------------------------------------------------------
 
+/// @param name: the bound name. @param file_path: its file. @param ctx: the resolver's context.
 fn binding_scopes(name: &str, file_path: &str, ctx: &Ctx) -> Rc<Vec<(i64, i64)>> {
     let scan = js_file_scan(file_path, ctx);
     if let Some(hit) = scan.bindings.borrow().get(name) {
@@ -688,7 +689,7 @@ fn binding_scopes(name: &str, file_path: &str, ctx: &Ctx) -> Rc<Vec<(i64, i64)>>
                 }
                 (start as i64, block_of(start).1)
             };
-            let patterns = super::js_scope::local_binding_patterns(name, "");
+            let patterns = super::js_scope::local_binding_patterns(name, false);
             for m in patterns.decl.captures_iter(&code) {
                 scopes.push(block_of(units.at(m.get(0).unwrap().start())));
             }
@@ -717,16 +718,22 @@ fn binds_name_at(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool {
     binding_scopes(name, &r.file_path, ctx).iter().any(|&(s, e)| at > s && at < e)
 }
 
-fn holder_scope_at(holder: &Node, r: &UnresolvedRef, via_global: bool, ctx: &Ctx) -> Option<i64> {
+/// Scope of an object holder at this exact call. @param holder: object owner; @param member: called member.
+/// @param r: call reference; @param via_global: explicit global access; @param ctx: graph context.
+fn holder_scope_at(holder: &Node, member: &str, r: &UnresolvedRef, via_global: bool, ctx: &Ctx) -> Option<i64> {
     let mut depth: i64 = -1;
     if !is_path_holder(holder) && is_js_ts(holder.language) {
         if let Some(index) = js_block_index(&holder.file_path, ctx) {
-            if let Some(block) = js_block_at(&index, js_offset(&index, holder.start_line, holder.start_column)) {
+            let holder_at = js_offset(&index, holder.start_line, holder.start_column);
+            if let Some(block) = js_block_at(&index, holder_at) {
                 let at = js_offset(&index, r.line, r.column);
-                if at <= block.0 || at >= block.1 {
+                depth = if at > block.0 && at < block.1 {
+                    block.0 as i64
+                } else if is_object_literal_owner(holder) {
+                    super::js_binding::js_destructured_holder_scope(&holder.name, member, &holder.file_path, holder_at, at, ctx)?
+                } else {
                     return None;
-                }
-                depth = block.0 as i64;
+                };
             }
         }
     }
@@ -772,7 +779,8 @@ fn is_global_holder(n: &Node, ctx: &Ctx) -> bool {
     })
 }
 
-/// `path.member(...)`: the object literal registered under `path` that has `member`.
+/// Resolve a literal owner for a path and member. @param path: receiver path; @param member: called name.
+/// @param r: call reference; @param ctx: graph context; @param host: explicit global host if present.
 pub fn resolve_object_path_member(path: &str, member: &str, r: &UnresolvedRef, ctx: &Ctx, host: Option<&str>) -> Tri<ResolvedRef> {
     let via_global = host.is_some();
     let tail = &path[path.rfind('.').map_or(0, |i| i + 1)..];
@@ -796,7 +804,7 @@ pub fn resolve_object_path_member(path: &str, member: &str, r: &UnresolvedRef, c
     let mut local: Vec<(NodeRef, i64)> = named
         .iter()
         .filter(|n| n.file_path == r.file_path)
-        .filter_map(|n| holder_scope_at(n, r, via_global, ctx).map(|d| (n.clone(), d)))
+        .filter_map(|n| holder_scope_at(n, member, r, via_global, ctx).map(|d| (n.clone(), d)))
         .collect();
     local.sort_by(|a, b| b.1.cmp(&a.1));
     if !local.is_empty() {

@@ -24,20 +24,27 @@ use super::infer::{
 use super::java_receiver::{
     java_receiver_declared_type, java_type_name, java_type_ref, resolve_on_java_type, JavaDeclared,
 };
+use super::js_binding::js_receiver_called_require;
 use super::js_imports::is_out_of_repo_binding;
-use super::js_scope::is_locally_bound_js_name;
+use super::js_scope::{blanked_code_units, is_locally_bound_js_name, js_name_reassigned_at, JS_ASSIGN_OP, JS_GAP, JS_TEMPLATE_SPECIFIER};
 use super::js_store::enclosing_scope_start_line;
 use super::members::declared_supertypes;
 use super::method::resolve_method_on_type;
 use super::object_literal::this_scope_caller;
 use super::same_language_family;
 use super::ts_fields::ts_known_type_call;
-use super::util::lines_of;
+use super::util::{lines_of, memo_map, memoized};
 use crate::ctx::Ctx;
 use crate::js_builtins::{JS_ARRAY_METHODS, JS_BUILT_INS, TS_PRIMITIVE_TYPES};
 use crate::types::{NodeRef, ResolvedBy, ResolvedRef, Tri, UnresolvedRef};
-use codegraph_jsre::{escape_regex, re, Re};
+use codegraph_jsre::{escape_regex, named_re, re, NamedRe, Re, NAME, WORD};
 use codegraph_types::{Language, Node, NodeKind};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::LazyLock;
+
+/// A binding given a value, by any assignment or update.
+static JS_REBOUND: LazyLock<NamedRe> = LazyLock::new(|| NamedRe::new(&format!(r"(?<![\w$.]){WORD}\b{JS_GAP}{JS_ASSIGN_OP}"), ""));
 
 fn is_ts_family(language: Language) -> bool {
     matches!(
@@ -50,7 +57,7 @@ fn is_ts_family(language: Language) -> bool {
 /// (generic arguments kept, for element substitution), and the file the
 /// type was written in (for import pinning).
 #[derive(Clone)]
-struct Typed {
+pub struct Typed {
     ty: String,
     raw: String,
     file: String,
@@ -442,16 +449,11 @@ fn enclosing_type(r: &UnresolvedRef, ctx: &Ctx) -> Option<Typed> {
 }
 
 /// `import { Maker as M } from './a'` → (`Maker`, resolved file of M).
+/// @param alias: `M`. @param r: the reference. @param ctx: the resolver's context.
 fn import_alias_original(alias: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<(String, String)> {
     let file = ts_imported_type_file(alias, r, ctx)?;
     let lines = lines_of(ctx, &r.file_path);
-    let pat = Re::cached(
-        &format!(
-            r"\bimport\b[^;]*\{{[^}}]*\b([A-Za-z_$][\w$]*)\s+as\s+{}\b",
-            escape_regex(alias)
-        ),
-        "",
-    );
+    let pat = named_re!(alias, format!(r"\bimport\b[^;]*\{{[^}}]*\b([A-Za-z_$][\w$]*)\s+as\s+{WORD}\b"));
     for line in lines.iter().take(200) {
         if let Some(m) = pat.captures(line) {
             if let Some(orig) = m.text(1) {
@@ -1147,6 +1149,30 @@ fn outside_call(recv: &str, inner: &str, line: &str, r: &UnresolvedRef, ctx: &Ct
     false
 }
 
+/// Per context, the brace depths of the file brace_depths read last: references come file by file.
+#[derive(Default)]
+struct BraceDepths(RefCell<Option<(String, Rc<Vec<i32>>)>>);
+
+/// The brace depth each line of a file starts at, counted from the file's start.
+/// @param path: file path; @param lines: the file's lines; @param ctx: graph context.
+fn brace_depths(path: &str, lines: &[String], ctx: &Ctx) -> Rc<Vec<i32>> {
+    let memo = ctx.memo::<BraceDepths>();
+    if let Some((_, depths)) = memo.0.borrow().as_ref().filter(|(read, _)| read == path) {
+        return Rc::clone(depths);
+    }
+    let mut depths = Vec::with_capacity(lines.len() + 1);
+    let mut depth = 0i32;
+    depths.push(depth);
+    for line in lines {
+        depth += line.bytes().filter(|&b| b == b'{').count() as i32;
+        depth -= line.bytes().filter(|&b| b == b'}').count() as i32;
+        depths.push(depth);
+    }
+    let depths = Rc::new(depths);
+    *memo.0.borrow_mut() = Some((path.to_string(), Rc::clone(&depths)));
+    depths
+}
+
 /// Propagated type of a TS/JS local; proven outside values abstain.
 /// @param name: local name; @param r: reference; @param ctx: graph context.
 fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Typed> {
@@ -1177,15 +1203,10 @@ fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Typ
     // skew it, so it only ever rejects a declaration, never invents
     // one). A declaration deeper than the call sits in a block the
     // call is outside of: its binding does not reach the call.
-    let depth_at = |idx: usize| -> i32 {
-        lines[start_idx..idx]
-            .iter()
-            .map(|l| l.matches('{').count() as i32 - l.matches('}').count() as i32)
-            .sum()
-    };
-    // Depth at a byte position within a line: a same-line block
-    // (`if (a) { const a = m.make(); }`) is deeper than the call
-    // after it even though both share the line's starting depth.
+    let depths = brace_depths(&r.file_path, &lines, ctx);
+    let start_depth = depths[start_idx];
+    /// Depth at a byte position within a line: a same-line block (`if (a) { const a = m.make(); }`) is deeper than the call after it.
+    /// @param idx: a line of the file. @param pos: a byte offset in that line.
     let depth_at_pos = |idx: usize, pos: usize| -> i32 {
         let line = &lines[idx];
         // The recorded column may count characters, not bytes; never
@@ -1195,39 +1216,33 @@ fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Typ
             pos -= 1;
         }
         let upto = &line[..pos];
-        depth_at(idx) + upto.matches('{').count() as i32 - upto.matches('}').count() as i32
+        depths[idx] - start_depth + upto.matches('{').count() as i32 - upto.matches('}').count() as i32
     };
     let call_depth = depth_at_pos(call_idx, r.column as usize);
-    let var = escape_regex(name);
-    // `const a = [await] recv.factory(` / `const a = [await] factory(`
-    // (not `x.a = ...`: a property assignment binds no local)
-    let from_call = Re::cached(
-        &format!(
-            r"(?<![\w$.]){var}\b\s*=\s*(await\s+)?((?:[A-Za-z_$][\w$]*(?:\.[A-Za-z_$#][\w$]*)*\.)?)([A-Za-z_$][\w$]*)\s*(?:<[^;=(){{}}]*>)?\s*\("
-        ),
-        "",
+    let from_call = named_re!(
+        name,
+        format!(
+            r"(?<![\w$.]){WORD}\b\s*=\s*(await\s+)?((?:[A-Za-z_$][\w$]*(?:\.[A-Za-z_$#][\w$]*)*\.)?)([A-Za-z_$][\w$]*)\s*(?:<[^;=(){{}}]*>)?\s*\("
+        )
     );
     // Any other binding of the name (`a = other()`, `a = betaThing`,
     // `a += x`, a parameter or destructuring): the nearest binding
     // wins, so an untyped reassignment invalidates an older typed one.
-    let rebind = Re::cached(
-        &format!(r"(?<![\w$.]){var}\b\s*(?:[+\-*/%&|^]?=(?![=>])|\+\+|--)"),
-        "",
-    );
+    let rebind = JS_REBOUND.with(name);
     // `for (const a of list)` / `for (const a of this.items)` /
     // `for (const a of m.values())`
-    let for_of = Re::cached(
-        &format!(
-            r"\bfor\s*\(\s*(?:const|let|var)\s+{var}\b[^)]*?\bof\s+([A-Za-z_$][\w$]*(?:\.[A-Za-z_$#][\w$]*)*)(\s*\(\s*\))?"
-        ),
-        "",
+    let for_of = named_re!(
+        name,
+        format!(
+            r"\bfor\s*\(\s*(?:const|let|var)\s+{WORD}\b[^)]*?\bof\s+([A-Za-z_$][\w$]*(?:\.[A-Za-z_$#][\w$]*)*)(\s*\(\s*\))?"
+        )
     );
     // `list.map(a =>` / `list.forEach((a) =>` / `this.items.filter(a =>`
-    let callback = Re::cached(
-        &format!(
-            r"([A-Za-z_$][\w$]*(?:\.[A-Za-z_$#][\w$]*)*)\s*\.\s*(?:map|forEach|filter|find|findIndex|some|every|flatMap)\s*\(\s*\(?\s*{var}\b"
-        ),
-        "",
+    let callback = named_re!(
+        name,
+        format!(
+            r"([A-Za-z_$][\w$]*(?:\.[A-Za-z_$#][\w$]*)*)\s*\.\s*(?:map|forEach|filter|find|findIndex|some|every|flatMap)\s*\(\s*\(?\s*{WORD}\b"
+        )
     );
     let mut i = call_idx as i64;
     while i >= start_idx as i64 {
@@ -1236,7 +1251,7 @@ fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Typ
         let trimmed = line.trim_start();
         let comment = trimmed.starts_with("//") || trimmed.starts_with('*');
         if line.len() <= 10_000 && line.contains(name) && !comment {
-            let decl_depth = depth_at(idx);
+            let decl_depth = depths[idx] - start_depth;
             // A for-of / callback binding only reaches calls in its
             // body: same line, or a deeper block. After the loop or
             // callback it must not leak to an outer namesake.
@@ -1300,12 +1315,7 @@ fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Typ
                     }
                 }
             } else if decl_depth <= call_depth && idx != call_idx && rebind.is_match(line) {
-                if let Some(m) = Re::cached(
-                    &format!(r"(?<![\w$.]){var}\b\s*=\s*([A-Za-z_$][\w$]*)\s*\.?\s*$"),
-                    "",
-                )
-                .captures(line.trim())
-                {
+                if let Some(m) = named_re!(name, format!(r"(?<![\w$.]){WORD}\b\s*=\s*([A-Za-z_$][\w$]*)\s*\.?\s*$")).captures(line.trim()) {
                     let head = m.text(1).unwrap_or("");
                     if outside_call(head, "", line, r, ctx) {
                         return Tri::Null;
@@ -1658,20 +1668,13 @@ fn declared_param_shadowed(
     r: &UnresolvedRef,
 ) -> bool {
     let (from, from_col) = from;
-    let var = escape_regex(name);
-    let reassign = Re::cached(
-        &format!(r"(?<![\w$.]){var}\b\s*(?:[+\-*/%&|^]?=(?![=>])|\+\+|--)"),
-        "",
-    );
-    let declare = Re::cached(
-        &format!(r"\b(?:const|let|var)\s+(?:{var}\b|\{{[^}}]*\b{var}\b|\[[^\]]*\b{var}\b)"),
-        "",
-    );
-    let nested = Re::cached(
-        &format!(
-            r"(?:\(\s*{var}\b[^)]*\)|\b{var}\b|[(,]\s*{var}\b[^)]*\))\s*(?::[^=,(){{}}]*)?=>|\bcatch\s*\(\s*{var}\b|\bfor\s*\(\s*(?:const|let|var)\s+{var}\b"
-        ),
-        "",
+    let reassign = JS_REBOUND.with(name);
+    let declare = named_re!(name, format!(r"\b(?:const|let|var)\s+(?:{WORD}\b|\{{[^}}]*\b{WORD}\b|\[[^\]]*\b{WORD}\b)"));
+    let nested = named_re!(
+        name,
+        format!(
+            r"(?:\({JS_GAP}(?:\.\.\.{JS_GAP})?{WORD}\b[^)]*\)|\b{WORD}\b|[(,]{JS_GAP}(?:\.\.\.{JS_GAP})?{WORD}\b[^)]*\))\s*(?::[^=,(){{}}]*)?=>|\bcatch\s*\(\s*{WORD}\b|\bfor\s*\(\s*(?:const|let|var)\s+{WORD}\b"
+        )
     );
     /// @param idx: line index; @param upto: byte column.
     let depth_at = |idx: usize, upto: usize| -> i32 {
@@ -1745,13 +1748,7 @@ fn declared_function_param_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri
     let decl_start = start.saturating_sub(12);
     let decl_end = (start + 60).min(call_idx + 1);
     let joined = lines[decl_start..decl_end].join("\n");
-    let head = Re::cached(
-        &format!(
-            r"\b(?:const|let|var)\s+{}\b",
-            escape_regex(&caller.name)
-        ),
-        "g",
-    );
+    let head = named_re!(&caller.name, format!(r"\b(?:const|let|var)\s+{WORD}\b"));
     let mut chosen = None;
     for m in head.captures_iter(&joined) {
         let Some(m) = m.get(0) else { continue };
@@ -1938,6 +1935,497 @@ fn declared_function_param_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri
     }
 }
 
+/// Unit offset of a byte offset in blanked code. @param code: blanked code; @param byte: offset.
+fn factory_unit_offset(code: &str, byte: usize) -> usize {
+    code[..byte.min(code.len())].encode_utf16().count()
+}
+
+/// Byte offset of a unit offset in blanked code. @param code: blanked code; @param unit: offset.
+fn factory_byte_offset(code: &str, unit: usize) -> usize {
+    let mut seen = 0usize;
+    for (byte, c) in code.char_indices() {
+        if seen >= unit {
+            return byte;
+        }
+        seen += c.len_utf16();
+    }
+    code.len()
+}
+
+/// The original source between two unit offsets, where blanked code hid a specifier.
+/// @param source: original source; @param from: start unit; @param to: end unit.
+fn factory_original_slice(source: &str, from: usize, to: usize) -> String {
+    let units: Vec<u16> = source.encode_utf16().collect();
+    let (a, b) = (from.min(units.len()), to.min(units.len()));
+    if a >= b {
+        String::new()
+    } else {
+        String::from_utf16_lossy(&units[a..b])
+    }
+}
+
+/// Matching close bracket for the open bracket at `open`, on blanked code.
+/// @param code: blanked code; @param open: open byte offset; @param open_c: open bracket; @param close_c: close bracket.
+fn factory_matching_close(code: &str, open: usize, open_c: char, close_c: char) -> Option<usize> {
+    let mut depth = 0i32;
+    for (at, c) in code[open..].char_indices() {
+        if c == open_c {
+            depth += 1;
+        } else if c == close_c {
+            depth -= 1;
+            if depth == 0 {
+                return Some(open + at);
+            }
+        }
+    }
+    None
+}
+
+/// Brace depth just before `at` in blanked code. @param code: blanked code; @param at: byte offset.
+fn factory_brace_depth(code: &str, at: usize) -> i32 {
+    code[..at.min(code.len())].chars().fold(0i32, |depth, c| match c {
+        '{' => depth + 1,
+        '}' => depth - 1,
+        _ => depth,
+    })
+}
+
+/// End of the statement expression at `start`: semicolon, enclosing close brace, or ASI newline before a non-continuing token.
+/// @param code: blanked code; @param start: byte offset; @param limit: byte offset limit.
+fn factory_statement_end(code: &str, start: usize, limit: usize) -> usize {
+    let limit = limit.min(code.len());
+    let mut depth = 0i32;
+    for (rel, c) in code[start..limit].char_indices() {
+        let at = start + rel;
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' => depth -= 1,
+            '}' => {
+                if depth == 0 {
+                    return at;
+                }
+                depth -= 1;
+            }
+            ';' if depth == 0 => return at,
+            '\n' if depth == 0 => {
+                let rest = code[at..limit].trim_start();
+                let word: String =
+                    rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '$').collect();
+                if word != "instanceof"
+                    && word != "in"
+                    && !rest.starts_with(['.', '(', '[', '?', ':', '+', '-', '*', '/', '%', '&', '|', '^', '<', '>', '=', '!', '`'])
+                {
+                    return at;
+                }
+            }
+            _ => {}
+        }
+    }
+    limit
+}
+
+/// The type an expression makes with `new`, when that is the whole expression.
+/// @param expr: blanked expression text.
+fn factory_exact_new_type(expr: &str) -> Option<String> {
+    let mut text = expr.trim();
+    while text.starts_with('(') {
+        let close = factory_matching_close(text, 0, '(', ')')?;
+        if text[close + 1..].trim().is_empty() {
+            text = text[1..close].trim();
+        } else {
+            break;
+        }
+    }
+    let made = re!(r"^new\s+([A-Za-z_$][\w$.]*)\s*(\()?").captures(text)?;
+    let ty = made.text(1)?.to_string();
+    let whole = made.get(0)?;
+    if made.text(2).is_some() {
+        let open = whole.end() - 1;
+        let close = factory_matching_close(text, open, '(', ')')?;
+        if !text[close + 1..].trim().is_empty() {
+            return None;
+        }
+    } else if !text[whole.end()..].trim().is_empty() {
+        return None;
+    }
+    Some(ty)
+}
+
+/// Type from a factory body: every factory return must be a top-level, unconditional `return new T()` for one `T`; any other factory return abstains.
+/// @param code: blanked code; @param body_open: body brace byte; @param body_close: close byte; @param nested: nested spans; @param module: module file.
+fn factory_body_type(code: &str, body_open: usize, body_close: usize, nested: &[(usize, usize)], module: &str) -> Tri<Typed> {
+    let mut made: Option<String> = None;
+    for m in re!(r"\breturn\b", "g").captures_iter(&code[body_open..body_close]) {
+        let at = body_open + m.get(0).map_or(0, |g| g.start());
+        if nested.iter().any(|(from, to)| at > body_open && *from > body_open && *to <= body_close + 2 && at >= *from && at < *to) {
+            continue;
+        }
+        if factory_brace_depth(&code[body_open..], at - body_open) != 1 {
+            return Tri::Null;
+        }
+        let before = code[body_open..at].trim_end();
+        if !before.ends_with(['{', ';', '}']) {
+            return Tri::Null;
+        }
+        let after = at + "return".len();
+        let rest = &code[after..body_close];
+        let gap: String = rest.chars().take_while(|c| c.is_whitespace()).collect();
+        if gap.contains('\n') || rest.trim_start().starts_with([';', '}']) {
+            return Tri::Null;
+        }
+        let end = factory_statement_end(code, after, body_close);
+        let Some(ty) = factory_exact_new_type(&code[after..end]) else {
+            return Tri::Null;
+        };
+        if made.as_deref().is_some_and(|known| known != ty) {
+            return Tri::Null;
+        }
+        made = Some(ty);
+    }
+    match made.and_then(|ty| Typed::new(&ty, module)) {
+        Some(typed) => Tri::Value(typed),
+        None => Tri::Null,
+    }
+}
+
+/// Nested callable spans of a module in blanked-code bytes.
+/// @param code: blanked module code; @param nodes: module nodes.
+fn factory_nested_spans(code: &str, nodes: &[NodeRef]) -> Vec<(usize, usize)> {
+    let mut line_starts = vec![0usize];
+    let mut unit = 0usize;
+    for c in code.chars() {
+        unit += c.len_utf16();
+        if c == '\n' {
+            line_starts.push(unit);
+        }
+    }
+    nodes
+        .iter()
+        .filter(|n| matches!(n.kind, NodeKind::Function | NodeKind::Method))
+        .map(|n| {
+            let from = line_starts.get((n.start_line as usize).saturating_sub(1)).copied().unwrap_or(unit);
+            let to = line_starts.get((n.end_line as usize).saturating_sub(1)).copied().unwrap_or(unit);
+            (
+                factory_byte_offset(code, from + n.start_column as usize),
+                factory_byte_offset(code, to + n.end_column as usize),
+            )
+        })
+        .collect()
+}
+
+/// Whether a named factory is assigned besides its declaration, or is async or a generator.
+/// @param code: blanked module code; @param name: factory name.
+fn factory_name_unstable(code: &str, name: &str) -> bool {
+    let unstable = named_re!(
+        name,
+        format!(
+            r"\basync\s+function\s*\*?\s*{WORD}\b|\bfunction\s*\*\s*{WORD}\b|\b(?:const|let|var)\s+{WORD}\s*(?::[^=;]*)?=\s*(?:async\b|function\s*\*)"
+        )
+    );
+    if unstable.is_match(code) {
+        return true;
+    }
+    js_name_reassigned_at(code, name).iter().any(|&at| {
+        let before = code[..at].trim_end();
+        !["const", "let", "var"].iter().any(|kw| {
+            before.ends_with(kw)
+                && before[..before.len() - kw.len()].chars().last().map_or(true, |c| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+        })
+    })
+}
+
+/// Whether the class binding a factory makes with `new T()` is shadowed in the factory span or assigned anywhere in the module, so `T` no longer names that class.
+/// @param code: blanked module code; @param ty: made type; @param from: factory span start byte; @param to: factory span end byte.
+fn factory_type_name_unstable(code: &str, ty: &str, from: usize, to: usize) -> bool {
+    let name = ty.split('.').next().unwrap_or(ty);
+    if !js_name_reassigned_at(code, name).is_empty() {
+        return true;
+    }
+    let span = &code[from.min(code.len())..to.min(code.len())];
+    let shadow = named_re!(
+        name,
+        format!(
+            r"\b(?:const|let|var|class|function)\s+{NAME}(?![\w$])|\b(?:const|let|var)\s*[{{\[][^;=]*\b{NAME}(?![\w$])|\bcatch\s*\(\s*(?:{NAME}(?![\w$])|[{{\[][^;=]*\b{NAME}(?![\w$]))"
+        )
+    );
+    if shadow.is_match(span) {
+        return true;
+    }
+    let params = if let Some(arrow) = factory_top_level_arrow(span) {
+        span[..arrow].rsplit('=').next().unwrap_or("").trim().trim_start_matches('(').trim_end_matches(')').to_string()
+    } else if let Some(open) = span.find('(') {
+        match factory_matching_close(span, open, '(', ')') {
+            Some(close) => span[open + 1..close].to_string(),
+            None => String::new(),
+        }
+    } else {
+        String::new()
+    };
+    params.split(',').any(|param| {
+        let bound = param.split([':', '=']).next().unwrap_or("");
+        named_re!(name, format!(r"(?:(?<![\w$.])|\.\.\.{JS_GAP}){NAME}(?![\w$])")).is_match(bound)
+    })
+}
+
+/// Type from a named factory: its declared return, or its body's consistent top-level `return new T()`.
+/// @param name: factory name; @param module: module file; @param code: blanked code; @param nodes: module nodes.
+fn named_factory_type(name: &str, module: &str, code: &str, nodes: &[NodeRef]) -> Tri<Typed> {
+    if factory_name_unstable(code, name) {
+        return Tri::Null;
+    }
+    let fns: Vec<&NodeRef> = nodes.iter().filter(|n| n.kind == NodeKind::Function && n.name == name).collect();
+    if fns.len() != 1 {
+        return Tri::Null;
+    }
+    let factory = fns[0];
+    let declared = factory.return_type.clone().filter(|t| !t.is_empty()).or_else(|| {
+        factory
+            .signature
+            .as_deref()
+            .and_then(|sig| sig.rfind("):").map(|at| sig[at + 2..].trim().to_string()))
+            .filter(|t| !t.is_empty())
+    });
+    if let Some(text) = declared {
+        if let Some(typed) = Typed::new(&text, module) {
+            if re!(r"^[A-Z]").is_match(&typed.ty) {
+                return Tri::Value(typed);
+            }
+        }
+        return Tri::Null;
+    }
+    let nested = factory_nested_spans(code, nodes);
+    let mut line_starts = vec![0usize];
+    let mut unit = 0usize;
+    for c in code.chars() {
+        unit += c.len_utf16();
+        if c == '\n' {
+            line_starts.push(unit);
+        }
+    }
+    let start_unit = line_starts.get((factory.start_line as usize).saturating_sub(1)).copied().unwrap_or(unit)
+        + factory.start_column as usize;
+    let end_unit =
+        line_starts.get((factory.end_line as usize).saturating_sub(1)).copied().unwrap_or(unit) + factory.end_column as usize;
+    let (from, to) = (factory_byte_offset(code, start_unit), factory_byte_offset(code, end_unit));
+    match factory_span_type(code, from, to, &nested, module) {
+        Tri::Value(typed) if factory_type_name_unstable(code, &typed.ty, from, to) => Tri::Null,
+        other => other,
+    }
+}
+
+/// Type from a factory span: an arrow body, or a function body brace and its returns.
+/// @param code: blanked code; @param from: span start byte; @param to: span end byte; @param nested: nested spans; @param module: module file.
+fn factory_span_type(code: &str, from: usize, to: usize, nested: &[(usize, usize)], module: &str) -> Tri<Typed> {
+    let text = &code[from..to.min(code.len())];
+    if let Some(arrow) = factory_top_level_arrow(text) {
+        let head = text[..arrow].trim();
+        if !head.contains("function") {
+            if head.starts_with("async") && head != "async" {
+                return Tri::Null;
+            }
+            let body_at = from + arrow + 2;
+            let body = code[body_at..to.min(code.len())].trim_start();
+            let body_start = to.min(code.len()) - body.len();
+            if body.starts_with('{') {
+                if let Some(close) = factory_matching_close(code, body_start, '{', '}') {
+                    if code[close + 1..to.min(code.len())].trim().trim_end_matches(';').trim().is_empty() {
+                        return factory_body_type(code, body_start, close, nested, module);
+                    }
+                }
+                return Tri::Null;
+            }
+            return match factory_exact_new_type(body.trim_end_matches(';')) {
+                Some(ty) => match Typed::new(&ty, module) {
+                    Some(typed) => Tri::Value(typed),
+                    None => Tri::Null,
+                },
+                None => Tri::Null,
+            };
+        }
+    }
+    let mut depth = 0i32;
+    for (rel, c) in text.char_indices() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            '{' if depth == 0 => {
+                let open = from + rel;
+                return match factory_matching_close(code, open, '{', '}') {
+                    Some(close) => factory_body_type(code, open, close, nested, module),
+                    None => Tri::Null,
+                };
+            }
+            ';' if depth == 0 => return Tri::Null,
+            _ => {}
+        }
+    }
+    Tri::Null
+}
+
+/// Byte offset of a top-level `=>` in a factory span, if any. @param text: blanked span text.
+fn factory_top_level_arrow(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut depth = 0i32;
+    let mut at = 0usize;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b'=' if depth == 0 && bytes.get(at + 1) == Some(&b'>') => return Some(at),
+            _ => {}
+        }
+        at += 1;
+    }
+    None
+}
+
+/// Type from an exported factory expression: a name, a function expression, or an arrow; anything else abstains.
+/// @param code: blanked code; @param from: expression start byte; @param to: end byte; @param module: module file; @param nodes: module nodes.
+fn factory_expr_type(code: &str, from: usize, to: usize, module: &str, nodes: &[NodeRef]) -> Tri<Typed> {
+    let raw = &code[from..to.min(code.len())];
+    let text = raw.trim();
+    let start = from + (raw.len() - raw.trim_start().len());
+    let end = start + text.len();
+    if text.starts_with('(') {
+        if let Some(close) = factory_matching_close(code, start, '(', ')') {
+            if code[close + 1..end].trim().is_empty() {
+                return factory_expr_type(code, start + 1, close, module, nodes);
+            }
+        }
+    }
+    if re!(r"^[A-Za-z_$][\w$]*$").is_match(text) {
+        return named_factory_type(text, module, code, nodes);
+    }
+    if re!(r"^(?:async\s+)?function\b").is_match(text) {
+        if text.starts_with("async") || re!(r"^function\s*\*").is_match(text) {
+            return Tri::Null;
+        }
+        let nested = factory_nested_spans(code, nodes);
+        return match factory_span_type(code, start, end, &nested, module) {
+            Tri::Value(typed) if factory_type_name_unstable(code, &typed.ty, start, end) => Tri::Null,
+            other => other,
+        };
+    }
+    if factory_top_level_arrow(text).is_some() {
+        let nested = factory_nested_spans(code, nodes);
+        return match factory_span_type(code, start, end, &nested, module) {
+            Tri::Value(typed) if factory_type_name_unstable(code, &typed.ty, start, end) => Tri::Null,
+            other => other,
+        };
+    }
+    Tri::Null
+}
+
+/// Type of a module's default export call result: exactly one top-level default export, or a direct relative re-export followed at most four hops.
+/// @param module: module file; @param r: reference; @param ctx: context; @param depth: hop count; @param visited: modules followed.
+fn module_factory_type(module: &str, r: &UnresolvedRef, ctx: &Ctx, depth: usize, visited: &mut Vec<String>) -> Tri<Typed> {
+    if depth > 4 || visited.iter().any(|seen| seen == module) {
+        return Tri::Null;
+    }
+    visited.push(module.to_string());
+    let Some(source) = ctx.read_file(module) else {
+        return Tri::Null;
+    };
+    let units = blanked_code_units(&source, Some("javascript"));
+    let code = String::from_utf16_lossy(&units);
+    let nodes = ctx.get_nodes_in_file(module);
+    let mut exports: Vec<(usize, usize, bool)> = Vec::new();
+    for (pattern, is_default) in [
+        (Re::cached(&format!(r"(?<![\w$.])module{JS_GAP}\.{JS_GAP}exports{JS_GAP}=(?![=>])"), "g"), false),
+        (Re::cached(r"(?<![\w$.])export\s+default\b", "g"), true),
+    ] {
+        for m in pattern.captures_iter(&code) {
+            let whole = m.get(0).unwrap();
+            if factory_brace_depth(&code, whole.start()) != 0 {
+                return Tri::Null;
+            }
+            if !is_default {
+                let before = code[..whole.start()].trim_end();
+                let conditional_head =
+                    re!(r"\b(?:if|for|while|with)\s*\([^()]*\)$|\b(?:else|do)$").is_match(before);
+                let statement_start = before.is_empty()
+                    || before.ends_with([';', '}', '\'', '"', ')', ']', '`'])
+                    || before.chars().last().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
+                if conditional_head || !statement_start {
+                    return Tri::Null;
+                }
+            }
+            exports.push((whole.start(), whole.end(), is_default));
+        }
+    }
+    let re_export = re!(r#"(?<![\w$.])export\s*\{\s*default(?:\s+as\s+default)?\s*\}\s*from\s*['"][^'"]*['"]"#, "g");
+    let mut re_exports: Vec<(usize, usize)> = Vec::new();
+    for m in re_export.captures_iter(&code) {
+        let whole = m.get(0).unwrap();
+        re_exports.push((whole.start(), whole.end()));
+    }
+    if exports.len() + re_exports.len() != 1 {
+        return Tri::Null;
+    }
+    if let Some((from, to)) = re_exports.first() {
+        let original = factory_original_slice(&source, factory_unit_offset(&code, *from), factory_unit_offset(&code, *to));
+        let Some(specifier) = re!(r#"from\s*['"]([^'"]+)['"]"#).captures(&original).and_then(|m| m.text(1).map(String::from))
+        else {
+            return Tri::Null;
+        };
+        if !specifier.starts_with('.') {
+            return Tri::Null;
+        }
+        let Some(target) = ctx.resolve_module_file(&specifier, module, r.language) else {
+            return Tri::Null;
+        };
+        return module_factory_type(&target, r, ctx, depth + 1, visited);
+    }
+    let (_, expr_at, is_default) = exports[0];
+    let end = factory_statement_end(&code, expr_at, code.len());
+    let original = factory_original_slice(&source, factory_unit_offset(&code, expr_at), factory_unit_offset(&code, end));
+    let trimmed = original.trim();
+    let require_re = Re::cached(
+        &format!(r#"^\(?\s*require{JS_GAP}\({JS_GAP}(?:(['"])([^'"\n]*)\1|{JS_TEMPLATE_SPECIFIER}){JS_GAP}\)\s*\)?$"#,),
+        "",
+    );
+    if let Some(m) = require_re.captures(trimmed) {
+        let specifier = m.text(2).or_else(|| m.text(3)).unwrap_or("");
+        if !specifier.starts_with('.') {
+            return Tri::Null;
+        }
+        let Some(target) = ctx.resolve_module_file(specifier, module, r.language) else {
+            return Tri::Null;
+        };
+        return module_factory_type(&target, r, ctx, depth + 1, visited);
+    }
+    if is_default {
+        let expr = code[expr_at..end].trim_start();
+        if let Some(name) = re!(r"^function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(")
+            .captures(expr)
+            .and_then(|m| m.text(1).map(String::from))
+        {
+            return named_factory_type(&name, module, &code, &nodes);
+        }
+    }
+    factory_expr_type(&code, expr_at, end, module, &nodes)
+}
+
+memo_map!(
+    /// What calling a module's default export makes, per module and importing language.
+    ModuleFactoryMemo, (String, Language), Tri<Typed>
+);
+
+/// Type of a called-require local (upstream 19f906a7); a non-whole, member-called, package, or unknown result abstains, never name-guesses.
+/// @param receiver: local name; @param method: called member; @param r: reference; @param ctx: context.
+fn called_require_type(receiver: &str, method: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Typed> {
+    let Some(called) = js_receiver_called_require(receiver, method, r, ctx) else {
+        return Tri::Undefined;
+    };
+    if !called.whole || called.member.is_some() || !called.specifier.starts_with('.') {
+        return Tri::Null;
+    }
+    let Some(module) = ctx.resolve_module_file(&called.specifier, &r.file_path, r.language) else {
+        return Tri::Null;
+    };
+    memoized::<ModuleFactoryMemo>(ctx, (module.clone(), r.language), || module_factory_type(&module, r, ctx, 0, &mut Vec::new()))
+}
+
 /// Resolve a call on a TS/JS local set from a call or element value.
 /// @param receiver: local name; @param method: called name; @param r: reference; @param ctx: graph context.
 pub fn match_ts_local_propagated_call(
@@ -1948,6 +2436,11 @@ pub fn match_ts_local_propagated_call(
 ) -> Tri<ResolvedRef> {
     if !is_ts_family(r.language) || !re!(r"^[A-Za-z_$][\w$]*$").is_match(receiver) {
         return Tri::Undefined;
+    }
+    match called_require_type(receiver, method, r, ctx) {
+        Tri::Value(typed) => return resolve_on_typed(&typed, method, r, ctx),
+        Tri::Null => return Tri::Null,
+        Tri::Undefined => {}
     }
     match ts_local_propagated_type(receiver, r, ctx) {
         Tri::Value(typed) => resolve_on_typed(&typed, method, r, ctx),
