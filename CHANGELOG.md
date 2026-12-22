@@ -287,6 +287,16 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Every TypeScript file reads whole. The grammar's newest release does not know
+  variance (`in`, `out`), `using`, `static accessor`, import attributes on
+  re-exports, a list of overloads that each open with `<`, and more, and one such
+  line cost the declarations around it: 684 of 8,081 published TypeScript files
+  read with an error, 204 of 1,076 in the sources of RxJS, Zod, Redux Toolkit,
+  TanStack Query and Effect, and Redux Toolkit's `createSlice.ts` lost most of its
+  functions. Now none does. JavaScript had the same with reserved words as export
+  names, `accessor`, import phases and a NUL character in a template (4 of 9,287).
+  The changes and how to rebuild them are in `docs/grammars/`. Re-index to pick
+  them up.
 - What a CLI answer says to run next is a command that runs. A long file read
   with `node` ended in `codegraphV node`(file: "a.ts", offset: 41), and a long
   source line in JSON arguments for the MCP tool; they are now
