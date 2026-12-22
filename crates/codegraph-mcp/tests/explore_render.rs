@@ -262,7 +262,7 @@ fn many_requested_files_keep_source_fences_and_footer_within_budget() {
 #[test]
 fn continuation_query_also_works_without_session_state() {
     let dir = tempfile::tempdir().unwrap();
-    let body = (0..180)
+    let body = (0..480)
         .map(|i| format!("    let item_{i} = {i};\n"))
         .collect::<String>();
     std::fs::write(
@@ -274,6 +274,7 @@ fn continuation_query_also_works_without_session_state() {
     let first = explore(&cg, &json!({"query":"large_body"}), &mut HashMap::new())
         .unwrap()
         .message();
+    assert!(!first.contains("let item_479 = 479;"), "{first}");
     let continuation = first
         .split("continue with codegraphV_explore(query: \"")
         .nth(1)
@@ -283,7 +284,7 @@ fn continuation_query_also_works_without_session_state() {
         .unwrap()
         .message();
     assert!(
-        next.contains("let item_179 = 179;"),
+        next.contains("let item_479 = 479;"),
         "continuation did not advance: {next}"
     );
     cg.close();

@@ -1191,7 +1191,7 @@ fn run() -> Result<()> {
         } => {
             // `--tests` / `--no-tests` filter before any output format (upstream b6ea6179).
             let only_tests = (tests || no_tests).then_some(tests);
-            let mut args = json!({"path":filter,"pattern":pattern,"format":format,"maxDepth":max_depth,"includeMetadata":!no_metadata});
+            let mut args = json!({"path":filter,"pattern":pattern,"format":format,"maxDepth":max_depth,"includeMetadata":!no_metadata,"whole":true});
             if let Some(only) = only_tests {
                 args["tests"] = json!(only);
             }

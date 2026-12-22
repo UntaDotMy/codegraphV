@@ -1,4 +1,5 @@
 //! Retrieval presentation shared by the native CLI and MCP server.
+use crate::owning_package::count_of;
 use crate::tools::{boolean, number, required, ToolResult};
 use codegraph_core::{
     utils::{validate_path_within_root, ValidateOptions, CONFIG_LEAF_LANGUAGES},
@@ -179,14 +180,7 @@ pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Valu
             }
         }
         let mut ordered: Vec<&(Node, Vec<Edge>, bool)> = per_definition.values().collect();
-        ordered.sort_by(|a, b| {
-            /// @param edges: relation edges for one row.
-            let rank = |edges: &[Edge]| {
-                edges.iter().map(edge_priority).min().unwrap_or(2).min(2)
-            };
-            (rank(&a.1), codegraph_search::query_utils::is_test_path(&a.0.file_path), &a.0.file_path, a.0.start_line, &a.0.name, &a.0.id)
-                .cmp(&(rank(&b.1), codegraph_search::query_utils::is_test_path(&b.0.file_path), &b.0.file_path, b.0.start_line, &b.0.name, &b.0.id))
-        });
+        ordered.sort_by_cached_key(|row| relation_order(&row.0, &row.1));
         let mut references = Vec::new();
         let mut rows = Vec::new();
         for (node, row_edges, recursive) in ordered {
@@ -369,6 +363,85 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
     }
     Ok(ToolResult::text(out))
 }
+/// The symbols an impact too long to list reaches: those that use the symbol itself or a member of it, by file, then those reached through them, by folder if they are too many. A file that imports the symbol is a row, not one of the row's symbols.
+/// @param data: what `impact_data` gave. @param affected: its symbols.
+fn impact_by_file(data: &Value, affected: &[Node]) -> Result<String> {
+    let edges: Vec<Edge> = serde_json::from_value(data["edges"].clone())?;
+    let targets: Vec<Node> = serde_json::from_value(data["targets"].clone())?;
+    let mut own: HashSet<&str> = targets.iter().map(|n| n.id.as_str()).collect();
+    loop {
+        let before = own.len();
+        own.extend(edges.iter().filter(|e| e.kind == EdgeKind::Contains && own.contains(e.source.as_str())).map(|e| e.target.as_str()).collect::<Vec<_>>());
+        if own.len() == before {
+            break;
+        }
+    }
+    let users: HashSet<&str> =
+        edges.iter().filter(|e| e.kind != EdgeKind::Contains && own.contains(e.target.as_str())).map(|e| e.source.as_str()).collect();
+    let (direct, further): (Vec<&Node>, Vec<&Node>) =
+        affected.iter().filter(|n| !own.contains(n.id.as_str())).partition(|n| users.contains(n.id.as_str()));
+    let symbol = &data["symbol"];
+    let mut out = String::new();
+    for (title, nodes, room) in [("Use it directly", direct, LIST_CHARS), ("Reached through those", further, LIST_CHARS / 2)] {
+        if nodes.is_empty() {
+            continue;
+        }
+        let mut files: IndexMap<&str, Vec<&Node>> = IndexMap::new();
+        for node in nodes {
+            let symbols = files.entry(&node.file_path).or_default();
+            if node.kind != NodeKind::File {
+                symbols.push(node);
+            }
+        }
+        files.sort_by(|a, _, b, _| {
+            (codegraph_search::query_utils::is_test_path(a), a).cmp(&(codegraph_search::query_utils::is_test_path(b), b))
+        });
+        out.push_str(&format!("**{title}: {} in {}**\n", count_of(files.values().map(Vec::len).sum(), "symbol"), count_of(files.len(), "file")));
+        let rows: Vec<String> = files
+            .iter()
+            .map(|(file, nodes)| {
+                let symbols: Vec<String> = nodes.iter().map(|n| format!("{}:{}", n.name, n.start_line)).collect();
+                format!("- {file}{}{}\n", if symbols.is_empty() { "" } else { ": " }, symbols.join(", "))
+            })
+            .collect();
+        if rows.iter().map(|row| row.chars().count()).sum::<usize>() <= room {
+            out.extend(rows);
+        } else {
+            let counted: Vec<(&str, usize)> = files.iter().map(|(file, nodes)| (*file, nodes.len())).collect();
+            out.push_str(&folder_rows(&counted, room / 2));
+            out.push_str(&if title == "Use it directly" {
+                format!("One by one: codegraphV_callers(symbol: {symbol}, limit: 100).\n")
+            } else {
+                "What one of the symbols above reaches: codegraphV_impact with its name.\n".to_owned()
+            });
+        }
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// Files counted by folder, one line each, at the deepest level that fits. @param files: each file, with a number of symbols. @param room: most characters.
+fn folder_rows(files: &[(&str, usize)], room: usize) -> String {
+    let deepest = files.iter().map(|(file, _)| file.matches('/').count()).max().unwrap_or_default();
+    let mut best = String::new();
+    for level in 1..=deepest.max(1) {
+        let mut folders: IndexMap<String, (usize, usize)> = IndexMap::new();
+        for (file, count) in files {
+            let parts: Vec<&str> = file.split('/').collect();
+            let folder = if parts.len() == 1 { ".".to_owned() } else { parts[..level.min(parts.len() - 1)].join("/") };
+            let entry = folders.entry(folder).or_default();
+            entry.0 += 1;
+            entry.1 += count;
+        }
+        folders.sort_keys();
+        let rows: String = folders.iter().map(|(folder, (files, count))| format!("- {folder}/ — {}, {}\n", count_of(*files, "file"), count_of(*count, "symbol"))).collect();
+        if !best.is_empty() && rows.chars().count() > room {
+            break;
+        }
+        best = rows;
+    }
+    best
+}
 /// @param cg: indexed graph; @param args: symbol, file and depth arguments.
 pub fn impact_data(cg: &CodeGraph, args: &Value) -> Result<Value> {
     let symbol = args["symbol"].as_str().unwrap_or_default();
@@ -415,6 +488,7 @@ pub fn impact_data(cg: &CodeGraph, args: &Value) -> Result<Value> {
     if truncated { result["truncated"] = json!(true); }
     Ok(result)
 }
+/// @param cg: indexed graph; @param args: symbol, file and depth arguments.
 pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     if let Err(e) = required(args, "symbol") {
         return Ok(ToolResult::text(e.message()));
@@ -430,9 +504,12 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     if data["truncated"] == true {
         out.push_str("Impact truncated at a safety budget; use file to select a definition or reduce depth.\n\n");
     }
-    for n in data["affected"].as_array().unwrap() {
-        let n: Node = serde_json::from_value(n.clone())?;
-        out.push_str(&format!("- {}\n", location(&n)));
+    let affected: Vec<Node> = serde_json::from_value(data["affected"].clone())?;
+    let list: String = affected.iter().map(|n| format!("- {}\n", location(n))).collect();
+    if list.chars().count() <= LIST_CHARS {
+        out.push_str(&list);
+    } else {
+        out.push_str(&impact_by_file(&data, &affected)?);
     }
     if let Some(notice) = drift_notice(cg, &data) {
         out.push('\n');
@@ -441,6 +518,12 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     }
     Ok(ToolResult::text(out))
 }
+/// Most characters of one answer: under the 50,000 past which Claude Code puts a tool's answer in a file.
+const ANSWER_CHARS: usize = 37_500;
+/// Most characters of a list, or of the bodies of several definitions: past it the answer says what is there and how to ask for one part, never half a body.
+const LIST_CHARS: usize = 15_000;
+/// Most callers or callees `node` lists: the longest page of `codegraphV_callers`.
+const MAX_NODE_RELATIONS: usize = 100;
 const MAX_NODE_BODIES: usize = 16;
 const MAX_NODE_LIST: usize = 20;
 
@@ -554,90 +637,35 @@ pub fn node(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
     }
     chosen.sort_unstable();
     let shown: HashSet<usize> = chosen.iter().copied().collect();
-    let mut rest: Vec<usize> = order.into_iter().filter(|i| !shown.contains(i)).collect();
+    let room = if total == 1 { ANSWER_CHARS } else { LIST_CHARS - LIST_CHARS / 5 };
+    let mut bodies = String::new();
+    let mut returned = 0;
+    let mut left_out = Vec::new();
+    for &i in &chosen {
+        let body = definition_text(cg, &nodes[i], symbol, boolean(args, "includeCode", false), room)?;
+        if returned > 0 && bodies.chars().count() + body.chars().count() > room {
+            left_out.push(i);
+        } else {
+            bodies.push_str(&body);
+            returned += 1;
+        }
+    }
+    let mut rest: Vec<usize> = left_out.into_iter().chain(order.into_iter().filter(|i| !shown.contains(i))).collect();
     let listed: Vec<usize> = rest.drain(..rest.len().min(MAX_NODE_LIST)).collect();
     let omitted = rest;
     let mut out = String::new();
     if total > 1 {
-        if chosen.len() == total {
+        if returned == total {
             out.push_str(&format!("Returning {total} in full — pick the one you need\n\n"));
         } else {
             out.push_str(&format!(
-                "**{total} definitions named \"{symbol}\"**\n\nReturning {} in full; {} more listed below\n\n",
-                chosen.len(),
-                total - chosen.len()
+                "**{total} definitions named \"{symbol}\"**\n\nReturning {returned} in full; {} more listed below\n\n",
+                total - returned
             ));
         }
     }
-    for &i in &chosen {
-        let n = &nodes[i];
-        // Upstream #1474: a file edited since its last sync has indexed ranges that no longer
-        // match its bytes, so a slice at them can be another symbol's code under this name.
-        let stale = is_file_stale_on_disk(cg, &n.file_path, None);
-        out.push_str(&format!(
-            "**{}** ({})\n\n**Location:** {}:{}{}\n",
-            n.name,
-            n.kind,
-            n.file_path,
-            n.start_line,
-            if stale { " — ⚠ as of the last index sync; the file has changed on disk since, so this line may be shifted" } else { "" }
-        ));
-        if let Some(sig) = &n.signature {
-            out.push_str(&format!("**Signature:** `{sig}`\n"));
-        }
-        if let Some(doc) = &n.docstring {
-            if doc.chars().count() < 200 {
-                out.push_str(doc);
-                out.push('\n');
-            }
-        }
-        if boolean(args, "includeCode", false) && stale {
-            out.push('\n');
-            out.push_str(&stale_node_body(cg, n));
-        } else if boolean(args, "includeCode", false) {
-            if let Some(code) = cg.get_code(&n.id)? {
-                out.push_str(&format!(
-                    "\n```{}\n{}\n```\n",
-                    n.language,
-                    number_lines(&code, n.start_line)
-                ));
-            }
-        } else {
-            for child in cg
-                .get_children(&n.id)?
-                .into_iter()
-                .filter(|c| !matches!(c.kind, NodeKind::Import | NodeKind::Export))
-            {
-                out.push_str(&format!("- {}\n", location(&child)));
-            }
-        }
-        for (label, incoming) in [("Callers", true), ("Callees", false)] {
-            let (rows, _) = cg.get_call_sites(&n.id, incoming, 10_000)?;
-            if !rows.is_empty() {
-                out.push_str(&format!("\n**{label}:**\n"));
-                for row in rows {
-                    let mut lines: Vec<u32> = if incoming {
-                        row.edges.iter().filter_map(|e| e.line).collect()
-                    } else {
-                        vec![row.node.start_line]
-                    };
-                    lines.sort_unstable();
-                    lines.dedup();
-                    let shown: Vec<String> = lines.iter().take(3).map(u32::to_string).collect();
-                    let mut detail = format!("{}:{}", row.node.file_path, shown.join(", "));
-                    if lines.len() > 3 {
-                        detail.push_str(&format!(", +{} more", lines.len() - 3));
-                    }
-                    if row.recursive {
-                        detail.push_str(", calls itself");
-                    }
-                    out.push_str(&format!("- {} ({detail})\n", row.node.name));
-                }
-            }
-        }
-        out.push('\n');
-    }
-    if !listed.is_empty() {
+    out.push_str(&bodies);
+    if let Some(&first) = listed.first() {
         out.push_str("**Other definitions**\n");
         for &i in &listed {
             let n = &nodes[i];
@@ -650,13 +678,143 @@ pub fn node(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
                 describe_omitted(&nodes, &omitted)
             ));
         }
-    }
-    if total > 1 && out.chars().count() > 15_000 {
-        let byte = out.char_indices().nth(15_000).map(|(i, _)| i).unwrap_or(out.len());
-        out.truncate(out[..byte].rfind('\n').unwrap_or(byte));
-        out.push_str("\n… [output truncated at 15000 characters; pass file and line for one definition]\n");
+        let n = &nodes[first];
+        out.push_str(&format!("One of them: codegraphV_node(symbol: {symbol:?}, file: {:?}, line: {}).\n", n.file_path, n.start_line));
     }
     Ok(ToolResult::text(out))
+}
+
+/// What `node` says of one definition: where it is, its source or its members, and what calls it and what it calls. A file edited since its last sync has indexed ranges that no longer match its bytes, so its body is never a slice at them (upstream #1474).
+/// @param cg: open project. @param n: the definition. @param symbol: the name asked for. @param code: whether to show the source. @param room: most characters.
+fn definition_text(cg: &CodeGraph, n: &Node, symbol: &str, code: bool, room: usize) -> Result<String> {
+    let stale = is_file_stale_on_disk(cg, &n.file_path, None);
+    let mut out = format!(
+        "**{}** ({})\n\n**Location:** {}:{}{}\n",
+        n.name,
+        n.kind,
+        n.file_path,
+        n.start_line,
+        if stale { " — ⚠ as of the last index sync; the file has changed on disk since, so this line may be shifted" } else { "" }
+    );
+    if let Some(sig) = &n.signature {
+        out.push_str(&format!("**Signature:** `{sig}`\n"));
+    }
+    if let Some(doc) = &n.docstring {
+        if doc.chars().count() < 200 {
+            out.push_str(doc);
+            out.push('\n');
+        }
+    }
+    let mut relations = String::new();
+    for (label, tool, incoming) in [("Callers", "callers", true), ("Callees", "callees", false)] {
+        let (mut rows, _) = cg.get_call_sites(&n.id, incoming, 10_000)?;
+        if rows.is_empty() {
+            continue;
+        }
+        let count = rows.len();
+        if count > MAX_NODE_RELATIONS {
+            rows.sort_by_cached_key(|row| relation_order(&row.node, &row.edges));
+            rows.truncate(MAX_NODE_RELATIONS);
+        }
+        relations.push_str(&format!("\n**{label}:**\n"));
+        for row in rows {
+            let mut lines: Vec<u32> = if incoming {
+                row.edges.iter().filter_map(|e| e.line).collect()
+            } else {
+                vec![row.node.start_line]
+            };
+            lines.sort_unstable();
+            lines.dedup();
+            let shown: Vec<String> = lines.iter().take(3).map(u32::to_string).collect();
+            let mut detail = format!("{}:{}", row.node.file_path, shown.join(", "));
+            if lines.len() > 3 {
+                detail.push_str(&format!(", +{} more", lines.len() - 3));
+            }
+            if row.recursive {
+                detail.push_str(", calls itself");
+            }
+            relations.push_str(&format!("- {} ({detail})\n", row.node.name));
+        }
+        if count > MAX_NODE_RELATIONS {
+            relations.push_str(&format!(
+                "- … +{} more: codegraphV_{tool}(symbol: {symbol:?}, file: {:?}, limit: 100, offset: {MAX_NODE_RELATIONS})\n",
+                count - MAX_NODE_RELATIONS,
+                n.file_path
+            ));
+        }
+    }
+    let room = room.saturating_sub(out.chars().count() + relations.chars().count() + 500);
+    let source = if code && !stale { cg.get_code(&n.id)?.map(|source| number_lines(&source, n.start_line)) } else { None };
+    match source {
+        _ if code && stale => {
+            out.push('\n');
+            out.push_str(&stale_node_body(cg, n));
+        }
+        Some(source) if source.chars().count() <= room => {
+            out.push_str(&format!("\n```{}\n{source}\n```\n", n.language));
+        }
+        Some(source) => {
+            let members = member_rows(cg, n)?;
+            out.push_str(&format!(
+                "\nLines {}–{} hold {} characters, more than one answer.",
+                n.start_line,
+                n.end_line,
+                source.chars().count()
+            ));
+            if members.is_empty() {
+                let mut used = 0;
+                let head: Vec<&str> = source
+                    .split('\n')
+                    .take_while(|line| {
+                        used += line.chars().count() + 1;
+                        used <= room
+                    })
+                    .collect();
+                if !head.is_empty() {
+                    out.push_str(&format!(" Its first lines:\n\n```{}\n{}\n```", n.language, head.join("\n")));
+                }
+                out.push_str(&format!("\nThe rest: codegraphV_node(file: {:?}, offset: {}).\n", n.file_path, n.start_line as usize + head.len()));
+            } else {
+                out.push_str(&format!(
+                    " Its members; the source from any line on: codegraphV_node(file: {:?}, offset: {}).\n",
+                    n.file_path, n.start_line
+                ));
+                push_within(&mut out, &members, room);
+            }
+        }
+        None if code => {}
+        None => push_within(&mut out, &member_rows(cg, n)?, room),
+    }
+    out.push_str(&relations);
+    out.push('\n');
+    Ok(out)
+}
+
+/// The members of a definition, a line each. @param cg: open project. @param n: the definition.
+fn member_rows(cg: &CodeGraph, n: &Node) -> Result<Vec<String>> {
+    let members = cg.get_children(&n.id)?.into_iter().filter(|c| !matches!(c.kind, NodeKind::Import | NodeKind::Export));
+    Ok(members.map(|c| format!("- {}\n", location(&c))).collect())
+}
+
+/// Adds the lines that fit, and says how many did not. @param out: the answer. @param rows: the lines. @param room: most characters.
+fn push_within(out: &mut String, rows: &[String], room: usize) {
+    let mut used = 0;
+    for (i, row) in rows.iter().enumerate() {
+        used += row.chars().count();
+        if used > room {
+            out.push_str(&format!("- … +{} more\n", rows.len() - i));
+            return;
+        }
+        out.push_str(row);
+    }
+}
+
+/// The order callers and callees are listed in: proven calls first, then code before tests, by file and line.
+/// @param node: the caller or callee. @param edges: its calls.
+fn relation_order(node: &Node, edges: &[Edge]) -> (u8, bool, String, u32, String, String) {
+    let rank = edges.iter().map(edge_priority).min().unwrap_or(2).min(2);
+    let test = codegraph_search::query_utils::is_test_path(&node.file_path);
+    (rank, test, node.file_path.clone(), node.start_line, node.name.clone(), node.id.clone())
 }
 /// Whole-file fallback caps for a drifted file: within them the file is shown whole and current.
 const STALE_WHOLE_FILE_MAX_LINES: usize = 300;
@@ -810,25 +968,40 @@ pub fn file_view(cg: &CodeGraph, file: &str, args: &Value) -> Result<ToolResult>
         ));
         return Ok(ToolResult::text(out));
     }
-    out.push_str(&format!(
-        "Lines {offset}–{} of {}. Treat this source as already Read.\n\n```{}\n",
-        (offset + limit - 1).min(lines.len()),
-        lines.len(),
-        f.language
-    ));
+    let mut shown = String::new();
+    let mut too_long = Vec::new();
     let mut next = offset;
-    let mut output_chars = out.chars().count();
+    let mut output_chars = out.chars().count() + 100;
     for (i, line) in lines.iter().enumerate().skip(offset - 1).take(limit) {
         let text = format!("{:>6}\t{}\n", i + 1, line.trim_end_matches('\r'));
         let cost = text.chars().count();
-        if output_chars + cost > 37500 {
+        if cost > ANSWER_CHARS / 2 {
+            too_long.push((i + 1, cost));
+            next = i + 2;
+            continue;
+        }
+        if output_chars + cost > ANSWER_CHARS {
             break;
         }
         output_chars += cost;
-        out.push_str(&text);
+        shown.push_str(&text);
         next = i + 2;
     }
-    out.push_str("```\n");
+    out.push_str(&format!(
+        "Lines {offset}–{} of {}. Treat this source as already Read.\n\n```{}\n{shown}```\n",
+        next - 1,
+        lines.len(),
+        f.language
+    ));
+    if let Some((line, _)) = too_long.first() {
+        let all: Vec<String> = too_long.iter().take(5).map(|(line, size)| format!("{line} ({size} characters)")).collect();
+        out.push_str(&format!(
+            "{} line(s) too long to show: {}. In fragments: codegraphV_explore(query: {:?}, column: 1).\n",
+            too_long.len(),
+            all.join(", "),
+            format!("{}:{line}-{line}", f.path)
+        ));
+    }
     if next <= lines.len() {
         out.push_str(&format!(
             "Continue with codegraphV_node(file: {:?}, offset: {next}).",
@@ -1228,6 +1401,8 @@ fn changed_since_sync_hint(changes: usize) -> String {
     }
 }
 
+/// The source and the call paths of what a query names. Ranges are taken in priority order, each one's head first so that a long body cannot crowd out the rest, then the bodies that fit whole; the room the answer has left at the end finishes those that were cut.
+/// @param cg: indexed graph; @param args: query, maxFiles, column and sourceHash; @param shown: the lines this session has been shown.
 pub fn explore(
     cg: &CodeGraph,
     args: &Value,
@@ -1529,11 +1704,13 @@ pub fn explore(
     let mut omitted = vec![];
     // Files edited since their last sync (upstream #1474), for the line-number caveat at the end.
     let mut drifted: Vec<String> = Vec::new();
+    let mut parts: Vec<(usize, SourcePart)> = Vec::new();
+    let mut sources = 0;
     for (index, (file, (mut nodes, focus))) in relevant.into_iter().enumerate() {
         // Reserve complete metadata, a continuation containing the path twice,
         // and the response footer before admitting a file. Source has its own budget.
         let notice_reserve = file.chars().count() * 3 + 800;
-        if index >= max_files || out.chars().count() + 1200 + notice_reserve + 1000 > budget.chars {
+        if index >= max_files || out.chars().count() + sources + 1200 + notice_reserve + 1000 > budget.chars {
             omitted.push(file);
             continue;
         }
@@ -1658,7 +1835,7 @@ pub fn explore(
                 .enumerate()
                 .map(|(i, l)| format!("{:>6}\t{}\n", i + 1, l.trim_end_matches('\r')).chars().count())
                 .sum();
-            let room = (budget.chars - 1000).saturating_sub(out.chars().count() + 32 + record.language.as_str().len() + notice_reserve);
+            let room = (budget.chars - 1000).saturating_sub(out.chars().count() + sources + 32 + record.language.as_str().len() + notice_reserve);
             if whole > budget.per_file || whole > room {
                 out.push_str(&format!("⚠ Changed on disk after the last index sync: source omitted, since its indexed line ranges no longer match its lines. Its current source: codegraphV_explore(query: \"{file}:1-{last}\").\n\n"));
                 continue;
@@ -1674,84 +1851,39 @@ pub fn explore(
         );
         let prefix = format!("{}:{file}:", cg.project_root());
         shown.retain(|old, _| !old.starts_with(&prefix) || old == &key);
-        let seen = shown.entry(key).or_default();
-        // Take ranges in priority order (each from its first line) until the budgets run out,
-        // then print what was taken in line order.
-        let mut taken = std::collections::BTreeMap::<u32, String>::new();
-        let mut used = 0;
+        let seen = shown.get(&key).filter(|_| !explicit_range).cloned().unwrap_or_default();
         let framing = 32 + record.language.as_str().len();
-        let room = (budget.chars - 1000).saturating_sub(out.chars().count() + framing + notice_reserve);
-        let mut next_missing: Option<u32> = None;
-        let mut oversized = std::collections::BTreeMap::new();
-        // Two passes: every range's head first, so one long body cannot crowd out the rest.
-        for (pass, &(start, end)) in [0, 1].iter().flat_map(|p| ranges.iter().map(move |r| (*p, r))) {
-            let stop = if pass == 0 { end.min(start + HEAD_LINES) } else { end };
-            for line_no in start..=stop {
-                if (!explicit_range && seen.contains(&line_no)) || taken.contains_key(&line_no) {
-                    continue;
-                }
-                let Some(line) = lines.get(line_no.saturating_sub(1) as usize) else {
-                    continue;
-                };
-                let text = format!("{line_no:>6}\t{}\n", line.trim_end_matches('\r'));
-                let cost = text.chars().count();
-                if cost > budget.per_file {
-                    // Retrying cannot fit this line either. Keep it out of `seen`,
-                    // report it explicitly, and allow the other definitions through.
-                    oversized.insert(line_no, cost);
-                    continue;
-                }
-                // Account for gap markers in the final line-sorted output. Inserting
-                // between two windows can remove a marker as well as add one.
-                let before = taken.range(..line_no).next_back().map(|(n, _)| *n);
-                let after = taken.range(line_no..).next().map(|(n, _)| *n);
-                let new_gaps = usize::from(before.is_some_and(|n| line_no > n + 1))
-                    + usize::from(after.is_some_and(|n| n > line_no + 1));
-                let old_gap = usize::from(before.zip(after).is_some_and(|(a, b)| b > a + 1));
-                let next_used = used + cost + new_gaps * 7 - old_gap * 7;
-                if next_used > budget.per_file || next_used > room {
-                    next_missing = Some(next_missing.map_or(line_no, |old| old.min(line_no)));
-                    break;
-                }
-                used = next_used;
-                taken.insert(line_no, text);
+        let room = (budget.chars - 1000).saturating_sub(out.chars().count() + sources + framing + notice_reserve);
+        let limit = budget.per_file.min(room);
+        let mut part = SourcePart {
+            fill: explicit_range || focus.is_empty(),
+            seen,
+            file,
+            key,
+            language: record.language.to_string(),
+            explicit_range,
+            ranges,
+            longest_line: budget.per_file,
+            taken: std::collections::BTreeMap::new(),
+            oversized: std::collections::BTreeMap::new(),
+            used: 0,
+            endless: false,
+            last,
+            source: String::new(),
+        };
+        for (start, end) in part.ranges.clone() {
+            part.take(&lines, start, end.min(start.saturating_add(HEAD_LINES)), limit);
+        }
+        part.complete(&lines, limit);
+        for (start, end) in part.ranges.clone() {
+            if part.fill || part.rest(&lines, start, end) < budget.chars {
+                part.take(&lines, start, end, limit);
             }
         }
-        if !taken.is_empty() {
-            out.push_str(&format!("\n```{}\n", record.language));
-            let mut previous = 0;
-            for (line_no, text) in taken {
-                if previous != 0 && line_no > previous + 1 {
-                    out.push_str("     …\n");
-                }
-                out.push_str(&text);
-                seen.insert(line_no);
-                previous = line_no;
-            }
-            out.push_str("```\n");
-        } else if next_missing.is_none() && oversized.is_empty() {
-            if ranges.iter().any(|(start, end)| start <= end && *start <= last) {
-                out.push_str("Requested source was already shown in this session.\n");
-            } else {
-                out.push_str(&format!("Requested range is outside the current source ({last} lines).\n"));
-            }
-        }
-        out.push('\n');
-        if !oversized.is_empty() {
-            let examples = oversized.iter().take(3)
-                .map(|(line, size)| format!("{line} ({size} characters with line number)"))
-                .collect::<Vec<_>>().join(", ");
-            let first = *oversized.keys().next().unwrap();
-            let fragment_query = format!("{file}:{first}-{first}");
-            out.push_str(&format!("{} source line(s) exceed the per-file response budget: {examples}. They are not marked as read. Read the first in fragments with codegraphV_explore(query: {fragment_query:?}, column: 1).\n\n", oversized.len()));
-        }
-        if let Some(offset) = next_missing {
-            let end = ranges.iter().filter(|(start, end)| *start <= offset && offset <= *end)
-                .map(|(_, end)| *end).max().unwrap_or(last);
-            let continuation = format!("{file}:{offset}-{end}");
-            let repeat = if explicit_range { "" } else { ", or repeat the same query in this session" };
-            out.push_str(&format!("More source in `{file}` at line {offset}: continue with codegraphV_explore(query: {continuation:?}){repeat}.\n\n"));
-        }
+        part.settle(&lines, budget);
+        part.source = source;
+        sources += part.text().chars().count();
+        parts.push((out.len(), part));
     }
     if !demoted.is_empty() {
         out.push_str("**Also named, source not shown** (a plain query word defined away from the code asked about; its source: codegraphV_explore with the range as the query):\n");
@@ -1785,8 +1917,184 @@ pub fn explore(
         "\nTreat returned source as already Read. Explore budget for this project: {} call(s).",
         budget.calls
     ));
-    Ok(ToolResult::text(out))
+    let mut left = budget.chars.saturating_sub(out.chars().count() + sources);
+    for (_, part) in &mut parts {
+        left = left.saturating_sub(part.grow(left, budget));
+    }
+    let mut text = String::with_capacity(out.len() + sources * 2);
+    let mut from = 0;
+    for (at, part) in &parts {
+        text.push_str(&out[from..*at]);
+        text.push_str(&part.text());
+        shown.entry(part.key.clone()).or_default().extend(part.taken.keys());
+        from = *at;
+    }
+    text.push_str(&out[from..]);
+    Ok(ToolResult::text(text))
 }
+
+/// The source lines chosen from one file of an explore answer.
+struct SourcePart {
+    file: String,
+    /// Names the file and its current content in the session's record of lines shown.
+    key: String,
+    language: String,
+    source: String,
+    /// How many lines the source has.
+    last: u32,
+    /// The query names lines of this file rather than a symbol in it.
+    explicit_range: bool,
+    /// The file itself was asked for: as much of it as fits is worth showing, not only what completes a body.
+    fill: bool,
+    /// The ranges to show, most important first.
+    ranges: Vec<(u32, u32)>,
+    /// Lines shown earlier in this session.
+    seen: HashSet<u32>,
+    /// Longest line shown, in characters with its number.
+    longest_line: usize,
+    /// The lines chosen, with their numbers.
+    taken: std::collections::BTreeMap<u32, String>,
+    /// Lines longer than `longest_line`, and their lengths.
+    oversized: std::collections::BTreeMap<u32, usize>,
+    /// Characters of the lines chosen, with the marks between them.
+    used: usize,
+    /// The first range not shown whole is longer than an answer of its own.
+    endless: bool,
+}
+
+/// The mark between two lines that do not follow one another.
+const GAP: &str = "     …\n";
+
+impl SourcePart {
+    /// Whether a line of a range is still to be shown. @param line_no: its number.
+    fn wants(&self, line_no: u32) -> bool {
+        !self.seen.contains(&line_no) && !self.taken.contains_key(&line_no) && !self.oversized.contains_key(&line_no)
+    }
+
+    /// Takes the lines `start` to `end` in order until `limit` characters are used, the marks between lines that do not follow one another counted. A line longer than any answer is noted and passed over, so that the definitions after it still come.
+    /// @param lines: the file's lines. @param start: first line. @param end: last line. @param limit: most characters of this file.
+    fn take(&mut self, lines: &[&str], start: u32, end: u32, limit: usize) {
+        for line_no in start..=end.min(lines.len() as u32) {
+            if !self.wants(line_no) {
+                continue;
+            }
+            let text = numbered(lines, line_no);
+            let cost = text.chars().count();
+            if cost > self.longest_line {
+                self.oversized.insert(line_no, cost);
+                continue;
+            }
+            let before = self.taken.range(..line_no).next_back().map(|(n, _)| *n);
+            let after = self.taken.range(line_no..).next().map(|(n, _)| *n);
+            let gap = GAP.chars().count();
+            let new_gaps = usize::from(before.is_some_and(|n| line_no > n + 1)) + usize::from(after.is_some_and(|n| n > line_no + 1));
+            let old_gap = usize::from(before.zip(after).is_some_and(|(a, b)| b > a + 1));
+            let next_used = self.used + cost + new_gaps * gap - old_gap * gap;
+            if next_used > limit {
+                break;
+            }
+            self.used = next_used;
+            self.taken.insert(line_no, text);
+        }
+    }
+
+    /// How many characters the lines of a range still to be shown take. @param lines: the file's lines. @param start: first line. @param end: last line.
+    fn rest(&self, lines: &[&str], start: u32, end: u32) -> usize {
+        (start..=end.min(self.last)).filter(|&n| self.wants(n)).map(|n| numbered(lines, n).chars().count()).sum()
+    }
+
+    /// Takes the rest of each range that then still fits, so that no body ends a few lines short.
+    /// @param lines: the file's lines. @param limit: most characters of this file.
+    fn complete(&mut self, lines: &[&str], limit: usize) {
+        for (start, end) in self.ranges.clone() {
+            if self.used + self.rest(lines, start, end) + GAP.len() <= limit {
+                self.take(lines, start, end, limit);
+            }
+        }
+    }
+
+    /// Shows more of the file with room the answer has left (a file with nothing shown yet also needs its fence): bodies that then are whole, all that fits of a file asked for as such, and of a body too long for that no more than a file's usual share.
+    /// Returns how much longer the text became. @param left: characters free in the answer. @param budget: the sizes of an answer.
+    fn grow(&mut self, left: usize, budget: ExploreBudget) -> usize {
+        if self.next_missing().is_none() {
+            return 0;
+        }
+        let source = std::mem::take(&mut self.source);
+        let lines: Vec<&str> = source.split('\n').collect();
+        let before = self.text().chars().count();
+        let limit = self.used + left.saturating_sub(32 + self.language.len());
+        self.complete(&lines, limit);
+        let limit = if self.fill { limit } else { limit.min(budget.per_file) };
+        for (start, end) in self.ranges.clone() {
+            self.take(&lines, start, end, limit);
+        }
+        self.settle(&lines, budget);
+        self.text().chars().count().saturating_sub(before)
+    }
+
+    /// Notes whether the first range not shown whole could be, in an answer of its own. @param lines: the file's lines. @param budget: the sizes of an answer.
+    fn settle(&mut self, lines: &[&str], budget: ExploreBudget) {
+        let missing = self.next_missing();
+        self.endless = !self.fill
+            && self.ranges.iter().any(|&(start, end)| missing.is_some_and(|n| start <= n && n <= end) && self.rest(lines, start, end) > budget.chars);
+    }
+
+    /// What the answer says of the file: its source, and what of it is not shown and how to get it.
+    fn text(&self) -> String {
+        let (file, last, next_missing) = (&self.file, self.last, self.next_missing());
+        let mut out = String::new();
+        if !self.taken.is_empty() {
+            out.push_str(&format!("\n```{}\n", self.language));
+            let mut previous = 0;
+            for (&line_no, text) in &self.taken {
+                if previous != 0 && line_no > previous + 1 {
+                    out.push_str(GAP);
+                }
+                out.push_str(text);
+                previous = line_no;
+            }
+            out.push_str("```\n");
+        } else if next_missing.is_none() && self.oversized.is_empty() {
+            if self.ranges.iter().any(|(start, end)| start <= end && *start <= last) {
+                out.push_str("Requested source was already shown in this session.\n");
+            } else {
+                out.push_str(&format!("Requested range is outside the current source ({last} lines).\n"));
+            }
+        }
+        out.push('\n');
+        if let Some(first) = self.oversized.keys().next() {
+            let examples = self.oversized.iter().take(3)
+                .map(|(line, size)| format!("{line} ({size} characters with line number)"))
+                .collect::<Vec<_>>().join(", ");
+            let fragment_query = format!("{file}:{first}-{first}");
+            out.push_str(&format!("{} source line(s) exceed the per-file response budget: {examples}. They are not marked as read. Read the first in fragments with codegraphV_explore(query: {fragment_query:?}, column: 1).\n\n", self.oversized.len()));
+        }
+        if let Some(offset) = next_missing {
+            let end = self.ranges.iter().filter(|(start, end)| *start <= offset && offset <= *end)
+                .map(|(_, end)| *end).max().unwrap_or(last);
+            let continuation = format!("{file}:{offset}-{end}");
+            if self.endless {
+                out.push_str(&format!("This definition in `{file}` goes on to line {end}, too long for one answer: name the members you need, or continue with codegraphV_explore(query: {continuation:?}).\n\n"));
+                return out;
+            }
+            let repeat = if self.explicit_range { "" } else { ", or repeat the same query in this session" };
+            out.push_str(&format!("More source in `{file}` at line {offset}: continue with codegraphV_explore(query: {continuation:?}){repeat}.\n\n"));
+        }
+        out
+    }
+
+    /// The first line of the ranges that is neither shown nor too long to be.
+    fn next_missing(&self) -> Option<u32> {
+        self.ranges.iter().filter_map(|&(start, end)| (start..=end.min(self.last)).find(|&n| self.wants(n))).min()
+    }
+}
+
+/// A source line as an answer shows it. @param lines: the file's lines. @param line_no: its number, from 1.
+fn numbered(lines: &[&str], line_no: u32) -> String {
+    let line = lines.get(line_no.saturating_sub(1) as usize).copied().unwrap_or_default();
+    format!("{line_no:>6}\t{}\n", line.trim_end_matches('\r'))
+}
+/// The indexed files. A list too long for one answer is counted by folder, unless `whole` is set, as the CLI does: its output goes to a terminal or a pipe.
 /// @param cg: open project. @param args: tool arguments.
 pub fn files(cg: &CodeGraph, args: &Value) -> Result<String> {
     let mut files = cg.get_files()?;
@@ -1815,6 +2123,8 @@ pub fn files(cg: &CodeGraph, args: &Value) -> Result<String> {
     let format = args["format"].as_str().unwrap_or("tree");
     let metadata = boolean(args, "includeMetadata", true);
     let max_depth = number(args, "maxDepth", usize::MAX, 1, usize::MAX);
+    let whole = args["whole"] == true;
+    let listed: Vec<(String, usize)> = files.iter().map(|f| (f.path.clone(), f.node_count as usize)).collect();
     if format == "package" {
         use crate::owning_package::{group_files_by_package, package_group_title, package_listing_title};
         let groups = group_files_by_package(cg.project_root(), &files, |f| f.path.as_str());
@@ -1832,6 +2142,15 @@ pub fn files(cg: &CodeGraph, args: &Value) -> Result<String> {
         }
         // Sections are separated by one blank line, with none after the last (upstream's join).
         out.pop();
+        if !whole && out.chars().count() > ANSWER_CHARS {
+            if groups.len() == 1 {
+                return Ok(files_by_folder(&listed, path));
+            }
+            let mut out = format!("**{}**, its files too many to list one by one:\n\n", package_listing_title(&groups));
+            let titles: Vec<String> = groups.iter().map(|g| format!("- {}\n", package_group_title(g))).collect();
+            push_within(&mut out, &titles, ANSWER_CHARS - 500);
+            return Ok(out);
+        }
         return Ok(out);
     }
     let mut out = format!("**Indexed Files ({} files)**\n\n", files.len());
@@ -1863,7 +2182,45 @@ pub fn files(cg: &CodeGraph, args: &Value) -> Result<String> {
             _ => out.push_str(&format!("{}{}{}\n", "  ".repeat(depth), f.path, suffix)),
         }
     }
+    if !whole && out.chars().count() > ANSWER_CHARS {
+        return Ok(files_by_folder(&listed, path));
+    }
     Ok(out)
+}
+
+/// A file list too long for one answer: the files of the folder asked for by name, and a line for each folder below it.
+/// @param files: each file, with its number of symbols. @param path: the folder asked for, empty for the whole project.
+fn files_by_folder(files: &[(String, usize)], path: &str) -> String {
+    let prefix = if path.is_empty() { String::new() } else { format!("{path}/") };
+    let (here, below): (Vec<_>, Vec<_>) = files
+        .iter()
+        .map(|(file, count)| (file.as_str(), *count))
+        .partition(|(file, _)| file.strip_prefix(&prefix).is_none_or(|rest| !rest.contains('/')));
+    let mut out = format!("**Indexed Files ({} files)**, too many to list one by one:\n\n", files.len());
+    if !here.is_empty() {
+        let mut names = String::new();
+        let mut shown = 0;
+        for (file, _) in &here {
+            let name = file.rsplit('/').next().unwrap_or(file);
+            if names.chars().count() + name.chars().count() > LIST_CHARS {
+                break;
+            }
+            names.push_str(if shown == 0 { "" } else { ", " });
+            names.push_str(name);
+            shown += 1;
+        }
+        out.push_str(&format!("- directly in {}/: {names}", if path.is_empty() { "." } else { path }));
+        if shown < here.len() {
+            out.push_str(&format!(", … +{} more; narrow them with codegraphV_files(pattern: \"**/<name>*\")", here.len() - shown));
+        }
+        out.push('\n');
+    }
+    out.push_str(&folder_rows(&below, LIST_CHARS));
+    if let Some((file, _)) = below.first() {
+        let folder = file.rsplit_once('/').map_or(".", |(folder, _)| folder);
+        out.push_str(&format!("\nThe files of one folder: codegraphV_files(path: {folder:?}).\n"));
+    }
+    out
 }
 /// @param cg: open project.
 pub fn status(cg: &CodeGraph) -> Result<Value> {
