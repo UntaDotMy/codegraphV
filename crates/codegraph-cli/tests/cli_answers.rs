@@ -68,6 +68,46 @@ fn cli_advice_names_cli_commands_not_mcp_tools() {
     assert!(!text.contains("codegraphV_"), "{text}");
 }
 
+/// @param answer: what a command printed. @param after: the words before the command it names next. @returns that command's arguments.
+fn named_next(answer: &str, after: &str) -> Vec<String> {
+    let (_, rest) = answer.split_once(after).unwrap_or_else(|| panic!("no {after:?} in: {answer}"));
+    let command = rest.split('`').nth(1).unwrap();
+    let words = command.strip_prefix("codegraphV ").unwrap_or_else(|| panic!("not a command: {command}"));
+    words.split(' ').map(|word| word.trim_matches('"').to_owned()).collect()
+}
+
+/// @param root: the project. @param home: the user's folder. @param args: a command that has to succeed. @returns what it prints.
+fn printed(root: &Path, home: &Path, args: &[String]) -> String {
+    let result = binary(root, home).args(args).output().unwrap();
+    assert!(result.status.success(), "{args:?}: {}{}", out(&result), String::from_utf8_lossy(&result.stderr));
+    out(&result)
+}
+
+#[test]
+fn the_command_an_answer_names_next_runs_and_goes_on_from_there() {
+    let (dir, home) = project();
+    let long = format!("export const wide = \"{}END\";\n", "x".repeat(60_000));
+    let many: String = (1..=3000).map(|n| format!("export const v{n} = {n}; // codegraphV_node\n")).collect();
+    std::fs::write(dir.path().join("wide.ts"), long).unwrap();
+    std::fs::write(dir.path().join("many.ts"), many).unwrap();
+    assert!(binary(dir.path(), home.path()).args(["sync"]).status().unwrap().success());
+    let (root, home) = (dir.path(), home.path());
+
+    let page = printed(root, home, &["node", "--file", "many.ts", "--limit", "10"].map(String::from));
+    assert!(page.contains("export const v10 = 10; // codegraphV_node\n"), "source is shown as it is: {page}");
+    assert!(printed(root, home, &named_next(&page, "Continue with")).contains("    11\texport const v11 = 11;"));
+
+    let whole = printed(root, home, &["explore", "wide.ts"].map(String::from));
+    let mut answer = printed(root, home, &named_next(&whole, "fragments with"));
+    let mut fragments = 1;
+    while !answer.contains("End of source line.") {
+        answer = printed(root, home, &named_next(&answer, "Next fragment:"));
+        fragments += 1;
+        assert!(fragments < 100, "the fragments do not end");
+    }
+    assert!(answer.contains("xEND\";"), "{answer}");
+}
+
 #[test]
 fn search_is_the_query_command_and_serve_is_listed() {
     let (dir, home) = project();

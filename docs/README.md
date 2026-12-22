@@ -2,18 +2,18 @@
 
 Status: current
 Owner role: Documentation
-Review date: 18 December 2026
+Review date: 22 December 2026
 
 ## Canonical user documentation
 
 - [`../README.md`](../README.md) — install, upgrade, uninstall, migration,
   CLI, MCP tools, configuration, privacy and the current accuracy
-  limitation. Current release: v0.0.16 (14 December 2026); release archives
-  are Windows x64, macOS x64 (Intel) and Linux x64 only.
-- [`../CHANGELOG.md`](../CHANGELOG.md) — unreleased codegraphV changes,
-  followed by inherited upstream history kept for provenance. The inherited
-  `Fixes` subsection and the numbered upstream entries are not codegraphV
-  releases.
+  limitation. Current release: v0.0.16 (14 December 2026); its archives are
+  Windows x64, macOS x64 (Intel) and Linux x64, and from the next release
+  also arm64 for each.
+- [`../CHANGELOG.md`](../CHANGELOG.md) — unreleased codegraphV changes, then
+  those that v0.0.16 and earlier already have, then the numbered history of
+  the original project, kept for provenance.
 - [`../release-notes/`](../release-notes/) — one file per codegraphV
   release, v0.0.1 through v0.0.16.
 - [`../CONTRIBUTING.md`](../CONTRIBUTING.md) and
@@ -27,14 +27,10 @@ Review date: 18 December 2026
 
 ## Site content
 
-[`../site/`](../site/) holds documentation-site content for codegraphV,
-with the codegraphV identity and routing
-(https://untadotmy.github.io/codegraphV/). The site is not currently
-published from this repository: GitHub Pages is not enabled for it, and
-the deploy workflow is manual-only, so merging site changes never
-triggers a deploy. Until Pages is enabled deliberately and the deploy
-workflow is run, the README above is the canonical documentation and the
-site must not be linked as the published codegraphV documentation.
+[`../site/`](../site/) is the source of the documentation site,
+https://untadotmy.github.io/codegraphV/. A push to `main` that changes
+`site/` or its deploy workflow publishes it, and the workflow can be run by
+hand. The README above is canonical where the two differ.
 
 ## Internal and historical material
 

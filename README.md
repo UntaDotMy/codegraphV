@@ -493,7 +493,8 @@ codegraphV migrate              move over from the original codegraph
 codegraphV unlock               remove a stale lock        codegraphV version  print the version
 ```
 
-`codegraphV <command> --help` lists each command's options.
+`codegraphV <command> --help` lists each command's options, and the
+[CLI page](https://untadotmy.github.io/codegraphV/reference/cli/) has them all, with the exit codes.
 
 `query`, `callers`, `callees`, `impact` and `explore` also accept `--exact`,
 which prints compact labelled facts instead of prose: a `!exact` header,
@@ -546,7 +547,7 @@ come with character pages and a source hash that detects edits between pages.
 | variable | effect |
 |---|---|
 | `CODEGRAPHV_NO_UPDATE_CHECK=1` / `DO_NOT_TRACK=1` | no daily release check |
-| `CODEGRAPHV_NO_PROMPT_HOOK=1` | the Claude Code / Codex CLI prompt hook prints nothing |
+| `CODEGRAPHV_NO_PROMPT_HOOK=1` or `CODEGRAPHV_PROMPT_HOOK=0` | the Claude Code / Codex CLI prompt hook prints nothing |
 | `CODEGRAPHV_WATCH_DEBOUNCE_MS` | file-watcher quiet window in ms (default 2000, accepted 100–60000; other values keep the default) |
 | `CODEGRAPHV_GUARD=0` | the Claude search guard allows everything |
 | `CODEGRAPHV_NO_WATCH=1` | no file watching in MCP sessions |
@@ -566,9 +567,35 @@ come with character pages and a source hash that detects edits between pages.
 | `CODEGRAPHV_NO_AUTO_SYNC=1` | CLI reads warn about staleness instead of auto-syncing first |
 | `CODEGRAPHV_AUTO_UPGRADE=1` | opt-in seamless auto-upgrade in a running server |
 | `CODEGRAPHV_PROMPT_HOOK_TIMEOUT_MS` | Claude prompt-hook budget in ms (100-5000) |
+| `CODEGRAPHV_GH`, `CODEGRAPHV_SKIP_ATTESTATION=1` | the GitHub CLI that verifies a download, and the override that installs without that check (see [Install](#install)) |
+| `CODEGRAPHV_NO_INSTALL_REFRESH=1` | `upgrade` leaves the agents' configuration as it is |
+| `CODEGRAPHV_CATCHUP_GATE_TIMEOUT_MS` | how long (ms) the first answer of a session waits for edits made while no session ran; after that they are read in the background (default 3000, `0` = always wait) |
+| `CODEGRAPHV_PROJECT_IDLE_TIMEOUT_MS` | how long (ms) another project opened with `projectPath` stays open unused (default 600000, `0` = for the whole session) |
+| `CODEGRAPHV_SYNTH_MIN_INTERVAL_MS` | the least time (ms) between two whole-graph passes for dynamic calls while files keep changing (1000 to 86400000; default: no least time) |
+| `CODEGRAPHV_FORCE_WATCH=1` | watch a project on a Windows drive under WSL (`/mnt/…`), which is off by default because it is slow there |
+| `CODEGRAPHV_MAX_DIR_WATCHES` | most folders to watch one by one where the system cannot watch a whole tree (default 50000) |
+| `CODEGRAPHV_VALUE_REFS=0` | index without the links from a constant to the code that reads it |
+| `CODEGRAPHV_WAL_HEAL_MB` | size in MB past which a write-ahead log a killed process left is cut back (default 64) |
+| `CODEGRAPHV_PI_GUARD_BLOCK=1` | the search guard in Pi blocks a search instead of only advising |
+| `CODEGRAPHV_DEBUG=1`, `CODEGRAPHV_SYNTH_TIMINGS=1` | diagnostics on standard error: what the engine does, and how long each indexing pass takes |
 
-A PHP project whose web server serves a subfolder can name it in `codegraph.json` at the
-project root, so an include built from `$_SERVER['DOCUMENT_ROOT']` links under that folder:
+The [configuration page](https://untadotmy.github.io/codegraphV/getting-started/configuration/#for-finding-a-fault-in-the-engine)
+also lists the switches that turn one optimization off to find a fault.
+
+A project needs no settings file. An optional `codegraph.json` at its root takes these keys; the
+[configuration page](https://untadotmy.github.io/codegraphV/getting-started/configuration/) has
+an example of each:
+
+| key | effect |
+|---|---|
+| `extensions` | reads files with another extension as a supported language: `{ ".tpl": "php" }` |
+| `exclude` | leaves out folders and files that Git tracks: `["static/"]` |
+| `include` | indexes source that `.gitignore` leaves out: `["Tools/"]` |
+| `includeIgnored` | indexes Git repositories inside ignored folders: `["packages/"]` |
+| `webRoot` | the folder a PHP project's web server serves |
+
+Run `codegraphV index` after a change to the first four. `webRoot` is for a PHP project whose web
+server serves a subfolder, so that an include built from `$_SERVER['DOCUMENT_ROOT']` links under it:
 
 ```json
 { "webRoot": "public" }
