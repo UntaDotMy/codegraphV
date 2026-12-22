@@ -245,13 +245,8 @@ fn normalize_name(s: &str) -> String {
         .collect()
 }
 
-/// Shortlist the runtime targets a dispatch key could reach.
-///
-/// Exact conventional names first (`save` → `onSave` / `handleSave`;
-/// `CreateCmd` → `CreateCmdHandler`), then FTS, with a normalized-containment
-/// post-filter — a shortlist that is mostly wrong is worse than none. Symbols
-/// the caller already named sort first and are marked. A key too short or too
-/// common to narrow down returns no candidates and a note saying so.
+/// Shortlist the runtime targets a dispatch key could reach. Exact conventional names first (`save` → `onSave` / `handleSave`; `CreateCmd` → `CreateCmdHandler`), then FTS, with a normalized-containment post-filter — a shortlist that is mostly wrong is worse than none. Symbols the caller already named sort first and are marked. A key too short or too common to narrow down returns no candidates and a note saying so.
+/// @param graph: the graph to search; @param key: the dispatch key; @param key_is_type: whether the key is a type; @param named: the symbols the question names, by id; @param self_id: the dispatching symbol, never a candidate.
 pub fn shortlist_boundary_candidates<G: BoundaryGraph>(
     graph: &G,
     key: &str,
@@ -337,7 +332,7 @@ pub fn shortlist_boundary_candidates<G: BoundaryGraph>(
     let is_named = |n: &Node| named.contains_key(&n.id) || named_names.contains(n.name.as_str());
 
     cands.retain(|n| n.kind == NodeKind::Class || !class_keys.contains(&format!("{}|{}", n.name, n.file_path)));
-    cands.sort_by(|a, b| is_named(b).cmp(&is_named(a)));
+    cands.sort_by_key(|n| std::cmp::Reverse(is_named(n)));
     cands.truncate(MAX_CANDIDATES);
 
     let candidates = cands

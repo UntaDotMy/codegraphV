@@ -607,6 +607,7 @@ impl<'t> Walker<'t> {
         walked
     }
 
+    /// @param node: the import statement.
     fn extract_import(&mut self, node: Node<'t>) {
         let import_text = self.text(node).trim().to_string();
         let imports_kind = edge_kind_index("imports").unwrap();
@@ -653,7 +654,7 @@ impl<'t> Walker<'t> {
                 if local.is_empty() {
                     continue;
                 }
-                self.push_ref_at(parent, &local.to_string(), imports_kind, name_node);
+                self.push_ref_at(parent, local, imports_kind, name_node);
             }
             return;
         }

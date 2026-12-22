@@ -114,9 +114,12 @@ pub fn is_lua_require_ref(r: &UnresolvedRef) -> bool {
 #[derive(Default)]
 struct ImportPathMemo(RefCell<HashMap<String, Option<String>>>);
 #[derive(Default)]
-struct CobolCopybookIndex(RefCell<Option<Rc<HashMap<String, Vec<String>>>>>);
+struct CobolCopybookIndex(RefCell<Option<Rc<FilesByName>>>);
 #[derive(Default)]
-struct LuaBasenameIndex(RefCell<Option<Rc<HashMap<String, Vec<String>>>>>);
+struct LuaBasenameIndex(RefCell<Option<Rc<FilesByName>>>);
+
+/// The files that have a name.
+type FilesByName = HashMap<String, Vec<String>>;
 
 /// Basename → file-paths index for Lua/Luau require resolution, in `get_all_files` order.
 pub fn lua_basename_index(ctx: &Ctx) -> Rc<HashMap<String, Vec<String>>> {

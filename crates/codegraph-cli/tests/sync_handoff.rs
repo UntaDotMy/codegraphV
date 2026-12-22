@@ -272,7 +272,8 @@ fn init_on_an_indexed_project_hands_off_too() {
 /// once on the held lock exactly as today.
 #[test]
 fn any_other_reply_falls_back_to_the_local_sync() {
-    let replies: Vec<(&str, fn(&Value) -> Option<Value>)> = vec![
+    type Reply = (&'static str, fn(&Value) -> Option<Value>);
+    let replies: Vec<Reply> = vec![
         ("method not found", |id| {
             Some(
                 json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}}),

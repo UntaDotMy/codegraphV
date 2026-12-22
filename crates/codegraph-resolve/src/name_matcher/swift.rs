@@ -228,6 +228,7 @@ fn swift_type_closure(type_name: &str, ctx: &Ctx) -> HashSet<String> {
 }
 
 /// Of several same-named members, the ones on the nearest enclosing type or supertype.
+/// @param candidates: the members; @param r: the reference; @param ctx: the resolver's context.
 pub fn nearest_swift_members(candidates: &[NodeRef], r: &UnresolvedRef, ctx: &Ctx) -> Vec<NodeRef> {
     let hierarchy: HashMap<String, u32> = swift_hierarchy_at(r, ctx).iter().cloned().collect();
     let depth_of = |n: &Node| -> Option<u32> {
@@ -242,7 +243,7 @@ pub fn nearest_swift_members(candidates: &[NodeRef], r: &UnresolvedRef, ctx: &Ct
         return candidates.to_vec();
     }
     let nearest = depths.into_iter().min().unwrap_or(0);
-    candidates.iter().filter(|n| depth_of(n).map_or(true, |d| d == nearest)).cloned().collect()
+    candidates.iter().filter(|n| depth_of(n).is_none_or(|d| d == nearest)).cloned().collect()
 }
 
 /// The last `::` / `.` separated segment of an owner path.

@@ -1,4 +1,5 @@
 //! An agent's MCP connection survives the codegraphV binary being replaced under it (DEV-121).
+#[path = "common/spawn.rs"]
 mod common;
 
 use serde_json::{json, Value};

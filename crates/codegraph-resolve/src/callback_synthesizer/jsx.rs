@@ -30,9 +30,8 @@ fn is_jsx_child_kind(k: NodeKind) -> bool {
     JSX_CHILD_KINDS.contains(&k)
 }
 
-/// Whether a JSX tag can render `node` (`jsxChild`): a script's component, function or class named
-/// with a tag's capital, or any component.
-#[allow(dead_code)]
+/// Whether a JSX tag can render a node (`jsxChild`): a script's component, function or class named with a tag's capital, or any component.
+/// @param kind: the node's kind; @param name: its name; @param language: its language.
 pub fn is_jsx_child_candidate(kind: NodeKind, name: &str, language: Language) -> bool {
     is_jsx_child_kind(kind)
         && JS_FAMILY.contains(&language)
@@ -309,8 +308,8 @@ enum Owns {
     File,
 }
 
-/// Phase 5: React JSX child rendering — link each parent component/function/value → every
-/// capitalized JSX child it renders.
+/// Edges from each component, function or value to every JSX child with a capital that it renders.
+/// @param ctx: the resolver's context.
 pub fn react_jsx_child_edges(ctx: &Ctx) -> Vec<Edge> {
     let mut edges = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -519,8 +518,7 @@ pub fn react_jsx_child_edges(ctx: &Ctx) -> Vec<Edge> {
                 }
                 let mut child = jsx_child(&scope, name, &imports_of);
                 if let Some(c) = child.take() {
-                    if let Some(own) = owns.get(&parent.id) {
-                        let _ = own;
+                    if owns.contains_key(&parent.id) {
                         // A tag the file or a top-level value holds (#2587): a name its own lines
                         // declare, or one the file destructures at its top, is that local.
                         if (names.bare.contains(name) && own_lines_bind(name, &names.src)) || destructured_at_top(name) {

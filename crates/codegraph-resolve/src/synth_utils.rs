@@ -68,7 +68,7 @@ fn kept_by_line(
     if nodes.len() < KEEP_FROM_NODES {
         return enclosing_scan(nodes, line, accept);
     }
-    /// @param kept: cached answers by node list.
+    // @param kept: cached answers by node list.
     let answer = |kept: &mut HashMap<usize, KeptByLine>| kept_answer(kept, nodes, line, accept);
     cache.with_borrow_mut(answer)
 }
@@ -87,17 +87,15 @@ fn kept_answer(kept: &mut HashMap<usize, KeptByLine>, nodes: &NodeList, line: u3
             kept.remove(&kept_key);
         }
     }
-    if !kept.contains_key(&key) {
-        kept.insert(key, KeptByLine { list: Rc::downgrade(nodes), by_line: HashMap::new() });
-    }
+    kept.entry(key).or_insert_with(|| KeptByLine { list: Rc::downgrade(nodes), by_line: HashMap::new() });
     let entry = kept.get_mut(&key).unwrap();
     if !entry.list.ptr_eq(&Rc::downgrade(nodes)) {
         *entry = KeptByLine { list: Rc::downgrade(nodes), by_line: HashMap::new() };
     }
-    if !entry.by_line.contains_key(&line) {
-        let answer = enclosing_scan(nodes, line, accept);
-        entry.by_line.insert(line, answer);
-    }
+    entry.by_line.entry(line).or_insert_with(|| {
+        
+        enclosing_scan(nodes, line, accept)
+    });
     entry.by_line.get(&line).unwrap().clone()
 }
 

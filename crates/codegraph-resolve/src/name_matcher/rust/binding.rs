@@ -332,9 +332,8 @@ fn rust_written_qualifier(code: &str, offset: usize) -> Vec<String> {
     segs
 }
 
-/// Kinds a Rust path to a module's item names: a module-level `pub const` or `static` (extracted
-/// as a variable) too. Never a method. The module's own items only ([`rust_declared_items`]), so
-/// never an impl's `const`.
+/// Kinds a Rust path to a module's item names: a module-level `pub const` or `static` (extracted as a variable) too. Never a method. The module's own items only (`rust_declared_items`), so never an impl's `const`.
+/// @param kind: the kind.
 fn is_path_item_kind(kind: NodeKind) -> bool {
     matches!(
         kind,
@@ -351,19 +350,8 @@ fn is_path_item_kind(kind: NodeKind) -> bool {
 
 memo_map!(RustPathTargetsMemo, String, Option<String>);
 
-/// The item a Rust path written in `r`'s file names — `crate::util::take`, `super::Item` (from an
-/// inline `mod tests { }` too), `util::take` through a module a `use` binds (one in the function
-/// first) or a glob brings in (`use super::*`), a project crate's by its name — walking the modules as Rust does from the one the path is written in
-/// ([`rust_walk_modules`]), else, as a 2015 path, from its crate's root, to what the last module
-/// declares, passes on (`pub use`) or globs in ([`rust_module_items`]): a function, a type, a
-/// trait, a module-level `const` or `static` — and in a `use`, an enum's variant.
-///
-/// A call through a type its path or a `use` names (`sim::items::ItemPool::for_def`,
-/// `ItemPool::for_def` under `use sim::items::ItemPool`) is that type's own function or variant
-/// ([`rust_type_member`]). A type the module declares itself, `Self`, and a type's path in any
-/// other position stay unresolved here. `None` when the path names no module the project holds, or
-/// one that holds nothing by that name — and for one whose head a `use` takes from the standard
-/// library (`fs::read` under `use std::fs;`), whatever module of that name the project has.
+/// The item a Rust path written in `r`'s file names — `crate::util::take`, `super::Item` (from an inline `mod tests { }` too), `util::take` through a module a `use` binds (one in the function first) or a glob brings in (`use super::*`), a project crate's by its name — walking the modules as Rust does from the one the path is written in ([`rust_walk_modules`]), else, as a 2015 path, from its crate's root, to what the last module declares, passes on (`pub use`) or globs in (`rust_module_items`): a function, a type, a trait, a module-level `const` or `static` — and in a `use`, an enum's variant. A call through a type its path or a `use` names (`sim::items::ItemPool::for_def`, `ItemPool::for_def` under `use sim::items::ItemPool`) is that type's own function or variant (`rust_type_member`). A type the module declares itself, `Self`, and a type's path in any other position stay unresolved here. `None` when the path names no module the project holds, or one that holds nothing by that name — and for one whose head a `use` takes from the standard library (`fs::read` under `use std::fs;`), whatever module of that name the project has.
+/// @param r: the reference; @param ctx: the resolver's context.
 pub fn rust_path_target(r: &UnresolvedRef, ctx: &Ctx) -> Option<Rc<Node>> {
     let written = r
         .reference_name

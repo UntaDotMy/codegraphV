@@ -184,8 +184,8 @@ fn lexical_normalize(p: &Path) -> PathBuf {
     out
 }
 
+/// The root of the indexed project around `path`; one with a wildcard (`src/*.ts`) counts as the folder that holds it. @param path: the file, folder or pattern.
 fn find_root(path: &Path) -> Option<String> {
-    // A path with a wildcard (`src/*.ts`) starts its walk at the folder that holds it.
     let mut start = path.to_path_buf();
     while start.file_name().is_some_and(|n| n.to_string_lossy().contains(['*', '?', '['])) {
         start.pop();
@@ -214,11 +214,12 @@ fn glob_matcher(globs: &[String]) -> Option<globset::GlobSet> {
 
 impl Guard {
     /// The read-only index at `root` and its file list; None when it cannot be read.
+    /// @param root: the project's folder.
     fn index(&mut self, root: &str) -> Option<&(Store, Vec<String>)> {
         self.stores
             .entry(root.to_owned())
             .or_insert_with(|| {
-                let store = Store::open(database_path(Path::new(root)), DbOpenOptions { read_only: true, ..Default::default() }).ok()?;
+                let store = Store::open(database_path(Path::new(root)), DbOpenOptions { read_only: true }).ok()?;
                 // Mid-rebuild the index is half-built and holding it would block the file the
                 // rebuild replaces: allow, as the prompt hook stays out.
                 if store.get_metadata("index_state").ok().flatten().as_deref() == Some("indexing") {
@@ -1065,6 +1066,7 @@ impl Guard {
         self.check_search(pattern, scopes, globs, exts)
     }
 
+    /// @param command: the shell command; @param cwd: the folder it runs in.
     fn check_shell(&mut self, command: &str, cwd: &Path) -> Result<(), Deny> {
         let vars = expanded_vars(command);
         let mut all = Vec::new();
@@ -1096,7 +1098,7 @@ impl Guard {
                     // `find … | xargs grep sym`, `gci -r | sls sym`: searching the listed files.
                     // Directly after the listing, `ls | grep sym` filters names; `ls | grep -r sym`
                     // reads the folder, and a stage in between (`| xargs cat |`) may read the files.
-                    self.check_shell_search(s.pattern.as_deref(), &vars, &[eff.clone()], &[], &[])?;
+                    self.check_shell_search(s.pattern.as_deref(), &vars, std::slice::from_ref(&eff), &[], &[])?;
                 }
                 continue;
             }
@@ -1123,7 +1125,7 @@ impl Guard {
                 continue;
             }
             if INTERPRETERS.contains(&n) && inline_code(&args).is_some_and(|code| WALK_CODE.is_match(&code)) {
-                self.check_search(None, &[eff.clone()], &[], &[])?;
+                self.check_search(None, std::slice::from_ref(&eff), &[], &[])?;
             }
         }
         Ok(())

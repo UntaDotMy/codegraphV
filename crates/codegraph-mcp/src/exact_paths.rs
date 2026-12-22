@@ -2,7 +2,7 @@
 //! relevant named source-target pair under a deterministic cap.
 use crate::exact::{
     best_proximity, edge_label, named_symbols, node_s, question_tokens, shortest_call_path,
-    NamedSymbol, Result,
+    CallPath, NamedSymbol, Result,
 };
 use codegraph_core::CodeGraph;
 use codegraph_types::*;
@@ -17,7 +17,7 @@ struct PairPath {
     span: usize,
     order: (usize, usize),
     ends: (usize, usize),
-    steps: Vec<(Node, Option<String>)>,
+    steps: CallPath,
 }
 
 /// @param cg: indexed graph; @param from: source symbol; @param to: target symbol; @param wide: follow context edges when true.
@@ -26,7 +26,7 @@ fn directed_path(
     from: &NamedSymbol,
     to: &NamedSymbol,
     wide: bool,
-) -> Result<Option<Vec<(Node, Option<String>)>>> {
+) -> Result<Option<CallPath>> {
     let targets: HashSet<String> = to.nodes.iter().map(|n| n.id.clone()).collect();
     let mut sources = from.nodes.clone();
     sources.sort_by(|x, y| {

@@ -930,14 +930,6 @@ static bool scan_float_with_separator(TSLexer *lexer) {
   return true;
 }
 
-static inline void debug_indents(Scanner *scanner) {
-  LOG("    indents(%d): ", scanner->indents.size);
-  for (unsigned i = 0; i < scanner->indents.size; i++) {
-    LOG("%d ", scanner->indents.contents[i]);
-  }
-  LOG("\n");
-}
-
 static bool scan_impl(void *payload, TSLexer *lexer,
                       const bool *valid_symbols);
 
@@ -1047,7 +1039,7 @@ static bool scan_impl(void *payload, TSLexer *lexer,
       }
     }
     if (scanner->indents.size > 0) {
-      array_pop(&scanner->indents);
+      (void)array_pop(&scanner->indents);
     }
     lexer->result_symbol = COMMA_OUTDENT;
     return true;
@@ -1068,7 +1060,7 @@ static bool scan_impl(void *payload, TSLexer *lexer,
     if (is_case_clause_intro(lexer)) {
       return false;
     }
-    array_pop(&scanner->indents);
+    (void)array_pop(&scanner->indents);
     LOG("    pop\n");
     LOG("    OUTDENT (same-width case region, cascade)\n");
     lexer->result_symbol = OUTDENT;
@@ -1096,7 +1088,7 @@ static bool scan_impl(void *payload, TSLexer *lexer,
       )
   ) {
     if (scanner->indents.size > 0) {
-        array_pop(&scanner->indents);
+        (void)array_pop(&scanner->indents);
     }
     LOG("    pop\n");
     LOG("    OUTDENT\n");
@@ -1265,7 +1257,7 @@ static bool scan_impl(void *payload, TSLexer *lexer,
       return false;
     }
     if (scanner->indents.size > 0) {
-      array_pop(&scanner->indents);
+      (void)array_pop(&scanner->indents);
     }
     LOG("    pop\n");
     LOG("    OUTDENT\n");
@@ -1569,7 +1561,7 @@ static bool scan_impl(void *payload, TSLexer *lexer,
           word_in(word, block_closing_words,
                   sizeof(block_closing_words) / sizeof(block_closing_words[0]))) {
         if (scanner->indents.size > 0) {
-          array_pop(&scanner->indents);
+          (void)array_pop(&scanner->indents);
         }
         LOG("    pop\n");
         LOG("    OUTDENT (mid-line closing keyword)\n");

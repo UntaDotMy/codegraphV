@@ -237,6 +237,7 @@ pub fn js_round(x: f64) -> f64 {
 }
 
 /// Split `budget.max_output_chars` across ranked candidates in proportion to relevance.
+/// @param candidates: the files with their relevance and size; @param budget: the answer's limits; @param max_files: how many files may be shown.
 pub fn allocate_explore_budget(
     candidates: &[AllocationCandidate],
     budget: &ExploreOutputBudget,
@@ -267,7 +268,7 @@ pub fn allocate_explore_budget(
         weights.insert(&c.path, if c.pinned { js_max2(js_max2(r, top_raw), 1.0) } else { r });
     }
     let top_weight = js_max(dedup_values(candidates, |c| weights[c.path.as_str()]));
-    if !(top_weight > 0.0) {
+    if top_weight.is_nan() || top_weight <= 0.0 {
         return ExploreAllocation::default();
     }
     let weight = |c: &AllocationCandidate| weights.get(c.path.as_str()).copied().unwrap_or(0.0);

@@ -22,12 +22,8 @@ use codegraph_jsre::re;
 use codegraph_types::{Language, NodeKind, ReferenceKind};
 use std::collections::HashSet;
 
-/// A C# method group through a receiver, `worker.Run` in `Task.Run(worker.Run)` or `Action later =
-/// worker.Run;` (upstream #2906): the method of the type the receiver's declaration gives it (a
-/// local, a parameter, a field, a property), or of the type the receiver names (`Worker.Run`, a
-/// static method). None when the receiver can't be typed, is typed by a keyword type (its methods
-/// are .NET's), or the type has no method of that name: a property read (`person.Name`) is captured
-/// the same way and links nothing.
+/// A C# method group through a receiver, `worker.Run` in `Task.Run(worker.Run)` or `Action later = worker.Run;` (upstream #2906): the method of the type the receiver's declaration gives it (a local, a parameter, a field, a property), or of the type the receiver names (`Worker.Run`, a static method). None when the receiver can't be typed, is typed by a keyword type (its methods are .NET's), or the type has no method of that name: a property read (`person.Name`) is captured the same way and links nothing.
+/// @param receiver: the receiver as written; @param member: the member's name; @param r: the reference; @param ctx: the resolver's context.
 fn match_csharp_method_group(receiver: &str, member: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     // Most such values are a property or an enum member (`x.Name`, `StringComparison.Ordinal`): no
     // project method has the name, so there is no receiver to type.
@@ -43,11 +39,12 @@ fn match_csharp_method_group(receiver: &str, member: &str, r: &UnresolvedRef, ct
         ty = Some(receiver.to_string());
     }
     let ty = ty.filter(|t| !t.starts_with(|c: char| c.is_ascii_lowercase()))?;
-    let found = resolve_method_on_type(&ty, member, r, ctx, 0.9, ResolvedBy::FunctionRef, None, 0)?;
+    let found = resolve_method_on_type(&ty, member, r, ctx, (0.9, ResolvedBy::FunctionRef), None, 0)?;
     let target = ctx.node_by_id(&found.target_node_id)?;
     (target.kind == NodeKind::Method && target.id != r.from_node_id).then_some(found)
 }
 
+/// @param r: the reference; @param ctx: the resolver's context.
 pub fn match_member_function_ref(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     let dot = r.reference_name.rfind('.')?;
     let receiver = &r.reference_name[..dot];
@@ -107,7 +104,7 @@ pub fn match_member_function_ref(r: &UnresolvedRef, ctx: &Ctx) -> Option<Resolve
         let mut decl = GoReceiverDecl::default();
         let ty = infer_local_receiver_type(receiver, r, ctx, Some(&mut decl));
         match &decl.asserted {
-            Tri::Value(a) => return resolve_method_on_type(&a.name, member, r, ctx, 0.9, ResolvedBy::FunctionRef, Some(&a.dir), 0),
+            Tri::Value(a) => return resolve_method_on_type(&a.name, member, r, ctx, (0.9, ResolvedBy::FunctionRef), Some(&a.dir), 0),
             Tri::Null => return None,
             Tri::Undefined => {}
         }
@@ -124,7 +121,7 @@ pub fn match_member_function_ref(r: &UnresolvedRef, ctx: &Ctx) -> Option<Resolve
         }
         if let Some(ty) = ty {
             let pkg = go_declared_type_package(decl.raw.as_deref(), decl.file.as_deref().unwrap_or(&r.file_path), ctx);
-            return resolve_method_on_type(&ty, member, r, ctx, 0.9, ResolvedBy::FunctionRef, pkg.as_deref(), 0);
+            return resolve_method_on_type(&ty, member, r, ctx, (0.9, ResolvedBy::FunctionRef), pkg.as_deref(), 0);
         }
         let types: Vec<NodeRef> = ctx
             .get_nodes_by_name(receiver)
@@ -133,7 +130,7 @@ pub fn match_member_function_ref(r: &UnresolvedRef, ctx: &Ctx) -> Option<Resolve
             .cloned()
             .collect();
         if !types.is_empty() {
-            return if types.len() == 1 { resolve_method_on_type(receiver, member, r, ctx, 0.9, ResolvedBy::FunctionRef, None, 0) } else { None };
+            return if types.len() == 1 { resolve_method_on_type(receiver, member, r, ctx, (0.9, ResolvedBy::FunctionRef), None, 0) } else { None };
         }
     } else {
         let mut classes: Vec<NodeRef> = ctx
@@ -142,7 +139,7 @@ pub fn match_member_function_ref(r: &UnresolvedRef, ctx: &Ctx) -> Option<Resolve
             .filter(|n| n.kind == NodeKind::Class && n.start_line <= r.line && n.end_line >= r.line)
             .cloned()
             .collect();
-        classes.sort_by(|a, b| b.start_line.cmp(&a.start_line));
+        classes.sort_by_key(|class| std::cmp::Reverse(class.start_line));
         let owner = classes.into_iter().next();
         let mut ty: Option<String>;
         if receiver == "self" || receiver == "cls" {

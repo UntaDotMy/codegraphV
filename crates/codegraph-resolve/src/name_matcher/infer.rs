@@ -6,7 +6,6 @@ use super::go::scope::go_redeclared;
 use super::go::{
     go_asserted_local_type, go_local_decl, go_named_type, go_scope_index, go_written_type, GoProjectType,
 };
-use super::js_imports::*;
 use super::js_scope::js_called_require_tail;
 use super::js_store::{enclosing_scope_start_line, has_parameter_binding, import_shadowed_at};
 use super::reach::{anonymous_depth, is_anonymous_class, is_lexically_reachable};
@@ -51,15 +50,14 @@ pub(super) const NON_TYPE_RECEIVER_TOKENS: [&str; 16] = [
 ];
 
 /// The type name an inferred type reads as (`Foo<T>*` → `Foo`, `a.b.Foo` → `Foo`), or none for a keyword.
+/// @param raw: the type as written.
 pub fn normalize_inferred_type_name(raw: &str) -> Option<String> {
     let cleaned =
         re!(r"[&*]", "g").replace_all_str(&re!(r"<[^>]*>", "g").replace_all_str(raw, ""), "");
     let cleaned = codegraph_types::jscompat::js_trim(&cleaned);
     let seg = re!(r"[.:]+")
         .split(cleaned)
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .last()?;
+        .into_iter().rfind(|s| !s.is_empty())?;
     if NON_TYPE_RECEIVER_TOKENS.contains(&seg) {
         None
     } else {
@@ -578,6 +576,7 @@ pub fn infer_local_receiver_type(
         )
     });
     let last_raw: RefCell<Option<String>> = RefCell::new(None);
+    // @param i: the line, counted from 0.
     let match_line = |i: usize| -> Option<String> {
         let line = lines.get(i)?;
         if line.is_empty()
@@ -591,6 +590,7 @@ pub fn infer_local_receiver_type(
         if line.len() > 10_000 && utf16_len(line) > 10_000 {
             return None;
         }
+        // @param t: the type as written.
         let accept = |t: &str| -> Option<String> {
             let mut ty = if r.language == Language::Java {
                 super::java_receiver::java_type_name(t)
@@ -604,9 +604,8 @@ pub fn infer_local_receiver_type(
                     }
                 }
             }
-            ty.map(|ty| {
+            ty.inspect(|_ty| {
                 *last_raw.borrow_mut() = Some(t.to_string());
-                ty
             })
         };
         for re in patterns.iter() {
@@ -862,8 +861,8 @@ pub fn infer_java_field_receiver_type(
     infer_java_field_receiver_type_at(receiver_name, r, ctx, 0)
 }
 
-/// [`infer_java_field_receiver_type`], `depth` Kotlin aliases (`val a = b`) in: handed on so a
-/// property's initializer goes on counting where the caller stopped.
+/// [`infer_java_field_receiver_type`], `depth` Kotlin aliases (`val a = b`) in: handed on so a property's initializer goes on counting where the caller stopped.
+/// @param receiver_name: the receiver as written; @param r: the reference; @param ctx: the resolver's context; @param depth: how many steps deep the reading is; it stops past a few.
 pub fn infer_java_field_receiver_type_at(
     receiver_name: &str,
     r: &UnresolvedRef,
@@ -886,7 +885,7 @@ pub fn infer_java_field_receiver_type_at(
             && n.end_line >= r.line
             && enclosing
                 .as_ref()
-                .map_or(true, |e| n.start_line >= e.start_line)
+                .is_none_or(|e| n.start_line >= e.start_line)
         {
             enclosing = Some(n.clone());
         }
@@ -922,7 +921,7 @@ pub fn infer_java_field_receiver_type_at(
                 && n.end_line >= r.line
                 && outer
                     .as_ref()
-                    .map_or(true, |o| n.start_line >= o.start_line)
+                    .is_none_or(|o| n.start_line >= o.start_line)
             {
                 outer = Some(n.clone());
             }
@@ -961,10 +960,8 @@ pub fn infer_java_field_receiver_type_at(
     field_signature_type(field?)
 }
 
-/// The declared type of a Java/Kotlin field node, read from its signature ("<TypeName> <fieldName>",
-/// set by the extractor): generics, a dotted package and array/varargs markers stripped — for Java,
-/// in `java_type_name`'s form, which keeps a written package and outer class. `None` for a primitive
-/// or a field without a signature.
+/// The declared type of a Java/Kotlin field node, read from its signature (`<TypeName> <fieldName>`, set by the extractor): generics, a dotted package and array/varargs markers stripped — for Java, in `java_type_name`'s form, which keeps a written package and outer class. `None` for a primitive or a field without a signature.
+/// @param field: the field.
 pub fn field_signature_type(field: &Node) -> Option<String> {
     let sig = field.signature.as_ref()?;
     let before = &sig[..sig.rfind(&field.name).unwrap_or(sig.len())];
@@ -985,9 +982,7 @@ pub fn field_signature_type(field: &Node) -> Option<String> {
     let no_array = codegraph_types::jscompat::js_trim(&no_array).to_string();
     let last = re!(r"[.\s]+")
         .split(&no_array)
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .last()?;
+        .into_iter().rfind(|s| !s.is_empty())?;
     if !re!(r"^[A-Z]").is_match(last) {
         return None;
     }
@@ -1352,12 +1347,4 @@ fn resolve_awaited_call_type(
         }),
         _ => unknown(),
     }
-}
-
-#[allow(dead_code)]
-fn _unused(_: &Node) {
-    let _ = (
-        is_lexically_reachable as fn(&Node, &UnresolvedRef, &Ctx) -> bool,
-        is_this_call_in_own_file as fn(&Node, &UnresolvedRef, &Ctx) -> bool,
-    );
 }

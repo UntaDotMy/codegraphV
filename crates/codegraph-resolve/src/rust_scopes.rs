@@ -6,7 +6,7 @@
 //! unit becoming `\x01` (a BMP character), `\x02`/`\x03` (a surrogate pair) or a blank for
 //! whitespace — non-ASCII text that survives blanking (identifiers) is not recoverable.
 
-use codegraph_jsre::{re, Re};
+use codegraph_jsre::re;
 use codegraph_types::jscompat::is_js_space;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -81,6 +81,9 @@ pub struct RustImplBlock {
     pub to: usize,
 }
 
+/// The bindings of a file by their name.
+type BindingsByName = HashMap<String, Vec<RustBinding>>;
+
 pub struct RustScopes {
     pub code: String,
     pub line_starts: Vec<usize>,
@@ -89,7 +92,7 @@ pub struct RustScopes {
     pub close: HashMap<usize, usize>,
     pub events: Vec<usize>,
     pub open_after: Vec<isize>,
-    bindings: RefCell<Option<Rc<HashMap<String, Vec<RustBinding>>>>>,
+    bindings: RefCell<Option<Rc<BindingsByName>>>,
 }
 
 /// One byte per UTF-16 unit (see the module comment).
@@ -372,11 +375,11 @@ fn is_binding_name(id: &str) -> bool {
     re!(r"^[a-z_][A-Za-z0-9_]*$").is_match(id) && !is_pattern_word(id)
 }
 
+/// @param code: the file's text without comments and strings; @param at_: where the path starts.
 fn read_path(code: &str, at_: usize) -> (Vec<String>, usize) {
     let mut segments: Vec<String> = Vec::new();
     let mut p = at_;
-    loop {
-        let Some(id) = ident_at(code, p) else { break };
+    while let Some(id) = ident_at(code, p) {
         segments.push(id.to_string());
         p += id.len();
         let mut q = skip_space(code, p);
@@ -400,6 +403,7 @@ fn read_path(code: &str, at_: usize) -> (Vec<String>, usize) {
 
 type Emit<'a> = &'a mut dyn FnMut(&str, usize, Option<RustPatternSite>);
 
+/// @param code: the file's text without comments and strings; @param from: where the pattern starts; @param to: where it ends; @param close: the closing bracket of each opening one; @param site: the place in an enum or struct the pattern takes apart; @param emit: takes each name bound.
 fn walk_pattern(code: &str, from: usize, to: usize, close: &HashMap<usize, usize>, site: Option<RustPatternSite>, emit: Emit) {
     let mut p = from;
     while p < to {
@@ -425,10 +429,8 @@ fn walk_pattern(code: &str, from: usize, to: usize, close: &HashMap<usize, usize
         let written = segments.join("::");
         if at(code, after) == b'(' {
             let end = close.get(&after).copied().unwrap_or(to).min(to);
-            let mut index = 0;
-            for (a, b) in split_top(code, after + 1, end, close, false) {
+            for (index, (a, b)) in split_top(code, after + 1, end, close, false).into_iter().enumerate() {
                 walk_pattern(code, a, b, close, Some(RustPatternSite { path: written.clone(), index: Some(index), field: None }), emit);
-                index += 1;
             }
             p = end + 1;
             continue;
@@ -824,6 +826,7 @@ fn add(bindings: &mut Bindings, name: &str, binding: RustBinding) {
     bindings.entry(name.to_string()).or_default().push(binding);
 }
 
+/// @param code: the file's text without comments and strings; @param close: the closing bracket of each opening one; @param bindings: takes the names bound; @param from: where the pattern starts; @param to: where it ends; @param kind: what kind of binding it is; @param scope_from: where the names begin to hold; @param scope_to: where they stop; @param scrutinee: the value matched, as written; @param callee: the call whose closure has the pattern as its parameters.
 #[allow(clippy::too_many_arguments)]
 fn bind_pattern(
     code: &str,
@@ -843,8 +846,7 @@ fn bind_pattern(
     let open = skip_space(code, from);
     let end = if at(code, open) == b'(' { close.get(&open).copied() } else { None };
     if let Some(end) = end.filter(|&e| e < to && skip_space(code, e + 1) >= to) {
-        let mut index = 0;
-        for (a, b) in split_top(code, open + 1, end, close, false) {
+        for (index, (a, b)) in split_top(code, open + 1, end, close, false).into_iter().enumerate() {
             let text = slice(code, a, b);
             let simple = re!(r"^\s*(?:ref\s+)?(?:mut\s+)?([A-Za-z_]\w*)\s*$").captures(text);
             match simple.as_ref().and_then(|s| s.text(1)).filter(|n| is_binding_name(n)) {
@@ -854,7 +856,6 @@ fn bind_pattern(
                     walk_pattern(code, a, b, close, None, &mut emit);
                 }
             }
-            index += 1;
         }
         return;
     }
@@ -1252,6 +1253,3 @@ pub fn rust_fn_at(scopes: &RustScopes, offset: usize) -> Option<&RustFn> {
     }
     best
 }
-
-#[allow(dead_code)]
-fn _keep(_: &Re) {}

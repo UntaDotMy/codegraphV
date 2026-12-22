@@ -59,8 +59,7 @@ fn index_all_early_error_releases_the_rebuild_lock() {
     cg.store().conn().execute_batch("ALTER TABLE nodes RENAME TO nodes_gone;").unwrap();
     let err = cg
         .index_all(&IndexOptions::default(), None, None)
-        .err()
-        .expect("the missing table fails index_all early");
+        .expect_err("the missing table fails index_all early");
     assert!(err.to_string().contains("nodes"), "{err}");
     assert!(!lock_path(root).exists(), "the early error released the rebuild lock");
     cg.store().conn().execute_batch("ALTER TABLE nodes_gone RENAME TO nodes;").unwrap();

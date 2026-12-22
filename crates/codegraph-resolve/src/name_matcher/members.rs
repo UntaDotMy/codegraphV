@@ -41,6 +41,7 @@ const MEMBER_TYPE_NON_TYPES: &[&str] = &[
 ];
 
 /// The type of a field `receiver` (`this.repo`, `repo`) of the class around the reference, read from the class head or body.
+/// @param receiver: the receiver as written; @param r: the reference; @param ctx: the resolver's context.
 pub fn infer_member_receiver_type(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<String> {
     let name = re!(r"^(?:this|self)\.").replace_first(receiver, |_| String::new());
     if !is_plain_ident(&name) {
@@ -53,9 +54,9 @@ pub fn infer_member_receiver_type(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) 
         if n.start_line > r.line || n.end_line < r.line {
             continue;
         }
-        if is_member_class_kind(n.kind) && cls.as_ref().map_or(true, |c| n.start_line >= c.start_line) {
+        if is_member_class_kind(n.kind) && cls.as_ref().is_none_or(|c| n.start_line >= c.start_line) {
             cls = Some(n.clone());
-        } else if matches!(n.kind, NodeKind::Method | NodeKind::Function) && func.as_ref().map_or(true, |f| n.start_line >= f.start_line) {
+        } else if matches!(n.kind, NodeKind::Method | NodeKind::Function) && func.as_ref().is_none_or(|f| n.start_line >= f.start_line) {
             func = Some(n.clone());
         }
     }
@@ -67,7 +68,7 @@ pub fn infer_member_receiver_type(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) 
     while found.is_none() && r.language == Language::Kotlin && is_anonymous_class(&inner) && receiver == name {
         let mut outer: Option<NodeRef> = None;
         for n in &in_file {
-            if is_member_class_kind(n.kind) && n.start_line < inner.start_line && n.end_line >= r.line && outer.as_ref().map_or(true, |o| n.start_line >= o.start_line) {
+            if is_member_class_kind(n.kind) && n.start_line < inner.start_line && n.end_line >= r.line && outer.as_ref().is_none_or(|o| n.start_line >= o.start_line) {
                 outer = Some(n.clone());
             }
         }
@@ -106,6 +107,7 @@ struct Queued {
 }
 
 /// The type of member `name` found on `cls` or the nearest base declaring it, with generic arguments substituted.
+/// @param cls: the class; @param name: the member's name; @param ctx: the resolver's context.
 fn member_type_through_hierarchy(cls: &NodeRef, name: &str, ctx: &Ctx) -> Option<String> {
     memoized::<MemberWalkMemo>(ctx, format!("{}|{}", cls.id, name), || {
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -126,7 +128,7 @@ fn member_type_through_hierarchy(cls: &NodeRef, name: &str, ctx: &Ctx) -> Option
                 if let Some(given) = args.get(&found) {
                     return Some(given.clone());
                 }
-                return match type_parameter_bound_in(&found, &[ty.clone()], ctx) {
+                return match type_parameter_bound_in(&found, std::slice::from_ref(&ty), ctx) {
                     Tri::Undefined => Some(found),
                     Tri::Null => Some("object".to_string()),
                     Tri::Value(b) => Some(b),

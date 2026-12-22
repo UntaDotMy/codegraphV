@@ -472,6 +472,7 @@ fn classy(n: &Node) -> bool {
 }
 
 /// Interface/registry-dispatch announcement for a named method with a large family.
+/// @param cg: the open project; @param candidates: the definitions of each name asked about; @param named: the symbols already shown, by id.
 pub fn build_polymorphic_boundaries(cg: &CodeGraph, candidates: &[(String, Vec<Node>)], named: &IndexMap<String, Node>) -> String {
     const MIN_IMPL: usize = 8;
     const MIN_SUPPORT: usize = 2;
@@ -489,22 +490,20 @@ pub fn build_polymorphic_boundaries(cg: &CodeGraph, candidates: &[(String, Vec<N
         Absent,
         Unknown,
     }
+    // @param type_id: the supertype's id; @param name: the member's name; @param callable: whether only functions and methods count.
     let member_of_supertype = |type_id: &str, name: &str, callable: bool| -> Member {
+        // @param kind: the member's kind.
         let counts = |kind: &str| !callable || kind == "method" || kind == "function";
-        let mut saw_members = false;
-        let mut opaque = false;
-        let mut seen: HashSet<String> = HashSet::new();
-        fn visit(
-            cg: &CodeGraph,
-            id: &str,
-            depth: u32,
-            name: &str,
-            counts: &dyn Fn(&str) -> bool,
-            seen: &mut HashSet<String>,
-            saw_members: &mut bool,
-            opaque: &mut bool,
-        ) -> bool {
-            if !seen.insert(id.to_string()) {
+        #[derive(Default)]
+        struct Seen {
+            types: HashSet<String>,
+            members: bool,
+            opaque: bool,
+        }
+        let mut seen = Seen::default();
+        /// @param cg: the graph. @param id: the type to look in. @param depth: how many supertypes lie between it and the first. @param name: the member's name. @param counts: whether a kind is one of a member. @param seen: what was found on the way.
+        fn visit(cg: &CodeGraph, id: &str, depth: u32, name: &str, counts: &dyn Fn(&str) -> bool, seen: &mut Seen) -> bool {
+            if !seen.types.insert(id.to_string()) {
                 return false;
             }
             let (node, edges) = match (cg.get_node(id), cg.get_outgoing_edges(id)) {
@@ -525,16 +524,16 @@ pub fn build_polymorphic_boundaries(cg: &CodeGraph, candidates: &[(String, Vec<N
                 }
             }
             if own > 0 {
-                *saw_members = true;
+                seen.members = true;
             } else if node.as_ref().is_some_and(|n| matches!(n.kind.as_str(), "interface" | "protocol" | "trait")) {
-                *opaque = true;
+                seen.opaque = true;
             }
             if depth >= 3 {
                 return false;
             }
             edges.iter().any(|e| {
                 matches!(e.kind, EdgeKind::Extends | EdgeKind::Implements)
-                    && visit(cg, &e.target, depth + 1, name, counts, seen, saw_members, opaque)
+                    && visit(cg, &e.target, depth + 1, name, counts, seen)
             })
         }
         let root = cg.get_node(type_id).ok().flatten();
@@ -545,13 +544,11 @@ pub fn build_polymorphic_boundaries(cg: &CodeGraph, candidates: &[(String, Vec<N
                 .unwrap_or_default(),
             None => Vec::new(),
         };
-        let declared = visit(cg, type_id, 0, name, &counts, &mut seen, &mut saw_members, &mut opaque)
-            || namesakes
-                .iter()
-                .any(|n| visit(cg, &n.id, 0, name, &counts, &mut seen, &mut saw_members, &mut opaque));
+        let declared = visit(cg, type_id, 0, name, &counts, &mut seen)
+            || namesakes.iter().any(|n| visit(cg, &n.id, 0, name, &counts, &mut seen));
         if declared {
             Member::Declared
-        } else if saw_members && !opaque {
+        } else if seen.members && !seen.opaque {
             Member::Absent
         } else {
             Member::Unknown

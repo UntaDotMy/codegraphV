@@ -11,7 +11,9 @@ cargo test --locked -p codegraph-mcp --test explore_render
 cargo test --locked -p codegraph-installer --test contracts
 cargo test --locked -p codegraph-cli --test executable  # end to end through the built binary
 node scripts/rust-golden/verify.mjs                  # Rust↔TS graph parity (scripts/rust-golden/README.md)
+cargo clippy --locked --workspace --all-targets      # no warning is allowed, in any target, C grammar or doc comment
 ```
+- A warning is an error in CI (`rust-pr.yml`): fix its cause, never hide it with `#[allow]` or a `-Wno-…` flag. Where a lint's advice would make the code worse, `#[expect(…, reason = "…")]` says why.
 - Windows: never build a Cargo target while its probe executable runs. Checkouts may be CRLF; split on `\r?\n` in tests.
 - Tests use real files in `tempfile` dirs and real SQLite; no DB mocking.
 - Benchmarks/gates: `cargo xtask` (`bench`, `report-gate`, `index-speed`, `efficiency-gate`, `memory-budget`, `sync-equivalence`, `compare-index`); `scripts/bench/` keeps the TS-reference comparisons (`bench.py`, `lang_parity.py`) and `gate_explore.py`/`gate_index.py`. `cargo xtask check-names`: no user-visible text may use the original's names.

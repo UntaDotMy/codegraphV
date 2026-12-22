@@ -182,23 +182,25 @@ fn calls_of(cg: &CodeGraph, name: &str) -> Vec<String> {
 }
 
 /// Every expectation a test misses, reported together.
-struct Check<'a>(&'a CodeGraph, Vec<String>);
+#[derive(Default)]
+struct Check(Vec<String>);
 
-impl Check<'_> {
+impl Check {
+    /// @param name: the case; @param got: what the graph has; @param want: what it must have.
     fn eq(&mut self, name: &str, got: Vec<String>, want: &[&str]) {
         if got != want {
-            self.1.push(format!("{name}: got {got:?}, want {want:?}"));
+            self.0.push(format!("{name}: got {got:?}, want {want:?}"));
         }
     }
     fn done(self) {
-        assert!(self.1.is_empty(), "\n{}", self.1.join("\n"));
+        assert!(self.0.is_empty(), "\n{}", self.0.join("\n"));
     }
 }
 
 #[test]
 fn does_not_link_a_method_of_what_an_outside_type_returns_to_a_project_namesake() {
     let (_dir, cg) = index(false);
-    let mut c = Check(&cg, vec![]);
+    let mut c = Check::default();
     c.eq("check", calls_of(&cg, "check"), &[]);
     c.eq("check_ref", calls_of(&cg, "check_ref"), &[]);
     let typed: Vec<String> = calls_of(&cg, "check_typed_local").into_iter().filter(|n| n.starts_with("LocalResp::")).collect();
@@ -209,7 +211,7 @@ fn does_not_link_a_method_of_what_an_outside_type_returns_to_a_project_namesake(
 #[test]
 fn keeps_calls_whose_receiver_can_be_the_project_type() {
     let (_dir, cg) = index(false);
-    let mut c = Check(&cg, vec![]);
+    let mut c = Check::default();
     c.eq("local_check", calls_of(&cg, "local_check"), &["LocalResp::is_success"]);
     c.eq("wrapped", calls_of(&cg, "wrapped"), &["LocalResp::is_success", "Response::local"]);
     c.eq("optional", calls_of(&cg, "optional"), &["LocalResp::is_success"]);
@@ -221,7 +223,7 @@ fn keeps_calls_whose_receiver_can_be_the_project_type() {
 #[test]
 fn keeps_chains_through_a_crate_the_manifest_names_by_path() {
     let (_dir, cg) = index(true);
-    let mut c = Check(&cg, vec![]);
+    let mut c = Check::default();
     c.eq("shared_chain", calls_of(&cg, "shared_chain"), &["Code::code_ok"]);
     c.eq("renamed_chain", calls_of(&cg, "renamed_chain"), &["Kid::kid_ok"]);
     c.done();

@@ -32,12 +32,18 @@ fn strip(r: &Re, s: &str) -> String {
 pub enum CallRes {
     Unread,
     Null,
-    Hit(ResolvedRef),
+    Hit(Box<ResolvedRef>),
 }
 
 impl CallRes {
+    /// @param r: the answer, if any.
     fn of(r: Option<ResolvedRef>) -> CallRes {
-        r.map_or(CallRes::Null, CallRes::Hit)
+        r.map_or(CallRes::Null, CallRes::hit)
+    }
+
+    /// A target found. @param found: the target.
+    fn hit(found: ResolvedRef) -> CallRes {
+        CallRes::Hit(Box::new(found))
     }
 }
 
@@ -552,6 +558,7 @@ fn rust_trait_methods(traits: &[NodeRef], method: &str, ctx: &Ctx, depth: u32) -
     found
 }
 
+/// @param traits: the traits that bound the type; @param written: the type as written; @param method: the method's name; @param r: the reference; @param ctx: the resolver's context.
 pub fn rust_traits_method_call(
     traits: &[String],
     written: &RustWrittenType,
@@ -589,13 +596,13 @@ pub fn rust_traits_method_call(
         .map(|m| rust_trait_of(m, ctx).map(|t| t.id.clone()))
         .collect();
     if owners.len() == 1 {
-        return CallRes::Hit(instance(r, &found[0].id, 0.9));
+        return CallRes::hit(instance(r, &found[0].id, 0.9));
     }
     if owners.len() > 1 {
         return CallRes::Null;
     }
     match rust_provided_method(None, &[], traits, method, r, ctx) {
-        Tri::Value(v) => CallRes::Hit(v),
+        Tri::Value(v) => CallRes::hit(v),
         _ => CallRes::Null,
     }
 }
@@ -734,6 +741,7 @@ fn rust_outside_type_call(
 }
 
 /// `rustTypedMethodCall`: the method `method` called on a value of the type `read`.
+/// @param read: the type; @param method: the method's name; @param r: the reference; @param ctx: the resolver's context; @param depth: how many steps deep the reading is; it stops past a few.
 pub fn rust_typed_method_call(
     read: &RustTypeRead,
     method: &str,
@@ -741,7 +749,7 @@ pub fn rust_typed_method_call(
     ctx: &Ctx,
     depth: u32,
 ) -> CallRes {
-    let RustTypeRead::Read(body) = read else {
+    let Some(body) = read else {
         return CallRes::Unread;
     };
     if body
@@ -762,7 +770,7 @@ pub fn rust_typed_method_call(
         let declared =
             rust_type_lookup(wrapper, &[], &body.written.file, ctx, Some(body.written.at));
         if !declared.outside && !declared.nodes.is_empty() {
-            return CallRes::Hit(rust_pick_method(
+            return CallRes::hit(rust_pick_method(
                 &own,
                 &unique_files(&declared.nodes),
                 r,
@@ -793,7 +801,7 @@ pub fn rust_typed_method_call(
                 let mut inner_body = body.clone();
                 inner_body.wrappers = body.wrappers[1..].to_vec();
                 let inner =
-                    rust_typed_method_call(&RustTypeRead::Read(inner_body), method, r, ctx, depth);
+                    rust_typed_method_call(&Some(inner_body), method, r, ctx, depth);
                 if let CallRes::Hit(h) = &inner {
                     if ctx
                         .node_by_id(&h.target_node_id)
@@ -803,7 +811,7 @@ pub fn rust_typed_method_call(
                     }
                 }
                 let first = prefer_call_site_file(on_wrapper, &r.file_path).remove(0);
-                return CallRes::Hit(instance(r, &first.id, 0.9));
+                return CallRes::hit(instance(r, &first.id, 0.9));
             }
         }
     }
@@ -845,7 +853,7 @@ pub fn rust_typed_method_call(
         ));
     }
     if !lookup.nodes.is_empty() && lookup.nodes.iter().all(|n| n.kind == NodeKind::Trait) {
-        return rust_traits_method_call(&[name.clone()], &body.written, method, r, ctx);
+        return rust_traits_method_call(std::slice::from_ref(name), &body.written, method, r, ctx);
     }
     if lookup.nodes.len() == 1 && lookup.nodes[0].kind == NodeKind::TypeAlias {
         let alias = &lookup.nodes[0];
@@ -855,9 +863,9 @@ pub fn rust_typed_method_call(
             .filter(|m| !is_rust_trait_impl_method(m, ctx) && rust_trait_of(m, ctx).is_none())
             .collect();
         if !inherent.is_empty() {
-            return CallRes::Hit(rust_pick_method(
+            return CallRes::hit(rust_pick_method(
                 &inherent,
-                &[alias.file_path.clone()],
+                std::slice::from_ref(&alias.file_path),
                 r,
                 0.9,
             ));
@@ -915,7 +923,7 @@ pub fn rust_typed_method_call(
         .collect();
     if !inherent.is_empty() {
         let specialized = rust_specialized(inherent, args, ctx);
-        return CallRes::Hit(rust_pick_method(&specialized, &type_files, r, 0.9));
+        return CallRes::hit(rust_pick_method(&specialized, &type_files, r, 0.9));
     }
     let mut via_traits: IndexMap<String, Vec<NodeRef>> = IndexMap::new();
     for m in &matches {
@@ -971,7 +979,7 @@ pub fn rust_typed_method_call(
             }
             methods = fit;
         }
-        return CallRes::Hit(rust_pick_method(&methods, &type_files, r, 0.9));
+        return CallRes::hit(rust_pick_method(&methods, &type_files, r, 0.9));
     }
     let via_alias = rust_alias_impl_methods(&lookup.name, method, ctx);
     if !via_alias.is_empty() {
@@ -980,13 +988,13 @@ pub fn rust_typed_method_call(
             .map(|m| slice_before_last_sep(&m.qualified_name))
             .collect();
         return if owners.len() == 1 {
-            CallRes::Hit(rust_pick_method(&via_alias, &type_files, r, 0.85))
+            CallRes::hit(rust_pick_method(&via_alias, &type_files, r, 0.85))
         } else {
             CallRes::Null
         };
     }
     match rust_provided_method(Some(&lookup.name), &type_files, &[], method, r, ctx) {
-        Tri::Value(v) => return CallRes::Hit(v),
+        Tri::Value(v) => return CallRes::hit(v),
         Tri::Null => return CallRes::Null,
         Tri::Undefined => {}
     }
@@ -1038,6 +1046,7 @@ pub fn match_rust_typed_receiver_call(
 }
 
 /// `matchRustTypedSelfFieldCall`: `self.field.method()` through the field's declared type.
+/// @param field: the field's name; @param method: the method's name; @param r: the reference; @param ctx: the resolver's context.
 pub fn match_rust_typed_self_field_call(
     field: &str,
     method: &str,
@@ -1059,12 +1068,13 @@ pub fn match_rust_typed_self_field_call(
         CallRes::Null => Tri::Null,
         CallRes::Hit(h) => {
             mark_typed(r, ctx);
-            Tri::Value(h)
+            Tri::Value(*h)
         }
     }
 }
 
 /// `matchRustGenericPath`: `T::method()` for a generic `T` bounded by project traits.
+/// @param name: the type parameter's name; @param method: the method's name; @param r: the reference; @param ctx: the resolver's context.
 pub fn match_rust_generic_path(
     name: &str,
     method: &str,
@@ -1092,7 +1102,7 @@ pub fn match_rust_generic_path(
         CallRes::Unread | CallRes::Null => Tri::Null,
         CallRes::Hit(h) => {
             mark_typed(r, ctx);
-            Tri::Value(h)
+            Tri::Value(*h)
         }
     }
 }
@@ -1582,6 +1592,7 @@ fn opt_to_tri(v: Option<ResolvedRef>) -> Tri<ResolvedRef> {
     v.map_or(Tri::Null, Tri::Value)
 }
 
+/// @param type_: the type's name; @param origin: where its name comes from; @param name: the method's name; @param r: the reference; @param ctx: the resolver's context.
 fn rust_call_on_type(
     type_: &str,
     origin: Option<&RustOrigin>,
@@ -1637,8 +1648,7 @@ fn rust_call_on_type(
         name,
         r,
         ctx,
-        0.85,
-        ResolvedBy::InstanceMethod,
+        (0.85, ResolvedBy::InstanceMethod),
         None,
         0,
     ))
@@ -1844,6 +1854,7 @@ pub fn rust_field_type_name(raw: &str) -> Option<String> {
 }
 
 /// `matchRustSelfFieldCall`: `self.field.method()` through the field's declared type name.
+/// @param field: the field's name; @param method_name: the method's name; @param r: the reference; @param ctx: the resolver's context.
 pub fn match_rust_self_field_call(
     field: &str,
     method_name: &str,
@@ -1894,8 +1905,7 @@ pub fn match_rust_self_field_call(
                 method_name,
                 r,
                 ctx,
-                0.85,
-                ResolvedBy::InstanceMethod,
+                (0.85, ResolvedBy::InstanceMethod),
                 None,
                 0,
             );
@@ -2022,10 +2032,8 @@ fn is_rust_outside_crate(root: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool {
     !graph.crates.values().any(|c| c.name == root)
 }
 
-/// A Rust call on a field chain or a struct literal, which the extractor records by its bare name
-/// — `vis.map.get("a")`, `self.0.len()`, `Xyz { x: 1.0 }.to_val()` — is a call on the type that
-/// receiver is written with (matchRustWrittenReceiverCall). Undefined where the receiver is
-/// anything else or its type can't be read.
+/// A Rust call on a field chain or a struct literal, which the extractor records by its bare name — `vis.map.get("a")`, `self.0.len()`, `Xyz { x: 1.0 }.to_val()` — is a call on the type that receiver is written with (matchRustWrittenReceiverCall). Undefined where the receiver is anything else or its type can't be read.
+/// @param r: the reference; @param ctx: the resolver's context.
 pub fn match_rust_written_receiver_call(r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRef> {
     let Some(scopes) = rust_scopes_of(&r.file_path, ctx) else {
         return Tri::Undefined;
@@ -2058,7 +2066,7 @@ pub fn match_rust_written_receiver_call(r: &UnresolvedRef, ctx: &Ctx) -> Tri<Res
     let read = rust_read_type(&written, r, ctx);
     // A type no declaration the index holds names says nothing of what the call reaches, unless a
     // wrapper around it has the method itself (`Arc::clone`).
-    if let RustTypeRead::Read(body) = &read {
+    if let Some(body) = &read {
         if let RustReadKind::Named { name, path, .. } = &body.kind {
             if !body
                 .wrappers
@@ -2078,10 +2086,10 @@ pub fn match_rust_written_receiver_call(r: &UnresolvedRef, ctx: &Ctx) -> Tri<Res
     let mut result = match rust_typed_method_call(&read, &r.reference_name, r, ctx, 0) {
         CallRes::Unread => return Tri::Undefined,
         CallRes::Null => None,
-        CallRes::Hit(hit) => Some(hit),
+        CallRes::Hit(hit) => Some(*hit),
     };
     if result.is_none() {
-        if let RustTypeRead::Read(body) = &read {
+        if let Some(body) = &read {
             if matches!(body.kind, RustReadKind::Named { .. }) {
                 result = rust_derived_trait_method(body, &r.reference_name, r, ctx);
             }

@@ -65,11 +65,8 @@ pub fn java_type_name(raw: &str) -> Option<String> {
     })
 }
 
-/// Java: the declared type of the field a receiver names — `mHandler`, `this.mHandler`, or
-/// `Outer.this.mHandler`. The field is looked up in the class enclosing the call and then in each
-/// class around it, tightest first, because an inner or anonymous class reads its outer classes'
-/// fields (`mHandler.post(...)` inside a `new Runnable() {…}`); `Outer.this.f` names the class to
-/// read. A `static final` field is indexed as a `constant`.
+/// Java: the declared type of the field a receiver names — `mHandler`, `this.mHandler`, or `Outer.this.mHandler`. The field is looked up in the class enclosing the call and then in each class around it, tightest first, because an inner or anonymous class reads its outer classes' fields (`mHandler.post(...)` inside a `new Runnable() {…}`); `Outer.this.f` names the class to read. A `static final` field is indexed as a `constant`.
+/// @param receiver_name: the receiver as written; @param r: the reference; @param in_file: the file's symbols.
 pub fn java_enclosing_field_type(
     receiver_name: &str,
     r: &UnresolvedRef,
@@ -89,7 +86,7 @@ pub fn java_enclosing_field_type(
                 && n.end_line.max(n.start_line) >= r.line
         })
         .collect();
-    enclosing.sort_by(|a, b| b.start_line.cmp(&a.start_line));
+    enclosing.sort_by_key(|class| std::cmp::Reverse(class.start_line));
     for cls in enclosing {
         if outer.is_some_and(|o| cls.name != o) {
             continue;
@@ -341,11 +338,8 @@ pub fn java_type_ref(written: &str, file_path: &str, ctx: &Ctx) -> Option<JavaTy
     })
 }
 
-/// Resolve a method on a Java receiver type: the pinned declaration's own method first, then
-/// `resolve_method_on_type` on the class chain, then — for a nested chain, which the supertype walk
-/// there cannot look up — the supertypes of its simple name. A Scala or Kotlin declaration pinned by
-/// an import is not followed further than its own methods: the class chain alone matches a
-/// same-named Java type as well.
+/// Resolve a method on a Java receiver type: the pinned declaration's own method first, then `resolve_method_on_type` on the class chain, then — for a nested chain, which the supertype walk there cannot look up — the supertypes of its simple name. A Scala or Kotlin declaration pinned by an import is not followed further than its own methods: the class chain alone matches a same-named Java type as well.
+/// @param ty: the receiver's type; @param method_name: the method's name; @param r: the reference; @param ctx: the resolver's context.
 pub fn resolve_on_java_type(
     ty: &JavaTypeRef,
     method_name: &str,
@@ -380,8 +374,7 @@ pub fn resolve_on_java_type(
         method_name,
         r,
         ctx,
-        0.9,
-        ResolvedBy::InstanceMethod,
+        (0.9, ResolvedBy::InstanceMethod),
         fqn.as_deref(),
         0,
     );
@@ -395,8 +388,7 @@ pub fn resolve_on_java_type(
             method_name,
             r,
             ctx,
-            0.9,
-            ResolvedBy::InstanceMethod,
+            (0.9, ResolvedBy::InstanceMethod),
             None,
             1,
         ) {

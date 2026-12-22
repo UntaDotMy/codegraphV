@@ -9,11 +9,8 @@ fn is_word(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_'
 }
 
-/// `text` with the original's names renamed: `codegraph` (the command, server and product) →
-/// `codegraphV`, `codegraph_<tool>` → `codegraphV_<tool>`, `mcp__codegraph__` →
-/// `mcp__codegraphV__`, `.codegraph` (the index folder) → `.codegraphV`, `CODEGRAPH_*` →
-/// `CODEGRAPHV_*`, `CodeGraph` → `CodeGraphV`. Paths and package names (`src/codegraph.ts`,
-/// `@colbymchenry/codegraph`, `codegraph-cli`, `codegraph.db`) are left alone.
+/// `text` with the original's names renamed: `codegraph` (the command, server and product) → `codegraphV`, `codegraph_<tool>` → `codegraphV_<tool>`, `mcp__codegraph__` → `mcp__codegraphV__`, `.codegraph` (the index folder) → `.codegraphV`, `CODEGRAPH_*` → `CODEGRAPHV_*`, `CodeGraph` → `CodeGraphV`. Paths and package names (`src/codegraph.ts`, `@colbymchenry/codegraph`, `codegraph-cli`, `codegraph.db`) are left alone.
+/// @param text: the original's text.
 pub fn from_original(text: &str) -> String {
     let b = text.as_bytes();
     let mut out = String::with_capacity(text.len() + 16);
@@ -39,8 +36,7 @@ pub fn from_original(text: &str) -> String {
             i += 9;
             continue;
         }
-        if rest.starts_with("codegraph") {
-            let after = &rest[9..];
+        if let Some(after) = rest.strip_prefix("codegraph") {
             let next = after.bytes().next();
             // `</codegraph_context>` closes a tag; `.codegraph` is the index folder.
             let before_ok = escape || match prev {

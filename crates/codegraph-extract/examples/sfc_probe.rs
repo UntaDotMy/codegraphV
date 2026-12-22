@@ -29,7 +29,9 @@ fn main() {
     for line in io::stdin().lock().lines() {
         let input: Value = serde_json::from_str(&line.unwrap()).unwrap();
         if input["op"] == "bench" {
-            assert!(!cfg!(debug_assertions), "benchmark requires --release");
+            if cfg!(debug_assertions) {
+                panic!("benchmark requires --release");
+            }
             let cases = input["cases"].as_array().unwrap();
             let rounds = input["rounds"].as_u64().unwrap_or(5);
             for _ in 0..input["warmup"].as_u64().unwrap_or(5) {

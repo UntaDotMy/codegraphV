@@ -151,9 +151,10 @@ impl WatchState {
             self.schedule(now);
         }
     }
+    /// @param now: the time, in milliseconds.
     pub fn schedule(&mut self, now: i64) {
         let delay = if self.pending.len() <= 2 {
-            self.debounce_ms.min(300).max(100)
+            self.debounce_ms.clamp(100, 300)
         } else {
             self.debounce_ms
         };

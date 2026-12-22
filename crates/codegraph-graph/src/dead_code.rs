@@ -118,9 +118,10 @@ pub fn is_implicit_entry_name(name: &str) -> bool {
     )
 }
 
+/// @param qualified_name: the symbol's qualified name.
 pub fn is_test_scope(qualified_name: &str) -> bool {
     qualified_name
-        .split(|c: char| matches!(c, '.' | ':' | '/' | '\\' | '#' | '>'))
+        .split(['.', ':', '/', '\\', '#', '>'])
         .any(|segment| {
             matches!(
                 segment.to_lowercase().as_str(),
@@ -268,15 +269,15 @@ fn normalize_kinds(requested: Option<&[NodeKind]>) -> Vec<NodeKind> {
     }
 }
 
-/// The dead code report: unreferenced symbols, minus every reason to doubt it,
-/// plus a count of every doubt.
+/// The dead code report: unreferenced symbols, minus every reason to doubt it, plus a count of every doubt.
+/// @param store: the project's index; @param query: what to report.
 pub fn build_dead_code_report(store: &Store, query: &DeadCodeQuery) -> Result<DeadCodeReport> {
     let kinds = normalize_kinds(query.kinds);
     let include_exported = query.include_exported;
     let include_tests = query.include_tests;
     let include_generated = query.include_generated;
     let limit = query.limit.max(1);
-    let reader: Option<Box<dyn Fn(&str) -> Option<String> + '_>> = match &query.read_source {
+    let reader: Option<ReadsSource<'_>> = match &query.read_source {
         SourceReader::Off => None,
         SourceReader::Custom(f) => Some(Box::new(*f)),
         SourceReader::Default => Some(default_source_reader(query.project_root)),
@@ -518,10 +519,12 @@ pub fn build_dead_code_report(store: &Store, query: &DeadCodeQuery) -> Result<De
     })
 }
 
-/// Reads a project-relative file off disk, refusing anything that escapes the
-/// project root. `filePath` comes out of the index, and the index is a file on
-/// disk — this module should not be the thing that trusts it.
-fn default_source_reader(project_root: &str) -> Box<dyn Fn(&str) -> Option<String> + '_> {
+/// Gives the text of a project-relative file.
+type ReadsSource<'a> = Box<dyn Fn(&str) -> Option<String> + 'a>;
+
+/// Reads a project-relative file off disk, refusing anything that escapes the project root. `filePath` comes out of the index, and the index is a file on disk — this module should not be the thing that trusts it.
+/// @param project_root: the project's folder.
+fn default_source_reader(project_root: &str) -> ReadsSource<'_> {
     let root = codegraph_types::paths::resolve_path(project_root);
     let root_string = root.to_string_lossy().to_string();
     Box::new(move |file_path: &str| {

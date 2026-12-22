@@ -101,7 +101,7 @@ fn synth_cache_limit(raw: Option<&str>, resolver: usize) -> usize {
         .min(resolver)
 }
 
-/// The entry limit synthesis pass threads use, from the environment (see [`synth_cache_limit`]).
+/// The entry limit synthesis pass threads use, from the environment (see `synth_cache_limit`).
 pub fn synthesis_cache_limit() -> usize {
     synth_cache_limit(std::env::var("CODEGRAPHV_SYNTH_CACHE_SIZE").ok().as_deref(), cache_limit())
 }
@@ -297,6 +297,12 @@ pub fn go_dir_of(p: &str) -> String {
     }
 }
 
+/// The methods of a name by the `Owner::name` that ends their qualified names.
+type MethodsByOwner = HashMap<String, Vec<NodeRef>>;
+
+/// What was found, and the supertype generation it holds for.
+type AtGeneration<T> = (u64, T);
+
 pub struct Ctx {
     store: Rc<Store>,
     project_root: String,
@@ -311,12 +317,12 @@ pub struct Ctx {
     file_lines_cache: RefCell<Bounded<String, Option<Rc<Vec<String>>>>>,
     node_by_id_cache: RefCell<Bounded<String, NodeRef>>,
     method_match_cache: RefCell<Bounded<String, NodeList>>,
-    method_owner_index_cache: RefCell<HashMap<String, Rc<HashMap<String, Vec<NodeRef>>>>>,
+    method_owner_index_cache: RefCell<HashMap<String, Rc<MethodsByOwner>>>,
     supertype_gen: Cell<u64>,
-    supertype_memo: RefCell<HashMap<String, (u64, Rc<Vec<String>>)>>,
-    supertype_node_memo: RefCell<HashMap<String, (u64, NodeList)>>,
+    supertype_memo: RefCell<HashMap<String, AtGeneration<Rc<Vec<String>>>>>,
+    supertype_node_memo: RefCell<HashMap<String, AtGeneration<NodeList>>>,
     /// get_superclass_nodes' memo (`extends` edges alone), under the same generation tag.
-    superclass_node_memo: RefCell<HashMap<String, (u64, NodeList)>>,
+    superclass_node_memo: RefCell<HashMap<String, AtGeneration<NodeList>>>,
     nodes_by_kind_cache: RefCell<HashMap<NodeKind, NodeList>>,
     file_exists_memo: RefCell<HashMap<String, bool>>,
     known_names: RefCell<Option<Rc<HashSet<String>>>>,
@@ -477,14 +483,14 @@ impl Ctx {
         let view = self.view_bits();
         if view != 0 {
             if let Some(m) = self.view_memos.borrow().get(&(view, id)) {
-                return Rc::clone(m).downcast::<T>().ok().expect("memo type id collision");
+                return Rc::clone(m).downcast::<T>().expect("memo type id collision");
             }
             let m: Rc<T> = Rc::new(T::default());
             self.view_memos.borrow_mut().insert((view, id), m.clone() as Rc<dyn Any>);
             return m;
         }
         if let Some(m) = self.memos.borrow().get(&id) {
-            return Rc::clone(m).downcast::<T>().ok().expect("memo type id collision");
+            return Rc::clone(m).downcast::<T>().expect("memo type id collision");
         }
         let m: Rc<T> = Rc::new(T::default());
         self.memos.borrow_mut().insert(id, m.clone() as Rc<dyn Any>);
@@ -910,11 +916,10 @@ impl Ctx {
         }
         let candidates = self.all_nodes_by_name(method_name);
         let want = format!("{type_name}::{method_name}");
-        let matches: Vec<NodeRef>;
-        if type_name.contains("::") || method_name.contains(':') {
+        let matches: Vec<NodeRef> = if type_name.contains("::") || method_name.contains(':') {
             // Legacy linear filter for the shapes the owner index below can't key exactly.
             let suffix = format!("::{want}");
-            matches = candidates
+            candidates
                 .iter()
                 .filter(|m| {
                     m.kind == NodeKind::Method
@@ -922,7 +927,7 @@ impl Ctx {
                         && (m.qualified_name == want || m.qualified_name.ends_with(&suffix))
                 })
                 .cloned()
-                .collect();
+                .collect()
         } else {
             // Owner index: bucket each (language, methodName)'s candidates ONCE by the
             // qualifiedName's last two `::` segments, then every query is a map lookup.
@@ -949,8 +954,8 @@ impl Ctx {
                     idx
                 }
             };
-            matches = index.get(&want).cloned().unwrap_or_default();
-        }
+            index.get(&want).cloned().unwrap_or_default()
+        };
         let matches = Rc::new(matches);
         self.method_match_cache.borrow_mut().set(key, Rc::clone(&matches));
         matches

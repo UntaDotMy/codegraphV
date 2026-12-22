@@ -863,11 +863,8 @@ pub fn python_reopen_scope(ctx: &Ctx, changed_files: &[String]) -> PythonReopenS
     PythonReopenScope { target_files, source_dirs: source_dirs.into_iter().collect(), module_leaves: leaves.into_iter().collect() }
 }
 
-/// What an edit of these Python files can move through [`python_module_of_script`]. Such a
-/// module binds only while it defines the names its importers take, so an edit links or unlinks
-/// them though no file appeared or vanished. Each folder above a module asks for the spelling
-/// that reaches it from there: a file in a package folder, or a file anywhere below a plain
-/// folder that is not a root. An edit nobody imports that way re-opens nothing.
+/// What an edit of these Python files can move through `python_module_of_script`. Such a module binds only while it defines the names its importers take, so an edit links or unlinks them though no file appeared or vanished. Each folder above a module asks for the spelling that reaches it from there: a file in a package folder, or a file anywhere below a plain folder that is not a root. An edit nobody imports that way re-opens nothing.
+/// @param ctx: the resolver's context; @param edited_files: the files edited.
 pub fn python_script_module_scope(ctx: &Ctx, edited_files: &[String]) -> PythonReopenScope {
     let index = python_module_index(ctx);
     let mut target_files = Vec::new();

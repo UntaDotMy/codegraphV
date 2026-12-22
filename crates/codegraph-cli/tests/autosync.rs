@@ -3,6 +3,7 @@
 //! An edit made while no server runs is seen by the first query; later edits (a function added,
 //! removed, a new file, a renamed file) are seen without a manual sync. Ported from the former
 //! `scripts/bench/autosync_e2e.py`.
+#[path = "common/mcp.rs"]
 mod common;
 
 use common::McpSession;

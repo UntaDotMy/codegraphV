@@ -1,0 +1,264 @@
+diff --git a/dart/scanner.c b/dart/scanner.c
+--- a/dart/scanner.c
++++ b/dart/scanner.c
+@@ -12,14 +12,12 @@ enum TokenType {
+ };
+ 
+ void *tree_sitter_dart_external_scanner_create() { return NULL; }
+-void tree_sitter_dart_external_scanner_destroy(void *p) {}
+-void tree_sitter_dart_external_scanner_reset(void *p) {}
+-unsigned tree_sitter_dart_external_scanner_serialize(void *p, char *buffer) { return 0; }
+-void tree_sitter_dart_external_scanner_deserialize(void *p, const char *b, unsigned n) {}
++void tree_sitter_dart_external_scanner_destroy(void *p) { (void)p; }
++void tree_sitter_dart_external_scanner_reset(void *p) { (void)p; }
++unsigned tree_sitter_dart_external_scanner_serialize(void *p, char *buffer) { (void)p; (void)buffer; return 0; }
++void tree_sitter_dart_external_scanner_deserialize(void *p, const char *b, unsigned n) { (void)p; (void)b; (void)n; }
+ 
+ static void advance(TSLexer *lexer) { lexer->advance(lexer, false); }
+-static void skip(TSLexer *lexer) { lexer->advance(lexer, true); }
+-
+ static bool scan_multiline_comments(TSLexer *lexer) {
+ 
+     bool documentation_comment = false;
+@@ -113,6 +111,7 @@ static bool scan_templates(TSLexer *lexer, const bool *valid_symbols) {
+ 
+ bool tree_sitter_dart_external_scanner_scan(void *payload, TSLexer *lexer,
+                                                   const bool *valid_symbols) {
++  (void)payload;
+   if (
+       valid_symbols[TEMPLATE_CHARS_DOUBLE] ||
+       valid_symbols[TEMPLATE_CHARS_SINGLE] ||
+diff --git a/javascript/scanner.c b/javascript/scanner.c
+--- a/javascript/scanner.c
++++ b/javascript/scanner.c
+@@ -16,11 +16,11 @@ enum TokenType {
+ 
+ void *tree_sitter_javascript_external_scanner_create() { return NULL; }
+ 
+-void tree_sitter_javascript_external_scanner_destroy(void *p) {}
++void tree_sitter_javascript_external_scanner_destroy(void *p) { (void)p; }
+ 
+-unsigned tree_sitter_javascript_external_scanner_serialize(void *payload, char *buffer) { return 0; }
++unsigned tree_sitter_javascript_external_scanner_serialize(void *payload, char *buffer) { (void)payload; (void)buffer; return 0; }
+ 
+-void tree_sitter_javascript_external_scanner_deserialize(void *p, const char *b, unsigned n) {}
++void tree_sitter_javascript_external_scanner_deserialize(void *p, const char *b, unsigned n) { (void)p; (void)b; (void)n; }
+ 
+ static inline void advance(TSLexer *lexer) { lexer->advance(lexer, false); }
+ 
+@@ -336,6 +336,7 @@ static bool scan_jsx_text(TSLexer *lexer) {
+ }
+ 
+ bool tree_sitter_javascript_external_scanner_scan(void *payload, TSLexer *lexer, const bool *valid_symbols) {
++    (void)payload;
+     if (valid_symbols[TEMPLATE_CHARS]) {
+         if (valid_symbols[AUTOMATIC_SEMICOLON]) {
+             return false;
+diff --git a/nix/scanner.c b/nix/scanner.c
+--- a/nix/scanner.c
++++ b/nix/scanner.c
+@@ -175,6 +175,7 @@ void *tree_sitter_nix_external_scanner_create() { return NULL; }
+ 
+ bool tree_sitter_nix_external_scanner_scan(void *payload, TSLexer *lexer,
+                                            const bool *valid_symbols) {
++  (void)payload;
+   // This never happens in valid grammar. Only during error recovery, everything
+   // becomes valid. See: https://github.com/tree-sitter/tree-sitter/issues/1259
+   //
+@@ -228,11 +229,12 @@ bool tree_sitter_nix_external_scanner_scan(void *payload, TSLexer *lexer,
+ 
+ unsigned tree_sitter_nix_external_scanner_serialize(void *payload,
+                                                     char *buffer) {
++  (void)payload; (void)buffer;
+   return 0;
+ }
+ 
+ void tree_sitter_nix_external_scanner_deserialize(void *payload,
+                                                   const char *buffer,
+-                                                  unsigned length) {}
++                                                  unsigned length) { (void)payload; (void)buffer; (void)length; }
+ 
+-void tree_sitter_nix_external_scanner_destroy(void *payload) {}
++void tree_sitter_nix_external_scanner_destroy(void *payload) { (void)payload; }
+diff --git a/objc/tree_sitter/parser.h b/objc/tree_sitter/parser.h
+--- a/objc/tree_sitter/parser.h
++++ b/objc/tree_sitter/parser.h
+@@ -140,7 +140,8 @@ struct TSLanguage {
+   start:                        \
+   skip = false;                 \
+   lookahead = lexer->lookahead; \
+-  eof = lexer->eof(lexer);
++  eof = lexer->eof(lexer);     \
++  (void)eof;
+ 
+ #define ADVANCE(state_value) \
+   {                          \
+diff --git a/ruby/scanner.c b/ruby/scanner.c
+--- a/ruby/scanner.c
++++ b/ruby/scanner.c
+@@ -788,7 +788,7 @@ static inline bool scan_literal_content(Scanner *scanner, TSLexer *lexer) {
+                             advance(lexer);
+                         }
+                     }
+-                    array_pop(&scanner->literal_stack);
++                    (void)array_pop(&scanner->literal_stack);
+                     lexer->result_symbol = STRING_END;
+                     lexer->mark_end(lexer);
+                 }
+diff --git a/scala/scanner.c b/scala/scanner.c
+--- a/scala/scanner.c
++++ b/scala/scanner.c
+@@ -930,14 +930,6 @@ static bool scan_float_with_separator(TSLexer *lexer) {
+   return true;
+ }
+ 
+-static inline void debug_indents(Scanner *scanner) {
+-  LOG("    indents(%d): ", scanner->indents.size);
+-  for (unsigned i = 0; i < scanner->indents.size; i++) {
+-    LOG("%d ", scanner->indents.contents[i]);
+-  }
+-  LOG("\n");
+-}
+-
+ static bool scan_impl(void *payload, TSLexer *lexer,
+                       const bool *valid_symbols);
+ 
+@@ -1047,7 +1039,7 @@ static bool scan_impl(void *payload, TSLexer *lexer,
+       }
+     }
+     if (scanner->indents.size > 0) {
+-      array_pop(&scanner->indents);
++      (void)array_pop(&scanner->indents);
+     }
+     lexer->result_symbol = COMMA_OUTDENT;
+     return true;
+@@ -1068,7 +1060,7 @@ static bool scan_impl(void *payload, TSLexer *lexer,
+     if (is_case_clause_intro(lexer)) {
+       return false;
+     }
+-    array_pop(&scanner->indents);
++    (void)array_pop(&scanner->indents);
+     LOG("    pop\n");
+     LOG("    OUTDENT (same-width case region, cascade)\n");
+     lexer->result_symbol = OUTDENT;
+@@ -1096,7 +1088,7 @@ static bool scan_impl(void *payload, TSLexer *lexer,
+       )
+   ) {
+     if (scanner->indents.size > 0) {
+-        array_pop(&scanner->indents);
++        (void)array_pop(&scanner->indents);
+     }
+     LOG("    pop\n");
+     LOG("    OUTDENT\n");
+@@ -1265,7 +1257,7 @@ static bool scan_impl(void *payload, TSLexer *lexer,
+       return false;
+     }
+     if (scanner->indents.size > 0) {
+-      array_pop(&scanner->indents);
++      (void)array_pop(&scanner->indents);
+     }
+     LOG("    pop\n");
+     LOG("    OUTDENT\n");
+@@ -1569,7 +1561,7 @@ static bool scan_impl(void *payload, TSLexer *lexer,
+           word_in(word, block_closing_words,
+                   sizeof(block_closing_words) / sizeof(block_closing_words[0]))) {
+         if (scanner->indents.size > 0) {
+-          array_pop(&scanner->indents);
++          (void)array_pop(&scanner->indents);
+         }
+         LOG("    pop\n");
+         LOG("    OUTDENT (mid-line closing keyword)\n");
+diff --git a/swift/scanner.c b/swift/scanner.c
+--- a/swift/scanner.c
++++ b/swift/scanner.c
+@@ -711,6 +711,7 @@ static enum ParseDirective eat_comment(
+     bool mark_end,
+     enum TokenType *symbol_result
+ ) {
++    (void)valid_symbols;
+     if (lexer->lookahead != '/') {
+         return CONTINUE_PARSING_NOTHING_FOUND;
+     }
+@@ -1053,7 +1054,7 @@ bool tree_sitter_swift_external_scanner_scan(
+ 
+     // Consume any whitespace at the start.
+     bool token_is_immediate = !should_treat_as_wspace(lexer->lookahead);
+-    enum TokenType ws_result;
++    enum TokenType ws_result = (enum TokenType)0;
+     enum ParseDirective ws_directive = eat_whitespace(lexer, valid_symbols, &ws_result);
+     if (ws_directive == STOP_PARSING_TOKEN_FOUND) {
+         lexer->result_symbol = ws_result;
+@@ -1067,7 +1068,7 @@ bool tree_sitter_swift_external_scanner_scan(
+     bool has_ws_result = (ws_directive == CONTINUE_PARSING_TOKEN_FOUND);
+ 
+     // Now consume comments (before custom operators so that those aren't treated as comments)
+-    enum TokenType comment_result;
++    enum TokenType comment_result = (enum TokenType)0;
+     enum ParseDirective comment = ws_directive == CONTINUE_PARSING_SLASH_CONSUMED ? ws_directive : eat_comment(lexer, valid_symbols, /* mark_end */ true, &comment_result);
+     if (comment == STOP_PARSING_TOKEN_FOUND) {
+         lexer->mark_end(lexer);
+@@ -1079,7 +1080,7 @@ bool tree_sitter_swift_external_scanner_scan(
+         return false;
+     }
+     // Now consume any operators that might cause our whitespace to be suppressed.
+-    enum TokenType operator_result;
++    enum TokenType operator_result = (enum TokenType)0;
+     bool saw_operator = eat_operators(
+                             lexer,
+                             valid_symbols,
+@@ -1103,7 +1104,7 @@ bool tree_sitter_swift_external_scanner_scan(
+ 
+     // NOTE: this will consume any `#` characters it sees, even if it does not find a result. Keep
+     // it at the end so that it doesn't interfere with special literals or selectors!
+-    enum TokenType raw_str_result;
++    enum TokenType raw_str_result = (enum TokenType)0;
+     bool saw_raw_str_part = eat_raw_str_part(state, lexer, valid_symbols, &raw_str_result);
+     if (saw_raw_str_part) {
+         lexer->result_symbol = raw_str_result;
+diff --git a/tsx/scanner.c b/tsx/scanner.c
+--- a/tsx/scanner.c
++++ b/tsx/scanner.c
+@@ -2,11 +2,11 @@
+ 
+ void *tree_sitter_tsx_external_scanner_create() { return NULL; }
+ 
+-void tree_sitter_tsx_external_scanner_destroy(void *payload) {}
++void tree_sitter_tsx_external_scanner_destroy(void *payload) { (void)payload; }
+ 
+-unsigned tree_sitter_tsx_external_scanner_serialize(void *payload, char *buffer) { return 0; }
++unsigned tree_sitter_tsx_external_scanner_serialize(void *payload, char *buffer) { (void)payload; (void)buffer; return 0; }
+ 
+-void tree_sitter_tsx_external_scanner_deserialize(void *payload, const char *buffer, unsigned length) {}
++void tree_sitter_tsx_external_scanner_deserialize(void *payload, const char *buffer, unsigned length) { (void)payload; (void)buffer; (void)length; }
+ 
+ bool tree_sitter_tsx_external_scanner_scan(void *payload, TSLexer *lexer, const bool *valid_symbols) {
+     return external_scanner_scan(payload, lexer, valid_symbols);
+diff --git a/typescript/scanner.c b/typescript/scanner.c
+--- a/typescript/scanner.c
++++ b/typescript/scanner.c
+@@ -2,11 +2,11 @@
+ 
+ void *tree_sitter_typescript_external_scanner_create() { return NULL; }
+ 
+-void tree_sitter_typescript_external_scanner_destroy(void *payload) {}
++void tree_sitter_typescript_external_scanner_destroy(void *payload) { (void)payload; }
+ 
+-unsigned tree_sitter_typescript_external_scanner_serialize(void *payload, char *buffer) { return 0; }
++unsigned tree_sitter_typescript_external_scanner_serialize(void *payload, char *buffer) { (void)payload; (void)buffer; return 0; }
+ 
+-void tree_sitter_typescript_external_scanner_deserialize(void *payload, const char *buffer, unsigned length) {}
++void tree_sitter_typescript_external_scanner_deserialize(void *payload, const char *buffer, unsigned length) { (void)payload; (void)buffer; (void)length; }
+ 
+ bool tree_sitter_typescript_external_scanner_scan(void *payload, TSLexer *lexer, const bool *valid_symbols) {
+     return external_scanner_scan(payload, lexer, valid_symbols);
+diff --git a/typescript/scanner.h b/typescript/scanner.h
+--- a/typescript/scanner.h
++++ b/typescript/scanner.h
+@@ -337,6 +337,7 @@ static bool scan_jsx_text(TSLexer *lexer) {
+ }
+ 
+ static inline bool external_scanner_scan(void *payload, TSLexer *lexer, const bool *valid_symbols) {
++    (void)payload;
+     if (valid_symbols[TEMPLATE_CHARS]) {
+         if (valid_symbols[AUTOMATIC_SEMICOLON]) {
+             return false;

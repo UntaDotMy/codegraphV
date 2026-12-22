@@ -19,7 +19,6 @@ pub const JSX_FAMILY: [Language; 3] = [Language::Tsx, Language::Jsx, Language::J
 #[macro_export]
 macro_rules! meta {
     ($($k:literal => $v:expr),* $(,)?) => {{
-        #[allow(unused_mut)]
         let mut m = codegraph_types::Metadata::new();
         $( m.insert($k.to_string(), serde_json::Value::from($v)); )*
         m

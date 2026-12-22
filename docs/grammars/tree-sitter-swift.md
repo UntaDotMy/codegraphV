@@ -14,7 +14,7 @@ differently; upstream rebuilt its wasm from the patched 0.7.4 tarball.
 | file | upstream sha256 | patched sha256 |
 |---|---|---|
 | `src/parser.c` | `1d332e60ec28e6b398db36e06bf05414061dfbbd3e981b33ff1edfd5159e3e08` | unchanged |
-| `src/scanner.c` | `b0abca0bb8d9e34da210ef0fac14f67c4fb40cb2625c4e51bd42ea80ac59d1b1` | `2b78cad2a49da126388acfa67fdac585226f89cd2feaf4326e98289bc253bf87` |
+| `src/scanner.c` | `b0abca0bb8d9e34da210ef0fac14f67c4fb40cb2625c4e51bd42ea80ac59d1b1` | `c75e5045cf2c23bb85c8aecab8ecba485ef5bbea7be8a9eb3124cf3c1c787a66` |
 
 (sha256 of the files as the tarball ships them, LF line endings.)
 
@@ -81,6 +81,8 @@ git apply /path/to/codegraph/docs/grammars/tree-sitter-swift.patch
 cp src/parser.c src/scanner.c /path/to/codegraph/crates/codegraph-extract/grammars/swift/
 cp src/tree_sitter/*.h /path/to/codegraph/crates/codegraph-extract/grammars/swift/tree_sitter/
 ```
+
+Then apply the `swift` part of [`compiler-warnings.patch`](compiler-warnings.md).
 
 Then rebuild (`cargo build -p codegraph-extract`) and run
 `cargo test --locked -p codegraph-core --test lang_wave swift`, whose cases

@@ -1385,9 +1385,8 @@ impl<'t> Walker<'t> {
         }
     }
 
-    /// extractStaticMemberRef — navigation_expression value reads, body
-    /// walker only (assignment WRITES parse as directly_assignable_expression
-    /// — not a member-access kind — and emit nothing).
+    /// extractStaticMemberRef — navigation_expression value reads, body walker only (assignment WRITES parse as directly_assignable_expression — not a member-access kind — and emit nothing).
+    /// @param node: the member access.
     fn extract_static_member_ref(&mut self, node: Node<'t>) {
         if node.kind() != "navigation_expression" {
             return;
@@ -1421,7 +1420,7 @@ impl<'t> Walker<'t> {
         ) {
             let text = self.text(recv);
             if capitalized_re().is_match(text) {
-                self.push_ref_at(owner, &text.to_string(), edge_kind_index("references").unwrap(), recv);
+                self.push_ref_at(owner, text, edge_kind_index("references").unwrap(), recv);
             }
         }
     }

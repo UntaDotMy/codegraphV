@@ -55,6 +55,7 @@ pub fn cpp_non_code_lines(file: &str, ctx: &Ctx) -> Rc<NonCodeLines> {
     lines
 }
 
+/// @param text: the file's text; @param lines: takes the lines and ranges that are no code.
 fn scan(text: &[u16], lines: &mut NonCodeLines) {
     let n = text.len();
     let mut line = 1usize;
@@ -63,19 +64,20 @@ fn scan(text: &[u16], lines: &mut NonCodeLines) {
     let nl = u('\n');
     let cr = u('\r');
 
+    // @param lines: takes the lines and ranges; @param from: where the range starts; @param from_line: its line; @param from_column: its column; @param to: where the range ends.
     let mark = |lines: &mut NonCodeLines, from: usize, from_line: usize, from_column: usize, to: usize| {
         let mut l = from_line;
         let mut start = from_column;
         let mut c = from_column;
-        for k in from..to {
-            if text[k] == nl {
+        for &unit in &text[from..to] {
+            if unit == nl {
                 if c > start {
                     lines.entry(l).or_default().push((start, c));
                 }
                 l += 1;
                 start = 0;
                 c = 0;
-            } else if text[k] != cr {
+            } else if unit != cr {
                 c += 1;
             }
         }
@@ -170,6 +172,7 @@ pub(crate) fn raw_prefix_len(before: &str) -> Option<usize> {
 }
 
 /// `text` (line number `line`) with string/char literals and the comment ranges blanked.
+/// @param text: the line; @param line: its number; @param raw_lines: the lines and ranges that are no code.
 pub fn cpp_literals_blanked(text: &str, line: usize, raw_lines: &NonCodeLines) -> String {
     let raw = raw_lines.get(&line);
     let mut out: Vec<u16> = units(text);
@@ -215,9 +218,7 @@ pub fn cpp_literals_blanked(text: &str, line: usize, raw_lines: &NonCodeLines) -
             end += if src[end] == u('\\') { 2 } else { 1 };
         }
         let upto = end.min(src.len());
-        for b in k + 1..upto {
-            out[b] = u(' ');
-        }
+        out[k + 1..upto].fill(u(' '));
         k = end + 1;
     }
     String::from_utf16_lossy(&out)

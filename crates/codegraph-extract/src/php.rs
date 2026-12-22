@@ -1262,9 +1262,8 @@ impl<'t> Walker<'t> {
         self.stack.pop();
     }
 
-    /// extractStaticMemberRef — php's class_constant_access_expression +
-    /// scoped_property_access_expression (member_access_expression is
-    /// evaluated but its variable_name receiver never passes).
+    /// extractStaticMemberRef — php's class_constant_access_expression + scoped_property_access_expression (member_access_expression is evaluated but its variable_name receiver never passes).
+    /// @param node: the member access.
     fn extract_static_member_ref(&mut self, node: Node<'t>) {
         if !matches!(
             node.kind(),
@@ -1305,7 +1304,7 @@ impl<'t> Walker<'t> {
         ) {
             let text = self.text(recv);
             if capitalized_re().is_match(text) {
-                self.push_ref_at(owner, &text.to_string(), edge_kind_index("references").unwrap(), recv);
+                self.push_ref_at(owner, text, edge_kind_index("references").unwrap(), recv);
             }
         }
     }
@@ -1358,6 +1357,7 @@ impl<'t> Walker<'t> {
         }
     }
 
+    /// @param node: the type; @param from_row: the row the references are recorded on.
     fn walk_php_type_position(&mut self, node: Node<'t>, from_row: u32) {
         stack_guard!();
         match node.kind() {
@@ -1365,14 +1365,14 @@ impl<'t> Walker<'t> {
             "name" => {
                 let name = self.text(node);
                 if !name.is_empty() && !is_php_pseudo_type(name) {
-                    self.push_ref_at(from_row, &name.to_string(), edge_kind_index("references").unwrap(), node);
+                    self.push_ref_at(from_row, name, edge_kind_index("references").unwrap(), node);
                 }
             }
             "qualified_name" => {
                 let text = self.text(node);
                 let last = text.rsplit('\\').next().unwrap_or("");
                 if !last.is_empty() && !is_php_pseudo_type(last) {
-                    self.push_ref_at(from_row, &last.to_string(), edge_kind_index("references").unwrap(), node);
+                    self.push_ref_at(from_row, last, edge_kind_index("references").unwrap(), node);
                 }
             }
             _ => {

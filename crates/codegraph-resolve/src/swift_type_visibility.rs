@@ -529,6 +529,7 @@ fn declaration_for(
 }
 
 /// A Swift reference's resolved type target, checked against what the site wrote.
+/// @param result: the answer to check; @param reference: the reference; @param ctx: the resolver's context.
 pub fn gate_swift_type_target(
     result: Option<ResolvedRef>,
     reference: &UnresolvedRef,
@@ -558,9 +559,7 @@ pub fn gate_swift_type_target(
             }
         }
     }
-    let Some(declared) = declaration_for(&target.name, &written, reference, from.as_deref(), ctx) else {
-        return None;
-    };
+    let declared = declaration_for(&target.name, &written, reference, from.as_deref(), ctx)?;
     if declared.id == result.target_node_id {
         return Some(result);
     }
@@ -703,6 +702,7 @@ fn module_qualified(owner: &str, path: &str, ctx: &Ctx) -> bool {
 }
 
 /// The full path of the type a member is declared on.
+/// @param member: the member; @param ctx: the resolver's context.
 fn owner_path(member: &Node, ctx: &Ctx) -> Option<String> {
     let memo = memo(ctx);
     if let Some(hit) = memo.owners.borrow().get(&member.id) {
@@ -728,7 +728,7 @@ fn owner_path(member: &Node, ctx: &Ctx) -> Option<String> {
                     out
                 }
             });
-        if let Some(extended) = outer.and_then(|outer| extended_path(&outer, ctx)) {
+        if let Some(extended) = outer.and_then(|outer| extended_path(outer, ctx)) {
             path = Some(format!("{extended}{}", &current[first.len()..]));
         }
     }

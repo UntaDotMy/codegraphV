@@ -533,7 +533,6 @@ fn ts_function_typed_property_alias_and_outside_locals() {
             "import { createRoot } from 'react-dom/client';\n\
              import * as net from 'net';\n\
              import { createServer } from 'net';\n\
-
              export function a(el: HTMLElement) { const root = createRoot(el); root.render(null); }\n\
              export function b() { const s = net.createServer(); s.close(); }\n\
              export function c() { const s = createServer(); s.close(); }\n\

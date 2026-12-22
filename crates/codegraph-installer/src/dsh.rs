@@ -73,6 +73,7 @@ fn top_level_items(lines: &[String]) -> Vec<Range> {
         .collect()
 }
 /// The rows of a `- insert:` item: its list items, at the indent of the first.
+/// @param lines: the file's lines; @param item: the rows of the `- insert:` item.
 fn insert_rows(lines: &[String], item: Range) -> Vec<Range> {
     let head = Regex::new(r"^-\s+insert\s*:\s*(#.*)?$").unwrap();
     if !head.is_match(&lines[item.start]) {
@@ -87,8 +88,7 @@ fn insert_rows(lines: &[String], item: Range) -> Vec<Range> {
     let indent = indent_of(&lines[first]);
     let mut starts = Vec::new();
     let mut stop = item.end;
-    for i in first..item.end {
-        let line = &lines[i];
+    for (i, line) in lines.iter().enumerate().take(item.end).skip(first) {
         if is_trivia(line) {
             continue;
         }

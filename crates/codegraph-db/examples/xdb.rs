@@ -9,7 +9,6 @@
 use codegraph_db::{FileBundle, OpenOptions, Store};
 use codegraph_types::{Edge, FileRecord, Node, UnresolvedReference};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -60,6 +59,7 @@ fn write(db: &str, fixture: &str) {
     store.close().unwrap();
 }
 
+/// Prints all that a database holds as JSON. @param db: its path.
 fn read(db: &str) {
     let store = Store::open(db, OpenOptions { read_only: true }).unwrap();
     let mut nodes = store.get_all_nodes().unwrap();
@@ -73,8 +73,6 @@ fn read(db: &str) {
     for r in &mut refs {
         r.row_id = None;
     }
-    let status: BTreeMap<&str, i64> = BTreeMap::new();
-    let _ = status;
     println!(
         "{}",
         json!({

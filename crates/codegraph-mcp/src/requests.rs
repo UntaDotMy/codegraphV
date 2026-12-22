@@ -47,6 +47,7 @@ impl PendingRequests {
         true
     }
 
+    /// @param line: one line of input.
     pub fn frame(&self, line: String) -> Result<RequestFrame, String> {
         let id = serde_json::from_str::<Value>(&line).ok().and_then(|v| {
             (v["jsonrpc"] == "2.0" && v["method"] == "tools/call")
@@ -56,7 +57,7 @@ impl PendingRequests {
         });
         let token = if let Some(id) = &id {
             let mut pending = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            if pending.len() >= crate::session::MAX_QUEUED_FRAMES + 1
+            if pending.len() > crate::session::MAX_QUEUED_FRAMES
                 || pending.contains_key(&id.to_string())
             {
                 return Err(

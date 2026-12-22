@@ -161,11 +161,11 @@ fn other_supertype_named(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     }
 }
 
+/// @param n: the symbol; @param ctx: the resolver's context.
 fn owner_path_of(n: &Node, ctx: &Ctx) -> String {
     let text = ctx.read_file(&n.file_path).unwrap_or_default();
     let pkg: Vec<String> = re!(r"^\s*package\s+([\w.]+)\s*;?\s*$", "gm")
         .captures_iter(&text)
-        .into_iter()
         .filter_map(|m| m.text(1).map(|s| s.to_string()))
         .collect();
     let pkg = pkg.join(".");
@@ -196,8 +196,9 @@ pub struct Arity {
 }
 
 impl Arity {
+    /// @param argc: how many arguments the call has.
     fn fits(&self, argc: usize) -> bool {
-        argc >= self.min && self.max.map_or(true, |m| argc <= m)
+        argc >= self.min && self.max.is_none_or(|m| argc <= m)
     }
 }
 
@@ -793,4 +794,3 @@ fn match_reference_inner(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     }
     None
 }
-

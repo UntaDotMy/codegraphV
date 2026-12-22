@@ -14,7 +14,7 @@ use std::collections::HashSet;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum BuildOutput {
-    Context(TaskContext),
+    Context(Box<TaskContext>),
     Text(String),
 }
 

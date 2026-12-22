@@ -267,7 +267,7 @@ impl<'t> Walker<'t> {
 
     /// isInsideClassLikeNode (tree-sitter.ts).
     fn inside_class_like(&self) -> bool {
-        self.stack.len() > 0
+        !self.stack.is_empty()
             && matches!(
                 self.stack.last().map(|s| s.kind),
                 Some("class" | "struct" | "union" | "interface" | "trait" | "enum" | "module" | "enum_member")

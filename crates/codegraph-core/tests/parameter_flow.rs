@@ -90,7 +90,7 @@ fn index(files: &[(&'static str, String)]) -> (CodeGraph, tempfile::TempDir) {
     (cg, dir)
 }
 
-#[allow(dead_code)]
+/// Syncs an index with its project. @param cg: the index.
 fn sync(cg: &mut CodeGraph) {
     cg.sync(&IndexOptions::default(), None).unwrap();
 }

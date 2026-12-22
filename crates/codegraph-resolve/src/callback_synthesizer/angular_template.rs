@@ -355,8 +355,8 @@ fn expression_uses(expression: &str) -> Vec<ExprUse> {
     out
 }
 
-/// Where the expression starting at `from` ends: a `;` or `,` outside any bracket, or the words
-/// `as` / `let` that open the next microsyntax binding.
+/// Where the expression starting at `from` ends: a `;` or `,` outside any bracket, or the words `as` / `let` that open the next microsyntax binding.
+/// @param text: the template's text; @param from: where the expression starts.
 fn expression_end(text: &str, from: usize) -> usize {
     let b = text.as_bytes();
     let as_let = Re::cached(r"^(?:as|let)(?![\w$])", "");
@@ -377,9 +377,7 @@ fn expression_end(text: &str, from: usize) -> usize {
             depth += 1;
         } else if ch == b')' || ch == b']' || ch == b'}' {
             depth -= 1;
-        } else if depth == 0 && (ch == b';' || ch == b',') {
-            return i;
-        } else if depth == 0 && is_blank_before(text, i) && as_let.is_match(slice(text, i, i + 4)) {
+        } else if depth == 0 && (ch == b';' || ch == b',' || (is_blank_before(text, i) && as_let.is_match(slice(text, i, i + 4)))) {
             return i;
         }
         i += 1;

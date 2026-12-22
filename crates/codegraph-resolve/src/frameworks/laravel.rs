@@ -343,6 +343,7 @@ fn route_groups(safe: &str) -> Vec<RouteGroup> {
     route_groups_with_args(safe).into_iter().map(|(g, _)| g).collect()
 }
 
+/// @param safe: the file's text without comments.
 fn route_groups_with_args(safe: &str) -> Vec<(RouteGroup, Vec<String>)> {
     let mut groups: Vec<(RouteGroup, Vec<String>)> = Vec::new();
     let start = re!(r"\bRoute::(\w+)\s*\(", "g");
@@ -351,8 +352,7 @@ fn route_groups_with_args(safe: &str) -> Vec<(RouteGroup, Vec<String>)> {
         let mut name = m.text(1).unwrap_or("").to_string();
         let mut open = whole.end() - 1;
         let mut prefixes: Vec<String> = Vec::new();
-        loop {
-            let Some(close) = match_paren(safe, open) else { break };
+        while let Some(close) = match_paren(safe, open) {
             let args = split_args(&safe[open + 1..close]);
             if name == "prefix" {
                 prefixes.push(literal_or_placeholder(args.first().map(String::as_str).unwrap_or("")));
@@ -457,9 +457,8 @@ fn route_file_mounts(safe: &str, file: &str, ctx: &Ctx) -> FileMounts {
     FileMounts { mounts, custom_loader }
 }
 
-/// A PHP path expression naming a file in the project: `base_path('routes/x.php')`,
-/// `__DIR__.'/../routes/x.php'`, `dirname(__DIR__).'/routes/x.php'` or a bare `'routes/x.php'`
-/// literal. `None` for anything computed, or not in the index.
+/// A PHP path expression naming a file in the project: `base_path('routes/x.php')`, `__DIR__.'/../routes/x.php'`, `dirname(__DIR__).'/routes/x.php'` or a bare `'routes/x.php'` literal. `None` for anything computed, or not in the index.
+/// @param expr: the expression; @param file: the file it is written in; @param ctx: the resolver's context.
 fn resolve_php_path(expr: &str, file: &str, ctx: &Ctx) -> Option<String> {
     let e = js_trim(expr);
     let rel: String = if let Some(m) = re!(r#"^base_path\s*\(\s*(['"])([^'"]+)\1\s*\)$"#).captures(e) {
@@ -468,10 +467,9 @@ fn resolve_php_path(expr: &str, file: &str, ctx: &Ctx) -> Option<String> {
         posix::join(&[&posix::dirname(file), m.text(2)?])
     } else if let Some(m) = re!(r#"^dirname\s*\(\s*__DIR__\s*\)\s*\.\s*(['"])([^'"]+)\1$"#).captures(e) {
         posix::join(&[&posix::dirname(&posix::dirname(file)), m.text(2)?])
-    } else if let Some(m) = re!(r#"^(['"])([^'"]+\.php)\1$"#).captures(e) {
-        m.text(2)?.to_string()
     } else {
-        return None;
+        let m = re!(r#"^(['"])([^'"]+\.php)\1$"#).captures(e)?;
+        m.text(2)?.to_string()
     };
     if rel.is_empty() {
         return None;

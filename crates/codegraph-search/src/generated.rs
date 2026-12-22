@@ -178,13 +178,8 @@ static GENERATED_CONTENT_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     .collect()
 });
 
-/// Whether the head of `content` carries a recognized machine-generation
-/// banner. Bounded to [`HEADER_SCAN_CHARS`] / [`HEADER_SCAN_LINES`], and the
-/// marker must sit on a comment line — a generator's own source, which holds
-/// the banner as a string constant in its body, is not flagged.
-///
-/// Called once per file during extraction (content is already in memory), NOT
-/// per query: the verdict is persisted on the file record.
+/// Whether the head of `content` carries a recognized machine-generation banner. Bounded to `HEADER_SCAN_CHARS` / `HEADER_SCAN_LINES`, and the marker must sit on a comment line — a generator's own source, which holds the banner as a string constant in its body, is not flagged. Called once per file during extraction (content is already in memory), NOT per query: the verdict is persisted on the file record.
+/// @param content: the file's source.
 pub fn has_generated_header(content: &str) -> bool {
     if content.is_empty() {
         return false;

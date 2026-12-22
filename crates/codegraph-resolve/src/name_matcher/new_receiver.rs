@@ -49,10 +49,8 @@ pub fn new_receiver_class(r: &UnresolvedRef, ctx: &Ctx) -> Option<String> {
     Some(last)
 }
 
-/// Resolve a `new C().m` call on the constructed class or one of its supertypes (validated by
-/// `resolve_method_on_type`), or on a function assigned onto an ES5 constructor function's
-/// prototype in its file, or not at all: a class with no project declaration — `new
-/// URL(u).toString()` — has no project method to bind to.
+/// Resolve a `new C().m` call on the constructed class or one of its supertypes (validated by `resolve_method_on_type`), or on a function assigned onto an ES5 constructor function's prototype in its file, or not at all: a class with no project declaration — `new URL(u).toString()` — has no project method to bind to.
+/// @param r: the reference; @param ctx: the resolver's context.
 pub fn match_new_receiver_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     let cls = new_receiver_class(r, ctx)?;
     let (written, method) = new_receiver_shape(r)?;
@@ -64,7 +62,7 @@ pub fn match_new_receiver_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedR
     // Several classes may share the name: the one the call's file imports under the written
     // name is the class constructed.
     let preferred = ts_imported_type_file(&written, r, ctx);
-    if let Some(on_class) = resolve_method_on_type(&cls, &method, r, ctx, 0.9, ResolvedBy::InstanceMethod, preferred.as_deref(), 0) {
+    if let Some(on_class) = resolve_method_on_type(&cls, &method, r, ctx, (0.9, ResolvedBy::InstanceMethod), preferred.as_deref(), 0) {
         return Some(on_class);
     }
     // An ES5 constructor function (`function Params() {}`) keeps its methods as functions
@@ -98,11 +96,8 @@ fn dir_of(file: &str) -> &str {
     }
 }
 
-/// A Java or C# `new Foo().bar()`. With one project class of the name, its method or an inherited
-/// one, as for any typed call. With several, the class the language picks, or none: Java's written
-/// package (`new a.b.Foo()`), the file's single-type import, else the caller's own package; C#'s
-/// one type the file's namespaces and usings can see. Then only that class's own method: an
-/// inherited one is looked up by name, across every class of the name.
+/// A Java or C# `new Foo().bar()`. With one project class of the name, its method or an inherited one, as for any typed call. With several, the class the language picks, or none: Java's written package (`new a.b.Foo()`), the file's single-type import, else the caller's own package; C#'s one type the file's namespaces and usings can see. Then only that class's own method: an inherited one is looked up by name, across every class of the name.
+/// @param cls: the class's name; @param written: the class as written, with what qualifies it; @param method: the method's name; @param r: the reference; @param ctx: the resolver's context.
 fn match_java_csharp_new_receiver_call(cls: &str, written: &str, method: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     let twins: Vec<NodeRef> = ctx
         .get_nodes_by_name(cls)
@@ -111,7 +106,7 @@ fn match_java_csharp_new_receiver_call(cls: &str, written: &str, method: &str, r
         .cloned()
         .collect();
     if twins.len() <= 1 {
-        return resolve_method_on_type(cls, method, r, ctx, 0.9, ResolvedBy::InstanceMethod, None, 0);
+        return resolve_method_on_type(cls, method, r, ctx, (0.9, ResolvedBy::InstanceMethod), None, 0);
     }
     let chosen: Option<NodeRef> = if r.language == Language::CSharp {
         let visible: Vec<&NodeRef> = twins.iter().filter(|n| is_csharp_type_visible(n, r, ctx)).collect();

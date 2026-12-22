@@ -6,7 +6,6 @@
 //! Upstream runs some files on two parser backends (native kernel, wasm); Rust has one, so each
 //! such case runs once. Upstream's kernel-parity files (`kernel-<lang>-parity.test.ts`) compare
 //! those two backends and have no Rust counterpart.
-#![allow(clippy::needless_raw_string_hashes)]
 
 use codegraph_core::CodeGraph;
 use codegraph_types::{Edge, EdgeKind, Node, NodeKind};

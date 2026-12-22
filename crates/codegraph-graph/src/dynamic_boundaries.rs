@@ -1,20 +1,5 @@
-//! Dynamic-dispatch boundary detection — port of `src/mcp/dynamic-boundaries.ts`.
-//!
-//! When a flow does not connect statically, the cause is almost always a
-//! dynamic-dispatch site: a computed member call, `getattr`, reflection, a
-//! string-keyed bus, a typed command dispatcher. Guessing the missing edge was
-//! rejected (silent beats wrong), so this scanner ANNOUNCES the site instead —
-//! deterministic regex over the comment/string-stripped body, at query time
-//! only, never mutating the graph.
-//!
-//! Matching runs on the stripped text (so commented-out or string-embedded
-//! code cannot fire) while snippets and keys are sliced from the ORIGINAL
-//! source at the same offsets; both strippers blank contents in place and
-//! preserve UTF-16 offsets precisely for this.
-//!
-//! Offsets here are UTF-16 units, exactly as the TypeScript original indexes its
-//! strings. `Re` reports byte offsets, so each match is converted once with
-//! [`Match::utf16_start`].
+//! Dynamic-dispatch boundary detection, the port of `src/mcp/dynamic-boundaries.ts`: where a flow does not connect statically (a computed member call, `getattr`, reflection, a string-keyed bus, a typed command dispatcher) this names the site instead of guessing an edge, by regex over the body at query time, never changing the graph.
+//! Matching runs on the text without comments and string contents, snippets and keys come from the original at the same offsets, which both strippers keep. Offsets are UTF-16 units as in the TypeScript original; `Re` reports bytes, so each match is converted once with `Match::utf16_start`.
 
 use codegraph_jsre::{utf16_len, Re};
 use codegraph_text::{blank_string_contents, strip_comments_for_regex};

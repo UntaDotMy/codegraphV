@@ -301,8 +301,8 @@ pub fn read_go_scopes(code: String) -> GoScopeIndex {
         let end = go_closing(&code, start);
         add_spec(&code, start + 1, &mut decls);
         let mut depth = 0i32;
-        for i in start + 1..end {
-            match b[i] {
+        for (i, &byte) in b.iter().enumerate().take(end).skip(start + 1) {
+            match byte {
                 b'(' | b'[' | b'{' => depth += 1,
                 b')' | b']' | b'}' => depth -= 1,
                 b'\n' if depth == 0 => add_spec(&code, i + 1, &mut decls),
@@ -458,13 +458,14 @@ pub fn go_signature(code: &str, at: usize) -> Option<GoSignature> {
 }
 
 /// The parameter names of one group, with their offsets and written types: `a, b int, c string`.
+/// @param code: the file's text without comments and strings; @param from: where the group's names start; @param to: where they end.
 pub fn go_param_names(code: &str, from: usize, to: usize) -> Vec<(String, usize, String)> {
     let b = code.as_bytes();
     let mut parts: Vec<(usize, usize)> = Vec::new();
     let mut depth = 0i32;
     let mut start = from;
-    for i in from..to.min(b.len()) {
-        match b[i] {
+    for (i, &byte) in b.iter().enumerate().take(to).skip(from) {
+        match byte {
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => depth -= 1,
             b',' if depth == 0 => {

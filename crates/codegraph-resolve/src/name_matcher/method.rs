@@ -459,13 +459,13 @@ fn jvm_supertype_chains(type_name: &str, language: Language, ctx: &Ctx) -> Vec<(
 }
 
 /// The method `method_name` on `type_name` (own, inherited through supertypes, or an extension).
+/// @param type_name: the type's name; @param method_name: the method's name; @param r: the reference; @param ctx: the resolver's context; @param preferred_fqn: the full name the file imports the type under; @param depth: how many steps deep the reading is; it stops past a few; @param confidence: the confidence of an answer; @param resolved_by: how the answer says it was found.
 pub fn resolve_method_on_type(
     type_name: &str,
     method_name: &str,
     r: &UnresolvedRef,
     ctx: &Ctx,
-    confidence: f64,
-    resolved_by: ResolvedBy,
+    (confidence, resolved_by): (f64, ResolvedBy),
     preferred_fqn: Option<&str>,
     depth: u32,
 ) -> Option<ResolvedRef> {
@@ -542,8 +542,7 @@ pub fn resolve_method_on_type(
                             method_name,
                             r,
                             ctx,
-                            confidence,
-                            resolved_by,
+                            (confidence, resolved_by),
                             preferred_fqn,
                             depth + 1,
                         ) {
@@ -567,8 +566,7 @@ pub fn resolve_method_on_type(
                     method_name,
                     r,
                     ctx,
-                    confidence,
-                    resolved_by,
+                    (confidence, resolved_by),
                     preferred_fqn,
                     depth + 1,
                 ) {
@@ -865,8 +863,7 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
                 m.text(2).unwrap_or(""),
                 r,
                 ctx,
-                0.9,
-                ResolvedBy::InstanceMethod,
+                (0.9, ResolvedBy::InstanceMethod),
                 fqn.as_deref(),
                 0,
             );
@@ -984,7 +981,7 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     {
         match match_rust_typed_receiver_call(&object_or_class, &method_name, r, ctx) {
             RustTyped::Undefined => {}
-            RustTyped::Resolved(v) => return v,
+            RustTyped::Resolved(v) => return v.map(|resolved| *resolved),
             RustTyped::Unread(line) => rust_binding_line = Some(line),
         }
     }
@@ -1255,8 +1252,7 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
                                 &method_name,
                                 r,
                                 ctx,
-                                0.9,
-                                ResolvedBy::InstanceMethod,
+                                (0.9, ResolvedBy::InstanceMethod),
                                 file.as_deref(),
                                 0,
                             );
@@ -1304,8 +1300,7 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
                         &method_name,
                         r,
                         ctx,
-                        0.9,
-                        ResolvedBy::InstanceMethod,
+                        (0.9, ResolvedBy::InstanceMethod),
                         Some(&a.dir),
                         0,
                     )
@@ -1392,8 +1387,7 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
                     &method_name,
                     &at,
                     ctx,
-                    0.9,
-                    ResolvedBy::InstanceMethod,
+                    (0.9, ResolvedBy::InstanceMethod),
                     imported_fqn.as_deref(),
                     0,
                 )
@@ -1574,8 +1568,7 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
                 &method_name,
                 r,
                 ctx,
-                0.9,
-                ResolvedBy::InstanceMethod,
+                (0.9, ResolvedBy::InstanceMethod),
                 fqn.as_deref(),
                 0,
             ) {
@@ -1601,8 +1594,7 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
                 &method_name,
                 r,
                 ctx,
-                0.9,
-                ResolvedBy::InstanceMethod,
+                (0.9, ResolvedBy::InstanceMethod),
                 None,
                 0,
             ) {
@@ -1813,8 +1805,7 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
                 &method_name,
                 r,
                 ctx,
-                0.9,
-                ResolvedBy::InstanceMethod,
+                (0.9, ResolvedBy::InstanceMethod),
                 None,
                 0,
             );
@@ -1904,7 +1895,7 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
         // In Ruby, the class constant lookup finds from the call comes first.
         if r.language == Language::Ruby && fuzzy.len() > 1 {
             let looked = ruby_constant_qn(&capitalized, &ruby_scope_at(r, ctx), ctx);
-            fuzzy.sort_by(|a, b| (b.qualified_name == looked).cmp(&(a.qualified_name == looked)));
+            fuzzy.sort_by_key(|n| n.qualified_name != looked);
         }
         let only_of_name = php_classes.len() == 1;
         let production_caller = !is_test_path(&r.file_path);
@@ -2004,8 +1995,13 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
             ctx,
             &object_or_class,
             &method_name,
-            kind == MatchKind::Colon,
-            &through_cpp_namespace, csharp_builtin_receiver, python_def_receiver);
+            ReceiverFacts {
+                colon: kind == MatchKind::Colon,
+                through_cpp_namespace: &through_cpp_namespace,
+                csharp_builtin: csharp_builtin_receiver,
+                python_def: python_def_receiver,
+            },
+        );
     }
     None
 }
@@ -2041,18 +2037,28 @@ fn is_foreign_receiver_self_loop(candidate: &Node, receiver: &str, r: &Unresolve
         && !super::csharp::is_csharp_extension_element_call(candidate, receiver, r, ctx)
 }
 
+/// What a call's receiver is known to be.
+struct ReceiverFacts<'a> {
+    /// Whether the call used `::`.
+    colon: bool,
+    /// Whether the receiver is a C++ namespace.
+    through_cpp_namespace: &'a dyn Fn() -> bool,
+    /// Whether the receiver is a C# builtin.
+    csharp_builtin: bool,
+    /// Whether the receiver is a Python `def`.
+    python_def: bool,
+}
+
 /// The last strategy: the method's name alone, narrowed by reach and by the receiver's words.
-/// @param r the unresolved reference; @param ctx resolution context; @param object_or_class receiver text; @param method_name called name; @param colon whether the call used `::`; @param through_cpp_namespace whether the receiver is a C++ namespace; @param csharp_builtin_receiver whether the receiver is a C# builtin; @param python_def_receiver whether the receiver is a Python `def`.
+/// @param r the unresolved reference; @param ctx resolution context; @param object_or_class receiver text; @param method_name called name; @param receiver what is known of the receiver.
 fn match_by_method_name(
     r: &UnresolvedRef,
     ctx: &Ctx,
     object_or_class: &str,
     method_name: &str,
-    colon: bool,
-    through_cpp_namespace: &dyn Fn() -> bool,
-    csharp_builtin_receiver: bool,
-    python_def_receiver: bool,
+    receiver: ReceiverFacts<'_>,
 ) -> Option<ResolvedRef> {
+    let ReceiverFacts { colon, through_cpp_namespace, csharp_builtin: csharp_builtin_receiver, python_def: python_def_receiver } = receiver;
     let method_candidates = ctx.get_nodes_by_name(method_name);
     if method_candidates.len() > ambiguous_name_ceiling() {
         return None;
@@ -2200,7 +2206,7 @@ fn match_by_method_name(
         && target[0].language == r.language
         && !(is_js_family(r.language)
             && target[0].file_path != r.file_path
-            && js_file_assigns_member(&r.file_path, &method_name, ctx))
+            && js_file_assigns_member(&r.file_path, method_name, ctx))
         // A JS constructor function's method (`Ctor.prototype.m = function`, `Ctor.m = …`, #2966)
         // is the one of that name only for a receiver that names its constructor: an example's
         // `User.all` is no `app.all()`, a test's own `Instance.prototype.test` no `t.test()`.
@@ -2398,12 +2404,8 @@ fn project_module_default_binding(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) 
     ctx.is_indexed_file(&file).then_some(file)
 }
 
-/// A member called on a project module's default binding that the import resolver didn't place
-/// (#3272), when that settles it: `None` leaves the call to the guesses below, as before;
-/// `Some(None)` is no edge. Where the module states no default (a bag of `exports.x = …`) or
-/// states an object literal, the member is none of the module's; a default the module makes with
-/// `new` (`module.exports = new Panel()`) has the members of its class, which the module file
-/// declares or imports. Upstream b2858dd6 `projectModuleMemberCall`.
+/// A member called on a project module's default binding that the import resolver didn't place (#3272), when that settles it: `None` leaves the call to the guesses below, as before; `Some(None)` is no edge. Where the module states no default (a bag of `exports.x = …`) or states an object literal, the member is none of the module's; a default the module makes with `new` (`module.exports = new Panel()`) has the members of its class, which the module file declares or imports. Upstream b2858dd6 `projectModuleMemberCall`.
+/// @param file: the module; @param method_name: the method's name; @param r: the reference; @param ctx: the resolver's context.
 fn project_module_member_call(file: &str, method_name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<Option<ResolvedRef>> {
     let source = ctx.read_file(file).unwrap_or_else(|| Rc::from(""));
     // `module.exports = …`, not `module.exports.x = …`: the module states a default.
@@ -2418,7 +2420,7 @@ fn project_module_member_call(file: &str, method_name: &str, r: &UnresolvedRef, 
         in_module.file_path = file.to_string();
         in_module.language = language;
         let declaring = ts_imported_type_file(made, &in_module, ctx).unwrap_or_else(|| file.to_string());
-        return Some(resolve_method_on_type(made, method_name, r, ctx, 0.85, ResolvedBy::InstanceMethod, Some(&declaring), 0));
+        return Some(resolve_method_on_type(made, method_name, r, ctx, (0.85, ResolvedBy::InstanceMethod), Some(&declaring), 0));
     }
     if let Some(c) = &common_js {
         return if c.text(1) == Some("{") { Some(None) } else { None };

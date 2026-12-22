@@ -5,6 +5,7 @@
 //! as "Text file busy" when they start a freshly copied codegraphV.
 #![cfg(unix)]
 
+#[path = "common/spawn.rs"]
 mod common;
 
 use std::{

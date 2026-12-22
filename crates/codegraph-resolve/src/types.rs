@@ -167,6 +167,9 @@ pub struct CrossFileNodes {
     pub owns: Box<dyn Fn(&Node) -> bool>,
 }
 
+/// Gives the path prefixes of the files whose navigation calls can name a route.
+pub type RouteScope = Box<dyn Fn(&Node, &Ctx) -> Option<Vec<String>>>;
+
 /// The navigation calls a router binds to its routes (see `FrameworkResolver::navigation`).
 pub struct NavigationCalls {
     /// The name tails of the calls `claims_reference` accepts as navigation.
@@ -174,7 +177,7 @@ pub struct NavigationCalls {
     /// The files whose navigation calls can name `route`: the path prefixes of
     /// the apps whose table it is in (`""` for every file), or `None` when it is
     /// not one of this router's routes.
-    pub scope: Box<dyn Fn(&Node, &Ctx) -> Option<Vec<String>>>,
+    pub scope: RouteScope,
 }
 
 /// Framework-specific resolver.

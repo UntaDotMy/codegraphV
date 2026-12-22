@@ -91,8 +91,9 @@ const C_TYPE_KEYWORDS: [&[u8]; 17] = [
     b"const", b"struct", b"union", b"enum", b"static", b"volatile", b"register", b"inline",
 ];
 
+/// @param w: the word.
 fn is_type_keyword(w: &[u8]) -> bool {
-    C_TYPE_KEYWORDS.iter().any(|k| *k == w)
+    C_TYPE_KEYWORDS.contains(&w)
 }
 
 const MODIFIERS: [&[u8]; 5] = [b"static", b"const", b"extern", b"register", b"volatile"];
@@ -158,6 +159,7 @@ fn boundary_before(s: &[u8], i: usize) -> bool {
     i == 0 || !is_word(s[i - 1])
 }
 
+/// @param s: the text; @param needle: what to find; @param from: the offset to start at.
 fn find_bytes(s: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     if needle.is_empty() || s.len() < needle.len() {
         return None;
@@ -165,15 +167,13 @@ fn find_bytes(s: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     let mut i = from;
     while i + needle.len() <= s.len() {
         // memchr on the first byte keeps this fast on 20KB+ files.
-        match s[i..s.len() - needle.len() + 1].iter().position(|&b| b == needle[0]) {
-            None => return None,
-            Some(off) => {
-                i += off;
-                if &s[i..i + needle.len()] == needle {
-                    return Some(i);
-                }
-                i += 1;
+        {
+            let off = s[i..s.len() - needle.len() + 1].iter().position(|&b| b == needle[0])?;
+            i += off;
+            if &s[i..i + needle.len()] == needle {
+                return Some(i);
             }
+            i += 1;
         }
     }
     None
@@ -266,8 +266,8 @@ pub fn strip_c(src: &[u8]) -> Vec<u8> {
     out
 }
 
-/// One space per UTF-16 code unit (`\n` preserved): ASCII and 2-3-byte chars
-/// are one unit, 4-byte (astral) chars are a surrogate pair — two units.
+/// One space per UTF-16 code unit (`\n` preserved): ASCII and 2-3-byte chars are one unit, 4-byte (astral) chars are a surrogate pair — two units.
+/// @param out: takes the spaces; @param region: the bytes they stand for.
 fn emit_blank(out: &mut Vec<u8>, region: &[u8]) {
     let mut i = 0;
     while i < region.len() {
@@ -277,10 +277,8 @@ fn emit_blank(out: &mut Vec<u8>, region: &[u8]) {
             i += 1;
             continue;
         }
-        let len = if b < 0x80 {
+        let len = if b < 0xC0 {
             1
-        } else if b < 0xC0 {
-            1 // continuation byte at region start — invalid UTF-8; count singly
         } else if b < 0xE0 {
             2
         } else if b < 0xF0 {

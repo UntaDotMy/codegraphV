@@ -199,9 +199,8 @@ fn kotlin_declared_return_type(f: &Node) -> Option<String> {
     (!types.is_empty() && types.iter().all(upper)).then(|| types.join("."))
 }
 
-/// A Kotlin call on what an unqualified call returns: the method of the type that function
-/// declares, or nothing — never a namesake found by the method's name alone. Undefined when the
-/// shape or the declared type can't be read.
+/// A Kotlin call on what an unqualified call returns: the method of the type that function declares, or nothing — never a namesake found by the method's name alone. Undefined when the shape or the declared type can't be read.
+/// @param r: the reference; @param ctx: the resolver's context.
 pub fn match_kotlin_call_result_call(r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRef> {
     let Some(callee) = kotlin_call_result_callee(r, ctx) else { return Tri::Undefined };
     let written = kotlin_call_result_type(&callee, r, ctx);
@@ -213,7 +212,7 @@ pub fn match_kotlin_call_result_call(r: &UnresolvedRef, ctx: &Ctx) -> Tri<Resolv
     }
     let name = &r.reference_name;
     let fqn = ctx.get_import_mappings(&r.file_path, r.language).iter().find(|i| i.local_name == ty).map(|i| i.source.clone());
-    let found = resolve_method_on_type(ty, name, r, ctx, 0.85, ResolvedBy::InstanceMethod, fqn.as_deref(), 0);
+    let found = resolve_method_on_type(ty, name, r, ctx, (0.85, ResolvedBy::InstanceMethod), fqn.as_deref(), 0);
     // Whole names: `MockResponse::Builder::body` is no `Response::Builder::body`.
     let member = format!("{}::{name}", path.join("::"));
     let is_path_member = |n: &Node| n.qualified_name == member || n.qualified_name.ends_with(&format!("::{member}"));

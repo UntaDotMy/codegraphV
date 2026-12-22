@@ -189,8 +189,8 @@ fn journal(path: &Path, files: &[PlannedFile], state: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Write the plan as one unit. The caller has already produced every `before` from disk; a
-/// mismatch here means another editor or installer changed a file, and nothing is written.
+/// Write the plan as one unit. The caller has already produced every `before` from disk; a mismatch here means another editor or installer changed a file, and nothing is written.
+/// @param home: the user's home folder; @param plan: the files with their old and new text; @param dry_run: write nothing.
 pub(crate) fn commit(home: &Path, plan: &[PlannedFile], dry_run: bool) -> io::Result<Vec<String>> {
     if dry_run || plan.is_empty() {
         return Ok(Vec::new());
@@ -226,31 +226,20 @@ pub(crate) fn commit(home: &Path, plan: &[PlannedFile], dry_run: bool) -> io::Re
     // or writing it cannot expose a torn journal, and no configuration is written first.
     journal(&path, plan, "in-progress")?;
     let mut applied = Vec::new();
-    for (_index, entry) in plan.iter().enumerate() {
+    for (index, entry) in plan.iter().enumerate() {
         if entry.after == entry.before {
             continue;
         }
-        #[cfg(test)]
-        EDIT_BEFORE_WRITE.with(|edit| {
-            if let Some((index, text)) = edit.borrow().as_ref() {
-                if *index == _index { std::fs::write(&entry.path, text).unwrap(); }
-            }
-        });
+        faults::before_write(index, &entry.path);
         let unchanged = read_optional(&entry.path).and_then(|current| {
             if current == entry.before { Ok(()) } else {
                 Err(io::Error::new(io::ErrorKind::AlreadyExists,
                     "File changed after installation preflight; user edit preserved"))
             }
         });
-        #[cfg(test)]
-        let outcome = unchanged.and_then(|()| if FAIL_WRITE_AT.with(|at| at.get()) == _index as isize {
-            FAIL_WRITE_AT.with(|at| at.set(-1));
-            Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected write failure"))
-        } else {
-            set(&entry.path, entry.after.as_deref())
-        });
-        #[cfg(not(test))]
-        let outcome = unchanged.and_then(|()| set(&entry.path, entry.after.as_deref()));
+        let outcome = unchanged
+            .and_then(|()| faults::write(index))
+            .and_then(|()| set(&entry.path, entry.after.as_deref()));
         match outcome {
             Ok(()) => applied.push(entry),
             Err(error) => {
@@ -313,15 +302,52 @@ pub(crate) fn age(path: &Path) -> Option<Duration> {
     SystemTime::now().duration_since(modified).ok()
 }
 
+/// The faults that a test puts between the steps of a commit; elsewhere there are none.
+#[cfg(not(test))]
+mod faults {
+    /// Nothing. @param _index: the file's place in the plan; @param _path: the file.
+    pub(super) fn before_write(_index: usize, _path: &std::path::Path) {}
+
+    /// Never fails. @param _index: the file's place in the plan.
+    pub(super) fn write(_index: usize) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The faults that a test puts between the steps of a commit, on its own thread, so it never races another test's commit.
 #[cfg(test)]
-thread_local! {
-    /// Index of the forward write that fails, so a test never races another test's commit.
-    static FAIL_WRITE_AT: std::cell::Cell<isize> = const { std::cell::Cell::new(-1) };
-    static EDIT_BEFORE_WRITE: std::cell::RefCell<Option<(usize, String)>> = const { std::cell::RefCell::new(None) };
+mod faults {
+    use std::cell::{Cell, RefCell};
+
+    thread_local! {
+        /// Index of the forward write that fails.
+        pub(super) static FAIL_WRITE_AT: Cell<isize> = const { Cell::new(-1) };
+        /// Index of the forward write that comes after an edit by the user, and what the edit leaves.
+        pub(super) static EDIT_BEFORE_WRITE: RefCell<Option<(usize, String)>> = const { RefCell::new(None) };
+    }
+
+    /// Edits the file as the user would. @param index: the file's place in the plan; @param path: the file.
+    pub(super) fn before_write(index: usize, path: &std::path::Path) {
+        EDIT_BEFORE_WRITE.with(|edit| {
+            if let Some((_, text)) = edit.borrow().as_ref().filter(|(at, _)| *at == index) {
+                std::fs::write(path, text).unwrap();
+            }
+        });
+    }
+
+    /// Fails once at the place set. @param index: the file's place in the plan.
+    pub(super) fn write(index: usize) -> std::io::Result<()> {
+        if FAIL_WRITE_AT.get() != index as isize {
+            return Ok(());
+        }
+        FAIL_WRITE_AT.set(-1);
+        Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "injected write failure"))
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::faults::{EDIT_BEFORE_WRITE, FAIL_WRITE_AT};
     use super::*;
     use std::sync::{Mutex, MutexGuard};
 
@@ -449,7 +475,7 @@ mod tests {
         let (a, _) = plan(dir.path());
         std::fs::write(&a.path, "a1").unwrap();
         let path = journal_path(home.path());
-        journal(&path, &[a.clone()], "in-progress").unwrap();
+        journal(&path, std::slice::from_ref(&a), "in-progress").unwrap();
         std::fs::File::options().write(true).open(&path).unwrap()
             .set_modified(SystemTime::now() - Duration::from_secs(300)).unwrap();
         // A stale atomic-write temporary blocks restoration without touching user data.
@@ -486,7 +512,7 @@ mod tests {
         let (a, _) = plan(dir.path());
         let owner = lock(home.path()).unwrap();
         let path = journal_path(home.path());
-        journal(&path, &[a.clone()], "in-progress").unwrap();
+        journal(&path, std::slice::from_ref(&a), "in-progress").unwrap();
         std::fs::write(&a.path, "a1").unwrap();
         std::fs::File::options().write(true).open(&path).unwrap()
             .set_modified(SystemTime::now() - Duration::from_secs(300)).unwrap();
@@ -515,7 +541,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let (a, _) = plan(dir.path());
-        journal(&journal_path(home.path()), &[a.clone()], "in-progress").unwrap();
+        journal(&journal_path(home.path()), std::slice::from_ref(&a), "in-progress").unwrap();
         std::fs::write(&a.path, "a1").unwrap();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "transaction::tests::lock_owner_subprocess", "--nocapture"])

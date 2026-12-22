@@ -20,8 +20,9 @@ fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {
     (dir, path)
 }
 
+/// @param path: the database.
 fn state(path: &std::path::Path) -> (u32, i64, bool) {
-    let store = Store::open(path, OpenOptions { read_only: true, ..Default::default() }).unwrap();
+    let store = Store::open(path, OpenOptions { read_only: true }).unwrap();
     let version = get_current_version(store.conn());
     let records: i64 = store
         .conn()
@@ -59,11 +60,11 @@ fn an_open_waits_for_the_migrator_then_skips_what_it_recorded() {
     let opener_path = path.clone();
     let opener = std::thread::spawn(move || {
         let started = Instant::now();
-        let result = Store::open(&opener_path, OpenOptions::default()).map(|store| {
+        
+        Store::open(&opener_path, OpenOptions::default()).map(|store| {
             drop(store);
             started.elapsed()
-        });
-        result
+        })
     });
     std::thread::sleep(Duration::from_millis(300));
     holder.execute_batch("COMMIT").unwrap();
@@ -85,7 +86,7 @@ fn concurrent_openers_all_succeed_and_record_the_migration_once() {
             let barrier = barrier.clone();
             std::thread::spawn(move || {
                 barrier.wait();
-                Store::open(&path, OpenOptions::default()).map(|store| drop(store))
+                Store::open(&path, OpenOptions::default()).map(drop)
             })
         })
         .collect();

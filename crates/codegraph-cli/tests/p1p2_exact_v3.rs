@@ -99,10 +99,7 @@ fn callers_exact_same_name_representative_and_expand() {
     );
     let expanded = run(dir.path(), home.path(), &["callers", "target_fn", "--exact", "--expand"]);
     assert_eq!(
-        expanded.lines().filter(
-            /// @param l: output line.
-            |l| l.starts_with("S dup_caller "),
-        ).count(),
+        expanded.lines().filter(|l| l.starts_with("S dup_caller ")).count(),
         3,
         "expand asserts every definition: {expanded}"
     );

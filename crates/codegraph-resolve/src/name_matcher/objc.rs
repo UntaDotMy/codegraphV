@@ -90,6 +90,7 @@ pub fn objc_hierarchy_at(r: &UnresolvedRef, ctx: &Ctx) -> Option<Vec<String>> {
 }
 
 /// Whether a candidate is one a `[self name]` (or, with `to_super`, `[super name]`) message can reach.
+/// @param n: the candidate; @param r: the reference; @param ctx: the resolver's context; @param to_super: whether the message goes to `super`.
 pub fn is_objc_self_send_target(n: &Node, r: &UnresolvedRef, ctx: &Ctx, to_super: bool) -> bool {
     let hierarchy = objc_hierarchy_at(r, ctx);
     if is_objc_member_kind(n.kind) {
@@ -104,7 +105,7 @@ pub fn is_objc_self_send_target(n: &Node, r: &UnresolvedRef, ctx: &Ctx, to_super
     let Some(hierarchy) = hierarchy else { return true };
     let file = n.file_path.rsplit('/').next().unwrap_or("");
     let base = re!(r"\.\w+$").replace_first(file, |_| String::new());
-    hierarchy.iter().any(|h| *h == base) && !(to_super && hierarchy.first().is_some_and(|f| *f == base))
+    hierarchy.contains(&base) && !(to_super && hierarchy.first().is_some_and(|f| *f == base))
 }
 
 /// The platform class hierarchy a project subclass inherits members through.

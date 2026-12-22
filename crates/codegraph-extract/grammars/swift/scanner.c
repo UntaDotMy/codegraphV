@@ -711,6 +711,7 @@ static enum ParseDirective eat_comment(
     bool mark_end,
     enum TokenType *symbol_result
 ) {
+    (void)valid_symbols;
     if (lexer->lookahead != '/') {
         return CONTINUE_PARSING_NOTHING_FOUND;
     }
@@ -1053,7 +1054,7 @@ bool tree_sitter_swift_external_scanner_scan(
 
     // Consume any whitespace at the start.
     bool token_is_immediate = !should_treat_as_wspace(lexer->lookahead);
-    enum TokenType ws_result;
+    enum TokenType ws_result = (enum TokenType)0;
     enum ParseDirective ws_directive = eat_whitespace(lexer, valid_symbols, &ws_result);
     if (ws_directive == STOP_PARSING_TOKEN_FOUND) {
         lexer->result_symbol = ws_result;
@@ -1067,7 +1068,7 @@ bool tree_sitter_swift_external_scanner_scan(
     bool has_ws_result = (ws_directive == CONTINUE_PARSING_TOKEN_FOUND);
 
     // Now consume comments (before custom operators so that those aren't treated as comments)
-    enum TokenType comment_result;
+    enum TokenType comment_result = (enum TokenType)0;
     enum ParseDirective comment = ws_directive == CONTINUE_PARSING_SLASH_CONSUMED ? ws_directive : eat_comment(lexer, valid_symbols, /* mark_end */ true, &comment_result);
     if (comment == STOP_PARSING_TOKEN_FOUND) {
         lexer->mark_end(lexer);
@@ -1079,7 +1080,7 @@ bool tree_sitter_swift_external_scanner_scan(
         return false;
     }
     // Now consume any operators that might cause our whitespace to be suppressed.
-    enum TokenType operator_result;
+    enum TokenType operator_result = (enum TokenType)0;
     bool saw_operator = eat_operators(
                             lexer,
                             valid_symbols,
@@ -1103,7 +1104,7 @@ bool tree_sitter_swift_external_scanner_scan(
 
     // NOTE: this will consume any `#` characters it sees, even if it does not find a result. Keep
     // it at the end so that it doesn't interfere with special literals or selectors!
-    enum TokenType raw_str_result;
+    enum TokenType raw_str_result = (enum TokenType)0;
     bool saw_raw_str_part = eat_raw_str_part(state, lexer, valid_symbols, &raw_str_result);
     if (saw_raw_str_part) {
         lexer->result_symbol = raw_str_result;

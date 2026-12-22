@@ -8,7 +8,7 @@ The vendored C (`crates/codegraph-extract/grammars/javascript/`) is generated fr
 | file | sha256 (0.25.0) | as vendored |
 |---|---|---|
 | `src/parser.c` | `67209ca7ef6e1a4f74e29e48b5928455f892fe1821a3960fbcd62f4e972f7384` | `e6f1aa07b7dfb50ebb08029dbebca542fef6065f19aba2c57221102720f687af` |
-| `src/scanner.c` | `b3d3f64284d97bf80749c026862427782cf7ecc0b7dc094e6698ab311c9a42c7` | `f983a4d34164d0fee80b5507d5bfd792c84d9be932439115a253879c71892c6d` |
+| `src/scanner.c` | `b3d3f64284d97bf80749c026862427782cf7ecc0b7dc094e6698ab311c9a42c7` | `ce23fed60b89b042e1f25cf086ba913fdf3b74b7b406e6da485bded5d853694e` |
 
 sha256 of the files with LF line endings, as git stores them. Generated from the unpatched
 `grammar.js`, tree-sitter-cli 0.25.10 gives the published `parser.c` byte for byte apart from the
@@ -38,5 +38,6 @@ cargo install tree-sitter-cli --version 0.25.10 --locked      # writes ABI 15
 tree-sitter generate
 ```
 
-Copy `src/parser.c`, `src/scanner.c` and `src/tree_sitter/` here and check the hashes.
+Copy `src/parser.c`, `src/scanner.c` and `src/tree_sitter/` here, apply the `javascript` part of
+[`compiler-warnings.patch`](compiler-warnings.md) and check the hashes.
 `crates/codegraph-extract/build.rs` compiles them as C11.

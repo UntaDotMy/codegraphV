@@ -238,7 +238,8 @@ struct Sites<'a> {
 }
 
 impl Sites<'_> {
-    fn from_edge(&self, row: &CallEdgeRow) -> Option<FlowSite> {
+    /// @param row: the call edge.
+    fn of_edge(&self, row: &CallEdgeRow) -> Option<FlowSite> {
         let caller = self.methods.get(&row.source)?;
         let line = row.line?;
         let metadata: serde_json::Map<String, Value> = serde_json::from_str(row.metadata.as_deref()?).ok()?;
@@ -277,10 +278,11 @@ impl Sites<'_> {
     }
 
     /// The sites whose call reads as one, with what it calls.
+    /// @param edges: the call edges; @param failed: the calls not resolved.
     fn read(&self, edges: &[CallEdgeRow], failed: &[FailedCallRow]) -> Vec<FlowSite> {
         edges
             .iter()
-            .filter_map(|r| self.from_edge(r))
+            .filter_map(|r| self.of_edge(r))
             .chain(failed.iter().map(Sites::from_failed))
             .filter_map(|mut site| {
                 let (method, receiver) = RubyFlow::read_call(&site.ref_name)?;
@@ -533,6 +535,7 @@ fn unresolved_of(reference: &UnresolvedReference) -> UnresolvedRef {
 }
 
 /// What the Ruby flows want done to the graph as it is now; `None` for a project with no Ruby.
+/// @param store: the project's index; @param ctx: the resolver's context.
 pub fn plan_parameter_flows(store: &Store, ctx: &Ctx) -> codegraph_db::Result<Option<ParameterFlowPlan>> {
     let language = Language::Ruby;
     let files = store.pf_file_paths_by_language(language)?;
@@ -591,7 +594,7 @@ pub fn plan_parameter_flows(store: &Store, ctx: &Ctx) -> codegraph_db::Result<Op
     let mut unanswered: HashMap<String, FlowSite> = HashMap::new();
     let (edges, rows) = store.pf_flow_call_sites(language)?;
     let sites = pass.sites();
-    for site in edges.iter().filter_map(|r| sites.from_edge(r)).chain(rows.iter().map(Sites::from_failed)) {
+    for site in edges.iter().filter_map(|r| sites.of_edge(r)).chain(rows.iter().map(Sites::from_failed)) {
         unanswered.insert(site.hold_key(), site);
     }
     let stats = &mut plan.stats;
@@ -634,7 +637,7 @@ pub fn plan_parameter_flows(store: &Store, ctx: &Ctx) -> codegraph_db::Result<Op
         }
     }
     let mut leftover: Vec<FlowSite> = unanswered.into_values().collect();
-    leftover.sort_by(|a, b| a.hold_key().cmp(&b.hold_key()));
+    leftover.sort_by_key(|a| a.hold_key());
     for site in leftover {
         stats.restored += 1;
         plan.restore.push((site.edge_id, site.row_id, site.reference(language)));

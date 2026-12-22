@@ -70,6 +70,7 @@ pub fn sl(text: &str, from: i64, to: i64) -> &str {
 memo_map!(DartCodeMemo, String, Option<Rc<DartCode>>);
 
 /// The file's blanked text, line starts and `part` / `part of` links; none when it cannot be read.
+/// @param file_path: the file's path; @param ctx: the resolver's context.
 pub fn dart_code_of(file_path: &str, ctx: &Ctx) -> Option<Rc<DartCode>> {
     let memo = ctx.memo::<Bounded<Option<Rc<DartCode>>, 64>>();
     memo.get_or(file_path, false, || {
@@ -89,7 +90,7 @@ pub fn dart_code_of(file_path: &str, ctx: &Ctx) -> Option<Rc<DartCode>> {
             .collect();
         let part_of = Re::cached(r#"^\s*part\s+of\s+['"]([^'"]+)['"]\s*;"#, "m")
             .captures(&source)
-            .and_then(|m| m.text(1).filter(|s| !s.is_empty()).map(|s| sibling(s)));
+            .and_then(|m| m.text(1).filter(|s| !s.is_empty()).map(sibling));
         Some(Rc::new(DartCode { text, line_starts, parts, part_of }))
     })
 }

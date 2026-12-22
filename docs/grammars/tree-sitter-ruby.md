@@ -11,7 +11,7 @@ never regenerated). `LICENSE` is upstream's at `ad907a69`.
 | file | sha256 (the 0.23.1 tarball) | as vendored |
 |---|---|---|
 | `src/parser.c` | `4ce468358b6f4e25a35c8cf6bc0eaf60665bc22d602f8c939323c2347255cd15` | unchanged |
-| `src/scanner.c` | `e7a6196d6e78bf4c6728502e924c867dee5d851c6253e43fcdb8ba169009bc58` | `88c1c036d5af7c22a1bc9cc5e50411d414ac9624afed676d42957c566ac4083d` |
+| `src/scanner.c` | `e7a6196d6e78bf4c6728502e924c867dee5d851c6253e43fcdb8ba169009bc58` | `c1b90ab617d87231675dbe7055d2eb96fb877fc8ceaacd361deea1329939ac4b` |
 | `src/tree_sitter/alloc.h` | `b29c1c9fb7cc82f58c84b376df1297d6e2737a1d655fd356db0859e3c29c2fea` | unchanged |
 | `src/tree_sitter/array.h` | `4ff743903dc46f5db6aa54f31c6b4d160a8a9779e5b2ab1ee59ae7ebcd850ea1` | unchanged |
 | `src/tree_sitter/parser.h` | `a1f6ef161fbaf48a0e10fca90ef5290a062462b307b3898aa562993853b9f80a` | unchanged |
@@ -32,5 +32,5 @@ writes the length in four bytes and widens the room test to match.
 ## Rebuild
 
 Unpack `tree-sitter-ruby-0.23.1.crate` from crates.io, copy `src/parser.c` and
-`src/tree_sitter/` here, apply `tree-sitter-ruby.patch` to `src/scanner.c`, and check the
-hashes above. `crates/codegraph-extract/build.rs` compiles it as C11.
+`src/tree_sitter/` here, apply `tree-sitter-ruby.patch` to `src/scanner.c`, then the `ruby` part of
+[`compiler-warnings.patch`](compiler-warnings.md), and check the hashes above. `crates/codegraph-extract/build.rs` compiles it as C11.

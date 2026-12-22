@@ -29,7 +29,7 @@ use crate::ctx::Ctx;
 use crate::js_super_calls::is_js_super_call_site;
 use crate::types::{is_cpp_define_signature, is_importable_kind, is_inheritance_ref, is_supertype_target, NodeRef, ResolvedBy, ResolvedRef, Tri, UnresolvedRef};
 use codegraph_jsre::re;
-use codegraph_types::{EdgeKind, Language, Node, NodeKind, ReferenceKind};
+use codegraph_types::{EdgeKind, Language, Node, NodeKind};
 use std::cell::Cell;
 
 pub fn match_by_file_path(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
@@ -448,11 +448,8 @@ fn directory_closeness(from: &str, to: &str) -> usize {
     shared
 }
 
-/// A supertype written through its enclosing type — `Outer.Inner`, `Api.Listener`,
-/// `object : KOuter.KListener` — or in full. The written path is the tail of the
-/// nested type's qualified name, and the file must be able to name the path's
-/// first type. Of several, the closest in the tree, or nothing on a tie.
-/// `Undefined` when no project type has the path (a library supertype).
+/// A supertype written through its enclosing type — `Outer.Inner`, `Api.Listener`, `object : KOuter.KListener` — or in full. The written path is the tail of the nested type's qualified name, and the file must be able to name the path's first type. Of several, the closest in the tree, or nothing on a tie. `Undefined` when no project type has the path (a library supertype).
+/// @param r: the reference; @param ctx: the resolver's context.
 pub fn match_dotted_supertype(r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRef> {
     if !matches!(r.language, Language::Java | Language::Kotlin | Language::CSharp) {
         return Tri::Undefined;
@@ -521,7 +518,7 @@ pub fn match_dotted_supertype(r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRef> 
         visible[0].clone()
     } else {
         let mut ranked: Vec<(usize, NodeRef)> = visible.iter().map(|n| (directory_closeness(&r.file_path, &n.file_path), n.clone())).collect();
-        ranked.sort_by(|a, b| b.0.cmp(&a.0));
+        ranked.sort_by_key(|(closeness, _)| std::cmp::Reverse(*closeness));
         if ranked[0].0 == ranked[1].0 {
             return Tri::Null;
         }
@@ -652,6 +649,3 @@ pub fn match_fuzzy(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
 fn js_lower_name(s: &str) -> String {
     crate::ctx::js_lower(s)
 }
-
-#[allow(dead_code)]
-fn unused(_: ReferenceKind) {}

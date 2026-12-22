@@ -195,11 +195,8 @@ fn ends_on_value(b: &[u8], from: usize, to: usize, carried: bool) -> bool {
     (c == b'+' || c == b'-') && k > from && b[k - 1] == c
 }
 
-/// The reserved words in JSX name positions of `b`, as `(start, end)` byte offsets in order, or
-/// `None` when the reading had to stop.
-///
-/// The loop keeps its place in plain locals and changes frame in one spot at its top (`entering`,
-/// `opening`, `leaving`).
+/// The reserved words in JSX name positions of `b`, as `(start, end)` byte offsets in order, or `None` when the reading had to stop. The loop keeps its place in plain locals and changes frame in one spot at its top (`entering`, `opening`, `leaving`).
+/// @param b: the file's bytes.
 fn reserved_jsx_name_spans(b: &[u8]) -> Option<Vec<(usize, usize)>> {
     let n = b.len();
     let mut spans: Vec<(usize, usize)> = Vec::new();
@@ -291,7 +288,7 @@ fn reserved_jsx_name_spans(b: &[u8]) -> Option<Vec<(usize, usize)>> {
                     while slashes > i && b[slashes] == b'\\' {
                         slashes -= 1;
                     }
-                    if (close - 1 - slashes) % 2 == 0 {
+                    if (close - 1 - slashes).is_multiple_of(2) {
                         break;
                     }
                 }

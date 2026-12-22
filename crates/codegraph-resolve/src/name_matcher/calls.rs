@@ -13,7 +13,7 @@ use codegraph_types::{EdgeKind, Language, Node, NodeKind, ReferenceKind};
 pub struct BareReceiver {
     pub receiver: String,
     pub links: Vec<String>,
-    /// The written receiver was `this` (the instance), though [`receiver`] is normalized to `self`.
+    /// The written receiver was `this` (the instance), though `receiver` is normalized to `self`.
     pub instance: bool,
 }
 
@@ -50,7 +50,7 @@ pub fn bare_call_receiver(r: &UnresolvedRef, ctx: &Ctx) -> Option<BareReceiver> 
     let mut at = call.find(&text).map(|m| m.start());
     let stale = match at {
         None => true,
-        Some(i) => text.find(&r.reference_name).map_or(true, |t| t < i),
+        Some(i) => text.find(&r.reference_name).is_none_or(|t| t < i),
     };
     if stale {
         text = after_col(&span.join("\n"), from).to_string();

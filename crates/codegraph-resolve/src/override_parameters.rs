@@ -377,8 +377,8 @@ fn parameter_type(param: &str, language: Language) -> ParamType {
     }
 }
 
-/// A C# parameter's type: past its attributes and the modifiers that are no part of it (`this`,
-/// `params`, `scoped`), keeping `ref`, `out` and `in`, and before its name and default value.
+/// A C# parameter's type: past its attributes and the modifiers that are no part of it (`this`, `params`, `scoped`), keeping `ref`, `out` and `in`, and before its name and default value.
+/// @param param: the parameter as written.
 fn csharp_parameter_type(param: &str) -> Option<String> {
     let mut p = chars(js_trim(param));
     while p.first() == Some(&'[') {
@@ -393,8 +393,7 @@ fn csharp_parameter_type(param: &str) -> Option<String> {
     let m = re!(r"^([\s\S]*?\S)\s+@?[A-Za-z_]\w*$").captures(&p)?;
     let mut ty = js_trim(m.text(1).unwrap_or("")).to_string();
     let mut kept: Vec<String> = Vec::new();
-    loop {
-        let Some((word, len)) = re!(r"^(this|params|scoped|ref|out|in|readonly)\s+").captures(&ty).map(|md| (md.text(1).unwrap_or("").to_string(), md.text(0).unwrap_or("").len())) else { break };
+    while let Some((word, len)) = re!(r"^(this|params|scoped|ref|out|in|readonly)\s+").captures(&ty).map(|md| (md.text(1).unwrap_or("").to_string(), md.text(0).unwrap_or("").len())) {
         if word != "this" && word != "params" && word != "scoped" {
             kept.push(word);
         }

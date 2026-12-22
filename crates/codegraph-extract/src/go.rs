@@ -504,6 +504,7 @@ impl<'t> Walker<'t> {
         self.stack.pop();
     }
 
+    /// @param node: the method declaration.
     fn extract_method(&mut self, node: Node<'t>) {
         // methodsAreTopLevel: always a method. Receiver-qualified name +
         // a contains edge from the FIRST earlier struct/class/enum/trait
@@ -518,7 +519,6 @@ impl<'t> Walker<'t> {
             // methodsAreTopLevel: a Go method is a top-level declaration, so
             // extractMethod gives it the function's exportedness (name case).
             is_exported: Some(self.is_exported(node)),
-            ..Extra::default()
         };
         let Some(row) = self.create_node("method", &name, node, extra) else { return };
 
@@ -1560,11 +1560,8 @@ fn go_fn_ref_site<'t>(node: Node<'t>) -> (usize, Option<Node<'t>>) {
     (scope, literal)
 }
 
-/// The names among `names` that a function binds itself, as (unit id, name):
-/// its func literals' parameters, `:=`, `var` and `const`, range and
-/// type-switch variables, and a select case's received value. A name the
-/// function's own receiver, parameters or results bind is left out: those
-/// cover its whole body. Mirrors goLocalBindings.
+/// The names among `names` that a function binds itself, as (unit id, name): its func literals' parameters, `:=`, `var` and `const`, range and type-switch variables, and a select case's received value. A name the function's own receiver, parameters or results bind is left out: those cover its whole body. Mirrors goLocalBindings.
+/// @param units: the functions and func literals; @param names: the names asked about; @param src: the file's source.
 fn go_local_bindings<'t>(units: &[Node<'t>], names: &HashSet<&str>, src: &str) -> HashSet<(usize, String)> {
     let mut out: HashSet<(usize, String)> = HashSet::new();
     for unit in units {
@@ -1578,8 +1575,9 @@ fn go_local_bindings<'t>(units: &[Node<'t>], names: &HashSet<&str>, src: &str) -
                 }
             }
         };
+        // @param n: the statement.
         let declares = |n: Node<'t>| {
-            (0..n.child_count()).any(|i| n.child(i).map_or(false, |c| !c.is_named() && c.kind() == ":="))
+            (0..n.child_count()).any(|i| n.child(i).is_some_and(|c| !c.is_named() && c.kind() == ":="))
         };
         let mut stack: Vec<Node<'t>> = vec![*unit];
         while let Some(n) = stack.pop() {

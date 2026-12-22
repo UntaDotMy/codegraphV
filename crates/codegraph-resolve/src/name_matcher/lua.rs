@@ -133,12 +133,13 @@ fn lua_signature_binds(signature: Option<&str>, name: &str) -> bool {
     })
 }
 
+/// @param name: the local's name; @param file: the file's path; @param line: the line it is used on; @param ctx: the resolver's context.
 fn lua_local_decl(name: &str, file: &str, line: u32, ctx: &Ctx) -> Option<NodeRef> {
     let nodes = ctx.get_nodes_in_file(file);
     let fns: Vec<&NodeRef> = nodes.iter().filter(|n| matches!(n.kind, NodeKind::Function | NodeKind::Method)).collect();
     let mut best: Option<NodeRef> = None;
     for n in nodes.iter() {
-        if n.name != name || n.kind != NodeKind::Variable || n.start_line > line || n.signature.as_deref().map_or(true, str::is_empty) {
+        if n.name != name || n.kind != NodeKind::Variable || n.start_line > line || n.signature.as_deref().is_none_or(str::is_empty) {
             continue;
         }
         if fns.iter().any(|f| f.start_line <= n.start_line && n.start_line <= f.end_line && !(f.start_line <= line && line <= f.end_line)) {
@@ -147,14 +148,14 @@ fn lua_local_decl(name: &str, file: &str, line: u32, ctx: &Ctx) -> Option<NodeRe
         if !is_lua_local(n, ctx) {
             continue;
         }
-        if best.as_ref().map_or(true, |b| n.start_line > b.start_line) {
+        if best.as_ref().is_none_or(|b| n.start_line > b.start_line) {
             best = Some(n.clone());
         }
     }
     let mut enclosing: Vec<&NodeRef> = fns.iter().copied().filter(|f| f.start_line <= line && line <= f.end_line && f.start_line < line).collect();
     enclosing.sort_by_key(|f| f.end_line - f.start_line);
     if let Some(func) = enclosing.first() {
-        if best.as_ref().map_or(true, |b| b.start_line < func.start_line) {
+        if best.as_ref().is_none_or(|b| b.start_line < func.start_line) {
             let lines = lines_of(ctx, file);
             let decl = Re::cached(&format!(r"^\s*local\s+{}\s*=\s*(.+?)\s*$", escape_regex(name)), "");
             let mut at = line as i64 - 1;
@@ -383,4 +384,3 @@ fn lua_module_file(name: &str, decl: &Node, ctx: &Ctx) -> Option<String> {
     let resolved = crate::import_resolver::resolve_import(&r, ctx)?;
     ctx.node_by_id(&resolved.target_node_id).map(|n| n.file_path.clone())
 }
-

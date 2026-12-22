@@ -103,8 +103,11 @@ pub struct CppFileNames {
 
 memo_map!(CppFileTypeNames, String, Rc<CppFileNames>);
 
+/// The types that each macro names.
+type TypeNamesByMacro = HashMap<String, HashSet<String>>;
+
 #[derive(Default)]
-struct CppMacroTypeNamesMemo(std::cell::RefCell<Option<Rc<HashMap<String, HashSet<String>>>>>);
+struct CppMacroTypeNamesMemo(std::cell::RefCell<Option<Rc<TypeNamesByMacro>>>);
 
 /// `hasCppWord`.
 pub fn has_cpp_word(text: &str, word: &str) -> bool {
@@ -126,12 +129,13 @@ pub fn has_cpp_word(text: &str, word: &str) -> bool {
 }
 
 /// `cppMacroTypeNames`: the type names a header `#define` declares, by macro name.
-fn cpp_macro_type_names(ctx: &Ctx) -> Rc<HashMap<String, HashSet<String>>> {
+/// @param ctx: the resolver's context.
+fn cpp_macro_type_names(ctx: &Ctx) -> Rc<TypeNamesByMacro> {
     let memo = ctx.memo::<CppMacroTypeNamesMemo>();
     if let Some(hit) = memo.0.borrow().as_ref() {
         return Rc::clone(hit);
     }
-    let mut macros: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut macros: TypeNamesByMacro = HashMap::new();
     for file in ctx.get_all_files() {
         if !re!(r"\.(?:h|hh|hpp|hxx|h\+\+|inl|inc|ipp|tcc)$", "i").is_match(&file) {
             continue;
@@ -518,6 +522,7 @@ pub fn cpp_statement_from(text: &str, lines: &[String], index: usize, raw_lines:
 }
 
 /// `cppStructuredBindingType`: the element type a structured binding `auto [a, b]` gives the receiver.
+/// @param line: the line to read; @param lines: the file's lines; @param index: its place in `lines`; @param receiver_name: the receiver as written; @param call_line_index: the call's line, counted from 0; @param use_column: the call's column; @param r: the reference; @param ctx: the resolver's context; @param raw_lines: the lines and ranges that are no code.
 #[allow(clippy::too_many_arguments)]
 fn cpp_structured_binding_type(
     line: &str,
@@ -535,7 +540,7 @@ fn cpp_structured_binding_type(
     }
     for m in re!(r"\bauto\s*&{0,2}\s*\[([^\]]*)\]", "g").captures_iter(line) {
         let whole = m.get(0)?;
-        let place = m.text(1)?.split(',').map(|n| js_trim(n)).position(|n| n == receiver_name);
+        let place = m.text(1)?.split(',').map(js_trim).position(|n| n == receiver_name);
         let Some(place) = place else { continue };
         let end = whole.end();
         let loop_head = re!(r"\bfor\s*\(\s*(?:(?:const|volatile)\s+)*$").find(&line[..whole.start()]);
@@ -549,7 +554,7 @@ fn cpp_structured_binding_type(
             value = cpp_auto_loop_element(lines, index, end + colon.end(), r, ctx);
         } else {
             let assign = re!(r"^\s*=(?!=)").find(&line[end..]);
-            let Some(assign) = assign else { return None };
+            let assign = assign?;
             if !is_cpp_callers_declaration(&r.file_path, index + 1, r, ctx) {
                 return None;
             }

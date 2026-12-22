@@ -160,6 +160,7 @@ fn with_meta(body: &str, eol: &str, existing: bool, separator: usize) -> String 
     format!("{first}{eol}{FILE_META}{kind}:{separator} -->{eol}{rest}")
 }
 
+/// @param text: the file's text, if it exists; @param body: the block with its markers; @param start: the opening marker; @param end: the closing marker.
 pub fn upsert_preserving(text: Option<&str>, body: &str, start: &str, end: &str) -> String {
     if let Some(text) = text {
         if let Some(&(s, e)) = sections(text, start, end).first() {
@@ -173,8 +174,7 @@ pub fn upsert_preserving(text: Option<&str>, body: &str, start: &str, end: &str)
     }
     let before = text.unwrap_or("");
     let eol = line_break_of(before);
-    let separator = if before.is_empty() { String::new() }
-        else if before.ends_with(&eol.repeat(2)) { String::new() }
+    let separator = if before.is_empty() || before.ends_with(&eol.repeat(2)) { String::new() }
         else if before.ends_with(eol) { eol.to_owned() }
         else { eol.repeat(2) };
     let body = with_meta(body, eol, text.is_some(), separator.len());

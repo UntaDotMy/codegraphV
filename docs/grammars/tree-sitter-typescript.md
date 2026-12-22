@@ -9,10 +9,10 @@ tree-sitter-javascript **0.23.1**, the release 0.23.2 itself was generated from.
 | file | sha256 as vendored |
 |---|---|
 | `typescript/parser.c` | `ff23d706e1348ea44f04760a8ecd7eb1ed9ad2d774340098cb96385dee1ad63d` |
-| `typescript/scanner.h` (`common/scanner.h`, patched) | `46cb33e560c44170df820e9fa449bb48b6be20e47cd1d0d935bda39ae46bcc27` |
-| `typescript/scanner.c` (its include path changed) | `130693070291aa35649133e35e813a975668a65d6f093b8098b97e4b1bad80ec` |
+| `typescript/scanner.h` (`common/scanner.h`, patched) | `31a9c7b644848144242ad2a23ba3fc051c165630c6d5a792fbc8b409f9ea8ed3` |
+| `typescript/scanner.c` (its include path changed) | `3f7e0e14141d91dc5aa4e9b45836daa1fe031594347d9713501d83c9a16de4a9` |
 | `tsx/parser.c` | `922a1d7117bb6740d98a6639b1f0b2889d3ea0ac498c4ad4773366b7e0e56da8` |
-| `tsx/scanner.c` (its include path changed) | `8d2e0ca55da91efba830c18e78edc3b2dc2e77649ced139f86ec2375299fa629` |
+| `tsx/scanner.c` (its include path changed) | `695599d660462e3e6c29e2208a77d708d02f7eaa60fa49fa9163d37c4b777880` |
 
 sha256 of the files with LF line endings, as git stores them. The TypeScript reference's `.wasm`
 is still the unpatched 0.23.2, so on the files below the two engines read different trees.
@@ -78,5 +78,6 @@ cargo install tree-sitter-cli --version 0.24.7 --locked       # writes ABI 14
 (cd typescript && tree-sitter generate) && (cd tsx && tree-sitter generate)
 ```
 
-Copy each `src/parser.c` and `src/tree_sitter/` here, `common/scanner.h` to `typescript/`, and
-check the hashes. `crates/codegraph-extract/build.rs` compiles them as C11.
+Copy each `src/parser.c` and `src/tree_sitter/` here and `common/scanner.h` to `typescript/`, apply
+the `typescript` and `tsx` parts of [`compiler-warnings.patch`](compiler-warnings.md), and check the
+hashes. `crates/codegraph-extract/build.rs` compiles them as C11.

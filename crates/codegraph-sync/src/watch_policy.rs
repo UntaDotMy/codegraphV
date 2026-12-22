@@ -1,15 +1,5 @@
-//! Watch policy — port of `src/sync/watch-policy.ts`.
-//!
-//! Decides whether the live file watcher should run for a given project.
-//!
-//! Native recursive watching is pathologically slow on WSL2 `/mnt/*` drives (NTFS exposed over
-//! the 9p/drvfs bridge): setting up the recursive watch walks the directory tree, and every
-//! readdir/stat crosses the Windows boundary. Inside an MCP server this stalls the event loop
-//! during startup long enough to blow past host handshake timeouts (opencode's 30s), so the tools
-//! never appear (issue #199).
-//!
-//! This module centralizes the on/off decision so the watcher, the MCP server (for diagnostics),
-//! and the installer all agree.
+//! Watch policy, the port of `src/sync/watch-policy.ts`: whether the live file watcher runs for a project, decided in one place for the watcher, the MCP server (for diagnostics) and the installer.
+//! On WSL2 `/mnt/*` drives every directory read crosses the Windows boundary, so setting up a watch of a whole tree held the MCP server's start past the hosts' handshake timeouts (opencode's 30 s) and its tools never appeared (issue #199).
 
 use codegraph_jsre::re;
 use codegraph_types::nodepath;
@@ -18,7 +8,10 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 static WSL_CACHE: Mutex<Option<bool>> = Mutex::new(None);
-static WSL_WINDOWS_DRIVE_OVERRIDE: Mutex<Option<fn(&str) -> bool>> = Mutex::new(None);
+/// Tells whether a path is on a Windows drive.
+type IsWindowsDrive = fn(&str) -> bool;
+
+static WSL_WINDOWS_DRIVE_OVERRIDE: Mutex<Option<IsWindowsDrive>> = Mutex::new(None);
 
 /// Detect whether the current process is running under WSL (Windows Subsystem for Linux). Result
 /// is cached after the first call.

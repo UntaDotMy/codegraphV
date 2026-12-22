@@ -226,9 +226,8 @@ struct CondFrame {
     taken: bool,
 }
 
-/// Drop the inactive arms of `#ifdef`/`#ifndef`/`#if defined(X)`/`#else`/`#elif`/`#endif` given a
-/// set of defined macro names, keeping line offsets (inactive lines are blanked, not removed). A
-/// conditional it can't evaluate keeps its body.
+/// Drop the inactive arms of `#ifdef`/`#ifndef`/`#if defined(X)`/`#else`/`#elif`/`#endif` given a set of defined macro names, keeping line offsets (inactive lines are blanked, not removed). A conditional it can't evaluate keeps its body.
+/// @param text: the file's text; @param defined: the macros that are defined.
 fn eval_conditionals(text: &str, defined: &HashSet<String>) -> String {
     if !Re::cached(r"#\s*if", "").is_match(text) {
         return text.to_string();
@@ -246,7 +245,8 @@ fn eval_conditionals(text: &str, defined: &HashSet<String>) -> String {
     };
     for line in lines.iter_mut() {
         let t = js_trim(line).to_string();
-        let active_now = |stack: &Vec<CondFrame>| stack.last().map_or(true, |f| f.active);
+        // @param stack: the open conditionals.
+        let active_now = |stack: &Vec<CondFrame>| stack.last().is_none_or(|f| f.active);
         if let Some(m) = Re::cached(r"^#\s*ifdef\s+(\w+)", "").captures(&t) {
             let pa = active_now(&stack);
             let cond = defined.contains(m.text(1).unwrap_or(""));
@@ -523,6 +523,7 @@ impl<'a> Pass<'a> {
             .collect()
     }
 
+    /// @param file: the file's path.
     fn sweep_file(&mut self, file: &str) {
         let s = self.src(file);
         if s.is_empty() {
@@ -578,7 +579,7 @@ impl<'a> Pass<'a> {
                 let Some(s_close) = match_brace(&s, s_open) else { continue };
                 // After `}`, expect `var [opt] [= {…}]` to be a table candidate.
                 let Some(vm) = Re::cached(r"^\s*(\w+)\s*(\[[^\]]*\])?\s*(=\s*\{)?", "").captures(&s[s_close + 1..]) else { continue };
-                if vm.text(1).map_or(true, |v| v.is_empty()) {
+                if vm.text(1).is_none_or(|v| v.is_empty()) {
                     continue;
                 }
                 self.inline_tags.insert(im.text(1).unwrap_or("").to_string());
@@ -669,8 +670,9 @@ impl<'a> Pass<'a> {
         }
     }
 
+    /// @param struct_name: the struct's name; @param field: the field's name.
     fn fn_ptr_field_of(&self, struct_name: &str, field: &str) -> bool {
-        self.struct_layout.get(struct_name).map_or(false, |l| l.iter().any(|f| f.name == field && f.is_fn_ptr))
+        self.struct_layout.get(struct_name).is_some_and(|l| l.iter().any(|f| f.name == field && f.is_fn_ptr))
     }
 
     // -- Stage C: registrations -------------------------------------------------
@@ -1076,6 +1078,7 @@ impl<'a> Pass<'a> {
 
     // -- Stage E: dispatch sites → edges ----------------------------------------
 
+    /// @param files: the files to read.
     fn dispatch_edges(&self, files: &[String]) -> Vec<Edge> {
         let mut edges: Vec<Edge> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
@@ -1129,7 +1132,7 @@ impl<'a> Pass<'a> {
                     // 2) else the last segment as a simple local/param of a fn-pointer-bearing struct;
                     // 3) else fall back to a field name that belongs to exactly one struct.
                     let mut struct_name = self.resolve_chain_type(&body, &base_chain);
-                    if struct_name.as_ref().map_or(true, |t| !owners.contains(t)) {
+                    if struct_name.as_ref().is_none_or(|t| !owners.contains(t)) {
                         let stripped = subscripts.replace_all_str(&base_chain, "");
                         let last_seg = arrows
                             .split(&stripped)
@@ -1140,7 +1143,7 @@ impl<'a> Pass<'a> {
                         let t = self.recv_type_in(&body, &last_seg);
                         struct_name = t.filter(|t| owners.contains(t));
                     }
-                    if struct_name.as_ref().map_or(true, |t| !owners.contains(t)) {
+                    if struct_name.as_ref().is_none_or(|t| !owners.contains(t)) {
                         struct_name = if owners.len() == 1 { owners.iter().next().cloned() } else { None };
                     }
                     let Some(struct_name) = struct_name else { continue };

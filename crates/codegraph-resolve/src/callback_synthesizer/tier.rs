@@ -429,8 +429,6 @@ struct HttpRoute {
 
 struct HttpSite {
     func: NodeRef,
-    #[allow(dead_code)]
-    file: String,
     line: u32,
     column: u32,
     /// The call as written, `fetch` / `api.get` — what the Steps walk must not also draw as an effect.
@@ -459,19 +457,8 @@ fn http_routes(ctx: &Ctx) -> Vec<HttpRoute> {
     out
 }
 
-/// How well the client's segments match a route's; `None` when they do not. A literal match beats
-/// a parameter's, and a parameter's a catch-all's.
-///
-/// A route is matched by what it spells: one of its literal segments has to be a segment the
-/// request spells too (upstream b7c57f76). A route made only of parameters and catch-alls (`/**`,
-/// `/*splat`, `/[...slug]`, `/:bucket/:object`, Laravel's `/{any}`) has the shape of every request
-/// of its length (a fallback page, a proxy, a 404, a file server), so a request that reaches no
-/// other route is no evidence it was meant for that one, and is as likely another server's: every
-/// call firebase-tools makes to Google's APIs landed on its storage emulator's `ALL /**`. Such a
-/// route also tied with the one that does spell the request's prefix (`/api/*` against
-/// `/:bucket/:object` for `/api/reports`), and a tie links nothing. With a literal before the
-/// wildcard (`/api/*`, `/files/*path`) a route still serves every request under it, and `/` is
-/// spelled by both sides.
+/// How well the client's segments match a route's, a literal match over a parameter's and that over a catch-all's; `None` when they do not match. One of the route's literal segments has to be a segment the request spells too (upstream b7c57f76): a route of only parameters and catch-alls (`/**`, `/*splat`, `/[...slug]`, `/:bucket/:object`, Laravel's `/{any}`) has the shape of every request of its length, so a request that reaches no other route is no evidence it was meant for that one (every call firebase-tools makes to Google's APIs landed on its storage emulator's `ALL /**`), and it tied with the route that does spell the request's prefix (`/api/*` for `/api/reports`), where a tie links nothing. With a literal before the wildcard a route still serves every request under it, and `/` is spelled by both sides.
+/// @param client: the request's segments; @param route: the route's.
 fn score_path(client: &[String], route: &[String]) -> Option<i32> {
     let param_seg = re!(r"^(?::|\{|\[|<|\*)|\?$");
     let catch_all = re!(r"^(?:\*|\[\.\.\.|\{\*|:[\w$]+\*$|\{[\w$]+:\*\}|\*[\w$]*$)");
@@ -578,11 +565,8 @@ fn own_host(authority: &str, base_url: Option<&str>) -> bool {
     base.is_some_and(|base| !base.contains(HOLE) && url_host(&base) == host)
 }
 
-/// The path a client call names, as segments, with `${…}` as `*`; `suffix` when a base URL came
-/// first. `None` when the path is not literal enough: a relative path with no base, or nothing
-/// but holes, or when it names another host than the project's ([`own_host`]). A base URL itself
-/// (`is_base`) is read on any host: the client's calls go there, and its path prefix
-/// (`https://api.example.com/v2`) is theirs.
+/// The path a client call names, as segments, with `${…}` as `*`; `suffix` when a base URL came first. `None` when the path is not literal enough: a relative path with no base, or nothing but holes, or when it names another host than the project's ([`own_host`]). A base URL itself (`is_base`) is read on any host: the client's calls go there, and its path prefix (`https://api.example.com/v2`) is theirs.
+/// @param raw: the argument as written; @param base_url: the client's base URL; @param is_base: whether `raw` is itself a base URL.
 fn client_path(raw: &str, base_url: Option<&str>, is_base: bool) -> Option<ClientPath> {
     let mut p: String = raw.to_string();
     if let Some(cut) = p.find(['?', '#']) {
@@ -605,7 +589,8 @@ fn client_path(raw: &str, base_url: Option<&str>, is_base: bool) -> Option<Clien
             }
             p = rest;
             suffix = true;
-        } else if let Some(base_url) = base_url {
+        } else {
+            let base_url = base_url?;
             match client_path(base_url, None, true) {
                 None => {
                     // A base that is itself a hole: match by the tail.
@@ -620,8 +605,6 @@ fn client_path(raw: &str, base_url: Option<&str>, is_base: bool) -> Option<Clien
                     p = join_segments(base.segs.iter().map(String::as_str).chain(p.split('/')));
                 }
             }
-        } else {
-            return None;
         }
     } else if let Some(base_url) = base_url {
         // An instance with a literal path base: axios joins `baseURL + url`.
@@ -727,6 +710,8 @@ fn http_member_calls_in(safe: &str, ends_run: impl Fn(u8) -> bool) -> Vec<Caps<'
     found
 }
 
+/// Adds the places in a file where a request is sent. @param ctx: the resolver's context; @param facts: the file's.
+/// @param sites: where they go; @param cache: the facts read so far.
 fn collect_http_sites(ctx: &Ctx, facts: &FileFacts, sites: &mut Vec<HttpSite>, cache: &mut FactsCache) {
     let safe = facts.safe.as_str();
     let bare_call = Re::cached(
@@ -734,6 +719,7 @@ fn collect_http_sites(ctx: &Ctx, facts: &FileFacts, sites: &mut Vec<HttpSite>, c
         "g",
     );
 
+    // @param index: where the call starts; @param open: its opening parenthesis; @param verb: the HTTP method, if the call names it; @param base_url: what its path is relative to.
     let mut add = |index: usize, open: usize, verb: Option<String>, base_url: Option<&str>| {
         let line = facts.line_of(index);
         let callee = {
@@ -763,7 +749,6 @@ fn collect_http_sites(ctx: &Ctx, facts: &FileFacts, sites: &mut Vec<HttpSite>, c
         let Some(path) = client_path(&literal, base_url, false) else { return };
         sites.push(HttpSite {
             func,
-            file: facts.file.clone(),
             line,
             column: facts.column_of(index),
             callee,
@@ -1008,6 +993,7 @@ fn collect_queue(
     add_part_time(PART_QUEUE_PROCESS, started);
 }
 
+/// @param producers: where jobs are put in; @param consumers: where they are handled; @param edges: takes the edges; @param seen: the pairs already linked.
 fn pair_queue(producers: &[QueueProducer], consumers: &[QueueConsumer], edges: &mut Vec<Edge>, seen: &mut HashSet<String>) {
     for p in producers {
         let mut candidates: Vec<&QueueConsumer> = consumers
@@ -1027,7 +1013,7 @@ fn pair_queue(producers: &[QueueProducer], consumers: &[QueueConsumer], edges: &
             } else if p.queue.is_none() {
                 continue; // an unnamed queue and no consumer naming the job: a guess
             } else {
-                candidates = candidates.into_iter().filter(|c| c.queue == p.queue).collect();
+                candidates.retain(|c| c.queue == p.queue);
             }
         }
         if candidates.is_empty() || candidates.len() > EVENT_FANOUT_CAP {
@@ -1807,7 +1793,7 @@ fn collect_test_requests(ctx: &Ctx, file: &str, sites: &mut Vec<TestSite>, helpe
     }
 }
 
-/// Edges from a test's request to the route it reaches.
+/// Edges from a test's request to the route it reaches. @param ctx: the resolver's context.
 pub fn test_request_edges(ctx: &Ctx) -> Vec<Edge> {
     let routes = http_routes(ctx);
     if routes.is_empty() {
@@ -1837,7 +1823,6 @@ pub fn test_request_edges(ctx: &Ctx) -> Vec<Edge> {
             .or_insert_with(|| routes.iter().filter(|r| same_language_family(r.node.language, language)).cloned().collect());
         let probe = HttpSite {
             func: site.from.clone(),
-            file: site.from.file_path.clone(),
             line: site.line,
             column: site.column,
             callee: site.callee.clone(),

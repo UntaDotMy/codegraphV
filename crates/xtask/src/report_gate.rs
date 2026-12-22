@@ -223,6 +223,10 @@ fn ratio(new: f64, old: f64) -> f64 {
     }
 }
 
+/// A measurement that has a limit: its name, its unit and how to read it.
+type Gated<'a> = (&'a str, &'a str, &'a dyn Fn(&Numbers) -> f64);
+
+/// @param repo: the repository's name; @param baseline: the runs to compare with; @param candidate: the runs to judge; @param limits: how much worse a run may be; @param lines: takes the report.
 fn judge_repo(
     repo: &str,
     baseline: &[Value],
@@ -277,7 +281,7 @@ fn judge_repo(
     let query_median = |key: &'static str| {
         move |n: &Numbers| median(&n.rows.iter().map(|row| num(&row[key])).collect::<Vec<_>>())
     };
-    let gated: [(&str, &str, &dyn Fn(&Numbers) -> f64); 4] = [
+    let gated: [Gated; 4] = [
         ("index wall", "ms", &index("wall_ms")),
         ("median query wall", "ms", &query_median("wall_ms")),
         ("index peak RSS", "MB", &index("peak_rss_mb")),

@@ -593,7 +593,7 @@ impl ScopeIgnore {
         include: Option<Ignore>,
         include_roots: Vec<String>,
     ) -> ScopeIgnore {
-        embedded.sort_by(|a, b| utf16_len(&b.0).cmp(&utf16_len(&a.0)));
+        embedded.sort_by_key(|(path, _)| std::cmp::Reverse(utf16_len(path)));
         ScopeIgnore { root_matcher, embedded, defaults: defaults_only_ignore(), exclude, include, include_roots, git_ignored_dirs: HashSet::new(), linked_worktrees: None }
     }
 

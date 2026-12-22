@@ -468,12 +468,8 @@ impl<'t> Walker<'t> {
         false
     }
 
-    /// extractClassMembers (r.ts:110-163): arguments in source order with a
-    /// positional counter — ggproto's 2nd positional identifier and
-    /// `inherit`/`contains` named args become `extends` refs (from the CLASS
-    /// row, positioned at the VALUE node); named function_definition args and
-    /// `list(…)` entries become methods. Non-method argument subtrees are
-    /// NEVER visited (`representation(…)`, `signature(…)` invisible).
+    /// extractClassMembers (r.ts:110-163): arguments in source order with a positional counter — ggproto's 2nd positional identifier and `inherit`/`contains` named args become `extends` refs (from the CLASS row, positioned at the VALUE node); named function_definition args and `list(…)` entries become methods. Non-method argument subtrees are NEVER visited (`representation(…)`, `signature(…)` invisible).
+    /// @param class_call: the call that makes the class; @param class_row: its row.
     fn extract_class_members(&mut self, class_call: Node<'t>, class_row: u32) {
         stack_guard!();
         let args = match class_call.child_by_field_name("arguments") {
@@ -507,12 +503,10 @@ impl<'t> Walker<'t> {
             let arg_name_text = self.text(arg_name);
             // R6 `inherit = Parent` / S4 `contains = "Parent"` — a falsy
             // resolution (`inherit = pkg::Parent`, empty string) emits nothing.
-            if (arg_name_text == "inherit" || arg_name_text == "contains") && value.is_some() {
-                if let Some(parent) = self.literal_or_identifier(value) {
-                    if !parent.is_empty() {
-                        let parent = parent.to_string();
-                        self.push_ref_at(class_row, &parent, "extends", value.unwrap());
-                    }
+            if let Some(value) = value.filter(|_| arg_name_text == "inherit" || arg_name_text == "contains") {
+                if let Some(parent) = self.literal_or_identifier(Some(value)).filter(|parent| !parent.is_empty()) {
+                    let parent = parent.to_string();
+                    self.push_ref_at(class_row, &parent, "extends", value);
                 }
                 continue;
             }

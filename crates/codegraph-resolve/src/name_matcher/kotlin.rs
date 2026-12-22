@@ -256,10 +256,8 @@ const KOTLIN_BLOCK_WORDS: &[&str] = &[
     "by", "lazy", "apply", "run", "also", "let", "with", "use",
 ];
 
-/// The brace blocks of a file whose receivers are known: a class body (its name and
-/// supertypes), a `with(x) { }` / `.apply { }` / `.run { }` block (any receiver), an extension
-/// function body (its receiver type), and the lambda argument of a function declared with a
-/// receiver-typed last parameter.
+/// The brace blocks of a file whose receivers are known: a class body (its name and supertypes), a `with(x) { }` / `.apply { }` / `.run { }` block (any receiver), an extension function body (its receiver type), and the lambda argument of a function declared with a receiver-typed last parameter.
+/// @param file: the file's path; @param ctx: the resolver's context.
 pub fn kotlin_brace_frames(file: &str, ctx: &Ctx) -> Rc<Vec<KotlinFrame>> {
     memoized::<KotlinFramesMemo>(ctx, file.to_string(), || {
         let mut frames: Vec<KotlinFrame> = Vec::new();
@@ -276,7 +274,7 @@ pub fn kotlin_brace_frames(file: &str, ctx: &Ctx) -> Rc<Vec<KotlinFrame>> {
             if ch == '{' {
                 let scoped = re!(r"(?:\bwith\s*\([^{}]*\)|\.\s*(?:apply|run)(?:\s*<[^<>]*>)?)\s*$").is_match(&pending);
                 let mut names: Option<Vec<String>> = if scoped { Some(vec!["*".to_string()]) } else { kotlin_head_names(&pending) };
-                if !scoped && names.as_ref().map_or(true, |n| n.is_empty()) {
+                if !scoped && names.as_ref().is_none_or(|n| n.is_empty()) {
                     let call = re!(r"(?:^|[^\w$])([a-z_]\w*)\s*(?:<[^<>{}]*>)?\s*(?:\([^(){}]*\))?\s*$").captures(&pending).and_then(|c| c.text(1).map(String::from));
                     let receiver = call.filter(|c| !KOTLIN_BLOCK_WORDS.contains(&c.as_str())).and_then(|c| kotlin_lambda_receiver(&c, ctx));
                     if let Some(receiver) = receiver {

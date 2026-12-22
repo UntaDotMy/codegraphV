@@ -34,7 +34,7 @@ static CPP_AUTO_LOCAL: LazyLock<Re> = LazyLock::new(|| {
 });
 static CPP_TYPED_LOCAL: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
-        &format!(r"{CPP_STATEMENT_START}{CPP_LOCAL_SPECIFIERS}({})(\s+|\s*[*&]+\s*)(?:const\s+)?([A-Za-z_]\w*)\s*([=({{;\[,])", &*CPP_LOCAL_TYPE),
+        &format!(r"{CPP_STATEMENT_START}{CPP_LOCAL_SPECIFIERS}({})(\s+|\s*[*&]+\s*)(?:const\s+)?([A-Za-z_]\w*)\s*([=({{;\[,])", *CPP_LOCAL_TYPE),
         "g",
     )
 });

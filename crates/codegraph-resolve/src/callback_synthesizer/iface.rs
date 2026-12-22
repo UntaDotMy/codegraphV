@@ -10,7 +10,7 @@ use crate::override_parameters::OverrideFilter;
 use crate::types::NodeRef;
 use codegraph_jsre::re;
 use codegraph_types::{Edge, EdgeKind, Language, NodeKind, Provenance};
-use indexmap::{IndexMap, IndexSet};
+use indexmap::IndexMap;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -532,6 +532,3 @@ pub fn go_grpc_stub_impl_edges(ctx: &Ctx) -> Vec<Edge> {
     }
     edges
 }
-
-#[allow(dead_code)]
-fn _unused(_: IndexSet<String>) {}

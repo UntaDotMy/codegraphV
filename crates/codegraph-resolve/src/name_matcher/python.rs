@@ -211,8 +211,8 @@ pub fn python_pattern_type_holds(matched: &str, raw: &str, r: &UnresolvedRef, ct
     python_class_method(&cls, enter, r, ctx).is_none_or(|method| python_returns_only_self(&method, ctx))
 }
 
-/// A Python class's own method of that name, or else the nearest project base's (breadth first,
-/// at most sixteen classes).
+/// A Python class's own method of that name, or else the nearest project base's (breadth first, at most sixteen classes).
+/// @param cls: the class; @param name: the name to look up; @param r: the reference; @param ctx: the resolver's context.
 pub fn python_class_method(cls: &Node, name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<NodeRef> {
     let own = |c: &Node| -> Option<NodeRef> {
         ctx.get_nodes_by_qualified_name(&format!("{}::{name}", c.qualified_name))
@@ -232,7 +232,7 @@ pub fn python_class_method(cls: &Node, name: &str, r: &UnresolvedRef, ctx: &Ctx)
         if !seen.insert(c.id.clone()) {
             continue;
         }
-        if let Some(found) = own(&*c) {
+        if let Some(found) = own(&c) {
             return Some(found);
         }
         queue.extend(python_bases(&c, r, ctx));
@@ -1023,6 +1023,7 @@ fn python_top_level_as(code: &[u8], from: usize, to: usize) -> Option<usize> {
 }
 
 /// Is `name` bound by the function(s) enclosing the reference (parameter or local)?
+/// @param name: the name; @param r: the reference; @param ctx: the resolver's context; @param imports_bind: whether an import counts as a binding.
 pub fn python_binds_locally(name: &str, r: &UnresolvedRef, ctx: &Ctx, imports_bind: bool) -> bool {
     let lines = python_member_lines(&r.file_path, ctx);
     let statements = python_statement_starts(&r.file_path, ctx);
@@ -1033,7 +1034,7 @@ pub fn python_binds_locally(name: &str, r: &UnresolvedRef, ctx: &Ctx, imports_bi
         .filter(|n| matches!(n.kind, NodeKind::Function | NodeKind::Method) && n.start_line <= r.line && n.end_line >= r.line)
         .cloned()
         .collect();
-    scopes.sort_by(|a, b| b.start_line.cmp(&a.start_line));
+    scopes.sort_by_key(|n| std::cmp::Reverse(n.start_line));
     for scope in &scopes {
         let own = python_own_lines(Some(scope), &r.file_path, ctx);
         let bindings: Vec<PythonBinding> = own.iter().flat_map(|&i| python_line_bindings(&lines, i, &statements, name)).collect();
@@ -1164,8 +1165,8 @@ pub fn python_import_receiver_shadowed(r: &UnresolvedRef, ctx: &Ctx) -> bool {
     true
 }
 
-/// The module a function-local `import x` / `from m import x` binds `name` to, when it is
-/// one dotted module.
+/// The module a function-local `import x` / `from m import x` binds `name` to, when it is one dotted module.
+/// @param name: the name; @param r: the reference; @param ctx: the resolver's context.
 pub fn python_function_module_alias(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<String> {
     if r.language != Language::Python || !re!(r"^\w+$").is_match(name) {
         return None;
@@ -1178,7 +1179,7 @@ pub fn python_function_module_alias(name: &str, r: &UnresolvedRef, ctx: &Ctx) ->
         .filter(|n| matches!(n.kind, NodeKind::Function | NodeKind::Method) && n.start_line <= r.line && n.end_line >= r.line)
         .cloned()
         .collect();
-    scopes.sort_by(|a, b| b.start_line.cmp(&a.start_line));
+    scopes.sort_by_key(|n| std::cmp::Reverse(n.start_line));
     for scope in &scopes {
         let bindings: Vec<PythonBinding> =
             python_own_lines(Some(scope), &r.file_path, ctx).iter().flat_map(|&i| python_line_bindings(&lines, i, &statements, name)).collect();
@@ -1295,8 +1296,8 @@ pub fn is_python_bound_around_call(r: &UnresolvedRef, ctx: &Ctx) -> bool {
     bound
 }
 
-/// Walks the functions around `r`, innermost first, as `python_binds_locally` does; the first
-/// one that binds `name` decides (upstream's pythonReceiverBinding, read for a bare name).
+/// Walks the functions around `r`, innermost first, as `python_binds_locally` does; the first one that binds `name` decides (upstream's pythonReceiverBinding, read for a bare name).
+/// @param name: the name; @param r: the reference; @param ctx: the resolver's context.
 fn python_scope_import(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> PythonScopeImport {
     let lines = python_member_lines(&r.file_path, ctx);
     let statements = python_statement_starts(&r.file_path, ctx);
@@ -1314,7 +1315,7 @@ fn python_scope_import(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> PythonScopeI
     let nodes = ctx.get_nodes_in_file(&r.file_path);
     let mut scopes: Vec<&NodeRef> =
         nodes.iter().filter(|n| matches!(n.kind, NodeKind::Function | NodeKind::Method) && n.start_line <= r.line && n.end_line >= r.line).collect();
-    scopes.sort_by(|a, b| b.start_line.cmp(&a.start_line));
+    scopes.sort_by_key(|n| std::cmp::Reverse(n.start_line));
     for scope in scopes {
         let own = python_own_lines(Some(scope), &r.file_path, ctx);
         let bindings: Vec<PythonBinding> = own.iter().flat_map(|&i| python_line_bindings(&lines, i, &statements, name)).collect();
@@ -1354,17 +1355,8 @@ fn python_scope_import(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> PythonScopeI
     PythonScopeImport::Module
 }
 
-/// The file's import mappings as a bare Python name reads them (upstream d2f3f07e, their #3229).
-/// The mappings read from-imports at any depth, so `from pkg.core import reverts` written inside
-/// one function was the whole file's, and every other call of `reverts` linked the import, though
-/// the file's own `def reverts` is what those calls run. Where no function around the reference
-/// binds the name, the mappings only function-local imports make are dropped; the module's own
-/// imports (at the top, under `try:`, or in a function that declares the name `global`, read by
-/// `python_global_bindings`) still bind every call. Inside the importing function, that import's
-/// mapping is the one read. Any other binding leaves the mappings as they are.
-///
-/// `python_module_import_keys`, which the dotted-receiver path reads, counts column-zero imports
-/// only; this reader needs the `try:` and `global` ones, so it does not use it.
+/// The file's import mappings as a bare Python name reads them (upstream d2f3f07e, their #3229). The mappings read from-imports at any depth, so `from pkg.core import reverts` written inside one function was the whole file's, and every other call of `reverts` linked the import, though the file's own `def reverts` is what those calls run. Where no function around the reference binds the name, the mappings only function-local imports make are dropped; the module's own imports (at the top, under `try:`, or in a function that declares the name `global`, read by `python_global_bindings`) still bind every call. Inside the importing function, that import's mapping is the one read. Any other binding leaves the mappings as they are. `python_module_import_keys`, which the dotted-receiver path reads, counts column-zero imports only; this reader needs the `try:` and `global` ones, so it does not use it.
+/// @param r: the reference; @param imports: the file's imports; @param ctx: the resolver's context.
 pub fn python_bare_imports_in_scope(r: &UnresolvedRef, imports: Rc<Vec<ImportMapping>>, ctx: &Ctx) -> Rc<Vec<ImportMapping>> {
     let name = r.reference_name.as_str();
     if r.language != Language::Python
@@ -1386,9 +1378,9 @@ pub fn python_bare_imports_in_scope(r: &UnresolvedRef, imports: Rc<Vec<ImportMap
                 .iter()
                 .filter_map(|b| if let PythonBinding::Import { key } = b { Some(key.clone()) } else { None })
                 .collect();
-            imports.iter().filter(|m| m.local_name != name || module.contains(&key_of(*m)) || !local.contains(&key_of(*m))).cloned().collect()
+            imports.iter().filter(|m| m.local_name != name || module.contains(&key_of(m)) || !local.contains(&key_of(m))).cloned().collect()
         }
-        PythonScopeImport::From(key) => imports.iter().filter(|m| m.local_name != name || (!m.is_namespace && key_of(*m) == key)).cloned().collect(),
+        PythonScopeImport::From(key) => imports.iter().filter(|m| m.local_name != name || (!m.is_namespace && key_of(m) == key)).cloned().collect(),
     };
     Rc::new(kept)
 }
@@ -1424,6 +1416,7 @@ pub fn python_import_keys(name: &str, file_path: &str, ctx: &Ctx) -> Rc<HashSet<
     keys
 }
 
+/// @param name: the name; @param file_path: the file's path; @param ctx: the resolver's context.
 fn scan_python_global_bindings(name: &str, file_path: &str, ctx: &Ctx) -> Vec<PythonBinding> {
     let lines = python_member_lines(file_path, ctx);
     let statements = python_statement_starts(file_path, ctx);
@@ -1438,8 +1431,8 @@ fn scan_python_global_bindings(name: &str, file_path: &str, ctx: &Ctx) -> Vec<Py
         if !re!(r"^\s*global\b").is_match(&lines[i]) || python_line_bindings(&lines, i, &statements, name).is_empty() {
             continue;
         }
-        let mut here: Vec<&NodeRef> = scopes.iter().filter(|n| n.start_line as usize <= i + 1 && n.end_line as usize >= i + 1).collect();
-        here.sort_by(|a, b| b.start_line.cmp(&a.start_line));
+        let mut here: Vec<&NodeRef> = scopes.iter().filter(|n| n.start_line as usize <= i + 1 && n.end_line as usize > i).collect();
+        here.sort_by_key(|n| std::cmp::Reverse(n.start_line));
         if let Some(scope) = here.first() {
             if scope.kind != NodeKind::Class {
                 regions.push(python_own_lines(Some(scope), file_path, ctx).to_vec());
@@ -1982,6 +1975,7 @@ pub fn python_global_receiver_target(receiver: &str, member: &str, r: &Unresolve
 }
 
 /// The annotated or constructed type of `self.field` within the owning class.
+/// @param receiver: the receiver as written; @param owner: the class that owns the field; @param r: the reference; @param ctx: the resolver's context.
 pub fn python_field_type(receiver: &str, owner: &Node, r: &UnresolvedRef, ctx: &Ctx) -> Option<String> {
     let lines = python_member_lines(&r.file_path, ctx);
     let field = receiver.split('.').nth(1).unwrap_or("");
@@ -1994,7 +1988,7 @@ pub fn python_field_type(receiver: &str, owner: &Node, r: &UnresolvedRef, ctx: &
     let mut types: IndexSet<String> = IndexSet::new();
     let mut i = owner.start_line as usize;
     while i < owner.end_line as usize {
-        let method = methods.iter().find(|n| n.start_line as usize <= i + 1 && n.end_line as usize >= i + 1);
+        let method = methods.iter().find(|n| n.start_line as usize <= i + 1 && n.end_line as usize > i);
         let skip = match method {
             Some(m) if m.name != "__init__" && m.id != r.from_node_id => true,
             Some(m) if m.id == r.from_node_id && i + 1 > r.line as usize => true,

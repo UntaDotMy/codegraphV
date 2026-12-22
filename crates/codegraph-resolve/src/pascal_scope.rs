@@ -1000,6 +1000,8 @@ struct ProjectFiles {
 }
 
 type Map<V> = RefCell<HashMap<String, V>>;
+type FilesByUnit = HashMap<String, Vec<String>>;
+type NodesByName = HashMap<String, Vec<NodeRef>>;
 
 #[derive(Default)]
 struct Memos {
@@ -1012,8 +1014,8 @@ struct Memos {
     inherited_chains: Map<Rc<Vec<NodeRef>>>,
     used_files: Map<Rc<Vec<String>>>,
     class_by_name: Map<Option<NodeRef>>,
-    units_by_name: RefCell<Option<Rc<HashMap<String, Vec<String>>>>>,
-    generic_types: RefCell<Option<Rc<HashMap<String, Vec<NodeRef>>>>>,
+    units_by_name: RefCell<Option<Rc<FilesByUnit>>>,
+    generic_types: RefCell<Option<Rc<NodesByName>>>,
     project_files: RefCell<Option<Rc<ProjectFiles>>>,
     includes: Map<Rc<Vec<String>>>,
     includers: Map<Option<String>>,
@@ -1035,7 +1037,7 @@ struct Memos {
     nested_spans: Map<Rc<Vec<(u32, u32)>>>,
     whole_hierarchies: Map<bool>,
     helper_members: Map<Option<NodeRef>>,
-    helpers: RefCell<Option<Rc<HashMap<String, Vec<NodeRef>>>>>,
+    helpers: RefCell<Option<Rc<NodesByName>>>,
     helper_names: RefCell<Option<Rc<HashSet<String>>>>,
     interface_names: Map<Option<Rc<HashSet<String>>>>,
     default_properties: Map<Option<NodeRef>>,
@@ -3427,6 +3429,7 @@ fn includes_of(file_path: &str, ctx: &Ctx) -> Rc<Vec<String>> {
 }
 
 /// The Pascal file that includes an include file: of the forty nearest it, the nearest whose text does.
+/// @param inc_file: the include file's path; @param ctx: the resolver's context.
 fn includer_of(inc_file: &str, ctx: &Ctx) -> Option<String> {
     let m = memos(ctx);
     if let Some(hit) = get(&m.includers, inc_file) {
@@ -3458,7 +3461,7 @@ fn includer_of(inc_file: &str, ctx: &Ctx) -> Option<String> {
         .filter(|f| f.as_str() != inc_file)
         .map(|f| (f.clone(), shared(f)))
         .collect();
-    candidates.sort_by(|a, b| b.1.cmp(&a.1));
+    candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.1));
     candidates.truncate(40);
     let includer = candidates
         .into_iter()

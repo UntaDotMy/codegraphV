@@ -705,11 +705,12 @@ fn no_targets(data: &Value) -> bool {
     data["targets"].as_array().is_none_or(|targets| targets.is_empty())
 }
 /// `n` with thousands separators, as `status` prints counts.
+/// @param n: the count.
 fn format_number(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -723,8 +724,8 @@ fn sample_paths(paths: &[String]) -> String {
     if paths.len() > 3 { format!("{shown} (+{} more)", format_number(paths.len() as u64 - 3)) } else { shown }
 }
 
-/// `status`'s files-by-language rows, each with how many files yielded symbols when that isn't all
-/// of them, and a warning for a language where none did (upstream 7889da66).
+/// `status`'s files-by-language rows, each with how many files yielded symbols when that isn't all of them, and a warning for a language where none did (upstream 7889da66).
+/// @param cg: the open project; @param coverage: files and files with symbols, by language.
 fn print_language_coverage(cg: &CodeGraph, coverage: &codegraph_core::codegraph::LanguageCoverage) -> Result<()> {
     let mut rows: Vec<(String, u64)> = cg
         .get_stats()?
@@ -733,7 +734,7 @@ fn print_language_coverage(cg: &CodeGraph, coverage: &codegraph_core::codegraph:
         .filter(|(_, n)| **n > 0)
         .map(|(l, n)| (l.as_str().to_string(), *n))
         .collect();
-    rows.sort_by(|a, b| b.1.cmp(&a.1));
+    rows.sort_by_key(|row| std::cmp::Reverse(row.1));
     println!("\nFiles by Language:");
     for (language, count) in &rows {
         let with_symbols = match coverage.parsed_files_by_language.get(language) {

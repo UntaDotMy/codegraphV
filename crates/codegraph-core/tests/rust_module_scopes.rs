@@ -51,10 +51,11 @@ impl Fixture {
     }
 
     /// What the function `name` in `file` calls (the first node of that name, as upstream's).
+    /// @param file: the file it is in; @param name: the function's name.
     fn calls(&self, file: &str, name: &str) -> Vec<String> {
         let nodes = self.cg.get_nodes_by_file(file).unwrap();
         let Some(caller) = nodes.iter().find(|n| n.name == name) else { panic!("no node {name} in {file}") };
-        self.targets(&[caller.id.clone()], EdgeKind::Calls)
+        self.targets(std::slice::from_ref(&caller.id), EdgeKind::Calls)
     }
 
     /// What the function `name` in `file` calls, narrowed to the nodes named `take`, by file.

@@ -293,6 +293,7 @@ fn quantifier_len(c: &[char], i: usize) -> Option<usize> {
     (c.get(j) == Some(&'}')).then_some(j + 1 - i)
 }
 
+/// @param c: the pattern's characters.
 fn count_groups(c: &[char]) -> usize {
     let mut n = 0;
     let mut i = 0;
@@ -302,11 +303,10 @@ fn count_groups(c: &[char]) -> usize {
             '\\' => i += 1,
             '[' => in_class = true,
             ']' => in_class = false,
-            '(' if !in_class => {
-                if c.get(i + 1) != Some(&'?') || (c.get(i + 2) == Some(&'<') && !matches!(c.get(i + 3), Some('=' | '!'))) {
+            '(' if !in_class
+                && (c.get(i + 1) != Some(&'?') || (c.get(i + 2) == Some(&'<') && !matches!(c.get(i + 3), Some('=' | '!')))) => {
                     n += 1;
                 }
-            }
             _ => {}
         }
         i += 1;
@@ -315,6 +315,7 @@ fn count_groups(c: &[char]) -> usize {
 }
 
 /// A regex source written for JavaScript as PCRE2 source with the same meaning.
+/// @param src: the JavaScript pattern; @param multiline: the `m` flag; @param dot_all: the `s` flag; @param unicode: the `u` flag.
 pub fn js_to_pcre(src: &str, multiline: bool, dot_all: bool, unicode: bool) -> Result<String, String> {
     let c: Vec<char> = src.chars().collect();
     let n = c.len();
@@ -328,7 +329,7 @@ pub fn js_to_pcre(src: &str, multiline: bool, dot_all: bool, unicode: bool) -> R
                 let atom = escape_atom(&c, i, false, &cx)?;
                 out.push_str(&atom.text);
                 i = atom.next;
-                prev_quantifiable = !matches!(c.get(i.wrapping_sub(1)), None) && !matches!(atom.text.as_str(), r"\b" | r"\B");
+                prev_quantifiable = !c.get(i.wrapping_sub(1)).is_none() && !matches!(atom.text.as_str(), r"\b" | r"\B");
             }
             '[' => {
                 i = class_to_pcre(&c, i, &mut out, &cx)?;
@@ -555,6 +556,9 @@ fn name_in_every_alternative(c: &[char], i: &mut usize) -> (bool, bool) {
     (every && this, several)
 }
 
+/// What a compiled regex is kept by: its pattern and its flags.
+type Key = (String, String);
+
 impl Re {
     /// Compile `/source/flags`, for a literal: it panics on an invalid pattern, so one built from data goes through [`Re::try_new`].
     /// @param source: the pattern. @param flags: its JavaScript flags.
@@ -570,7 +574,7 @@ impl Re {
     /// A shared compiled regex for a pattern built at run time.
     /// @param source: the pattern. @param flags: its JavaScript flags.
     pub fn cached(source: &str, flags: &str) -> Arc<Re> {
-        static CACHE: LazyLock<Mutex<HashMap<(String, String), Arc<Re>>>> = LazyLock::new(Default::default);
+        static CACHE: LazyLock<Mutex<HashMap<Key, Arc<Re>>>> = LazyLock::new(Default::default);
         let key = (source.to_string(), flags.to_string());
         if let Some(hit) = CACHE.lock().unwrap().get(&key) {
             return Arc::clone(hit);
@@ -588,7 +592,7 @@ impl Re {
     /// Like [`Re::cached`] for data-derived patterns that may be invalid.
     /// @param source: the pattern. @param flags: its JavaScript flags.
     pub fn try_cached(source: &str, flags: &str) -> Option<Arc<Re>> {
-        static CACHE: LazyLock<Mutex<HashMap<(String, String), Option<Arc<Re>>>>> = LazyLock::new(Default::default);
+        static CACHE: LazyLock<Mutex<HashMap<Key, Option<Arc<Re>>>>> = LazyLock::new(Default::default);
         let key = (source.to_string(), flags.to_string());
         if let Some(hit) = CACHE.lock().unwrap().get(&key) {
             return hit.clone();

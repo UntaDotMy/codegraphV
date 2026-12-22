@@ -848,8 +848,8 @@ fn glob_regex(glob: &str) -> Result<Regex, String> {
         .map_err(|e| format!("--answer {glob}: {e}"))
 }
 
-/// How the explore responses were divided across files; `answer_globs` mark the files that answer
-/// the question.
+/// How the explore responses were divided across files; `answer_globs` mark the files that answer the question.
+/// @param explore_texts: the responses; @param answer_globs: patterns of the files that answer; @param indent: what each row starts with.
 fn format_envelope(explore_texts: &[String], answer_globs: &[String], indent: &str) -> Result<String, String> {
     let answers = answer_globs
         .iter()
@@ -881,7 +881,7 @@ fn format_envelope(explore_texts: &[String], answer_globs: &[String], indent: &s
             (path, chars, answer)
         })
         .collect();
-    ranked.sort_by(|a, b| b.1.cmp(&a.1));
+    ranked.sort_by_key(|(_, chars, _)| std::cmp::Reverse(*chars));
     let answer_chars: usize = ranked.iter().filter(|r| r.2).map(|r| r.1).sum();
     let pct = |f: f64| format!("{}%", js::to_fixed(f * 100.0, 1));
     let mut out = vec![format!(
@@ -1009,8 +1009,8 @@ fn same_path(a: &str, b: &str) -> bool {
     x == y || x.ends_with(&format!("/{y}")) || y.ends_with(&format!("/{x}"))
 }
 
-/// Allocation efficiency over one session's explore responses and its final answer, per call and
-/// pooled: a file returned twice is charged twice.
+/// Allocation efficiency over one session's explore responses and its final answer, per call and pooled: a file returned twice is charged twice.
+/// @param explore_texts: the responses; @param answer_text: the final answer.
 pub(crate) fn compute_allocation(explore_texts: &[String], answer_text: &str) -> Allocation {
     let calls: Vec<ExploreCall> = explore_texts
         .iter()
@@ -1108,7 +1108,7 @@ pub(crate) fn compute_allocation(explore_texts: &[String], answer_text: &str) ->
             files: files.into_iter().map(|(_, f)| f).collect(),
         });
     }
-    pooled.sort_by(|a, b| b.chars.cmp(&a.chars));
+    pooled.sort_by_key(|file| std::cmp::Reverse(file.chars));
     let used: usize = pooled.iter().filter(|f| f.via != Via::None).map(|f| f.chars).sum();
     let used_path: usize = pooled.iter().filter(|f| f.via == Via::Path).map(|f| f.chars).sum();
     let ratio = |n: usize| {
@@ -1288,6 +1288,7 @@ enum Intent {
     Search,
 }
 
+/// @param command: the shell command.
 fn bash_intent(command: &str) -> Option<Intent> {
     static READ: LazyLock<Regex> = LazyLock::new(|| {
         let s = js::SPACE;
@@ -1309,9 +1310,7 @@ fn bash_intent(command: &str) -> Option<Intent> {
         if let Some(m) = js::first(&READ, command) {
             let path = js::group(&m, 1)
                 .split(js::is_space)
-                .filter(|a| !a.is_empty() && !a.starts_with('-') && !js::test(&NUMERIC, a))
-                .filter(|a| a.contains('/') || a.contains('.'))
-                .next_back();
+                .filter(|a| !a.is_empty() && !a.starts_with('-') && !js::test(&NUMERIC, a)).rfind(|a| a.contains('/') || a.contains('.'));
             if let Some(path) = path {
                 let path = path.strip_prefix(['\'', '"']).unwrap_or(path);
                 let path = path.strip_suffix(['\'', '"']).unwrap_or(path);

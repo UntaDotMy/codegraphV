@@ -89,17 +89,13 @@ pub fn tanstack_path(raw: &str) -> Option<String> {
     Some(format!("/{}", segs.join("/")))
 }
 
-/// True when the literal names a pathless layout rather than a page.
-///
-/// `'/_auth'` is the layout file itself — it renders an outlet, at no address of its own.
-/// `'/_auth/'` is the INDEX route inside that layout, and its address is whatever the layout sits
-/// at: `_layout/index.tsx` is a project's home page, and reading it as a layout dropped `/` from
-/// the map entirely.
+/// True when the literal names a pathless layout rather than a page. `'/_auth'` is the layout file itself — it renders an outlet, at no address of its own. `'/_auth/'` is the INDEX route inside that layout, and its address is whatever the layout sits at: `_layout/index.tsx` is a project's home page, and reading it as a layout dropped `/` from the map entirely.
+/// @param raw: the route's path as written.
 fn is_pathless_layout(raw: &str) -> bool {
     if raw.len() > 1 && raw.ends_with('/') {
         return false; // an index route, not the layout
     }
-    raw.split('/').filter(|s| !s.is_empty()).next_back().is_some_and(|last| last.starts_with('_'))
+    raw.split('/').rfind(|s| !s.is_empty()).is_some_and(|last| last.starts_with('_'))
 }
 
 /// True for a file that wraps a subtree rather than rendering a page at its own address.

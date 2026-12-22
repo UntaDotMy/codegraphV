@@ -1,19 +1,5 @@
-//! Port of the `ignore` package (node-ignore 7.0.5) — the gitignore matcher the
-//! scanner, the watcher and the project config share.
-//!
-//! The scan decides which files the index holds, so this is a port of the
-//! *package*, quirks included, not a gitignore implementation. Each pattern is
-//! pushed through the package's ordered replacer pipeline into the source of a
-//! JavaScript regular expression, which is compiled lazily on first use — a
-//! pattern that cannot compile fails at match time, not at `add`, exactly as in
-//! JavaScript (`readGitignorePatterns` in the orchestrator relies on that).
-//!
-//! The replacers are hand-coded over `char`s because the originals lean on
-//! JavaScript regex behaviour (lazy groups, `\s`, `.` that stops at `\r`) that
-//! must be reproduced to the character; the regexes they *produce* are
-//! translated to PCRE2 by [`js_to_pcre`] (UTF mode, JIT) with JavaScript's
-//! non-unicode semantics: legacy octal escapes, identity escapes, literal `{`,
-//! a `[` that is an ordinary class member, `$` that means end of input.
+//! Port of the `ignore` package (node-ignore 7.0.5), quirks included, which the scanner, the watcher and the project config share: each pattern goes through the package's ordered replacers into a JavaScript regular expression, compiled on first use, so one that cannot compile fails at match time and not at `add` (`readGitignorePatterns` relies on that).
+//! The replacers are written over `char`s because the originals lean on JavaScript regex behaviour (lazy groups, `\s`, `.` that stops at `\r`); `js_to_pcre` translates what they produce to PCRE2 with JavaScript's non-unicode semantics: legacy octal escapes, identity escapes, literal `{`, a `[` that is an ordinary class member, `$` that means end of input.
 
 use codegraph_types::jscompat::is_js_space;
 use pcre2::bytes::{Regex, RegexBuilder};
@@ -105,6 +91,7 @@ fn trailing_space(s: &str) -> String {
 }
 
 /// `/(\\+?)\s/g` → `m1.slice(0, len - len % 2) + ' '`.
+/// @param s: the pattern.
 fn escaped_space(s: &str) -> String {
     let c: Vec<char> = s.chars().collect();
     let n = c.len();
@@ -118,11 +105,11 @@ fn escaped_space(s: &str) -> String {
             }
             let len = j - i;
             if j < n && is_js_space(c[j]) {
-                out.extend(std::iter::repeat('\\').take(len - len % 2));
+                out.extend(std::iter::repeat_n('\\', len - len % 2));
                 out.push(' ');
                 i = j + 1;
             } else {
-                out.extend(std::iter::repeat('\\').take(len));
+                out.extend(std::iter::repeat_n('\\', len));
                 i = j;
             }
         } else {
@@ -181,8 +168,7 @@ fn starting(s: &str, body: &str) -> String {
     }
 }
 
-/// `/\\\/\\\*\\\*(?=\\\/|$)/g` — a `/**` segment: zero or more directories in
-/// the middle of a pattern, everything below at the end.
+/// `/\\\/\\\*\\\*(?=\\\/|$)/g`: a `/**` segment, which is zero or more directories in the middle of a pattern and everything below at its end. @param s: the pattern.
 fn two_globstars(s: &str) -> String {
     let c: Vec<char> = s.chars().collect();
     let n = c.len();
@@ -313,6 +299,7 @@ fn sanitize_range(range: &[char]) -> String {
 }
 
 /// `/(\\)?\[([^\]/]*?)(\\*)($|\])/g` — the range notation.
+/// @param s: the pattern.
 fn ranges(s: &str) -> String {
     let c: Vec<char> = s.chars().collect();
     let n = c.len();
@@ -359,13 +346,13 @@ fn ranges(s: &str) -> String {
         if lead {
             out.push_str("\\[");
             out.extend(range);
-            out.extend(std::iter::repeat('\\').take(esc_len - esc_len % 2));
+            out.extend(std::iter::repeat_n('\\', esc_len - esc_len % 2));
             out.push_str(&close_str);
         } else if close == Some(']') {
             if esc_len % 2 == 0 {
                 out.push('[');
                 out.push_str(&sanitize_range(range));
-                out.extend(std::iter::repeat('\\').take(esc_len));
+                out.extend(std::iter::repeat_n('\\', esc_len));
                 out.push(']');
             } else {
                 out.push_str("[]");

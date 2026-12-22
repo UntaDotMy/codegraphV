@@ -16,7 +16,6 @@
 //!
 //! Upstream runs some files on two parser backends (native kernel, wasm); Rust has one, so each
 //! such case runs once.
-#![allow(clippy::needless_raw_string_hashes)]
 
 use codegraph_core::{CodeGraph, IndexOptions};
 use codegraph_types::{Edge, EdgeKind, Node, NodeKind};

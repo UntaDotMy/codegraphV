@@ -344,7 +344,8 @@ impl<'t> Walker<'t> {
         Some(text.strip_suffix('.').unwrap_or(text).to_string())
     }
 
-    /// handleCopy (cobol.ts): COPY <book> — an import node and an `imports` ref.
+    /// handleCopy (cobol.ts): `COPY <book>` — an import node and an `imports` ref.
+    /// @param node: the COPY statement.
     fn handle_copy(&mut self, node: Node<'t>) {
         let Some(book) = node.child_by_field_name("book") else { return };
         let name = strip_quotes(js_trim(self.text(book))).to_string();

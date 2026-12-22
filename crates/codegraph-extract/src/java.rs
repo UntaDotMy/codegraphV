@@ -1235,6 +1235,7 @@ impl<'t> Walker<'t> {
     }
 
     /// extractStaticMemberRef — `Type.CONST` value reads (java: field_access).
+    /// @param node: the member access.
     fn extract_static_member_ref(&mut self, node: Node<'t>) {
         if node.kind() != "field_access" {
             return;
@@ -1275,7 +1276,7 @@ impl<'t> Walker<'t> {
             if capitalized_re().is_match(text) {
                 self.push_ref_at(
                     owner,
-                    &text.to_string(),
+                    text,
                     edge_kind_index("references").unwrap(),
                     recv,
                 );

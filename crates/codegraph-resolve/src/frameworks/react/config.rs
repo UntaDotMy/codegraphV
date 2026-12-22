@@ -3,7 +3,6 @@
 //! `constantPathValue` / `configHrefExpression` and their readers in
 //! `src/resolution/frameworks/react.ts`.
 
-use super::script_language;
 use crate::ctx::Ctx;
 use crate::frameworks::object_literal::{byte_at, slice, tail};
 use crate::import_resolver::resolve_import_path;
@@ -222,11 +221,6 @@ fn read_object_path(text: &str, at: usize, keys: &[&str]) -> Option<String> {
         i = end + 1;
     }
     None
-}
-
-#[allow(dead_code)]
-fn _language_of(file: &str) -> Language {
-    script_language(file)
 }
 
 #[cfg(test)]

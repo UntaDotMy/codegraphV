@@ -42,7 +42,6 @@
 //!   reads a `value` field; rust's field is `type`).
 //! - An `attribute_item` between a doc comment and its item breaks the
 //!   docstring sibling chain (`#[derive(..)]` kills the docstring).
-//! Files with parse errors defer to wasm.
 
 use crate::buffers::{
     build_meta, edge_kind_index, node_kind_index, Arena, BoolFlags, EdgeRow, EmitOut, NodeRow,
@@ -140,9 +139,8 @@ pub struct Walker<'t> {
     fs_fields: HashMap<String, Vec<u32>>,
 }
 
-/// Walk `source` as written — the entry the stack-budget tests use. Product extraction goes
-/// through [`extract_with_text`], which also blanks item-position macros first.
-#[cfg_attr(not(test), allow(dead_code))]
+/// Walk `source` as written, for the stack-budget tests; an index goes through [`extract_with_text`], with the item-position macros blanked. @param file_path: the file. @param source: its text.
+#[cfg(test)]
 pub fn extract(file_path: &str, source: &str) -> Result<EmitOut, String> {
     extract_with_text(file_path, source, source)
 }
@@ -2175,9 +2173,8 @@ fn macro_capture_field_values<'t>(tokens: &[Node<'t>], src: &'t str, out: &mut V
     }
 }
 
-/// captureValue: `tokens[from..to)` as a function value — an identifier
-/// alone, or a path alone whose last segment is written like a function's
-/// and none of whose segments is generic, placed at that last segment.
+/// captureValue: `tokens[from..to)` as a function value — an identifier alone, or a path alone whose last segment is written like a function's and none of whose segments is generic, placed at that last segment.
+/// @param tokens: the macro's tokens; @param from: the first token of the value; @param to: the token after it; @param src: the file's source; @param out: takes the references.
 fn macro_capture_value<'t>(tokens: &[Node<'t>], from: usize, to: usize, src: &'t str, out: &mut Vec<MacroRef<'t>>) {
     if to <= from {
         return;
@@ -2194,12 +2191,11 @@ fn macro_capture_value<'t>(tokens: &[Node<'t>], from: usize, to: usize, src: &'t
         }
         return;
     }
-    if n < 3 || n % 2 == 0 {
+    if n < 3 || n.is_multiple_of(2) {
         return;
     }
     let mut text = String::new();
-    for i in from..to {
-        let t = tokens[i];
+    for (i, &t) in tokens.iter().enumerate().take(to).skip(from) {
         if (i - from) % 2 == 1 {
             if t.kind() != "::" {
                 return;
@@ -2455,6 +2451,7 @@ fn macro_is_segment(t: Option<&Node>, src: &str) -> bool {
 }
 
 /// parseChain: the expression that starts at `i`; returns the index past it.
+/// @param tokens: the macro's tokens; @param i: the token to start at; @param in_pattern: whether the tokens are a pattern; @param src: the file's source; @param declared: names the macro binds itself; @param out: takes the references.
 fn macro_parse_chain<'t>(tokens: &[Node<'t>], mut i: usize, in_pattern: bool, src: &'t str, declared: &HashSet<String>, out: &mut Vec<MacroRef<'t>>) -> usize {
     stack_guard!();
     if !macro_starts_expr(tokens, i, src) {
@@ -2543,8 +2540,7 @@ fn macro_parse_chain<'t>(tokens: &[Node<'t>], mut i: usize, in_pattern: bool, sr
             }
         }
     }
-    loop {
-        let Some(&t) = tokens.get(i) else { break };
+    while let Some(&t) = tokens.get(i) {
         if t.kind() == "token_tree" && macro_group_delim(t) == "(" {
             if !in_pattern {
                 match &expr {

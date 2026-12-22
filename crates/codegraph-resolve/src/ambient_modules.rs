@@ -662,10 +662,13 @@ struct Scanned {
     by_specifier: HashMap<String, Vec<Rc<AmbientModule>>>,
 }
 
+/// A module's declarations by their name.
+type MembersByName = HashMap<String, Vec<NodeRef>>;
+
 #[derive(Default)]
 struct Memo {
     scanned: RefCell<Option<Rc<Scanned>>>,
-    members: RefCell<HashMap<String, Rc<HashMap<String, Vec<NodeRef>>>>>,
+    members: RefCell<HashMap<String, Rc<MembersByName>>>,
     declaration_ids: RefCell<Option<Rc<HashMap<String, String>>>>,
     other_blocks: RefCell<HashMap<String, Rc<Vec<AmbientModuleBlock>>>>,
     declarations: RefCell<HashMap<String, Rc<Vec<Rc<AmbientModule>>>>>,
@@ -759,7 +762,8 @@ fn is_block_level(node: &codegraph_types::Node) -> bool {
     is_declaration_kind(node.kind) && node.qualified_name == node.name
 }
 
-fn block_members(m: &AmbientModule, ctx: &Ctx) -> Rc<HashMap<String, Vec<NodeRef>>> {
+/// @param m: the declared module; @param ctx: the resolver's context.
+fn block_members(m: &AmbientModule, ctx: &Ctx) -> Rc<MembersByName> {
     let memo = ctx.memo::<Memo>();
     let key = format!("{}\0{}\0{}", m.file, m.start_line, m.start_column);
     if let Some(hit) = memo.members.borrow().get(&key) {
@@ -768,7 +772,7 @@ fn block_members(m: &AmbientModule, ctx: &Ctx) -> Rc<HashMap<String, Vec<NodeRef
     let mut nodes: Vec<NodeRef> =
         ctx.get_nodes_in_file(&m.file).iter().filter(|n| is_block_level(n) && in_block(n.start_line, n.start_column, m)).cloned().collect();
     nodes.sort_by(|a, b| a.start_line.cmp(&b.start_line).then(a.start_column.cmp(&b.start_column)));
-    let mut members: HashMap<String, Vec<NodeRef>> = HashMap::new();
+    let mut members: MembersByName = HashMap::new();
     for n in nodes {
         members.entry(n.name.clone()).or_default().push(n);
     }

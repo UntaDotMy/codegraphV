@@ -762,8 +762,7 @@ fn call_result_type(receiver_expr: &str, inner: &str, r: &UnresolvedRef, ctx: &C
         inner,
         r,
         ctx,
-        0.9,
-        ResolvedBy::InstanceMethod,
+        (0.9, ResolvedBy::InstanceMethod),
         Some(&receiver.file),
         0,
     )
@@ -926,8 +925,7 @@ fn resolve_on_typed(typed: &Typed, method: &str, r: &UnresolvedRef, ctx: &Ctx) -
             method,
             r,
             ctx,
-            0.9,
-            ResolvedBy::InstanceMethod,
+            (0.9, ResolvedBy::InstanceMethod),
             Some(&file),
             0,
         ) {
@@ -1085,10 +1083,6 @@ pub fn match_java_element_call(r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRef>
     resolve_on_typed(&typed, m.text(2).unwrap_or(""), r, ctx)
 }
 
-/// TS: the type of a local set from a call result (`const a = m.make()`),
-/// a for-of element (`for (const a of list)`), or an array-callback
-/// element (`list.map(a => a.run())`), read from its declaration in the
-/// enclosing scope. The nearest declaration above the call wins.
 thread_local! {
     /// Locals whose propagated type is being read on this thread. A
     /// self-referential assignment (`source = source.toJSON()`) or a
@@ -1173,7 +1167,7 @@ fn brace_depths(path: &str, lines: &[String], ctx: &Ctx) -> Rc<Vec<i32>> {
     depths
 }
 
-/// Propagated type of a TS/JS local; proven outside values abstain.
+/// The type of a TS/JS local set from a call result (`const a = m.make()`), a for-of element (`for (const a of list)`) or an array-callback element (`list.map(a => a.run())`), read from the nearest declaration above the call in its scope; proven outside values abstain.
 /// @param name: local name; @param r: reference; @param ctx: graph context.
 fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Typed> {
     let key = (r.file_path.clone(), name.to_string());
@@ -1205,8 +1199,7 @@ fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Typ
     // call is outside of: its binding does not reach the call.
     let depths = brace_depths(&r.file_path, &lines, ctx);
     let start_depth = depths[start_idx];
-    /// Depth at a byte position within a line: a same-line block (`if (a) { const a = m.make(); }`) is deeper than the call after it.
-    /// @param idx: a line of the file. @param pos: a byte offset in that line.
+    // @param idx: a line of the file. @param pos: a byte offset in that line; a same-line block (`if (a) { const a = m.make(); }`) is deeper than the call after it.
     let depth_at_pos = |idx: usize, pos: usize| -> i32 {
         let line = &lines[idx];
         // The recorded column may count characters, not bytes; never
@@ -1620,16 +1613,11 @@ fn function_type_params(
                 }
             }
         }
-        let Some((original, resolved)) = next else {
-            return None;
-        };
+        let (original, resolved) = next?;
         alias_name = original;
         alias_file = resolved;
     }
-    let Some(decl) = decl else {
-        return None;
-    };
-    let decl = &decl;
+    let decl = &decl?;
     let lines = lines_of(ctx, &decl.file_path);
     let from = (decl.start_line as usize).saturating_sub(1);
     let to = (decl.end_line as usize).min(lines.len());
@@ -1676,7 +1664,7 @@ fn declared_param_shadowed(
             r"(?:\({JS_GAP}(?:\.\.\.{JS_GAP})?{WORD}\b[^)]*\)|\b{WORD}\b|[(,]{JS_GAP}(?:\.\.\.{JS_GAP})?{WORD}\b[^)]*\))\s*(?::[^=,(){{}}]*)?=>|\bcatch\s*\(\s*{WORD}\b|\bfor\s*\(\s*(?:const|let|var)\s+{WORD}\b"
         )
     );
-    /// @param idx: line index; @param upto: byte column.
+    // @param idx: line index; @param upto: byte column.
     let depth_at = |idx: usize, upto: usize| -> i32 {
         let mut depth = 0i32;
         for (n, line) in lines[from..idx].iter().enumerate() {
@@ -1696,8 +1684,7 @@ fn declared_param_shadowed(
             - line[..pos].matches('}').count() as i32
     };
     let call_depth = depth_at(call_idx, r.column as usize);
-    for idx in from..=call_idx.min(lines.len().saturating_sub(1)) {
-        let line = &lines[idx];
+    for (idx, line) in lines.iter().enumerate().take(call_idx + 1).skip(from) {
         if line.len() > 10_000 || !line.contains(name) {
             continue;
         }
@@ -2129,7 +2116,7 @@ fn factory_name_unstable(code: &str, name: &str) -> bool {
         let before = code[..at].trim_end();
         !["const", "let", "var"].iter().any(|kw| {
             before.ends_with(kw)
-                && before[..before.len() - kw.len()].chars().last().map_or(true, |c| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+                && before[..before.len() - kw.len()].chars().last().is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
         })
     })
 }

@@ -70,17 +70,15 @@ fn holder_code(container: &Node, ctx: &Ctx) -> Option<String> {
     Some(blank_string_contents(&extent, None))
 }
 
-/// The lines of the block `n` is written in, when that lies below the literal `holder` holds.
-/// Null for a member, which sits in the literal's own braces.
+/// The lines of the block `n` is written in, when that lies below the literal `holder` holds. Null for a member, which sits in the literal's own braces.
+/// @param n: the symbol; @param holder: the constant that holds the literal; @param ctx: the resolver's context.
 fn block_below_literal(n: &Node, holder: &Node, ctx: &Ctx) -> Option<(u32, u32)> {
     let index = memoized::<HolderBlocksMemo>(ctx, holder.id.clone(), || holder_code(holder, ctx).map(|code| Rc::new(read_js_blocks(&code))))?;
     let first_line = n.start_line == holder.start_line;
     let column = n.start_column.saturating_sub(if first_line { holder.start_column } else { 0 });
     let at = js_offset(&index, n.start_line - holder.start_line + 1, column);
     let block = js_block_at(&index, at)?;
-    if js_block_at(&index, block.0).is_none() {
-        return None;
-    }
+    js_block_at(&index, block.0)?;
     let line_of = |offset: usize| -> u32 {
         let starts = &index.line_starts;
         let mut line = starts.len() - 1;
@@ -181,9 +179,14 @@ pub struct JsFileScan {
     source: Option<Rc<str>>,
     code: RefCell<Option<Option<Rc<String>>>>,
     blocks: RefCell<Option<Option<Rc<JsBlockIndex>>>>,
-    bindings: RefCell<HashMap<String, Rc<Vec<(i64, i64)>>>>,
-    destructured: RefCell<Option<Rc<HashMap<String, std::collections::HashSet<String>>>>>,
+    bindings: RefCell<HashMap<String, Rc<Vec<Span>>>>,
+    destructured: RefCell<Option<Rc<NamesByName>>>,
 }
+
+/// Where a binding holds: its first and last line.
+type Span = (i64, i64);
+
+type NamesByName = HashMap<String, std::collections::HashSet<String>>;
 
 type FileScans = Bounded<Rc<JsFileScan>, 32>;
 
@@ -540,6 +543,7 @@ fn object_literal_property(container: &Node, member: &str, ctx: &Ctx) -> ObjProp
 }
 
 /// The function/method/property of an object-literal constant that `member` names.
+/// @param container: the object literal; @param member: the member's name; @param r: the reference; @param ctx: the resolver's context; @param confidence: the confidence of an answer; @param resolved_by: how the answer says it was found.
 pub fn resolve_object_literal_member(
     container: &Node,
     member: &str,
@@ -573,7 +577,7 @@ pub fn resolve_object_literal_member(
     let mut candidates: Vec<&NodeRef> = inside
         .iter()
         .copied()
-        .filter(|n| n.name == member && (if accepts_calls { callable(n) } else { value_member(n) }) && present.map_or(true, |p| p.contains(n)))
+        .filter(|n| n.name == member && (if accepts_calls { callable(n) } else { value_member(n) }) && present.is_none_or(|p| p.contains(n)))
         .collect();
     if candidates.is_empty() {
         return None;
@@ -592,6 +596,7 @@ pub fn resolve_object_literal_member(
 }
 
 /// `{ run }` / `{ run: runImpl }` — the member is an alias; find what the alias names in scope.
+/// @param container: the object literal; @param member: the member's name; @param r: the reference; @param ctx: the resolver's context.
 pub fn resolve_object_literal_binding(container: &Node, member: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     let binding = object_literal_member_binding(container, member, ctx)?;
     let mut at = r.clone();
@@ -645,7 +650,7 @@ pub fn resolve_object_literal_binding(container: &Node, member: &str, r: &Unreso
         .map(|n| (n.clone(), scope_at(n)))
         .filter(|(_, s)| s.iter().enumerate().all(|(i, p)| scope.get(i) == Some(p)))
         .collect();
-    locals.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+    locals.sort_by_key(|(_, scope)| std::cmp::Reverse(scope.len()));
     if let Some((local, _)) = locals.first() {
         return if accepts(local) { Some(ResolvedRef::new(r, local.id.clone(), 0.85, ResolvedBy::InstanceMethod)) } else { None };
     }
@@ -806,7 +811,7 @@ pub fn resolve_object_path_member(path: &str, member: &str, r: &UnresolvedRef, c
         .filter(|n| n.file_path == r.file_path)
         .filter_map(|n| holder_scope_at(n, member, r, via_global, ctx).map(|d| (n.clone(), d)))
         .collect();
-    local.sort_by(|a, b| b.1.cmp(&a.1));
+    local.sort_by_key(|(_, depth)| std::cmp::Reverse(*depth));
     if !local.is_empty() {
         let top = local[0].1;
         for (n, _) in local.iter().filter(|e| e.1 == top) {

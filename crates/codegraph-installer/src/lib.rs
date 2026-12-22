@@ -470,10 +470,8 @@ impl Environment {
         let Ok(text) = std::fs::read_to_string(self.codex_hooks_path(loc)) else { return false };
         parse_codex_hooks(&text).is_some_and(|data| codex_hook_present(&CODEGRAPHV, &data))
     }
-    /// Claude keeps its two hooks in `settings.json`, not in the MCP file [`config_path`] names,
-    /// so a setup that opted out of (or never had) the MCP entry is still configured: without
-    /// this, `install --refresh` — which `upgrade` runs — skips the target and leaves an older
-    /// hook entry, its matcher and its spelling in place forever.
+    /// Claude keeps its two hooks in `settings.json`, not in the MCP file `config_path` names, so a setup that opted out of (or never had) the MCP entry is still configured: without this, `install --refresh` — which `upgrade` runs — skips the target and leaves an older hook entry, its matcher and its spelling in place forever.
+    /// @param id: the target's id; @param loc: global or project settings.
     fn claude_hooks_configured(&self, id: &str, loc: Location) -> bool {
         if id != "claude" || (loc == Location::Local && self.project_is_home()) {
             return false;
@@ -1307,8 +1305,7 @@ fn is_hook_command(brand: &Brand, command: &Value, arg: &str) -> bool {
         Some(_) => {
             let mut program = String::new();
             let mut rest = command;
-            loop {
-                let Some(quoted) = rest.strip_prefix('\'') else { break };
+            while let Some(quoted) = rest.strip_prefix('\'') {
                 let Some((segment, tail)) = quoted.split_once('\'') else { return false };
                 program.push_str(segment);
                 rest = tail;

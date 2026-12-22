@@ -2,6 +2,7 @@
 //! Linux only: the exec is observed through `/proc/<pid>/exe`, which macOS does not provide.
 #![cfg(target_os = "linux")]
 
+#[path = "common/mcp.rs"]
 mod common;
 
 use common::McpSession;
@@ -9,6 +10,33 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
+
+impl McpSession {
+    /// Writes text to the server's stdin with no newline added, for tests that send a burst in one
+    /// write or a partial line. @param text: what to write.
+    pub fn send_raw(&mut self, text: &str) {
+        use std::io::Write;
+        let stdin = self.stdin.as_mut().unwrap();
+        stdin.write_all(text.as_bytes()).unwrap();
+        stdin.flush().unwrap();
+    }
+
+    /// Receives the next line of stdout that is JSON, or None once the time is up.
+    /// @param timeout: how long to wait for each line.
+    pub fn recv_value(&mut self, timeout: Duration) -> Option<serde_json::Value> {
+        loop {
+            let line = self.lines.recv_timeout(timeout).ok()?;
+            if let Ok(value) = serde_json::from_str(&line) {
+                return Some(value);
+            }
+        }
+    }
+
+    /// The server process id (for /proc inspection in tests).
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+}
 
 /// Replace `path` with a copy of `source` via temp file + rename, so a watcher
 /// sees a stable replacement, not a file mid-copy.
@@ -65,8 +93,8 @@ fn patch_version(path: &Path, old: &str, new: &str) -> String {
     new.to_string()
 }
 
-/// A tiny indexed project: one TypeScript file, init + index with the
-/// built binary, so status can report its projectPath.
+/// A tiny indexed project: one TypeScript file, init + index with the built binary, so status can report its projectPath.
+/// @param built: the program under test.
 fn indexed_project(built: &Path) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -74,7 +102,8 @@ fn indexed_project(built: &Path) -> tempfile::TempDir {
         "export function fromStr(s: string): string {\n  return s.trim();\n}\n",
     )
     .unwrap();
-    let mut run = |args: &[&str]| {
+    // @param args: the arguments of the program.
+    let run = |args: &[&str]| {
         let out = Command::new(built)
             .current_dir(dir.path())
             .args(args)

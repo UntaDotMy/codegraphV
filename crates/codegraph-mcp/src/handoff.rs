@@ -374,12 +374,11 @@ pub fn binary_runs(path: &Path) -> bool {
     probe_runs(command)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
     #[test]
-    #[cfg(unix)]
     fn probe_times_out_on_a_hung_binary() {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("hang.sh");

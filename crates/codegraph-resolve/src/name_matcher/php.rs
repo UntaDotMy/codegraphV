@@ -245,8 +245,8 @@ pub fn php_self_receiver(r: &UnresolvedRef, ctx: &Ctx) -> Option<PhpVia> {
     None
 }
 
-/// Whether a method found by name is one `self::` / `parent::` / `$this->` can reach from the
-/// class around the call: the class's own, an ancestor's, or (through `self`) a descendant's.
+/// Whether a method found by name is one `self::` / `parent::` / `$this->` can reach from the class around the call: the class's own, an ancestor's, or (through `self`) a descendant's.
+/// @param method: the method found; @param r: the reference; @param via: the word the call goes through; @param ctx: the resolver's context.
 pub fn is_php_method_in_scope(method: &Node, r: &UnresolvedRef, via: PhpVia, ctx: &Ctx) -> bool {
     let Some(cut) = method.qualified_name.rfind("::") else { return true };
     let owner_qn = &method.qualified_name[..cut];
@@ -257,7 +257,7 @@ pub fn is_php_method_in_scope(method: &Node, r: &UnresolvedRef, via: PhpVia, ctx
         None
     } else {
         let mut types: Vec<_> = ctx.get_nodes_in_file(&r.file_path).iter().filter(|n| is_php_type_kind(n.kind) && n.start_line <= r.line && n.end_line >= r.line).cloned().collect();
-        types.sort_by(|a, b| b.start_line.cmp(&a.start_line));
+        types.sort_by_key(|class| std::cmp::Reverse(class.start_line));
         // Inside a trait, `$this` is whichever class uses it.
         match types.into_iter().next() {
             Some(t) if t.kind != NodeKind::Trait => Some(t),
@@ -281,8 +281,8 @@ pub fn is_php_method_in_scope(method: &Node, r: &UnresolvedRef, via: PhpVia, ctx
     via == PhpVia::SelfVia && up.leaves_repo && ctx.get_nodes_by_qualified_name(owner_qn).iter().any(|d| d.kind == NodeKind::Trait)
 }
 
-/// Whether a receiver's name (`$orderService`, `this.mailer`) names a class that is, or derives
-/// from, the method's owner.
+/// Whether a receiver's name (`$orderService`, `this.mailer`) names a class that is, or derives from, the method's owner.
+/// @param receiver: the receiver as written; @param method: the method found; @param ctx: the resolver's context.
 pub fn php_receiver_reaches(receiver: &str, method: &Node, ctx: &Ctx) -> bool {
     let Some(cut) = method.qualified_name.rfind("::") else { return false };
     let owner = &method.qualified_name[..cut];
@@ -303,7 +303,7 @@ pub fn php_receiver_reaches(receiver: &str, method: &Node, ctx: &Ctx) -> bool {
             if decl.language != Language::Php || !is_php_type_kind(decl.kind) {
                 continue;
             }
-            if php_ancestry(&[decl.qualified_name.clone()], ctx).qns.contains(owner) {
+            if php_ancestry(std::slice::from_ref(&decl.qualified_name), ctx).qns.contains(owner) {
                 return true;
             }
         }
@@ -719,6 +719,7 @@ fn eloquent_factory_call() -> &'static Re {
 }
 
 /// The model a local holds when the nearest assignment above the call is an Eloquent factory.
+/// @param receiver: the receiver as written; @param r: the reference; @param ctx: the resolver's context.
 pub fn php_model_factory_local_type(receiver: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<String> {
     if !re!(r"^\w+$").is_match(receiver) {
         return None;
@@ -739,12 +740,10 @@ pub fn php_model_factory_local_type(receiver: &str, r: &UnresolvedRef, ctx: &Ctx
         let Some(value) = re!(r"^\s*=(?!=)\s*(.*)$").captures(&line[at + variable.len()..]).and_then(|c| c.text(1).map(String::from)) else {
             continue;
         };
-        let Some(named) = eloquent_factory_call().captures(&value).and_then(|c| c.text(1).map(String::from)) else {
-            return None;
-        };
+        let named = eloquent_factory_call().captures(&value).and_then(|c| c.text(1).map(String::from))?;
         let qn = php_type_qn(&named, &r.file_path, ctx);
         let decls: Vec<NodeRef> = ctx.get_nodes_by_qualified_name(&qn).iter().filter(|n| n.language == Language::Php && n.kind == NodeKind::Class).cloned().collect();
-        let model = decls.iter().any(|d| php_ancestry(&[d.qualified_name.clone()], ctx).qns.iter().any(|one| one.ends_with("::Model")));
+        let model = decls.iter().any(|d| php_ancestry(std::slice::from_ref(&d.qualified_name), ctx).qns.iter().any(|one| one.ends_with("::Model")));
         return if model { Some(named) } else { None };
     }
     None

@@ -15,12 +15,10 @@ codegraph-graph = { path = "../codegraph-graph" }
 codegraph-context = { path = "../codegraph-context" }
 codegraph-sync = { path = "../codegraph-sync" }
 codegraph-search.workspace = true
-codegraph-text = { path = "../codegraph-text" }
 codegraph-jsre.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 indexmap.workspace = true
-regex.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 rusqlite.workspace = true

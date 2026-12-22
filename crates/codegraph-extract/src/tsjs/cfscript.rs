@@ -399,4 +399,3 @@ mod tests {
         assert_eq!(strip_one_quote_each_end("x"), "x");
     }
 }
-
