@@ -372,14 +372,12 @@ pub fn cpp_member_template_return(methods: &[NodeRef], args: &str, site: &CppWri
         let stripped = re!(r"\b(?:const|volatile)\b|[*&]", "g").replace_all_str(&written, " ");
         let param = js_trim(&stripped).to_string();
         let index = if param.is_empty() { None } else { cpp_own_template_parameters(f, ctx).iter().position(|p| *p == param) };
-        {
-            let index = index?;
-            if slot.as_ref().is_some_and(|s| s.index != index) {
-                return None;
-            }
-            if slot.is_none() {
-                slot = Some(Slot { index, written, param });
-            }
+        let index = index?;
+        if slot.as_ref().is_some_and(|s| s.index != index) {
+            return None;
+        }
+        if slot.is_none() {
+            slot = Some(Slot { index, written, param });
         }
     }
     let slot = slot?;

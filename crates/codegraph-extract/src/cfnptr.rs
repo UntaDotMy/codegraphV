@@ -167,14 +167,12 @@ fn find_bytes(s: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     let mut i = from;
     while i + needle.len() <= s.len() {
         // memchr on the first byte keeps this fast on 20KB+ files.
-        {
-            let off = s[i..s.len() - needle.len() + 1].iter().position(|&b| b == needle[0])?;
-            i += off;
-            if &s[i..i + needle.len()] == needle {
-                return Some(i);
-            }
-            i += 1;
+        let off = s[i..s.len() - needle.len() + 1].iter().position(|&b| b == needle[0])?;
+        i += off;
+        if &s[i..i + needle.len()] == needle {
+            return Some(i);
         }
+        i += 1;
     }
     None
 }

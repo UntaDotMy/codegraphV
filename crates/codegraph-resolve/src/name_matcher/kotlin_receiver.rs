@@ -155,7 +155,7 @@ fn kotlin_supertype_names(header: &str, class_name: &str) -> Vec<String> {
             paren += 1;
         } else if c == b')' {
             paren -= 1;
-        } else if paren > 0 || angle > 0 && !matches!(c, b'<' | b'>') {
+        } else if paren > 0 || (angle > 0 && !matches!(c, b'<' | b'>')) {
             i += 1;
             continue;
         } else if c == b'<' {
