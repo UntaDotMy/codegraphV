@@ -42,15 +42,15 @@ fn a_small_drifted_file_is_shown_whole_and_current() {
     std::fs::write(dir.path().join("main.rs"), format!("// a\n// b\n// c\n{SMALL}")).unwrap();
 
     let out = text(explore(&cg, &json!({"query": "plain_helper direct"}), &mut HashMap::new()).unwrap());
-    assert!(out.contains("     5\tfn plain_helper(m: &Model)"), "{out}");
-    assert!(out.contains("     6\tfn direct(m: &Model)"), "{out}");
+    assert!(out.contains("\n5\tfn plain_helper(m: &Model)"), "{out}");
+    assert!(out.contains("\n6\tfn direct(m: &Model)"), "{out}");
     assert!(out.contains("⚠ Changed on disk after the last index sync: main.rs"), "{out}");
 
     let out = text(node(&cg, &json!({"symbol": "plain_helper", "includeCode": true})).unwrap());
     assert!(out.contains("the file has changed on disk since"), "{out}");
-    assert!(out.contains("     5\tfn plain_helper(m: &Model)"), "{out}");
-    assert!(out.contains("```rust\n     1\t// a"), "the whole current file, from line 1: {out}");
-    assert!(!out.contains("```rust\n     2\t"), "a slice at the indexed range: {out}");
+    assert!(out.contains("\n5\tfn plain_helper(m: &Model)"), "{out}");
+    assert!(out.contains("```rust\n1\t// a"), "the whole current file, from line 1: {out}");
+    assert!(!out.contains("```rust\n2\t"), "a slice at the indexed range: {out}");
 }
 
 #[test]
@@ -79,7 +79,7 @@ fn an_explicit_range_of_a_drifted_file_is_served_as_current_lines() {
     let cg = indexed(dir.path(), "main.rs", &source);
     std::fs::write(dir.path().join("main.rs"), format!("// a\n// b\n// c\n{source}")).unwrap();
     let out = text(explore(&cg, &json!({"query": "main.rs:603-605"}), &mut HashMap::new()).unwrap());
-    assert!(out.contains("   604\tfn plain_helper() -> u32 { 7 }"), "{out}");
+    assert!(out.contains("\n604\tfn plain_helper() -> u32 { 7 }"), "{out}");
 }
 
 /// An answer naming many files checks them from one records query: a drifted file among 40
