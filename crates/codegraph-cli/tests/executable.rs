@@ -126,11 +126,12 @@ fn executable_continues_long_source_lines_with_columns_and_hashes() {
     std::fs::write(dir.path().join("long source.rs"), source).unwrap();
     run(dir.path(), &["init", "--yes"]);
     let first = run(dir.path(), &["explore", "long source.rs:1-1", "--column", "1"]);
-    let next: Value = serde_json::from_str(first.split("Next fragment: ").nth(1)
-        .and_then(|s| s.lines().next()).unwrap()).unwrap();
-    let column = next["column"].as_u64().unwrap().to_string();
-    let second = run(dir.path(), &["explore", next["query"].as_str().unwrap(),
-        "--column", &column, "--source-hash", next["sourceHash"].as_str().unwrap()]);
+    let command = first.split("Next fragment: `codegraphV ").nth(1).and_then(|s| s.split('`').next()).unwrap();
+    let rest = command.strip_prefix(r#"explore "long source.rs:1-1" "#).unwrap_or_else(|| panic!("{command}"));
+    let mut next = vec!["explore", "long source.rs:1-1"];
+    next.extend(rest.split(' ').map(|word| word.trim_matches('"')));
+    assert_eq!((next[2], next[4]), ("--column", "--source-hash"), "{command}");
+    let second = run(dir.path(), &next);
     assert!(second.contains("tail_marker"), "{second}");
     assert!(second.contains("End of source line."), "{second}");
 }

@@ -1,4 +1,6 @@
 use clap::{Args, Parser, Subcommand};
+#[cfg(test)]
+mod cli_reference;
 mod guard_hook;
 mod implementations;
 mod migrate;
@@ -50,14 +52,17 @@ struct Cli {
 }
 #[derive(Args, Clone)]
 struct Project {
+    /// Project folder, or any folder in it (default: this one).
     #[arg(short, long)]
     path: Option<String>,
 }
 #[derive(Args)]
 struct Symbol {
+    /// Name of the symbol; `Type.method` or `Type::method` also works.
     symbol: String,
     #[command(flatten)]
     project: Project,
+    /// Only definitions in this file (a path or its end).
     #[arg(short, long)]
     file: Option<String>,
     /// Most relationships (default 20; --exact defaults to 100 so an exact
@@ -68,6 +73,7 @@ struct Symbol {
     /// --limit to page past the 100-row cap.
     #[arg(long)]
     offset: Option<usize>,
+    /// Print JSON.
     #[arg(short, long, conflicts_with = "exact")]
     json: bool,
     /// Compact labelled exact facts (!exact header, S/E lines, ~ context).
@@ -82,10 +88,13 @@ struct Symbol {
 enum Command {
     /// Initialize and index a project.
     Init {
+        /// Project folder (default: this one).
         #[arg(default_value = ".")]
         path: String,
+        /// Index a folder that looks too broad for a project, such as a home folder.
         #[arg(short, long)]
         force: bool,
+        /// Print what each stage of indexing does.
         #[arg(short, long)]
         verbose: bool,
         /// Accepted for compatibility; `init` never prompts.
@@ -103,33 +112,43 @@ enum Command {
     },
     /// Rebuild the code graph.
     Index {
+        /// Project folder (default: this one).
         #[arg(default_value = ".")]
         path: String,
+        /// Index a folder that looks too broad for a project, such as a home folder.
         #[arg(short, long)]
         force: bool,
+        /// Print errors only.
         #[arg(short, long)]
         quiet: bool,
+        /// Print what each stage of indexing does.
         #[arg(short, long)]
         verbose: bool,
     },
     /// Reconcile changed files with the index.
     Sync {
+        /// Project folder, or any folder in it (default: this one).
         #[arg(default_value = ".")]
         path: String,
+        /// Print errors only.
         #[arg(short, long)]
         quiet: bool,
     },
     /// Remove this project's index. Agent configuration is removed separately by uninstall.
     Uninit {
+        /// Project folder (default: this one).
         #[arg(default_value = ".")]
         path: String,
+        /// Do not ask before removing.
         #[arg(short, long)]
         force: bool,
     },
     /// Show index status.
     Status {
+        /// Project folder, or any folder in it (default: this one).
         #[arg(default_value = ".")]
         path: String,
+        /// Print JSON.
         #[arg(short, long)]
         json: bool,
         /// Exit 1 unless the index is finished, up to date, and every language that should yield
@@ -140,30 +159,36 @@ enum Command {
     /// Search indexed symbols (the MCP tool codegraphV_search).
     #[command(alias = "search")]
     Query {
+        /// A name, part of one, or words; `kind:function` and the like narrow it.
         search: String,
         #[command(flatten)]
         project: Project,
+        /// Most results.
         #[arg(short, long, default_value_t = 10)]
         limit: usize,
         /// Results to skip before the page (default 0); pair with --limit
         /// to page. Exact answers are uncapped, so --exact rejects it.
         #[arg(long, default_value_t = 0, conflicts_with = "exact")]
         offset: usize,
+        /// Only this kind, such as function, class or route.
         #[arg(short, long)]
         kind: Option<String>,
+        /// Print JSON.
         #[arg(short, long, conflicts_with = "exact")]
         json: bool,
-        /// Status-minimum exact definitions: `<kind> <path>:<line>` lines,
-        /// or `n=0` when the exact name is absent.
+        /// Only definitions with exactly this name, each as `<kind> <path>:<line>`; `n=0` when there
+        /// is none.
         #[arg(long)]
         exact: bool,
     },
     /// Find flows and read relevant source.
     Explore {
+        /// Symbol and file names, or a question; both ends of a call path give the path.
         #[arg(required=true,num_args=1..)]
         query: Vec<String>,
         #[command(flatten)]
         project: Project,
+        /// Most files to show source from, 1 to 20 (default: by the size of the project).
         #[arg(long)]
         max_files: Option<usize>,
         /// Unicode character column for a single-line source fragment.
@@ -179,15 +204,20 @@ enum Command {
     },
     /// Read a symbol or indexed file.
     Node {
+        /// Symbol to read; leave out to read a file with --file.
         name: Option<String>,
         #[command(flatten)]
         project: Project,
+        /// File to read, or the one the symbol is defined in.
         #[arg(short, long)]
         file: Option<String>,
+        /// First line of the file to print (default 1).
         #[arg(long)]
         offset: Option<usize>,
+        /// Most lines of the file to print (default and most 2000).
         #[arg(long)]
         limit: Option<usize>,
+        /// List the file's symbols instead of its source.
         #[arg(long)]
         symbols_only: bool,
     },
@@ -195,8 +225,10 @@ enum Command {
     Files {
         #[command(flatten)]
         project: Project,
+        /// Only files whose path starts with this.
         #[arg(long)]
         filter: Option<String>,
+        /// Only files that match this glob, such as `*.test.ts`.
         #[arg(long)]
         pattern: Option<String>,
         /// Show only test files.
@@ -205,12 +237,16 @@ enum Command {
         /// Exclude test files.
         #[arg(long)]
         no_tests: bool,
+        /// How to lay the list out.
         #[arg(long,default_value="tree",value_parser=["tree","flat","grouped","package"])]
         format: String,
+        /// Leave out files more than this many folders deep.
         #[arg(long)]
         max_depth: Option<usize>,
+        /// Print paths only, without language and symbol count.
         #[arg(long)]
         no_metadata: bool,
+        /// Print JSON.
         #[arg(short, long)]
         json: bool,
     },
@@ -220,13 +256,17 @@ enum Command {
     Callees(Symbol),
     /// Show the symbols affected by a change.
     Impact {
+        /// Name of the symbol that changes.
         symbol: String,
         #[command(flatten)]
         project: Project,
+        /// Only definitions in this file (a path or its end).
         #[arg(short, long)]
         file: Option<String>,
+        /// How many steps to follow from the symbol.
         #[arg(short, long, default_value_t = 2)]
         depth: usize,
+        /// Print JSON.
         #[arg(short, long, conflicts_with = "exact")]
         json: bool,
         /// Compact labelled exact facts grouped by ~depth, with E edges.
@@ -239,6 +279,7 @@ enum Command {
     },
     /// List the types that implement or extend a trait, interface or class.
     Implementations {
+        /// Name of the trait, interface or class.
         symbol: String,
         #[command(flatten)]
         project: Project,
@@ -248,29 +289,38 @@ enum Command {
         /// Levels of subtypes to list (1: direct implementors only).
         #[arg(short, long, default_value_t = 1)]
         depth: u32,
+        /// Print JSON.
         #[arg(short, long)]
         json: bool,
     },
     /// List circular imports between files (exits 1 when there are any).
     Cycles {
+        /// Project folder, or any folder in it (default: this one).
         #[arg(default_value = ".")]
         path: String,
+        /// Print JSON, with every file of each group.
         #[arg(short, long)]
         json: bool,
     },
     /// Show files affected by changes to source files.
     Affected {
+        /// Changed files.
         files: Vec<String>,
         #[command(flatten)]
         project: Project,
+        /// Also read changed files from standard input, one a line, as `git diff --name-only` prints them.
         #[arg(long)]
         stdin: bool,
+        /// How many steps to follow from the changed files.
         #[arg(short, long, default_value_t = 5)]
         depth: u32,
+        /// Count files that match this glob as the tests, instead of finding them by name.
         #[arg(short, long)]
         filter: Option<String>,
+        /// Print JSON.
         #[arg(short, long)]
         json: bool,
+        /// Print only the test files, one a line, for a test runner.
         #[arg(short, long)]
         quiet: bool,
         /// Also follow links across a process boundary: a client's HTTP call to its server's
@@ -283,14 +333,18 @@ enum Command {
     },
     /// Build task context from the graph.
     Context {
+        /// What you are about to do, in words or symbol names.
         #[arg(required=true,num_args=1..)]
         task: Vec<String>,
         #[command(flatten)]
         project: Project,
+        /// Form of the answer.
         #[arg(short,long,default_value="markdown",value_parser=["markdown","json"])]
         format: String,
+        /// Most symbols to include (default 20).
         #[arg(short = 'n', long)]
         max_nodes: Option<usize>,
+        /// Leave the source out.
         #[arg(long)]
         no_code: bool,
     },
@@ -301,8 +355,10 @@ enum Command {
     Serve {
         #[command(flatten)]
         project: Project,
+        /// Speak MCP on standard input and output.
         #[arg(long)]
         mcp: bool,
+        /// Do not watch the project for edits.
         #[arg(long)]
         no_watch: bool,
         /// Accepted for host compatibility; codegraphV has no telemetry to disable.
@@ -329,13 +385,16 @@ enum Command {
     Daemon {
         #[command(flatten)]
         project: Project,
+        /// Stop the server.
         #[arg(long)]
         stop: bool,
+        /// Print JSON.
         #[arg(short, long)]
         json: bool,
     },
     /// Remove a stale database lock after its owner has exited.
     Unlock {
+        /// Project folder, or any folder in it (default: this one).
         #[arg(default_value = ".")]
         path: String,
     },

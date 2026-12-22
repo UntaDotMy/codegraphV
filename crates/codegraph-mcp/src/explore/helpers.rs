@@ -350,17 +350,7 @@ pub fn js_cmp(diff: f64) -> std::cmp::Ordering {
     }
 }
 
-/// `CODEGRAPH_EXPLORE_LINENUMS` (default on).
-pub fn explore_line_numbers_enabled() -> bool {
-    std::env::var("CODEGRAPHV_EXPLORE_LINENUMS").map_or(true, |v| v != "0")
-}
-
-/// `CODEGRAPH_ADAPTIVE_EXPLORE` (default on).
-pub fn adaptive_explore_enabled() -> bool {
-    std::env::var("CODEGRAPHV_ADAPTIVE_EXPLORE").map_or(true, |v| v != "0" && v != "false")
-}
-
-/// Prefix each line with its 1-based number and a tab (`cat -n`).
+/// @param slice: source lines. @param first_line_number: the first one's number in its file. @returns each behind its number and a tab, as `cat -n` prints them.
 pub fn number_source_lines(slice: &str, first_line_number: i64) -> String {
     slice
         .split('\n')

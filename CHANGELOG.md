@@ -10,8 +10,8 @@ release also ships as a
 (v0.0.1 through v0.0.16 so far), which is where most people will look.
 
 The `[Unreleased]` section below collects changes for the next codegraphV
-release, followed by an inherited `Fixes` subsection that predates the
-codegraphV v0.0.16 tag. The numbered entries after it (starting at
+release, and `[v0.0.16 and earlier]` those that released versions already
+have. The numbered entries after it (starting at
 `[1.6.2]`) are the inherited history of the original CodeGraph project,
 kept for provenance: those version numbers are upstream's, not codegraphV
 releases.
@@ -35,6 +35,12 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   follow their documentation and were not run.
 - `codegraphV install --help` and `uninstall --help` describe every option and
   name every target, and the documentation site lists the file each one writes.
+- Every command's `--help` says what each option does, and the documentation
+  site lists them all with the exit codes. The site's list is written from the
+  commands' own definitions, and a test fails when the two differ.
+- The README and the site's configuration page name every `CODEGRAPHV_*`
+  setting the program reads and every `codegraph.json` key. A test compares the
+  page with the code.
 - Native arm64 release archives for Windows, macOS (Apple Silicon) and Linux,
   alongside the existing x64 archives: six platforms in total, each built and
   tested on a native runner (`windows-11-arm`, `macos-26`, `ubuntu-22.04-arm`).
@@ -51,7 +57,121 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   never select the wrong architecture. Pull-request artifacts are named per
   platform (`codegraphV-linux-arm64`, and so on) instead of per operating system,
   so same-OS architectures no longer collide.
-
+- Binary size and memory budget gate in the Rust PR workflow
+  (`scripts/check_binary_budget.py` with tests): deterministic
+  size and gzip ceilings, plus peak-RSS ceilings for indexing and
+  broad explore on the deterministic 500-file `corpus-v1` fixture.
+  Ceilings are regression ceilings from the
+  18 December 2026 measured baseline (Linux binary 77,656,128
+  bytes; index peak RSS median 217,236 KiB, broad-explore median
+  52,128 KiB, n=3 each); the budget tiers in
+  `docs/benchmarks/binary-memory-budget.md` were approved by the
+  owner on 20 December 2026.
+- Silent 18-second product video on the documentation-site landing hero and
+  in the README, where the poster links to the Pages-hosted MP4: callers,
+  callees and impact answered from the index, with compact MCP discovery
+  labelled in the video (1,573 B discovery under a 1,703 B budget). The
+  Pages deploy workflow now also runs on pushes to `main` that touch
+  `site/**` or the workflow itself, alongside manual dispatch. The code-comment gate now treats media files (video and
+  audio) as non-source, like images, instead of scanning their bytes.
+- Codex CLI can get codegraphV context on your prompt, as Claude Code does (upstream
+  CodeGraph 1.6.7). With Codex chosen, `codegraphV install` offers the prompt hook: one
+  `UserPromptSubmit` entry in `hooks.json` beside Codex's `config.toml`, running the same
+  `codegraphV prompt-hook`. Codex runs a new hook only after you review it with `/hooks`;
+  your other hooks are kept, an entry already there is never rewritten, a refresh neither
+  adds nor removes it, and `codegraphV uninstall` removes only this one. No `hooks.json`
+  is created beside hooks declared in `config.toml`.
+- MCP staleness notices now split pending edits the way upstream does: a banner naming
+  pending files the response references (matched as whole paths) and a compact footer for
+  pending files elsewhere, with whole-index degraded/recovering banners; `codegraphV_status`
+  carries pending and degraded state inline instead. `CODEGRAPHV_WATCH_DEBOUNCE_MS` tunes
+  the file-watcher quiet window (default 2000ms, accepted 100–60000ms).
+- Exact `callers`, `callees` and `impact` assert one representative
+  definition per name (direct calls before proven function values,
+  non-test paths first, then path and line) and count the other
+  call-linked same-name definitions under `~also n=`, instead of
+  asserting every same-name definition by default. `--expand` (exact
+  answers only, or `"expand": true` in exact MCP arguments) asserts
+  every same-name definition on demand; relation answers still page
+  with `--limit`/`--offset`. A same-name definition that is not
+  call-linked stays context and is not counted under `~also`; call-site
+  `~at` lines still print for every call-linked definition, and impact
+  name-pair edges join distinct names only.
+- Approved codegraphV logo: V-trace mark with two edges, three nodes and a
+  copper diamond node, in `assets/logo/` (mark, dark, mono, lockup,
+  favicon and app-icon variants; usage in `assets/logo/README.md`). The
+  README header uses the light lockup and a transparent dark lockup, and
+  the documentation site uses the same mark in its header and footer,
+  the new favicon and app icon, PNG apple-touch and manifest icons
+  (180, 192 and 512 pixels), a web app manifest, and brand tokens
+  matching the logo palette. The landing hero leads with product
+  advantages, with measured accuracy and comparisons below it.
+  GitHub Pages deploys site pushes to `main`.
+- Site ledger redesign: paper, ink and one teal accent with rust reserved
+  for the failed accuracy gate; full-width headline, trace sheet pairing
+  this site's own import graph with its edge ledger, one primary install
+  action with text links for the rest, radius tokens capped at 2px, no
+  decorative shadow or gradient fill (hatched comparison fills excepted),
+  copy feedback announced to screen readers, and 44px docs navigation
+  targets. Gate checks now reject capsule radius, decorative shadow and
+  gradient fills.
+- Site comparison illustration for MCP discovery bytes, discovery token
+  estimates and GT accuracy against the 1.0 gate, each stage labelled by
+  version and measurement date.
+- Documentation-site identity corrected to codegraphV
+  (untadotmy.github.io/codegraphV, UntaDotMy/codegraphV links and star
+  count, native install command instead of the upstream npm package).
+- CLI `--exact` surface for `query`, `callers`, `callees`, `impact` and
+  `explore`: a `!exact` header with compact labelled `S` symbol and `E` edge
+  assertions, `P[...]` path assertions and `~`-prefixed context lines that
+  assert nothing. The default human-readable output is unchanged. Exact
+  `query` is a status-minimum surface (canonical kind and path lines, or
+  `n=0` when the exact name is absent), exact relations default to a limit
+  of 100, and exact `explore` resolves exact-name symbols anywhere in a long
+  question and asserts the shortest recorded call/instantiation path between
+  a named pair.
+- Exact MCP session profile: `CODEGRAPHV_MCP_EXACT=1` makes the MCP
+  `search`, `callers`, `callees`, `impact` and `explore` tools answer in the
+  compact exact grammar without changing the advertised tool schema or the
+  `initialize` envelope. Exact sessions stay in-process so the profile cannot
+  leak to other clients through a shared daemon; the default MCP surface is
+  unchanged.
+- `SECURITY.md` with supported-version and vulnerability-reporting guidance,
+  and a documentation index in `docs/README.md` separating canonical user
+  documentation from internal, historical and upstream-reference material.
+- Code comment gate: new or changed comment blocks are limited to two
+  lines, summary `//` comments are prohibited, every named parameter
+  requires `@param`, and documentation is mandatory in the same change.
+  Checked on pull-request diffs by the `Code comment gate` workflow, which
+  is advisory at server level until a repository ruleset requires the
+  `code-comments` check; see `docs/code-comment-standard.md` and
+  `CONTRIBUTING.md`.
+- Caller, callee and search results paginate past the 100-row limit cap:
+  the MCP `codegraphV_callers`/`codegraphV_callees`/`codegraphV_search`
+  tools and the `callers`/`callees`/`query` CLI commands accept
+  `offset`/`--offset` (default 0), text answers name the exact next offset
+  (`Showing 1-100 of 106; pass offset 100 for the next page.`), relation
+  JSON answers carry `offset` and `nextOffset`, and non-test caller/callee
+  rows sort before test rows within each relation rank. `files` and
+  `impact` take no `limit`, so they take no `offset` either: narrow them
+  with `path`/`pattern`/`maxDepth` and `file`/`depth`.
+- A documentation registry at `docs/registry.toml` lists each Markdown
+  file under `docs/` with its category, owner, reviewer, status and
+  review dates. Owner and reviewer are roles, not people; an empty
+  `last_reviewed` means no review is recorded in the document itself,
+  and `next_review` is a proposal from the generated date plus the
+  entry's review cadence.
+- PHP web-root inference (upstream #3298): an include appended to
+  `$_SERVER['DOCUMENT_ROOT']` now links to its file under the web root
+  `codegraph.json` names with `webRoot`, or under the folder worked out
+  from a project's own includes only on clear evidence (at least three
+  different paths placed on files, at twice any rival folder's count).
+  With neither, such an include abstains and links nothing rather than
+  guessing a relative file. `webRoot` is validated (`"./public/"`,
+  `"site\\htdocs"` and `"."` read as `public`, `site/htdocs` and the
+  project root; an absolute, escaping or non-string value warns and
+  counts as unset), and a sync follows a `webRoot` edit and an inferred
+  root that moves. Re-index PHP projects after upgrading.
 
 ### Changed
 
@@ -68,9 +188,88 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Native macOS tests on pull requests are temporarily deferred while hosted
   runner capacity is limited. macOS release checks, archives, installation
   and upgrades are unchanged.
+- Documentation site presents product advantages and labelled measured
+  comparisons: discovery comparison now uses current main at 1,573 B
+  against v0.0.16 at 8,177 B, with a bytes/4 token proxy, and measured
+  accuracy is shown with its date and exact pass. Site checker rejects
+  limitation presentation.
+- Function-value identity is now proven for a unique same-file getter
+  accessor registration with no setter and no rebinding in the file.
+  Duplicate or overloaded definitions, setter pairs, rebinding, and
+  inherited members still abstain and stay unproven.
+- CLI reads auto-sync before answering: `query`, `explore`, `node`,
+  `callers`, `callees` and `impact` check for changed files and sync
+  (blocking) first when the index is stale. `CODEGRAPHV_NO_AUTO_SYNC=1`
+  opts out and prints a stale-answer warning on stderr instead; a failed
+  auto-sync also warns rather than answering silently from a stale index.
+  `files` and `status` stay read-only, so `status` still reports staleness
+  and a migrated index is not modified by listing it.
+- Exact answers use canonical kind names (for example class, struct,
+  interface, trait, protocol, enum, type alias and union collapse to `type`),
+  one representative `S` line per name in relations and impact with the rest
+  counted as context, call-site lines only for `~at` context, and every call
+  edge inside the depth-2 impact set. Instantiation is asserted as a call
+  edge in exact mode.
+- TypeScript and Java receiver-type propagation: a call on a value whose
+  type is known from a call result, property or getter, container element,
+  local-from-return, `for-of` element, optional parameter or cast now
+  resolves against that propagated type, validated on the type rather than
+  guessed from the name alone. Reindex to pick up the new edges on existing
+  projects.
+- Documentation now states the current accuracy limitation plainly:
+  measured recall 0.7262, precision 0.7993 and completeness 0.7632, below
+  the 1.0 gate. The site content, `BUNDLING.md` and `TELEMETRY.md` describe
+  codegraphV (one Rust executable, x64 release archives, no telemetry)
+  instead of the original project's npm, bundled-runtime and telemetry
+  behaviour.
+- Numeric MCP tool properties (`limit`, `depth`, `maxFiles` and the like)
+  advertise as bare properties, like the compact `projectPath`. The indexed
+  `offset` stays typed (integer, minimum 0), while no-root discovery compacts
+  `offset` to a bare property too, keeping that tools list inside its
+  1,703-byte budget; the server still parses and clamps numeric values.
+- Release builds now use fat LTO with one codegen unit instead of thin LTO
+  with sixteen codegen units, trading longer release build time for a
+  smaller binary. Runtime behaviour and output are unchanged.
+- The installer's default auto-allow grant is now the single explore tool,
+  `mcp__codegraphV__codegraphV_explore`, for Claude Code and Qwen Code,
+  instead of every codegraphV tool (`mcp__codegraphV__*` in Claude Code, the
+  whole-server `mcp__codegraphV` rule in Qwen Code). Other codegraphV tools
+  now ask first unless allowed by hand. A refresh narrows the old broad
+  grant an earlier install wrote, while preserving an opt-out and any
+  entries added by hand; `--no-permissions` and uninstall remove the grant
+  as before.
+- The MCP `initialize` envelope no longer carries an inline `serverInfo`
+  icon. The base64 SVG icon was optional in MCP and cost 386 o200k / 449
+  cl100k tokens in every session (measured 2026-12-16); `serverInfo` now
+  carries name, title and version only.
+- With no default project, every MCP tool still advertises `projectPath`,
+  but the injected property is now compact: untyped and outside
+  `required`, while each tool's primary argument stays required. The
+  no-index instructions state that every tool needs
+  `projectPath=<dir with .codegraphV/>` and keep the queue-full retry
+  guidance; a call without `projectPath` still answers with `projectPath`
+  guidance and the server still validates the value. Measured
+  2026-12-16, the no-root tools list fell from 545 to 491 o200k tokens
+  (508 to 454 cl100k). With a default project the advertised schema is
+  unchanged.
+- No-root MCP discovery is more compact: optional numeric, boolean and
+  string property types are no longer advertised when there is no default
+  project, while tool names, required arguments and their types, enums,
+  the `offset` property and the strict `column` type stay and the handler
+  still validates values, including "true"/"false" boolean strings. The
+  compact no-root tools list falls from 1,902 to 1,573 bytes, inside its
+  1,703-byte budget.
 
 ### Fixed
 
+- What a CLI answer says to run next is a command that runs. A long file read
+  with `node` ended in `codegraphV node`(file: "a.ts", offset: 41), and a long
+  source line in JSON arguments for the MCP tool; they are now
+  `codegraphV node --file "a.ts" --offset 41` and `codegraphV explore "…"
+  --column 3701 --source-hash "…"`.
+- The CLI shows source exactly as it is. A line of code or text in the source
+  that named an MCP tool, such as `codegraphV_node`, was printed as the CLI
+  command.
 - Installing for opencode or Pi no longer hides your own `CLAUDE.md`. Both read
   `CLAUDE.md` only while there is no `AGENTS.md`, so the `AGENTS.md` the
   installer made silently turned your rules off. The block now goes in the file
@@ -166,248 +365,6 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   not add a function that is not there, and one holding only `<script>` does
   not hide the component references after it. Line numbers stay those of the
   original file.
-
-### Added
-
-- Binary size and memory budget gate in the Rust PR workflow
-  (`scripts/check_binary_budget.py` with tests): deterministic
-  size and gzip ceilings, plus peak-RSS ceilings for indexing and
-  broad explore on the deterministic 500-file `corpus-v1` fixture.
-  Ceilings are regression ceilings from the
-  18 December 2026 measured baseline (Linux binary 77,656,128
-  bytes; index peak RSS median 217,236 KiB, broad-explore median
-  52,128 KiB, n=3 each); the budget tiers in
-  `docs/benchmarks/binary-memory-budget.md` were approved by the
-  owner on 20 December 2026.
-- Silent 18-second product video on the documentation-site landing hero and
-  in the README, where the poster links to the Pages-hosted MP4: callers,
-  callees and impact answered from the index, with compact MCP discovery
-  labelled in the video (1,573 B discovery under a 1,703 B budget). The
-  Pages deploy workflow now also runs on pushes to `main` that touch
-  `site/**` or the workflow itself, alongside manual dispatch; enabling
-  GitHub Pages remains a separate step, so nothing deploys until Pages is
-  switched on. The code-comment gate now treats media files (video and
-  audio) as non-source, like images, instead of scanning their bytes.
-- Codex CLI can get codegraphV context on your prompt, as Claude Code does (upstream
-  CodeGraph 1.6.7). With Codex chosen, `codegraphV install` offers the prompt hook: one
-  `UserPromptSubmit` entry in `hooks.json` beside Codex's `config.toml`, running the same
-  `codegraphV prompt-hook`. Codex runs a new hook only after you review it with `/hooks`;
-  your other hooks are kept, an entry already there is never rewritten, a refresh neither
-  adds nor removes it, and `codegraphV uninstall` removes only this one. No `hooks.json`
-  is created beside hooks declared in `config.toml`.
-- MCP staleness notices now split pending edits the way upstream does: a banner naming
-  pending files the response references (matched as whole paths) and a compact footer for
-  pending files elsewhere, with whole-index degraded/recovering banners; `codegraphV_status`
-  carries pending and degraded state inline instead. `CODEGRAPHV_WATCH_DEBOUNCE_MS` tunes
-  the file-watcher quiet window (default 2000ms, accepted 100–60000ms).
-- Exact `callers`, `callees` and `impact` assert one representative
-  definition per name (direct calls before proven function values,
-  non-test paths first, then path and line) and count the other
-  call-linked same-name definitions under `~also n=`, instead of
-  asserting every same-name definition by default. `--expand` (exact
-  answers only, or `"expand": true` in exact MCP arguments) asserts
-  every same-name definition on demand; relation answers still page
-  with `--limit`/`--offset`. A same-name definition that is not
-  call-linked stays context and is not counted under `~also`; call-site
-  `~at` lines still print for every call-linked definition, and impact
-  name-pair edges join distinct names only.
-- Approved codegraphV logo: V-trace mark with two edges, three nodes and a
-  copper diamond node, in `assets/logo/` (mark, dark, mono, lockup,
-  favicon and app-icon variants; usage in `assets/logo/README.md`). The
-  README header uses the light lockup and a transparent dark lockup, and
-  the documentation site uses the same mark in its header and footer,
-  the new favicon and app icon, PNG apple-touch and manifest icons
-  (180, 192 and 512 pixels), a web app manifest, and brand tokens
-  matching the logo palette. The landing hero leads with product
-  advantages, with measured accuracy and comparisons below it.
-  GitHub Pages deploys site pushes to `main`.
-
-- Site ledger redesign: paper, ink and one teal accent with rust reserved
-  for the failed accuracy gate; full-width headline, trace sheet pairing
-  this site's own import graph with its edge ledger, one primary install
-  action with text links for the rest, radius tokens capped at 2px, no
-  decorative shadow or gradient fill (hatched comparison fills excepted),
-  copy feedback announced to screen readers, and 44px docs navigation
-  targets. Gate checks now reject capsule radius, decorative shadow and
-  gradient fills.
-
-- Site comparison illustration for MCP discovery bytes, discovery token
-  estimates and GT accuracy against the 1.0 gate, each stage labelled by
-  version and measurement date; unmerged slice figures are marked as such.
-  GitHub Pages remains disabled and deploy stays manual-only.
-
-- Documentation-site identity corrected to codegraphV
-  (untadotmy.github.io/codegraphV, UntaDotMy/codegraphV links and star
-  count, native install command instead of the upstream npm package).
-  GitHub Pages is not enabled yet and the site deploy workflow is
-  manual-only, so merging site changes never triggers a deploy.
-
-- CLI `--exact` surface for `query`, `callers`, `callees`, `impact` and
-  `explore`: a `!exact` header with compact labelled `S` symbol and `E` edge
-  assertions, `P[...]` path assertions and `~`-prefixed context lines that
-  assert nothing. The default human-readable output is unchanged. Exact
-  `query` is a status-minimum surface (canonical kind and path lines, or
-  `n=0` when the exact name is absent), exact relations default to a limit
-  of 100, and exact `explore` resolves exact-name symbols anywhere in a long
-  question and asserts the shortest recorded call/instantiation path between
-  a named pair.
-- Exact MCP session profile: `CODEGRAPHV_MCP_EXACT=1` makes the MCP
-  `search`, `callers`, `callees`, `impact` and `explore` tools answer in the
-  compact exact grammar without changing the advertised tool schema or the
-  `initialize` envelope. Exact sessions stay in-process so the profile cannot
-  leak to other clients through a shared daemon; the default MCP surface is
-  unchanged.
-- `SECURITY.md` with supported-version and vulnerability-reporting guidance,
-  and a documentation index in `docs/README.md` separating canonical user
-  documentation from internal, historical and upstream-reference material.
-- Code comment gate: new or changed comment blocks are limited to two
-  lines, summary `//` comments are prohibited, every named parameter
-  requires `@param`, and documentation is mandatory in the same change.
-  Checked on pull-request diffs by the `Code comment gate` workflow, which
-  is advisory at server level until a repository ruleset requires the
-  `code-comments` check; see `docs/code-comment-standard.md` and
-  `CONTRIBUTING.md`.
-- Caller, callee and search results paginate past the 100-row limit cap:
-  the MCP `codegraphV_callers`/`codegraphV_callees`/`codegraphV_search`
-  tools and the `callers`/`callees`/`query` CLI commands accept
-  `offset`/`--offset` (default 0), text answers name the exact next offset
-  (`Showing 1-100 of 106; pass offset 100 for the next page.`), relation
-  JSON answers carry `offset` and `nextOffset`, and non-test caller/callee
-  rows sort before test rows within each relation rank. `files` and
-  `impact` take no `limit`, so they take no `offset` either: narrow them
-  with `path`/`pattern`/`maxDepth` and `file`/`depth`.
-- A documentation registry at `docs/registry.toml` lists each Markdown
-  file under `docs/` with its category, owner, reviewer, status and
-  review dates. Owner and reviewer are roles, not people; an empty
-  `last_reviewed` means no review is recorded in the document itself,
-  and `next_review` is a proposal from the generated date plus the
-  entry's review cadence.
-- PHP web-root inference (upstream #3298): an include appended to
-  `$_SERVER['DOCUMENT_ROOT']` now links to its file under the web root
-  `codegraph.json` names with `webRoot`, or under the folder worked out
-  from a project's own includes only on clear evidence (at least three
-  different paths placed on files, at twice any rival folder's count).
-  With neither, such an include abstains and links nothing rather than
-  guessing a relative file. `webRoot` is validated (`"./public/"`,
-  `"site\\htdocs"` and `"."` read as `public`, `site/htdocs` and the
-  project root; an absolute, escaping or non-string value warns and
-  counts as unset), and a sync follows a `webRoot` edit and an inferred
-  root that moves. Re-index PHP projects after upgrading.
-
-### Security
-
-- On a computer shared with other users, an agent session now proves the
-  background daemon it connects to holds that project's daemon token before
-  sending it anything, and the token itself no longer crosses the loopback
-  connection from this version's sessions. An endpoint record that is a link, belongs to another user, or
-  is readable by group or others (Unix) is refused and the session is served
-  in-process instead, so another user can no longer stand in for the daemon
-  to read the session's queries or feed it made-up answers (upstream 1.6.4).
-- The Rust release workflow now pins `actions/attest-build-provenance`
-  to a full commit SHA (v4.2.2) instead of the mutable `@v4` tag, and
-  only the release job holds `contents: write`, `id-token: write` and
-  `attestations: write`; the test and build jobs are read-only
-  (previously the whole workflow held all three writes). The
-  README documents the manual `gh attestation verify` check,
-  pinning this repository and the signer workflow; a verification
-  example that named the upstream repository was removed from the
-  workflow. Attestation upload is retried three times with pauses
-  (Sigstore's transparency log can fail an upload with a 500 for a
-  while; 2026-12-11: three release attempts lost to it), and the
-  last try fails the job, so a release never ships without its
-  attestation. Workflow and documentation change only; no program
-  behaviour change.
-- The installers (`install-rust.sh` / `install-rust.ps1`) now verify
-  the release archive's GitHub artifact attestation with
-  `gh attestation verify`, pinned to this repository's release
-  workflow, after the `SHA256SUMS` check and before extracting
-  anything. Without `gh`, or when verification fails, nothing is
-  installed and an existing install is untouched (fail closed); the
-  explicit `CODEGRAPHV_SKIP_ATTESTATION=1` override proceeds with a
-  warning and still checks the checksum, and `CODEGRAPHV_GH` names
-  the GitHub CLI to use. `codegraphV upgrade` and auto-upgrade
-  re-run the same installer, so they inherit the gate: without
-  `gh`, upgrades stop until it is installed or the override is set.
-  Installer tests stub `gh` and cover the pinned arguments, a
-  failing verification, a missing `gh`, and the override.
-
-### Changed
-- Documentation site presents product advantages and labelled measured
-  comparisons: discovery comparison now uses current main at 1,573 B
-  against v0.0.16 at 8,177 B, with a bytes/4 token proxy, and measured
-  accuracy is shown with its date and exact pass. Site checker rejects
-  limitation presentation.
-
-- Function-value identity is now proven for a unique same-file getter
-  accessor registration with no setter and no rebinding in the file.
-  Duplicate or overloaded definitions, setter pairs, rebinding, and
-  inherited members still abstain and stay unproven.
-- CLI reads auto-sync before answering: `query`, `explore`, `node`,
-  `callers`, `callees` and `impact` check for changed files and sync
-  (blocking) first when the index is stale. `CODEGRAPHV_NO_AUTO_SYNC=1`
-  opts out and prints a stale-answer warning on stderr instead; a failed
-  auto-sync also warns rather than answering silently from a stale index.
-  `files` and `status` stay read-only, so `status` still reports staleness
-  and a migrated index is not modified by listing it.
-- Exact answers use canonical kind names (for example class, struct,
-  interface, trait, protocol, enum, type alias and union collapse to `type`),
-  one representative `S` line per name in relations and impact with the rest
-  counted as context, call-site lines only for `~at` context, and every call
-  edge inside the depth-2 impact set. Instantiation is asserted as a call
-  edge in exact mode.
-- TypeScript and Java receiver-type propagation: a call on a value whose
-  type is known from a call result, property or getter, container element,
-  local-from-return, `for-of` element, optional parameter or cast now
-  resolves against that propagated type, validated on the type rather than
-  guessed from the name alone. Reindex to pick up the new edges on existing
-  projects.
-- Documentation now states the current accuracy limitation plainly:
-  measured recall 0.7262, precision 0.7993 and completeness 0.7632, below
-  the 1.0 gate. The site content, `BUNDLING.md` and `TELEMETRY.md` describe
-  codegraphV (one Rust executable, x64 release archives, no telemetry)
-  instead of the original project's npm, bundled-runtime and telemetry
-  behaviour.
-
-- Numeric MCP tool properties (`limit`, `depth`, `maxFiles` and the like)
-  advertise as bare properties, like the compact `projectPath`. The indexed
-  `offset` stays typed (integer, minimum 0), while no-root discovery compacts
-  `offset` to a bare property too, keeping that tools list inside its
-  1,703-byte budget; the server still parses and clamps numeric values.
-- Release builds now use fat LTO with one codegen unit instead of thin LTO
-  with sixteen codegen units, trading longer release build time for a
-  smaller binary. Runtime behaviour and output are unchanged.
-- The installer's default auto-allow grant is now the single explore tool,
-  `mcp__codegraphV__codegraphV_explore`, for Claude Code and Qwen Code,
-  instead of every codegraphV tool (`mcp__codegraphV__*` in Claude Code, the
-  whole-server `mcp__codegraphV` rule in Qwen Code). Other codegraphV tools
-  now ask first unless allowed by hand. A refresh narrows the old broad
-  grant an earlier install wrote, while preserving an opt-out and any
-  entries added by hand; `--no-permissions` and uninstall remove the grant
-  as before.
-- The MCP `initialize` envelope no longer carries an inline `serverInfo`
-  icon. The base64 SVG icon was optional in MCP and cost 386 o200k / 449
-  cl100k tokens in every session (measured 2026-12-16); `serverInfo` now
-  carries name, title and version only.
-- With no default project, every MCP tool still advertises `projectPath`,
-  but the injected property is now compact: untyped and outside
-  `required`, while each tool's primary argument stays required. The
-  no-index instructions state that every tool needs
-  `projectPath=<dir with .codegraphV/>` and keep the queue-full retry
-  guidance; a call without `projectPath` still answers with `projectPath`
-  guidance and the server still validates the value. Measured
-  2026-12-16, the no-root tools list fell from 545 to 491 o200k tokens
-  (508 to 454 cl100k). With a default project the advertised schema is
-  unchanged.
-- No-root MCP discovery is more compact: optional numeric, boolean and
-  string property types are no longer advertised when there is no default
-  project, while tool names, required arguments and their types, enums,
-  the `offset` property and the strict `column` type stay and the handler
-  still validates values, including "true"/"false" boolean strings. The
-  compact no-root tools list falls from 1,902 to 1,573 bytes, inside its
-  1,703-byte budget.
-
-### Fixed
-
 - In TypeScript, a parameter with no annotation of its own now takes the
   type its function's declared type gives it: `const onChange: OnChange =
   ({ scene }) => scene.mutateElement(…)` with `type OnChange = (props:
@@ -422,7 +379,6 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `any`/`unknown`, a type parameter, a named props type, a callable
   interface, a package type, and a shadowed or reassigned parameter
   abstain as before. Re-index TypeScript projects after upgrading.
-
 - In Java, a text block passed to an overloaded method now picks the
   `String` overload: quotes, commas and parentheses in the block's body no
   longer split or truncate the argument list, and a block joined with `+`
@@ -430,7 +386,6 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `String` overload in another file still does not take the call, and a
   receiver whose type the project does not declare still links nothing.
   Re-index Java projects after upgrading.
-
 - In Lua and Luau, a bare call whose name is a parameter of the calling
   function (or of a function enclosing it) no longer links to a
   same-named module function, import or alias: the call runs the
@@ -623,7 +578,6 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   diffs statefully so embedded headers cannot spoof files or documentation
   credit, requires substantive qualified documentation, and recursively
   scans include, path, module and symlink targets.
-
 - Exact `explore` now asserts the best recorded path for each relevant
   named source-target pair (at most four pairs, chosen deterministically;
   same-clause and multi-hop pairs claim the cap first, redundant subpaths
@@ -637,6 +591,48 @@ The `Fixes` entries below are inherited from the original project's
 changelog. They predate the codegraphV v0.0.16 tag and are retained for
 provenance; they are not changes made since v0.0.16 and must not be read
 as part of the codegraphV `[Unreleased]` list above.
+
+### Security
+
+- On a computer shared with other users, an agent session now proves the
+  background daemon it connects to holds that project's daemon token before
+  sending it anything, and the token itself no longer crosses the loopback
+  connection from this version's sessions. An endpoint record that is a link, belongs to another user, or
+  is readable by group or others (Unix) is refused and the session is served
+  in-process instead, so another user can no longer stand in for the daemon
+  to read the session's queries or feed it made-up answers (upstream 1.6.4).
+- The Rust release workflow now pins `actions/attest-build-provenance`
+  to a full commit SHA (v4.2.2) instead of the mutable `@v4` tag, and
+  only the release job holds `contents: write`, `id-token: write` and
+  `attestations: write`; the test and build jobs are read-only
+  (previously the whole workflow held all three writes). The
+  README documents the manual `gh attestation verify` check,
+  pinning this repository and the signer workflow; a verification
+  example that named the upstream repository was removed from the
+  workflow. Attestation upload is retried three times with pauses
+  (Sigstore's transparency log can fail an upload with a 500 for a
+  while; 2026-12-11: three release attempts lost to it), and the
+  last try fails the job, so a release never ships without its
+  attestation. Workflow and documentation change only; no program
+  behaviour change.
+- The installers (`install-rust.sh` / `install-rust.ps1`) now verify
+  the release archive's GitHub artifact attestation with
+  `gh attestation verify`, pinned to this repository's release
+  workflow, after the `SHA256SUMS` check and before extracting
+  anything. Without `gh`, or when verification fails, nothing is
+  installed and an existing install is untouched (fail closed); the
+  explicit `CODEGRAPHV_SKIP_ATTESTATION=1` override proceeds with a
+  warning and still checks the checksum, and `CODEGRAPHV_GH` names
+  the GitHub CLI to use. `codegraphV upgrade` and auto-upgrade
+  re-run the same installer, so they inherit the gate: without
+  `gh`, upgrades stop until it is installed or the override is set.
+  Installer tests stub `gh` and cover the pinned arguments, a
+  failing verification, a missing `gh`, and the override.
+
+## [v0.0.16 and earlier]
+
+Changes that codegraphV releases up to v0.0.16 already have. The notes of each
+release are in [`release-notes/`](release-notes/).
 
 ### Fixes
 
@@ -734,7 +730,6 @@ as part of the codegraphV `[Unreleased]` list above.
 - In Rust, a call written through a module path, like `crate::util::take(3)`, `super::util::take(3)` or `util::take(3)`, and a `use` of a function, now link to the function that module declares, not to a method of the same name declared above it in that file or to your own `fs` module's `read` for `fs::read(…)` under `use std::fs;`. Re-index Rust projects after upgrading.
 - In Rust, a name a `use` renames, like `consume()` after `use crate::util::take as consume;`, now links to the item its path names, and a `use` written inside a function or a block counts only there. A call to a parameter, a closure or a local that shares a function's name no longer links to that function, a `use` of an enum's variant links the variant, and a path through a module, like `super::helper()` or `crate::config()`, reaches the item that module declares or passes on with a `pub use`, in your own crate or another crate of the workspace. Re-index Rust projects after upgrading.
 - In Scala, a call like `RemoteNode.Obfuscated("x")` or `Uci.Move(from, to)` now links to the case class or nested object it builds. Re-index Scala projects after upgrading.
-
 - In TypeScript, an awaited call with type arguments like `await fetchApi<User>("/me")` or `await api.get<T>(url)` now links to the function it calls. Before, the call was dropped, so typed fetch wrappers looked like they had no callers. (#2586)
 - In JavaScript and TypeScript, a call or `new` in a parameter's default value, like `function renderWithNote(note = buildNote())`, a destructured `{ size = defaultSize() }` or `constructor(private svc = new Service())`, now counts as the function's own call. Before, it was dropped, so `buildNote` was missing that caller and impact on it came back incomplete. Re-index JavaScript and TypeScript projects after upgrading. Thanks @inth3shadows for the report and the pull request. (#2588)
 - In React, a component rendered at module scope, in a top-level constant or inside a test's `it(…)` callback, like `createRoot(el).render(<App />)` or `render(<Card />)`, now counts as rendered there, so an app's entry reaches its root component and a component's tests show among its callers. (#2587)

@@ -26,6 +26,23 @@ codegraphV serve --mcp
 | `codegraphV_status` | Index health and statistics |
 | `codegraphV_context` | Build task context from the graph |
 
+### Parameters
+
+A parameter in **bold** is required.
+
+| Tool | Parameters |
+|---|---|
+| `codegraphV_explore` | **`query`**: symbol and file names, `path/file.ts:40-90`, or a question. `maxFiles`: 1 to 20, by default from the size of the project. `column` and `sourceHash`: continue a line too long for one answer, as the answer before says |
+| `codegraphV_node` | `symbol`, or `file` to read a file. With `symbol`: `file` and `line` pick the definition, and `includeCode` adds its source. With `file` alone: `offset` (first line, default 1), `limit` (default and most 2000 lines) and `symbolsOnly` |
+| `codegraphV_search` | **`query`**, `kind`, `limit` (default 10, most 100), `offset` |
+| `codegraphV_callers`, `codegraphV_callees` | **`symbol`**, `file`, `limit` (default 20, most 100), `offset` |
+| `codegraphV_impact` | **`symbol`**, `file`, `depth` (default 2, most 10) |
+| `codegraphV_files` | `path`: only paths that start with it. `pattern`: a glob. `format`: `tree` (default), `flat`, `grouped` or `package`. `maxDepth`, and `includeMetadata` (default true) |
+| `codegraphV_context` | **`task`**, `maxNodes` (default 20, most 200), `includeCode` (default true) |
+| `codegraphV_status` | none |
+
+Every tool also takes `projectPath`.
+
 Set `CODEGRAPHV_MCP_TOOLS` to a comma list of short names (for example
 `explore,callers`) to list fewer tools.
 
