@@ -265,7 +265,25 @@
        class_heritage: $ => choice(
          seq($.extends_clause, optional($.implements_clause)),
          $.implements_clause,
-@@ -592,7 +633,7 @@
+@@ -519,10 +560,14 @@
+         commaSep1($._extends_clause_single),
+       ),
+ 
+-      _extends_clause_single: $ => prec('extends', seq(
++      // `extends A<B>`: the clause has the type arguments, and `A` is not an instantiation.
++      _extends_clause_single: $ => choice(
++        prec('extends', seq(
++          field('value', $._generic_callee),
++          field('type_arguments', $.type_arguments),
++        )),
+         field('value', $.expression),
+-        field('type_arguments', optional($.type_arguments)),
+-      )),
++      ),
+ 
+       implements_clause: $ => seq(
+         'implements',
+@@ -592,7 +637,7 @@
          $._semicolon,
        ),
  
@@ -274,7 +292,7 @@
          field('module', choice($.identifier, $.nested_identifier)),
          '.',
          field('name', $._type_identifier),
-@@ -726,8 +767,6 @@
+@@ -726,8 +771,6 @@
          $.readonly_type,
          $.constructor_type,
          $.infer_type,
@@ -283,7 +301,7 @@
        ),
  
        tuple_parameter: $ => seq(
-@@ -781,6 +820,8 @@
+@@ -781,6 +824,8 @@
          $.template_literal_type,
          $.intersection_type,
          $.union_type,
@@ -292,7 +310,7 @@
          'const',
        ),
  
-@@ -790,6 +831,7 @@
+@@ -790,6 +835,7 @@
          '`',
          repeat(choice(
            alias($._template_chars, $.string_fragment),
@@ -300,7 +318,7 @@
            $.template_type,
          )),
          '`',
-@@ -818,6 +860,7 @@
+@@ -818,6 +864,7 @@
          field('name', choice(
            $._type_identifier,
            $.nested_type_identifier,
@@ -308,7 +326,7 @@
          )),
          field('type_arguments', $.type_arguments),
        )),
-@@ -963,7 +1006,7 @@
+@@ -963,7 +1010,7 @@
          optional(seq(
            optional(choice(',', ';')),
            sepBy1(
@@ -317,7 +335,7 @@
              choice(
                $.export_statement,
                $.property_signature,
-@@ -973,7 +1016,7 @@
+@@ -973,7 +1020,7 @@
                $.method_signature,
              ),
            ),
@@ -326,7 +344,7 @@
          )),
          choice('}', '|}'),
        ),
-@@ -1003,8 +1046,8 @@
+@@ -1003,8 +1050,8 @@
        ),
  
        type_parameter: $ => seq(
@@ -337,7 +355,7 @@
          field('constraint', optional($.constraint)),
          field('value', optional($.default_type)),
        ),
-@@ -1028,6 +1071,7 @@
+@@ -1028,6 +1075,7 @@
        ),
  
        index_signature: $ => seq(
@@ -345,7 +363,7 @@
          optional(
            seq(
              field('sign', optional(choice('-', '+'))),
-@@ -1091,7 +1135,11 @@
+@@ -1091,7 +1139,11 @@
          'export',
          'object',
          'new',
