@@ -128,7 +128,8 @@ pub fn group_files_by_package<'a, F>(
     groups
 }
 
-fn count_of(count: usize, noun: &str) -> String {
+/// `1 file`, `2 files`. @param count: how many. @param noun: what of, in the singular.
+pub(crate) fn count_of(count: usize, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
 

@@ -175,6 +175,27 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- An answer is meant to be enough, so that an agent need not ask again for what
+  was cut, or for all of it because the answer did not fit its client:
+  - `explore` finishes the bodies it cut with the room the answer has left. A
+    function could end a few lines short while more than half of the answer was
+    empty: 21 of the 57 answers to the questions in `scripts/bench` had a cut
+    body, 3 have one now, and those are full. The head of a class too long to
+    show no longer takes the room of the method asked for with it, and the next
+    part of a range fills the answer. Median answer tokens stay within 10% of
+    the v0.0.13 baseline.
+  - `impact` names what uses the symbol by file when the list is long, and
+    counts by folder what is too much to name. `Repository` in Gitea gave
+    447 KB, more than a client takes; it gives 9 KB now.
+  - `node` shows the first 100 callers and callees and names the call for the
+    next ones. A body too long for one answer gives its members, or its first
+    lines and the call for the rest. Of several definitions with one name, each
+    is whole or in the list; the answer was cut at 15,000 characters, in the
+    middle of a body and before the list.
+  - `files` counts each folder when the list is too long for one answer. The CLI
+    still prints every file, and `impact --json` every affected symbol.
+  - A file view says which lines it shows, and a line too long for any answer no
+    longer stops it.
 - Qwen Code and Kimi Code list codegraphV's tools from the first prompt. Both
   leave an MCP server's tools out until the model searches for them, so an agent
   could miss that codegraphV was there. Run `codegraphV install` again to change

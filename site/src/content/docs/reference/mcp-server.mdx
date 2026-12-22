@@ -59,6 +59,28 @@ rows sort before test rows within each relation rank. `codegraphV_files`
 and `codegraphV_impact` take no `limit`, so no `offset`: narrow them with
 `path`/`pattern`/`maxDepth` and `file`/`depth`.
 
+### How long an answer is
+
+An answer has to fit the client: Claude Code puts a tool's answer past 50,000
+characters in a file, and takes at most 25,000 tokens. So no answer passes
+37,500 characters, and one that would says what is there and how to ask for a
+part of it, rather than stopping in the middle:
+
+- `explore` has 13,000, 18,000 or 24,000 characters, by the size of the
+  project. It first shares them between the files; what is left then completes
+  the bodies it had cut. A class too long for one answer shows its head, beside
+  the whole of each member the query names.
+- `node` shows a body whole up to that size. A longer one gives its members with
+  their lines, or its first lines and the call for the rest. It lists 100 callers
+  and 100 callees and names the call for the next ones. Of several definitions
+  with one name, those that fit are whole and the others listed.
+- `impact` lists every symbol up to 15,000 characters. Past that it names what
+  uses the symbol by file, or counts it by folder.
+- `files` counts each folder when the list is too long; `path` lists one of them.
+
+The CLI prints the same answers, except that `codegraphV files` prints every
+file; `codegraphV impact --json` gives every affected symbol.
+
 ## Exact session profile
 
 `CODEGRAPHV_MCP_EXACT=1` makes `search`, `callers`, `callees`, `impact` and
