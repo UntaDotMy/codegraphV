@@ -91,7 +91,7 @@ fn exact_source_ranges_keep_source_without_repeating_relationship_metadata() {
     let whole = explore(&cg, &json!({"query":"target.ts"}), &mut shown).unwrap().message();
     assert!(whole.contains("Used by") && whole.contains("caller.ts"), "{whole}");
     let range = explore(&cg, &json!({"query":"target.ts:1-1"}), &mut shown).unwrap().message();
-    assert!(range.contains("     1\texport function target() { return 42; }"), "{range}");
+    assert!(range.contains("\n1\texport function target() { return 42; }"), "{range}");
     assert!(!range.contains("Used by"), "{range}");
     assert!(range.len() < whole.len(), "{range}");
     cg.close();
@@ -313,6 +313,17 @@ fn explicit_line_ranges_are_exact_even_after_the_source_was_shown() {
         "range expanded: {text}"
     );
     cg.close();
+}
+
+#[test]
+fn source_lines_carry_no_padding_and_edges_that_say_nothing_are_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = "/**\n * Adds.\n */\n\nexport function addOne(n: number) {\n  return helperTwo(n) + 1;\n}\n\nexport function helperTwo(n: number) {\n  return n * 2;\n}\n\n/**\n * Unrelated.\n */\nconst between = 1;\n\n// says why\nexport function thirdOne(n: number) {\n  return addOne(n);\n}\n";
+    std::fs::write(dir.path().join("a.ts"), body).unwrap();
+    let text = explore_text(dir.path(), "addOne helperTwo thirdOne");
+    let want = "```typescript\n5\texport function addOne(n: number) {\n6\t  return helperTwo(n) + 1;\n7\t}\n9\texport function helperTwo(n: number) {\n10\t  return n * 2;\n11\t}\n…\n18\t// says why\n19\texport function thirdOne(n: number) {\n20\t  return addOne(n);\n21\t}\n```\n";
+    assert!(text.contains(want), "{text}");
+    assert!(!text.contains("\n\n\n"), "{text}");
 }
 
 #[test]

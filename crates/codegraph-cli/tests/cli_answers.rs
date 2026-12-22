@@ -95,7 +95,7 @@ fn the_command_an_answer_names_next_runs_and_goes_on_from_there() {
 
     let page = printed(root, home, &["node", "--file", "many.ts", "--limit", "10"].map(String::from));
     assert!(page.contains("export const v10 = 10; // codegraphV_node\n"), "source is shown as it is: {page}");
-    assert!(printed(root, home, &named_next(&page, "Continue with")).contains("    11\texport const v11 = 11;"));
+    assert!(printed(root, home, &named_next(&page, "Continue with")).contains("\n11\texport const v11 = 11;"));
 
     let whole = printed(root, home, &["explore", "wide.ts"].map(String::from));
     let mut answer = printed(root, home, &named_next(&whole, "fragments with"));

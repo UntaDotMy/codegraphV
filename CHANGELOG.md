@@ -196,6 +196,10 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     still prints every file, and `impact --json` every affected symbol.
   - A file view says which lines it shows, and a line too long for any answer no
     longer stops it.
+  - Source lines come as `12<tab>text`, as the original's do, without spaces
+    before the number, and a body no longer brings a blank line or the lone end
+    of a comment before or after it. An answer of the same size holds more code:
+    over the 57 answers that is 5% fewer characters and 6% fewer tokens.
 - Qwen Code and Kimi Code list codegraphV's tools from the first prompt. Both
   leave an MCP server's tools out until the model searches for them, so an agent
   could miss that codegraphV was there. Run `codegraphV install` again to change

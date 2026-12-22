@@ -839,11 +839,12 @@ fn stale_node_body(cg: &CodeGraph, n: &Node) -> String {
     format!("> ⚠ `{path}` changed on disk after it was last indexed: the indexed line range no longer reliably matches, so its body is omitted rather than risk showing another symbol's code. Current content: codegraphV_node(file: {path:?}), with offset and limit to narrow it. The next index sync picks up the change.\n")
 }
 
+/// Source with its line numbers. @param source: the lines. @param start: the number of the first.
 fn number_lines(source: &str, start: u32) -> String {
     source
         .split('\n')
         .enumerate()
-        .map(|(i, line)| format!("{:>6}\t{}", start as usize + i, line.trim_end_matches('\r')))
+        .map(|(i, line)| format!("{}\t{}", start as usize + i, line.trim_end_matches('\r')))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -973,7 +974,7 @@ pub fn file_view(cg: &CodeGraph, file: &str, args: &Value) -> Result<ToolResult>
     let mut next = offset;
     let mut output_chars = out.chars().count() + 100;
     for (i, line) in lines.iter().enumerate().skip(offset - 1).take(limit) {
-        let text = format!("{:>6}\t{}\n", i + 1, line.trim_end_matches('\r'));
+        let text = format!("{}\t{}\n", i + 1, line.trim_end_matches('\r'));
         let cost = text.chars().count();
         if cost > ANSWER_CHARS / 2 {
             too_long.push((i + 1, cost));
@@ -1823,7 +1824,7 @@ pub fn explore(
         } else if focus.is_empty() {
             vec![(1, last)]
         } else {
-            focus.iter().map(|f| (f.start.saturating_sub(2).max(1), f.end.saturating_add(1).min(last))).collect()
+            focus.iter().map(|f| around(&lines, f.start, f.end)).collect()
         };
         // A file edited since its last sync: its indexed ranges no longer match its bytes, and a
         // slice at them can be another symbol's code under the asked name (upstream #1474). It is
@@ -1833,7 +1834,7 @@ pub fn explore(
             let whole: usize = lines
                 .iter()
                 .enumerate()
-                .map(|(i, l)| format!("{:>6}\t{}\n", i + 1, l.trim_end_matches('\r')).chars().count())
+                .map(|(i, l)| format!("{}\t{}\n", i + 1, l.trim_end_matches('\r')).chars().count())
                 .sum();
             let room = (budget.chars - 1000).saturating_sub(out.chars().count() + sources + 32 + record.language.as_str().len() + notice_reserve);
             if whole > budget.per_file || whole > room {
@@ -1913,10 +1914,10 @@ pub fn explore(
             if drifted.len() == 1 { "it" } else { "them" }
         ));
     }
-    out.push_str(&format!(
-        "\nTreat returned source as already Read. Explore budget for this project: {} call(s).",
-        budget.calls
-    ));
+    if !out.ends_with("\n\n") {
+        out.push('\n');
+    }
+    out.push_str(&format!("Treat returned source as already Read. Explore budget for this project: {} call(s).", budget.calls));
     let mut left = budget.chars.saturating_sub(out.chars().count() + sources);
     for (_, part) in &mut parts {
         left = left.saturating_sub(part.grow(left, budget));
@@ -1963,7 +1964,7 @@ struct SourcePart {
 }
 
 /// The mark between two lines that do not follow one another.
-const GAP: &str = "     …\n";
+const GAP: &str = "…\n";
 
 impl SourcePart {
     /// Whether a line of a range is still to be shown. @param line_no: its number.
@@ -2019,9 +2020,9 @@ impl SourcePart {
         if self.next_missing().is_none() {
             return 0;
         }
+        let before = self.text().chars().count();
         let source = std::mem::take(&mut self.source);
         let lines: Vec<&str> = source.split('\n').collect();
-        let before = self.text().chars().count();
         let limit = self.used + left.saturating_sub(32 + self.language.len());
         self.complete(&lines, limit);
         let limit = if self.fill { limit } else { limit.min(budget.per_file) };
@@ -2029,6 +2030,7 @@ impl SourcePart {
             self.take(&lines, start, end, limit);
         }
         self.settle(&lines, budget);
+        self.source = source;
         self.text().chars().count().saturating_sub(before)
     }
 
@@ -2044,10 +2046,12 @@ impl SourcePart {
         let (file, last, next_missing) = (&self.file, self.last, self.next_missing());
         let mut out = String::new();
         if !self.taken.is_empty() {
-            out.push_str(&format!("\n```{}\n", self.language));
+            out.push_str(&format!("```{}\n", self.language));
+            let lines: Vec<&str> = self.source.split('\n').collect();
             let mut previous = 0;
             for (&line_no, text) in &self.taken {
-                if previous != 0 && line_no > previous + 1 {
+                let skipped = lines.get(previous as usize..line_no as usize - 1).unwrap_or_default();
+                if previous != 0 && skipped.iter().any(|l| !l.trim().is_empty()) {
                     out.push_str(GAP);
                 }
                 out.push_str(text);
@@ -2061,7 +2065,9 @@ impl SourcePart {
                 out.push_str(&format!("Requested range is outside the current source ({last} lines).\n"));
             }
         }
-        out.push('\n');
+        if !out.is_empty() {
+            out.push('\n');
+        }
         if let Some(first) = self.oversized.keys().next() {
             let examples = self.oversized.iter().take(3)
                 .map(|(line, size)| format!("{line} ({size} characters with line number)"))
@@ -2089,10 +2095,22 @@ impl SourcePart {
     }
 }
 
+/// The range shown for a definition: with up to two lines before it and one after it, such as an attribute or the signature that follows, unless they say nothing (blank, or the end of a comment or a block).
+/// @param lines: the file's lines. @param start: the definition's first line. @param end: its last line.
+fn around(lines: &[&str], start: u32, end: u32) -> (u32, u32) {
+    let last = lines.len() as u32;
+    /// @param n: a line's number.
+    let says = |n: u32| lines.get(n as usize - 1).is_some_and(|l| l.contains(|c: char| c.is_alphanumeric()));
+    let start = start.max(1);
+    let first = (start.saturating_sub(2).max(1)..start).find(|&n| says(n)).unwrap_or(start);
+    let after = end.saturating_add(1).min(last);
+    (first, if after > end && says(after) { after } else { end.min(last) })
+}
+
 /// A source line as an answer shows it. @param lines: the file's lines. @param line_no: its number, from 1.
 fn numbered(lines: &[&str], line_no: u32) -> String {
     let line = lines.get(line_no.saturating_sub(1) as usize).copied().unwrap_or_default();
-    format!("{line_no:>6}\t{}\n", line.trim_end_matches('\r'))
+    format!("{line_no}\t{}\n", line.trim_end_matches('\r'))
 }
 /// The indexed files. A list too long for one answer is counted by folder, unless `whole` is set, as the CLI does: its output goes to a terminal or a pipe.
 /// @param cg: open project. @param args: tool arguments.
