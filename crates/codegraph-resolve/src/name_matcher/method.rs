@@ -104,8 +104,8 @@ pub fn receiver_link(receiver: &str) -> &str {
 }
 
 /// Whether a JS/TS value only named like a class (`ky` beside `class Ky`, or `sub` beside a subclass) would wrongly reach a static method.
-/// @param receiver - the call receiver; @param method - the candidate method node; @param ctx - resolution context.
-fn js_namesake_static(receiver: &str, method: &Node, ctx: &Ctx) -> bool {
+/// @param receiver - the call receiver; @param method - the candidate method node; @param r - the calling reference; @param ctx - resolution context.
+fn js_namesake_static(receiver: &str, method: &Node, r: &UnresolvedRef, ctx: &Ctx) -> bool {
     if !is_js_family(method.language) || method.is_static != Some(true) {
         return false;
     }
@@ -113,6 +113,9 @@ fn js_namesake_static(receiver: &str, method: &Node, ctx: &Ctx) -> bool {
     let Some(owner) = owner_of(&method.qualified_name) else {
         return false;
     };
+    if owner == link && receiver == link && r.file_path == method.file_path && super::js_binding::js_formal_shadows_class(link, r, ctx) {
+        return true;
+    }
     if owner != link && owner.eq_ignore_ascii_case(link) {
         return true;
     }
@@ -1698,6 +1701,10 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
         if let Some(java_class) = &java_class {
             class_candidates = vec![java_class.clone()];
         }
+        if is_js_family(r.language) && !object_or_class.contains('.') && !class_candidates.is_empty()
+            && super::js_binding::js_formal_shadows_class(&object_or_class, r, ctx) {
+            class_candidates.retain(|c| c.file_path != r.file_path);
+        }
         let production_caller = !is_test_path(&r.file_path);
         for class_node in &class_candidates {
             if class_node.language != r.language {
@@ -1942,7 +1949,7 @@ pub fn match_method_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
                 }
             }
             if let Some(method) = method {
-                if js_namesake_static(&object_or_class, &method, ctx) {
+                if js_namesake_static(&object_or_class, &method, r, ctx) {
                     continue;
                 }
                 if through_cpp_namespace() {
@@ -2121,7 +2128,7 @@ fn match_by_method_name(
         target.retain(|m| !is_test_path(&m.file_path));
     }
     if is_js_family(r.language) {
-        target.retain(|m| !js_namesake_static(object_or_class, m, ctx));
+        target.retain(|m| !js_namesake_static(object_or_class, m, r, ctx));
     }
     // Nor a Ruby test another suite's: its classes exist only in that suite's runs
     // (is_ruby_declaration_visible). The ones left are scored as they were with it among them,

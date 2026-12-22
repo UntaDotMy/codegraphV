@@ -7,6 +7,7 @@ use super::go::{
     go_asserted_local_type, go_local_decl, go_named_type, go_scope_index, go_written_type, GoProjectType,
 };
 use super::js_imports::*;
+use super::js_scope::js_called_require_tail;
 use super::js_store::{enclosing_scope_start_line, has_parameter_binding, import_shadowed_at};
 use super::reach::{anonymous_depth, is_anonymous_class, is_lexically_reachable};
 use super::util::*;
@@ -15,13 +16,13 @@ use crate::ctx::{js_lower, Ctx};
 use crate::js_builtins::TS_PRIMITIVE_TYPES;
 use crate::types::{NodeRef, Tri, UnresolvedRef};
 use codegraph_extract::strip_comments::{blank_string_contents, strip_comments_for_regex};
-use codegraph_jsre::{escape_regex, re, Re};
+use codegraph_jsre::{escape_regex, re, NamedRe, Re, WORD};
 use codegraph_types::jscompat::utf16_len;
 use codegraph_types::{EdgeKind, Language, Node, NodeKind, ReferenceKind};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 /// An optional generic argument list and array brackets after a type name.
 pub const TYPE_ARGS: &str =
@@ -102,14 +103,31 @@ fn memo_patterns(key: String, build: impl FnOnce() -> Vec<Arc<Re>>) -> Rc<Vec<Ar
     built
 }
 
-/// The declaration patterns that bind `r` (already regex-escaped) to a type, for `language`.
+/// The declaration patterns that bind a receiver to a type. @param language: the file's.
+/// @param r: the receiver's name.
 pub fn local_receiver_type_patterns(language: Language, r: &str) -> Rc<Vec<Arc<Re>>> {
     memo_patterns(format!("{}|{r}", language.as_str()), || {
         build_local_receiver_type_patterns(language, r)
     })
 }
 
-fn build_local_receiver_type_patterns(language: Language, r: &str) -> Vec<Arc<Re>> {
+/// The TS/JS patterns that bind a receiver to a type, compiled once for every receiver.
+/// `x = given || new C()` and `x ??= new C()` build the same `C` as `if (!x) x = new C()`.
+static JS_RECEIVER_TYPES: LazyLock<Vec<NamedRe>> = LazyLock::new(|| {
+    [
+        r"\b@R@\b\s*(?:\|\||\?\?)?=\s*(?:[\w$.?]+\s*(?:\|\||\?\?)\s*)?new\s+([A-Za-z_$][\w.$]*)",
+        r"\b@R@\b\s*=\s*(?:inject|(?:this\.)?(?:[\w$#]+\.)*createInstance)\s*<\s*([A-Z][\w.$]*)[^;=(){}]*>\s*\((?![^;]*\)\s*(?:\?\.|\.|\[))",
+        r"\b@R@\b\s*=\s*(?:inject|(?:this\.)?(?:[\w$#]+\.)*createInstance)\s*\(\s*([A-Z][\w.$]*)(?![^;]*\)\s*(?:\?\.|\.|\[))",
+        r"\b@R@\b\s*[?!]?\s*:\s*([A-Z][\w.$]*(?:(?:\s*<[^;=(){}<>]*(?:<[^;=(){}<>]*>[^;=(){}<>]*)*>)?\s*\[[^\]]*\])?)",
+    ]
+    .iter()
+    .map(|template| NamedRe::new(&at(template, WORD), ""))
+    .collect()
+});
+
+/// @param language: the code's language; @param name: the receiver.
+fn build_local_receiver_type_patterns(language: Language, name: &str) -> Vec<Arc<Re>> {
+    let r = &escape_regex(name);
     let s = |t: &str| at(t, r);
     let ta = TYPE_ARGS;
     match language {
@@ -117,21 +135,7 @@ fn build_local_receiver_type_patterns(language: Language, r: &str) -> Vec<Arc<Re
         | Language::JavaScript
         | Language::Tsx
         | Language::Jsx
-        | Language::ArkTs => pats(
-            &[
-                s(r"\b@R@\b\s*=\s*new\s+([A-Za-z_$][\w.$]*)"),
-                s(
-                    r"\b@R@\b\s*=\s*(?:inject|(?:this\.)?(?:[\w$#]+\.)*createInstance)\s*<\s*([A-Z][\w.$]*)[^;=(){}]*>\s*\((?![^;]*\)\s*(?:\?\.|\.|\[))",
-                ),
-                s(
-                    r"\b@R@\b\s*=\s*(?:inject|(?:this\.)?(?:[\w$#]+\.)*createInstance)\s*\(\s*([A-Z][\w.$]*)(?![^;]*\)\s*(?:\?\.|\.|\[))",
-                ),
-                s(
-                    r"\b@R@\b\s*[?!]?\s*:\s*([A-Z][\w.$]*(?:(?:\s*<[^;=(){}<>]*(?:<[^;=(){}<>]*>[^;=(){}<>]*)*>)?\s*\[[^\]]*\])?)",
-                ),
-            ],
-            "",
-        ),
+        | Language::ArkTs => JS_RECEIVER_TYPES.iter().map(|types| types.with(name)).collect(),
         Language::Python => pats(
             &[
                 s(
@@ -429,7 +433,8 @@ fn pascal_nested_spans(file_path: &str, start_idx: usize, ctx: &Ctx) -> Vec<(usi
     spans
 }
 
-/// Infer a receiver's type from its local declaration or initializer in the enclosing function.
+/// Infer a receiver's type from its local declaration or initializer in the enclosing function. @param receiver_name: the receiver.
+/// @param r: the call. @param ctx: the resolver's context. @param decl: takes where a Go receiver is declared.
 pub fn infer_local_receiver_type(
     receiver_name: &str,
     r: &UnresolvedRef,
@@ -527,7 +532,7 @@ pub fn infer_local_receiver_type(
     let patterns = if php_property {
         php_property_type_patterns(&escaped)
     } else {
-        local_receiver_type_patterns(r.language, &escaped)
+        local_receiver_type_patterns(r.language, &scan_receiver)
     };
     if patterns.is_empty() {
         return None;
@@ -751,6 +756,7 @@ pub fn infer_local_receiver_type(
 }
 
 /// `$this->prop = $var;` — the type `$var` was declared with, scanning back from the assignment.
+/// @param escaped_prop: the property, as a pattern. @param lines: the file. @param call_idx: the call's line.
 fn infer_php_assigned_property_type(
     escaped_prop: &str,
     lines: &[String],
@@ -782,7 +788,7 @@ fn infer_php_assigned_property_type(
         }
     }
     let (assign_idx, var_name) = found?;
-    let var_patterns = local_receiver_type_patterns(Language::Php, &escape_regex(&var_name));
+    let var_patterns = local_receiver_type_patterns(Language::Php, &var_name);
     for i in (0..=assign_idx).rev() {
         let line = &lines[i];
         if !line.is_empty() && !(line.len() > 10_000 && utf16_len(line) > 10_000) {
@@ -1117,6 +1123,8 @@ pub fn infer_esm_awaited_call_type(
     })
 }
 
+/// Awaited call result type, or unknown abstention; an awaited called require is left to the called-require reader.
+/// @param receiver_name: receiver name; @param file: awaited file; @param r: reference; @param ctx: context.
 fn resolve_awaited_call_type(
     receiver_name: &str,
     file: &AwaitedFile,
@@ -1193,6 +1201,11 @@ fn resolve_awaited_call_type(
         return unknown();
     }
     let tail = &init[call_end..];
+    if call.text(1) == Some("require")
+        && Re::cached(&format!(r"^{}", js_called_require_tail()), "").is_match(tail)
+    {
+        return None;
+    }
     if !re!(r"^[ \t]*(?:;|\r?\n(?![ \t]*[.(\[?]))").is_match(tail) {
         return unknown();
     }

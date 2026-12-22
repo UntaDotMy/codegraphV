@@ -26,16 +26,16 @@
 
 mod pcre;
 
-use pcre::{CaptureLocations, Regex};
+use memchr::memmem;
+use pcre::{CaptureLocations, Name, Regex};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 static COMPILED: AtomicUsize = AtomicUsize::new(0);
 
-/// How many patterns [`Re::cached`] and [`Re::try_cached`] have compiled in this process (each
-/// one a cache miss). A pattern built from a name compiles once per distinct name, with JIT, so
-/// tests read this to keep such patterns off paths every reference takes.
+/// How many patterns [`Re::cached`] and [`Re::try_cached`] have compiled in this process, each one a cache miss.
+/// Tests read this to keep patterns written out per name off paths every reference takes; a [`NamedRe`] compiles once for every name.
 pub fn compiled_count() -> usize {
     COMPILED.load(Ordering::Relaxed)
 }
@@ -400,8 +400,8 @@ pub fn js_to_pcre(src: &str, multiline: bool, dot_all: bool, unicode: bool) -> R
 
 type Pool = Arc<Mutex<Vec<CaptureLocations>>>;
 
-/// A compiled `RegExp`.
-pub struct Re {
+/// A compiled pattern, shared by every [`Re`] that runs it.
+struct Program {
     inner: Regex,
     pool: Pool,
     names: Arc<[(String, usize)]>,
@@ -409,30 +409,39 @@ pub struct Re {
     source: String,
 }
 
+/// What a [`NamedRe`] looks for in one [`Re`].
+struct Sought {
+    name: Name,
+    finder: memmem::Finder<'static>,
+    /// The pattern searches, and no match goes without the name: a text that does not hold it is not matched.
+    needs: bool,
+    /// Every match starts at the name, so only the places that read it are tried.
+    leads: bool,
+}
+
+/// A compiled `RegExp`.
+pub struct Re {
+    program: Arc<Program>,
+    sought: Option<Sought>,
+}
+
 impl std::fmt::Debug for Re {
+    /// @param f: where to write.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "/{}/", self.source)
+        write!(f, "/{}/", self.source())
     }
 }
 
-impl Re {
-    /// Compile `/source/flags`. Panics on an invalid pattern — a literal in the
-    /// source is a bug if it does not compile, and a regex built from data goes
-    /// through [`Re::try_new`].
-    pub fn new(source: &str, flags: &str) -> Re {
-        Re::try_new(source, flags).unwrap_or_else(|e| panic!("bad regex /{source}/{flags}: {e}"))
-    }
-
-    pub fn try_new(source: &str, flags: &str) -> Result<Re, String> {
-        Re::compile(source, flags, true)
-    }
-
-    fn compile(source: &str, flags: &str, jit: bool) -> Result<Re, String> {
+impl Program {
+    /// Compiles `/source/flags`. @param source: the pattern, which may hold [`NAME`] or [`WORD`]; @param flags: its flags.
+    fn new(source: &str, flags: &str) -> Result<Program, String> {
         let multiline = flags.contains('m');
-        let pcre = js_to_pcre(source, multiline, flags.contains('s'), flags.contains('u'))?;
+        let pcre = js_to_pcre(source, multiline, flags.contains('s'), flags.contains('u'))?
+            .replace(NAME, "(?:(?C1)[0-9A-Za-z_$]++)")
+            .replace(WORD, "(?:(?C1)[0-9A-Za-z_]++)");
         let sticky = flags.contains('y');
         let pattern = if sticky { format!(r"\G(?:{pcre})") } else { pcre };
-        let inner = Regex::new(&pattern, flags.contains('i'), jit)?;
+        let inner = Regex::new(&pattern, flags.contains('i'))?;
         let mut names = Vec::new();
         for (idx, name) in inner.capture_names().iter().enumerate() {
             if let Some(name) = name {
@@ -440,28 +449,133 @@ impl Re {
             }
         }
         let group_count = inner.captures_len();
-        Ok(Re { inner, pool: Pool::default(), names: names.into(), group_count, source: source.to_string() })
+        Ok(Program { inner, pool: Pool::default(), names: names.into(), group_count, source: source.to_string() })
+    }
+
+    /// The first match from `pos`. @param s: the text; @param pos: where to start; @param name: the name the pattern reads, if it has a place for one.
+    fn run<'t>(&self, s: &'t str, pos: usize, name: Option<&Name>) -> Option<Caps<'t>> {
+        let taken = self.pool.lock().unwrap().pop();
+        let mut locs = taken.unwrap_or_else(|| self.inner.capture_locations(JIT_STACK_BYTES));
+        if self.inner.captures_read_at(&mut locs, s, pos, name) {
+            return Some(Caps { text: s, locs: Some(locs), pool: Arc::clone(&self.pool), names: Arc::clone(&self.names), len: self.group_count });
+        }
+        self.pool.lock().unwrap().push(locs);
+        None
+    }
+}
+
+/// Where a [`NamedRe`] pattern reads its name, a whole run of `[\w$]`: the text there is the name, and neither a word character nor a `$` follows.
+pub const NAME: &str = "\u{F0000}";
+
+/// Like [`NAME`] for a whole run of `\w`, for a pattern that ends its name with `\b`.
+pub const WORD: &str = "\u{F0001}";
+
+/// A pattern with a place for a name ([`NAME`] or [`WORD`]), compiled once for every name: the name is compared while matching.
+/// Compiling costs hundreds of microseconds, far more than most matches, and a project has thousands of names.
+pub struct NamedRe {
+    template: String,
+    flags: String,
+    program: Arc<Program>,
+    needs: bool,
+    leads: bool,
+}
+
+impl NamedRe {
+    /// Compiles a pattern. @param template: the pattern, each name written [`NAME`] or [`WORD`] and followed by something no longer name could go on into; @param flags: its flags.
+    pub fn new(template: &str, flags: &str) -> NamedRe {
+        let (every, several) = name_in_every_alternative(&template.chars().collect::<Vec<_>>(), &mut 0);
+        let needs = every && !flags.contains('y');
+        let leads = needs && !several && starts_with_name(template);
+        let own = if leads { format!("{flags}y") } else { flags.to_string() };
+        let program = Program::new(template, &own).unwrap_or_else(|e| panic!("bad regex /{template}/{flags}: {e}"));
+        NamedRe { template: template.to_string(), flags: flags.to_string(), program: Arc::new(program), needs, leads }
+    }
+
+    /// The pattern for one name. A name with characters outside the run is written into the pattern and compiled.
+    /// @param name: the name.
+    pub fn with(&self, name: &str) -> Arc<Re> {
+        let name_of = Name { text: name.as_bytes().into(), dollar: !self.template.contains(WORD) };
+        if name.is_empty() || !name.bytes().all(|byte| name_of.continues(byte)) {
+            let written = escape_regex(name);
+            return Re::cached(&self.template.replace(NAME, &written).replace(WORD, &written), &self.flags);
+        }
+        let finder = memmem::Finder::new(name).into_owned();
+        Arc::new(Re { program: Arc::clone(&self.program), sought: Some(Sought { name: name_of, finder, needs: self.needs, leads: self.leads }) })
+    }
+}
+
+/// Whether a template opens with its name, only `\b` and lookbehinds before it. @param template: the pattern.
+fn starts_with_name(template: &str) -> bool {
+    let mut rest = template;
+    loop {
+        if let Some(after) = rest.strip_prefix(r"\b") {
+            rest = after;
+        } else if rest.starts_with("(?<!") || rest.starts_with("(?<=") {
+            let Some(end) = rest.find(')') else { return false };
+            rest = &rest[end + 1..];
+        } else {
+            break;
+        }
+    }
+    let group = rest.strip_prefix('(').filter(|inner| [NAME, WORD].iter().any(|n| inner.strip_prefix(*n).is_some_and(|after| after.starts_with(')'))));
+    group.is_some() || rest.starts_with(NAME) || rest.starts_with(WORD)
+}
+
+/// Reads the alternatives of a pattern or group up to its end: whether every one of them reads the name, and whether there is more than one.
+/// @param c: the pattern; @param i: where to read from, left after the closing parenthesis.
+fn name_in_every_alternative(c: &[char], i: &mut usize) -> (bool, bool) {
+    let (mut every, mut several, mut this) = (true, false, false);
+    while let Some(&next) = c.get(*i) {
+        *i += 1;
+        let read = match next {
+            '\\' => {
+                *i += 1;
+                false
+            }
+            '[' => {
+                while c.get(*i).is_some_and(|&inner| inner != ']') {
+                    *i += if c[*i] == '\\' { 2 } else { 1 };
+                }
+                *i += 1;
+                false
+            }
+            '(' => {
+                let negative = c[*i..].starts_with(&['?', '!']) || c[*i..].starts_with(&['?', '<', '!']);
+                name_in_every_alternative(c, i).0 && !negative
+            }
+            ')' => break,
+            '|' => {
+                (every, several, this) = (every && this, true, false);
+                false
+            }
+            _ => NAME.contains(next) || WORD.contains(next),
+        };
+        this |= read && !matches!(c.get(*i), Some('?' | '*' | '{'));
+    }
+    (every && this, several)
+}
+
+impl Re {
+    /// Compile `/source/flags`, for a literal: it panics on an invalid pattern, so one built from data goes through [`Re::try_new`].
+    /// @param source: the pattern. @param flags: its JavaScript flags.
+    pub fn new(source: &str, flags: &str) -> Re {
+        Re::try_new(source, flags).unwrap_or_else(|e| panic!("bad regex /{source}/{flags}: {e}"))
+    }
+
+    /// @param source: the pattern. @param flags: its JavaScript flags.
+    pub fn try_new(source: &str, flags: &str) -> Result<Re, String> {
+        Ok(Re { program: Arc::new(Program::new(source, flags)?), sought: None })
     }
 
     /// A shared compiled regex for a pattern built at run time.
+    /// @param source: the pattern. @param flags: its JavaScript flags.
     pub fn cached(source: &str, flags: &str) -> Arc<Re> {
-        Re::cached_as(source, flags, true)
-    }
-
-    /// Like [`Re::cached`], but not JIT-compiled: for a pattern built from a name that is only
-    /// matched at a few given positions (a sticky `y` pattern), where compiling machine code
-    /// costs more than those matches gain.
-    pub fn cached_interpreted(source: &str, flags: &str) -> Arc<Re> {
-        Re::cached_as(source, flags, false)
-    }
-
-    fn cached_as(source: &str, flags: &str, jit: bool) -> Arc<Re> {
-        static CACHE: LazyLock<Mutex<HashMap<(String, String, bool), Arc<Re>>>> = LazyLock::new(Default::default);
-        let key = (source.to_string(), flags.to_string(), jit);
+        static CACHE: LazyLock<Mutex<HashMap<(String, String), Arc<Re>>>> = LazyLock::new(Default::default);
+        let key = (source.to_string(), flags.to_string());
         if let Some(hit) = CACHE.lock().unwrap().get(&key) {
             return Arc::clone(hit);
         }
-        let re = Arc::new(Re::compile(source, flags, jit).unwrap_or_else(|e| panic!("bad regex /{source}/{flags}: {e}")));
+        let re = Arc::new(Re::new(source, flags));
         COMPILED.fetch_add(1, Ordering::Relaxed);
         let mut cache = CACHE.lock().unwrap();
         if cache.len() > 20_000 {
@@ -471,12 +585,8 @@ impl Re {
         re
     }
 
-    /// Whether matching runs JIT-compiled machine code (where PCRE2 has a JIT for the platform).
-    pub fn is_jit(&self) -> bool {
-        self.inner.is_jit()
-    }
-
     /// Like [`Re::cached`] for data-derived patterns that may be invalid.
+    /// @param source: the pattern. @param flags: its JavaScript flags.
     pub fn try_cached(source: &str, flags: &str) -> Option<Arc<Re>> {
         static CACHE: LazyLock<Mutex<HashMap<(String, String), Option<Arc<Re>>>>> = LazyLock::new(Default::default);
         let key = (source.to_string(), flags.to_string());
@@ -494,7 +604,7 @@ impl Re {
     }
 
     pub fn source(&self) -> &str {
-        &self.source
+        &self.program.source
     }
 
     /// `regex.test(s)` (a non-global regex: always from the start).
@@ -507,20 +617,25 @@ impl Re {
         self.captures_at(s, 0)
     }
 
-    /// `regex.exec(s)` with `lastIndex = pos`: the first match starting at or after
-    /// `pos` (exactly at `pos` for a sticky regex). Lookbehind sees the text before it.
+    /// `regex.exec(s)` with `lastIndex = pos`; lookbehind sees the text before it. @param s: the text.
+    /// @param pos: the first match starts at or after it, or exactly at it for a sticky regex.
     pub fn captures_at<'t>(&self, s: &'t str, pos: usize) -> Option<Caps<'t>> {
         if pos > s.len() {
             return None;
         }
-        let taken = self.pool.lock().unwrap().pop();
-        let mut locs = taken.unwrap_or_else(|| self.inner.capture_locations(JIT_STACK_BYTES));
-        match self.inner.captures_read_at(&mut locs, s, pos) {
-            true => Some(Caps { text: s, locs: Some(locs), pool: Arc::clone(&self.pool), names: Arc::clone(&self.names), len: self.group_count }),
-            _ => {
-                self.pool.lock().unwrap().push(locs);
-                None
+        let Some(sought) = &self.sought else { return self.program.run(s, pos, None) };
+        let found = sought.finder.find(&s.as_bytes()[pos..]);
+        if !sought.leads {
+            let hopeless = sought.needs && found.is_none();
+            return if hopeless { None } else { self.program.run(s, pos, Some(&sought.name)) };
+        }
+        let mut at = pos + found?;
+        loop {
+            if let Some(caps) = self.program.run(s, at, Some(&sought.name)) {
+                return Some(caps);
             }
+            at += 1;
+            at += sought.finder.find(&s.as_bytes()[at..])?;
         }
     }
 
@@ -601,7 +716,7 @@ impl Re {
 
     /// Number of capture groups, group 0 included.
     pub fn groups(&self) -> usize {
-        self.group_count
+        self.program.group_count
     }
 }
 
@@ -737,6 +852,19 @@ macro_rules! re {
     }};
 }
 
+/// The pattern of a `static` [`NamedRe`] for one name: `named_re!(name, format!(r"\b{WORD}\b\s*="))`, compiled at its first use. @param $crate: this crate.
+/// @param $name: the name. @param $template: the pattern with a place for it. @param $flags: its JavaScript flags.
+#[macro_export]
+macro_rules! named_re {
+    ($name:expr, $template:expr) => {
+        $crate::named_re!($name, $template, "")
+    };
+    ($name:expr, $template:expr, $flags:expr) => {{
+        static R: ::std::sync::LazyLock<$crate::NamedRe> = ::std::sync::LazyLock::new(|| $crate::NamedRe::new(&$template, $flags));
+        R.with($name)
+    }};
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -787,6 +915,68 @@ mod tests {
         assert!(Re::new(r"[[]", "").is_match("["));
         assert!(Re::new(r"[\-a]", "").is_match("-"));
         assert!(Re::new(r"\/", "").is_match("/"));
+    }
+
+    /// Every match of a pattern with a place for the name is a match of the pattern with the name written into it, and compiling it once serves them all.
+    #[test]
+    fn a_named_pattern_matches_as_the_pattern_with_the_name_written_in() {
+        let templates = [
+            (format!(r"(?<![\w$.]){NAME}(?![\w$])\s*="), ""),
+            (format!(r"(?<![\w$.])({NAME})(?![\w$])\s*(=|\.)?"), ""),
+            (format!(r"\b{WORD}\b\s*[?!]?\s*:\s*(\w+)"), ""),
+            (format!(r"\b{WORD}\b"), ""),
+            (format!(r"{NAME}(?![\w$])"), ""),
+            (format!(r"\b{NAME}(?![\w$])|=(\w)"), ""),
+            (format!(r"(?:\b(?:const|let)\s+|,\s*)({NAME})(?![\w$])\s*(?::([^=;]*))?="), ""),
+            (format!(r"\{{[^}}]*?\b{NAME}(?![\w$])[^{{]*?\}}"), ""),
+            (format!(r"\((?:[\w$]+\s*,\s*)*{NAME}(?![\w$])(?:,[^()]*)?\)"), ""),
+            (format!(r"\b(?:const|let)\s+{NAME}(?![\w$])"), "y"),
+            (format!(r"(?=\()\({NAME}(?![\w$])"), ""),
+            (format!(r"^\s*{WORD}\s*="), "m"),
+        ];
+        let words = ["a", "ab", "aa", "$a", "a$", "_x", "é", "const ", "let ", " ", "\n", ",", "(", ")", "{", "}", "=", ".", ":", "a, ", "(a", "[", "]", ";"];
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut matches = 0;
+        for _ in 0..400 {
+            let mut text = String::new();
+            for _ in 0..24 {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                text.push_str(words[(seed % words.len() as u64) as usize]);
+            }
+            for (template, flags) in &templates {
+                let shared = NamedRe::new(template, flags);
+                for name in ["a", "ab", "aa", "$a", "a$", "_x", "é", "gone"] {
+                    let escaped = escape_regex(name);
+                    let written = Re::new(&template.replace(NAME, &escaped).replace(WORD, &escaped), flags);
+                    let want = caps_vec(&written, &text);
+                    matches += want.len();
+                    assert_eq!(caps_vec(&shared.with(name), &text), want, "{template} {name} {text:?}");
+                }
+            }
+        }
+        assert!(matches > 5_000, "{matches}");
+    }
+
+    /// A text without the name is passed over only for a pattern no match of which goes without it, and only one that opens with its name is tried at the name's own places.
+    #[test]
+    fn a_named_pattern_knows_whether_it_needs_and_leads_with_its_name() {
+        for (template, needs, leads) in [
+            (format!(r"\b{WORD}\b\s*(?:a|b)"), true, true),
+            (format!(r"(?<![\w$.])({NAME})(?![\w$])[|(]\|"), true, true),
+            (format!(r"{NAME}|x"), false, false),
+            (format!(r"{NAME}|x{NAME}"), true, false),
+            (format!(r"({NAME}|x)"), false, false),
+            (format!(r"(?:a{NAME}|[x)]{NAME})+"), true, false),
+            (format!(r"\bx{NAME}"), true, false),
+            (format!(r"(?:{NAME})?x"), false, false),
+            (format!(r"(?!{NAME})x"), false, false),
+            (format!(r"(?={NAME})\w+"), true, false),
+        ] {
+            let named = NamedRe::new(&template, "");
+            assert_eq!((named.needs, named.leads), (needs, leads), "{template}");
+        }
     }
 
     #[test]
@@ -855,31 +1045,6 @@ mod tests {
     fn escape_regex_matches_the_ts_helper() {
         assert_eq!(escape_regex("a.b*c(d)[e]\\$^|+?{}"), r"a\.b\*c\(d\)\[e\]\\\$\^\|\+\?\{\}");
         assert!(Re::new(&escape_regex("$x"), "").is_match("a$x"));
-    }
-
-    /// BUG-307: an interpreted pattern matches and captures exactly like the JIT-compiled one,
-    /// and the cache keeps the two apart.
-    #[test]
-    fn interpreted_patterns_match_like_jit_ones() {
-        let source = r"\b(?:const|let|var)\s+(?:item(?![\w$])|[{\[][^;=]*?\bitem(?![\w$])[^;=]*?[}\]])\s*(?:=\s*([^;\n]*))?";
-        let text = "let a = 1;\nconst { item, other } = load(x);\nvar item = 2 ;let itemx = 3";
-        let jit_available = Re::new("a", "").is_jit();
-        for flags in ["", "y", "g"] {
-            let jit = Re::cached(source, flags);
-            let interpreted = Re::cached_interpreted(source, flags);
-            assert_eq!(jit.is_jit(), jit_available, "/{flags}");
-            assert!(!interpreted.is_jit(), "/{flags}");
-            let mut matched = 0;
-            for at in 0..=text.len() {
-                let found = |re: &Re| {
-                    re.captures_at(text, at).map(|c| (c.get(0).map(|m| (m.start(), m.end())), c.text(1).map(str::to_string)))
-                };
-                let (a, b) = (found(&jit), found(&interpreted));
-                matched += usize::from(a.is_some());
-                assert_eq!(a, b, "/{flags} at {at}");
-            }
-            assert!(matched > 0, "/{flags} never matched");
-        }
     }
 
     /// BUG-305: a match buffer carries no JIT stack of its own; the thread's one serves every

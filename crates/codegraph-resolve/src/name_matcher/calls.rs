@@ -5,7 +5,7 @@ use super::python_scope::{is_fixture_in_reach, is_python_locally_bound, is_pytho
 use super::util::*;
 use crate::ctx::Ctx;
 use crate::types::UnresolvedRef;
-use codegraph_jsre::{escape_regex, re, Re};
+use codegraph_jsre::{escape_regex, named_re, re, Re, NAME};
 use codegraph_types::{EdgeKind, Language, Node, NodeKind, ReferenceKind};
 
 /// `bareCallReceiver`'s result: the text before `.name(` and the `this.a.b` links when it is one.
@@ -36,16 +36,13 @@ fn trim_end_js(s: &str) -> &str {
 }
 
 /// What a call `x.name(` is written on: the receiver text and, for `this.a.b.name(`, the links.
+/// @param r: the call. @param ctx: the resolver's context.
 pub fn bare_call_receiver(r: &UnresolvedRef, ctx: &Ctx) -> Option<BareReceiver> {
     if !is_calls(r) || !is_js_ident(&r.reference_name) {
         return None;
     }
     let lines = ctx.get_file_lines(&r.file_path)?;
-    let name = r.reference_name.replace('$', "\\$");
-    let call = Re::cached(
-        &format!(r"(?<![\w$]){name}\s*(?:<[^<>()]*>|\[(?:[^\[\]]|\[[^\[\]]*\])*\])?\s*[({{]"),
-        "",
-    );
+    let call = named_re!(&r.reference_name, format!(r"(?<![\w$]){NAME}\s*(?:<[^<>()]*>|\[(?:[^\[\]]|\[[^\[\]]*\])*\])?\s*[({{]"));
     let from_line = (r.line as usize).saturating_sub(1);
     let span: Vec<&str> = lines.iter().skip(from_line).take(8).map(|s| s.as_str()).collect();
     let from = r.column;
@@ -132,14 +129,8 @@ pub fn is_bare_go_call(r: &UnresolvedRef, ctx: &Ctx) -> bool {
     r.language == Language::Go && is_receiver_less_call(r, ctx)
 }
 
-/// Whether `target` is a lexical binding, which a JS/TS call written on `this` never names
-/// (upstream 3b860721, their #3386). `this.cast(x)` (or `super.cast(x)`, or fields deep,
-/// `this.a.b.cast(x)`) is recorded by the bare name `cast` and reads a property of the object: no
-/// `const`/`let`/`var` (a `require` binding among them) and no `function` declaration, in this file
-/// or another, is that property. A function assigned to a property (`app.set = function set (…)`),
-/// an object literal's member and a class's member are properties, and stay answers, as does a
-/// declared function the calling file hands to a property of its name: fastify's
-/// `fastify.ready = ready`, then `this.ready()` in the instance's methods.
+/// Whether `target` is a lexical binding, which a JS/TS call written on `this` never names (upstream 3b860721): `this.cast(x)` reads a property. A declared function the file hands
+/// to a property of its name stays an answer (fastify's `fastify.ready = ready`). @param target: the candidate. @param r: the call. @param ctx: the resolver's context.
 pub fn is_lexical_binding_of_js_this_call(target: &Node, r: &UnresolvedRef, ctx: &Ctx) -> bool {
     if !is_js_family(r.language) || !is_calls(r) || !matches!(target.kind, NodeKind::Function | NodeKind::Constant | NodeKind::Variable) {
         return false;
@@ -152,8 +143,7 @@ pub fn is_lexical_binding_of_js_this_call(target: &Node, r: &UnresolvedRef, ctx:
         if !is_js_declared_function(target, ctx) {
             return false;
         }
-        let name = escape_regex(&target.name);
-        let handed = Re::cached(&format!(r"\.\s*{name}\s*=\s*{name}(?![\w$])"), "");
+        let handed = named_re!(&target.name, format!(r"\.\s*{NAME}\s*=\s*{NAME}(?![\w$])"));
         if ctx.read_file(&r.file_path).is_some_and(|text| handed.is_match(&text)) {
             return false;
         }

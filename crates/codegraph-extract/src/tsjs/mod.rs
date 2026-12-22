@@ -732,6 +732,7 @@ impl<'t> Walker<'t> {
 
     // --- the dispatcher (visitNode) --------------------------------------------
 
+    /// Walk one node at module level. @param node: node to walk.
     fn visit_node(&mut self, node: Node<'t>) {
         stack_guard!();
         if self.variant.is_cf() {
@@ -749,7 +750,12 @@ impl<'t> Walker<'t> {
             return;
         }
 
-        if is_function_type(kind) {
+        if kind == "for_in_statement" && self.extract_for_of_object_owner(node) {
+            if let Some(body) = node.child_by_field_name("body") {
+                self.visit_node(body);
+            }
+            skip_children = true;
+        } else if is_function_type(kind) {
             // (the isInsideClassLike + methodTypes overlap is Python/Ruby-only)
             self.extract_function(node, None);
             skip_children = true;
@@ -849,6 +855,7 @@ impl<'t> Walker<'t> {
         self.visit_for_calls_and_structure(body);
     }
 
+    /// Walk one node inside a function body. @param node: node to walk.
     fn visit_for_calls_and_structure(&mut self, node: Node<'t>) {
         stack_guard!();
         if self.variant.is_cf() {
@@ -864,6 +871,12 @@ impl<'t> Walker<'t> {
             return;
         }
         if kind == "assignment_expression" && self.extract_assigned_object_owner(node, false) {
+            return;
+        }
+        if kind == "for_in_statement" && self.extract_for_of_object_owner(node) {
+            if let Some(body) = node.child_by_field_name("body") {
+                self.visit_for_calls_and_structure(body);
+            }
             return;
         }
 

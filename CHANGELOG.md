@@ -46,12 +46,24 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Indexing JavaScript and TypeScript reads each file's assignments, brace
+  depths and factory modules once instead of once per reference, and compiles
+  one pattern for all names instead of one per name. Median of nine full
+  indexes on Linux x64, before and after: express-generator 0.196 s and 0.161 s, koa
+  0.552 s and 0.489 s, mocha 1.686 s and 1.411 s, express 0.768 s and 0.759 s,
+  fastify 4.49 s and 4.62 s.
 - Native macOS tests on pull requests are temporarily deferred while hosted
   runner capacity is limited. macOS release checks, archives, installation
   and upgrades are unchanged.
 
 ### Fixed
 
+- Calls such as `function run({srv = {listen() {}}}) { srv.listen() }` can
+  link to the method declared in that parameter default. A same-named parameter
+  in a different function is not its owner. Explicit receiver and method
+  replacements are checked before attributing a call to the default. An
+  untyped inner parameter hiding an outer optional default with unknown input
+  no longer implies a call to an unrelated method of the same name.
 - `codegraphV uninstall` now also deletes the previous binary an upgrade keeps
   for `upgrade --rollback` (`codegraphV.prev`, about 80 MB) and its two records.
   On Windows they also kept the install folder from being removed.
@@ -72,6 +84,30 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   scope search, repeated line-scoped handler and enclosing-function reads are
   kept instead of repeated for every registration, and equivalent emit and
   registration sites pair once. The synthesized graph is unchanged.
+- In JavaScript, a variable that holds what a required module's function
+  returns, like `const app = require('./app')()`, no longer counts as the
+  module itself (upstream `19f906a7`), so `app.listen()` no longer links to
+  the module's factory function. Re-index projects after upgrading.
+  - The call links to a method of the class the factory returns when that is
+    known exactly: a declared return type, or `return new Server()` as the
+    factory's every return. Optional (`require('./app')?.()`), awaited,
+    commented, parenthesised and template-literal spellings read the same way.
+  - When it is not known exactly, no call is recorded instead of a guess at a
+    method of the same name: a conditional or nested return, a variable, factory
+    or class that is assigned again or shadowed, a call through a member
+    (`require('./m').create()`), a computed specifier, an `as` assertion, or a
+    result that is only part of a larger expression.
+  - A package's call result (`require('debug')('app')`) stays bound to the
+    package. A specifier written as joined constant strings
+    (`require('./ap' + 'p')`) binds as the joined name, and a member read
+    through brackets (`require('./app')['create']`) links as the dotted form.
+  - An object literal or class expression that reaches a name through an
+    assignment, a parameter default, array destructuring or a `for`-of over an
+    array of object literals owns its members. A class used as the receiver links
+    its static members only.
+  - Still unresolved: a plain require of a missing module, a member the module
+    does not export, and a computed specifier may link the local constant that
+    holds the value.
 - A background daemon now exits once the project it serves is gone (upstream
   `96abf099`): a removed git worktree or deleted project folder no longer keeps
   its watcher, index and endpoint record alive until the last client leaves
