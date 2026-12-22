@@ -63,7 +63,16 @@ fn main() {
     // The scanner diff from the tarball is docs/grammars/tree-sitter-ruby.patch; hashes and rebuild
     // steps in docs/grammars/tree-sitter-ruby.md. c11 as the crate's own bindings build it.
     compile(&root, "ruby", true, false);
+    compile_scripts(&root);
     deflate_wasm_grammars(&manifest);
+}
+
+/// JavaScript 0.25.0, and TypeScript 0.23.2 with its TSX, each with the syntax its newest release cannot read; what
+/// changed and how to rebuild them is in docs/grammars/tree-sitter-{javascript,typescript}.md. @param root: the grammars' folder.
+fn compile_scripts(root: &PathBuf) {
+    for name in ["javascript", "typescript", "tsx"] {
+        compile(root, name, true, true);
+    }
 }
 
 /// The grammars the engine loads from `.wasm` files kept in this crate's `wasm/` (see

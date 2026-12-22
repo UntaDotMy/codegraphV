@@ -23,8 +23,6 @@ miniz_oxide = "0.8"
 # Grammars — revision-matched with the wasm grammars the TypeScript engine
 # loaded (the tree-sitter-wasms package and its own vendored .wasm files), so the
 # two engines saw the same parse trees. Pins carry over from codegraph-kernel.
-tree-sitter-typescript = "0.23"
-tree-sitter-javascript = "0.25"
 tree-sitter-java = "0.23"
 tree-sitter-python = "0.23"
 tree-sitter-go = "0.23"

@@ -115,8 +115,10 @@ fn is_class_node(v: Variant, node: Node) -> bool {
     is_class_type(v, kind) && (kind != "class" || node.child_by_field_name("name").is_some())
 }
 
+/// Whether a node declares variables: `const`, `let`, `var`, and `using` (a kind of its own in the
+/// JavaScript grammar). @param kind: the node's kind.
 fn is_variable_type(kind: &str) -> bool {
-    matches!(kind, "lexical_declaration" | "variable_declaration")
+    matches!(kind, "lexical_declaration" | "variable_declaration" | "using_declaration")
 }
 
 /// LITERAL_RECEIVER_TYPES (tree-sitter.ts) — full set; only a handful occur in
@@ -1199,8 +1201,9 @@ impl<'t> Walker<'t> {
         Some(self.has_keyword_child(node, "static"))
     }
 
+    /// Whether a declaration's names keep their first value: `const` and `using`. @param node: the declaration.
     fn is_const_decl(&self, node: Node) -> bool {
-        node.kind() == "lexical_declaration" && self.has_keyword_child(node, "const")
+        is_variable_type(node.kind()) && (self.has_keyword_child(node, "const") || self.has_keyword_child(node, "using"))
     }
 
     // (extract_* functions continue in impl blocks below)

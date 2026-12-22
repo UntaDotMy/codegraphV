@@ -53,6 +53,16 @@ extern "C" {
     // amaanq/tree-sitter-objc 2.1.0, src/ as published (ABI 14) — what tree-sitter-wasms 0.1.13 built.
     fn tree_sitter_objc() -> *const ();
 }
+extern "C" {
+    /// 0.25.0 with the ES2025 syntax it cannot read (docs/grammars/tree-sitter-javascript.md).
+    fn tree_sitter_javascript() -> *const ();
+}
+extern "C" {
+    /// 0.23.2 with the TypeScript 4.7 to 5.9 it cannot read (docs/grammars/tree-sitter-typescript.md).
+    fn tree_sitter_typescript() -> *const ();
+    /// The same grammar with JSX.
+    fn tree_sitter_tsx() -> *const ();
+}
 
 /// Languages this kernel binary can extract (reported by contractInfo;
 /// TS-side routing policy decides what actually routes).
@@ -63,11 +73,16 @@ pub const LANGUAGES: [&str; 32] = [
     "cfml", "cfscript", "cfquery",
 ];
 
+/// A language's grammar; none when it has none. @param language: the language's name.
 pub fn grammar_for(language: &str) -> Option<Language> {
     match language {
-        "typescript" => Some(tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()),
-        "tsx" => Some(tree_sitter_typescript::LANGUAGE_TSX.into()),
-        "javascript" | "jsx" => Some(tree_sitter_javascript::LANGUAGE.into()),
+        "typescript" => {
+            Some(unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_typescript) }.into())
+        }
+        "tsx" => Some(unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_tsx) }.into()),
+        "javascript" | "jsx" => {
+            Some(unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_javascript) }.into())
+        }
         "java" => Some(tree_sitter_java::LANGUAGE.into()),
         "python" => Some(tree_sitter_python::LANGUAGE.into()),
         "go" => Some(tree_sitter_go::LANGUAGE.into()),

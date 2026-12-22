@@ -5,13 +5,14 @@ use regex::Regex;
 use std::sync::OnceLock;
 use crate::ts::Node;
 
-/// DOCSTRING_WRAPPER_TYPES (tree-sitter-helpers.ts).
+/// DOCSTRING_WRAPPER_TYPES (tree-sitter-helpers.ts). @param kind: the node's kind.
 fn is_wrapper(kind: &str) -> bool {
     matches!(
         kind,
         "export_statement"
             | "decorated_definition"
             | "lexical_declaration"
+            | "using_declaration"
             | "variable_declaration"
             | "variable_declarator"
             | "ambient_declaration"

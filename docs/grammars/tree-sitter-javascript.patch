@@ -1,0 +1,140 @@
+--- a/grammar.js
++++ b/grammar.js
+@@ -149,6 +149,7 @@
+     [$.computed_property_name, $.array],
+     [$.binary_expression, $._initializer],
+     [$.class_static_block, $._property_name],
++    [$.using_declaration, $.primary_expression],
+   ],
+ 
+   word: $ => $.identifier,
+@@ -169,9 +170,9 @@
+       seq(
+         'export',
+         choice(
+-          seq('*', $._from_clause),
+-          seq($.namespace_export, $._from_clause),
+-          seq($.export_clause, $._from_clause),
++          seq('*', $._from_clause, optional($.import_attribute)),
++          seq($.namespace_export, $._from_clause, optional($.import_attribute)),
++          seq($.export_clause, $._from_clause, optional($.import_attribute)),
+           $.export_clause,
+         ),
+         $._semicolon,
+@@ -215,7 +216,7 @@
+     ),
+ 
+     _module_export_name: $ => choice(
+-      $.identifier,
++      reserved('properties', $.identifier),
+       $.string,
+       'default',
+     ),
+@@ -239,6 +240,8 @@
+       'import',
+       choice(
+         seq($.import_clause, $._from_clause),
++        seq('defer', $.namespace_import, $._from_clause),
++        seq('source', $.identifier, $._from_clause),
+         field('source', $.string),
+       ),
+       optional($.import_attribute),
+@@ -249,7 +252,7 @@
+       $.namespace_import,
+       $.named_imports,
+       seq(
+-        $.identifier,
++        choice($.identifier, alias('defer', $.identifier), alias('source', $.identifier)),
+         optional(seq(
+           ',',
+           choice(
+@@ -876,10 +879,10 @@
+       field('arguments', optional(prec.dynamic(1, $.arguments))),
+     )),
+ 
+-    await_expression: $ => prec('unary_void', seq(
++    await_expression: $ => prec('unary_void', prec.dynamic(1, seq(
+       'await',
+       $.expression,
+-    )),
++    ))),
+ 
+     member_expression: $ => prec('member', seq(
+       field('object', choice($.expression, $.primary_expression, $.import)),
+@@ -1213,6 +1216,7 @@
+     field_definition: $ => seq(
+       repeat(field('decorator', $.decorator)),
+       optional('static'),
++      optional('accessor'),
+       field('property', $._property_name),
+       optional($._initializer),
+     ),
+@@ -1288,6 +1292,8 @@
+     ),
+ 
+     _reserved_identifier: _ => choice(
++      'accessor',
++      'using',
+       'get',
+       'set',
+       'async',
+--- a/src/scanner.c
++++ b/src/scanner.c
+@@ -34,7 +34,12 @@
+             case '`':
+                 return has_content;
+             case '\0':
+-                return false;
++                // A NUL written in the text is not the end of it.
++                if (lexer->eof(lexer)) {
++                    return false;
++                }
++                advance(lexer);
++                break;
+             case '$':
+                 advance(lexer);
+                 if (lexer->lookahead == '{') {
+@@ -71,14 +76,14 @@
+ 
+             if (lexer->lookahead == '/') {
+                 skip(lexer);
+-                while (lexer->lookahead != 0 && lexer->lookahead != '\n' && lexer->lookahead != 0x2028 &&
++                while (!lexer->eof(lexer) && lexer->lookahead != '\n' && lexer->lookahead != 0x2028 &&
+                        lexer->lookahead != 0x2029) {
+                     skip(lexer);
+                 }
+                 *scanned_comment = true;
+             } else if (lexer->lookahead == '*') {
+                 skip(lexer);
+-                while (lexer->lookahead != 0) {
++                while (!lexer->eof(lexer)) {
+                     if (lexer->lookahead == '*') {
+                         skip(lexer);
+                         if (lexer->lookahead == '/') {
+@@ -112,7 +117,7 @@
+     lexer->mark_end(lexer);
+ 
+     for (;;) {
+-        if (lexer->lookahead == 0) {
++        if (lexer->eof(lexer)) {
+             return true;
+         }
+ 
+@@ -278,7 +283,7 @@
+         return false;
+     }
+ 
+-    while (lexer->lookahead != 0 && lexer->lookahead != '\n' && lexer->lookahead != 0x2028 &&
++    while (!lexer->eof(lexer) && lexer->lookahead != '\n' && lexer->lookahead != 0x2028 &&
+            lexer->lookahead != 0x2029) {
+         advance(lexer);
+     }
+@@ -297,7 +302,7 @@
+     // immediately follows a newline.
+     bool at_newline = false;
+ 
+-    while (lexer->lookahead != 0 && lexer->lookahead != '<' && lexer->lookahead != '>' && lexer->lookahead != '{' &&
++    while (!lexer->eof(lexer) && lexer->lookahead != '<' && lexer->lookahead != '>' && lexer->lookahead != '{' &&
+            lexer->lookahead != '}' && lexer->lookahead != '&') {
+         bool is_wspace = iswspace(lexer->lookahead);
+         if (lexer->lookahead == '\n') {
