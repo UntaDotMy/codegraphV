@@ -48,6 +48,19 @@
          optional(seq(
            ',',
            choice(
+@@ -876,10 +879,10 @@
+       field('arguments', optional(prec.dynamic(1, $.arguments))),
+     )),
+ 
+-    await_expression: $ => prec('unary_void', seq(
++    await_expression: $ => prec('unary_void', prec.dynamic(1, seq(
+       'await',
+       $.expression,
+-    )),
++    ))),
+ 
+     member_expression: $ => prec('member', seq(
+       field('object', choice($.expression, $.primary_expression, $.import)),
 @@ -1213,6 +1216,7 @@
      field_definition: $ => seq(
        repeat(field('decorator', $.decorator)),

@@ -7,7 +7,7 @@ The vendored C (`crates/codegraph-extract/grammars/javascript/`) is generated fr
 
 | file | sha256 (0.25.0) | as vendored |
 |---|---|---|
-| `src/parser.c` | `67209ca7ef6e1a4f74e29e48b5928455f892fe1821a3960fbcd62f4e972f7384` | `7c76557c447e3c5c8cbecd3ad90d67b8dcdf880513b47894f9eb72187f1c1447` |
+| `src/parser.c` | `67209ca7ef6e1a4f74e29e48b5928455f892fe1821a3960fbcd62f4e972f7384` | `e6f1aa07b7dfb50ebb08029dbebca542fef6065f19aba2c57221102720f687af` |
 | `src/scanner.c` | `b3d3f64284d97bf80749c026862427782cf7ecc0b7dc094e6698ab311c9a42c7` | `f983a4d34164d0fee80b5507d5bfd792c84d9be932439115a253879c71892c6d` |
 
 sha256 of the files with LF line endings, as git stores them. Generated from the unpatched
@@ -22,6 +22,8 @@ grammar reads none.
 - Reserved words as export names: `export { block as if, other as await }`, as Svelte writes them.
 - Import attributes on `export … from`, `import defer * as` and `import source`.
 - `accessor` fields, and `accessor` and `using` as ordinary names.
+- `await (…)(…)` awaits a call. It was read as a call to a function named `await`, so
+  `await (async () => { … })()` and the `await (0, module.name)(…)` that compilers write lost it.
 - A NUL character inside a template literal or a comment is text, not the end of the file. One such
   character in vue-router's bundle cost the whole file.
 

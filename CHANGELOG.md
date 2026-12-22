@@ -295,8 +295,16 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   TanStack Query and Effect, and Redux Toolkit's `createSlice.ts` lost most of its
   functions. Now none does. JavaScript had the same with reserved words as export
   names, `accessor`, import phases and a NUL character in a template (4 of 9,287).
-  The changes and how to rebuild them are in `docs/grammars/`. Re-index to pick
-  them up.
+  Re-index to pick this up.
+- TypeScript code is read as TypeScript reads it. The published grammar also gave
+  wrong trees without an error, so calls got the wrong receiver or none:
+  `start - clock!.now()` was `(start - clock)!.now()`, `await s.run<T>(x)` called
+  `await s.run`, `x as A.B.C` took `.C` for a member of `x`, and
+  `readonly T[] | U` made the whole union readonly. In JavaScript,
+  `await (async () => { … })()` called a function named `await`. Against
+  TypeScript's own parser, all 366,700 calls and every operator, member access and
+  type of 17,875 published files now agree; 530 places in the TypeScript files
+  did not. The changes and how to rebuild them are in `docs/grammars/`.
 - What a CLI answer says to run next is a command that runs. A long file read
   with `node` ended in `codegraphV node`(file: "a.ts", offset: 41), and a long
   source line in JSON arguments for the MCP tool; they are now

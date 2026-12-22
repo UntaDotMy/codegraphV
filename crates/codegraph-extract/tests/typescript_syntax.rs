@@ -74,3 +74,57 @@ fn javascript_of_2025_is_read_and_its_names_are_found() {
         assert_eq!(kinds, [(NodeKind::Constant, "handle"), (NodeKind::Function, "open")], "{language:?}");
     }
 }
+
+/// The texts of the nodes of one kind in `source`. @param language: the grammar's name; @param source: the text; @param kind: the node's kind.
+fn texts(language: &str, source: &str, kind: &str) -> Vec<String> {
+    let tree = with_error_tolerance(false, || ts::parse(&grammar_for(language).unwrap(), language, source)).unwrap();
+    let mut found = Vec::new();
+    let mut left = vec![tree.root_node()];
+    while let Some(node) = left.pop() {
+        if node.kind() == kind {
+            found.push(source[node.start_byte()..node.end_byte()].to_string());
+        }
+        left.extend((0..node.child_count()).rev().filter_map(|i| node.child(i as _)));
+    }
+    found
+}
+
+/// The published grammar read these without an error, as something else.
+#[test]
+fn what_binds_to_what_is_what_typescript_says() {
+    let cases: [(&str, &str, &[&str]); 23] = [
+        ("start = now - clock!.now()", "call_expression", &["clock!.now()"]),
+        ("ok = !queue!.idle", "non_null_expression", &["queue!"]),
+        ("a = b || c!", "non_null_expression", &["c!"]),
+        ("new Ctor!(url)", "new_expression", &["new Ctor!(url)"]),
+        ("a = b as A.B.C", "as_expression", &["b as A.B.C"]),
+        ("a = z.string() satisfies z.core.Of<string>[]", "satisfies_expression", &["z.string() satisfies z.core.Of<string>[]"]),
+        ("a = b || c as D", "as_expression", &["c as D"]),
+        ("a = b === c as D", "as_expression", &["c as D"]),
+        ("a = b + c as D", "as_expression", &["b + c as D"]),
+        ("a = await b as D", "as_expression", &["await b as D"]),
+        ("a = await s.f<T>('a')", "call_expression", &["s.f<T>('a')"]),
+        ("a = !f<T>(b)", "call_expression", &["f<T>(b)"]),
+        ("a = await (0, b.c)(d)", "call_expression", &["(0, b.c)(d)"]),
+        ("new A<B>(c).d<E>()", "new_expression", &["new A<B>(c)"]),
+        ("a = b < c && d > e", "binary_expression", &["b < c && d > e", "b < c", "d > e"]),
+        ("a = b++ < c", "binary_expression", &["b++ < c"]),
+        ("let a: readonly T[] | X", "readonly_type", &["readonly T[]"]),
+        ("let a: readonly [b, c] & D", "intersection_type", &["readonly [b, c] & D"]),
+        ("let a: new () => B & C", "intersection_type", &["B & C"]),
+        ("type A = abstract new (b: C) => D | E", "constructor_type", &["abstract new (b: C) => D | E"]),
+        ("let a: () => B | C", "union_type", &["B | C"]),
+        ("let a: keyof T | X", "index_type_query", &["keyof T"]),
+        ("let a: A | import('x').B[]", "array_type", &["import('x').B[]"]),
+    ];
+    for language in ["typescript", "tsx"] {
+        for (source, kind, expected) in cases {
+            assert_eq!(texts(language, source, kind), expected, "{language}: {source}");
+        }
+    }
+    assert_eq!(texts("typescript", "a = <A>b < c", "type_assertion"), ["<A>b"]);
+    assert_eq!(texts("typescript", "a = <A>b<C>(d)", "call_expression"), ["b<C>(d)"]);
+    for source in ["await (async () => {})()", "await (0, b.c)(d)"] {
+        assert_eq!(texts("javascript", source, "call_expression"), [source.trim_start_matches("await ")], "{source}");
+    }
+}

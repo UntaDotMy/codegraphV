@@ -8,7 +8,47 @@
      ]),
  
      supertypes: ($, previous) => previous.concat([
-@@ -52,7 +53,6 @@
+@@ -17,30 +18,33 @@
+     precedences: ($, previous) => previous.concat([
+       [
+         'call',
++        'generic_call',
+         'instantiation',
+-        'unary',
+-        'binary',
++        'unary_void',
+         $.await_expression,
+-        $.arrow_function,
+       ],
+       [
+         'extends',
+         'instantiation',
+       ],
+       [
++        $.readonly_type,
+         $.intersection_type,
+         $.union_type,
+         $.conditional_type,
+         $.function_type,
+-        'binary',
++        $.constructor_type,
++        'binary_relation',
+         $.type_predicate,
+-        $.readonly_type,
+       ],
++      ['member', 'type_member'],
++      ['new', 'instantiation'],
++      ['new', $._generic_callee],
+       [$.mapped_type_clause, $.primary_expression],
+       [$.accessibility_modifier, $.primary_expression],
+       ['unary_void', $.expression],
+       [$.extends_clause, $.primary_expression],
+-      ['unary', 'assign'],
++      ['unary_void', 'assign'],
+       ['declaration', $.expression],
+       [$.predefined_type, $.unary_expression],
+       [$.type, $.flow_maybe_type],
+@@ -52,7 +56,6 @@
        [$.nested_type_identifier, $.generic_type, $.primary_type, $.lookup_type, $.index_type_query, $.type],
        [$.as_expression, $.satisfies_expression, $.primary_type],
        [$._type_query_member_expression, $.member_expression],
@@ -16,7 +56,7 @@
        [$._type_query_member_expression, $.primary_expression],
        [$._type_query_subscript_expression, $.subscript_expression],
        [$._type_query_subscript_expression, $.primary_expression],
-@@ -64,7 +64,6 @@
+@@ -64,23 +67,16 @@
        [$.literal_type, $.pattern],
        [$.predefined_type, $.pattern],
        [$.call_expression, $._type_query_call_expression],
@@ -24,16 +64,33 @@
        [$.new_expression, $.primary_expression],
        [$.meta_property, $.primary_expression],
        [$.construct_signature, $._property_name],
-@@ -111,6 +110,8 @@
+     ]),
+ 
+     conflicts: ($, previous) => previous.concat([
+-      [$.call_expression, $.instantiation_expression, $.binary_expression],
+-      [$.call_expression, $.instantiation_expression, $.binary_expression, $.unary_expression],
+-      [$.call_expression, $.instantiation_expression, $.binary_expression, $.update_expression],
+-      [$.call_expression, $.instantiation_expression, $.binary_expression, $.await_expression],
+-
+       // This appears to be necessary to parse a parenthesized class expression
+       [$.class],
+ 
+       [$.nested_identifier, $.nested_type_identifier, $.primary_expression],
+-      [$.nested_identifier, $.nested_type_identifier],
+ 
+       [$._call_signature, $.function_type],
+       [$._call_signature, $.constructor_type],
+@@ -111,6 +107,9 @@
        [$.array_pattern, $.tuple_type],
  
        [$.template_literal_type, $.template_string],
++      [$.expression, $._generic_callee],
 +      [$.member_expression, $._type_query_member_expression_in_type_annotation],
 +      [$.call_expression, $._type_query_call_expression_in_type_annotation],
      ]).concat(
        dialect === 'typescript' ? [
          [$.primary_type, $.type_parameter],
-@@ -138,10 +139,9 @@
+@@ -138,10 +137,9 @@
            seq($.accessibility_modifier, optional('declare')),
          )),
          choice(
@@ -47,7 +104,22 @@
          ),
          field('name', $._property_name),
          optional(choice('?', '!')),
-@@ -196,7 +196,6 @@
+@@ -173,9 +171,13 @@
+       call_expression: $ => choice(
+         prec('call', seq(
+           field('function', choice($.expression, $.import)),
+-          field('type_arguments', optional($.type_arguments)),
+           field('arguments', $.arguments),
+         )),
++        prec('generic_call', prec.dynamic(1, seq(
++          field('function', choice($._generic_callee, $.import)),
++          field('type_arguments', $.type_arguments),
++          field('arguments', $.arguments),
++        ))),
+         prec('template_call', seq(
+           field('function', choice($.primary_expression, $.new_expression)),
+           field('arguments', $.template_string),
+@@ -196,7 +198,6 @@
        )),
  
        assignment_expression: $ => prec.right('assign', seq(
@@ -55,7 +127,7 @@
          field('left', choice($.parenthesized_expression, $._lhs_expression)),
          '=',
          field('right', $.expression),
-@@ -274,7 +273,22 @@
+@@ -274,7 +275,22 @@
          previous,
        ),
  
@@ -79,7 +151,7 @@
  
        import_specifier: $ => seq(
          optional(choice('type', 'typeof')),
-@@ -290,6 +304,10 @@
+@@ -290,6 +306,10 @@
  
        import_attribute: $ => seq(choice('with', 'assert'), $.object),
  
@@ -90,7 +162,7 @@
        import_clause: $ => choice(
          $.namespace_import,
          $.named_imports,
-@@ -307,13 +325,17 @@
+@@ -307,13 +327,17 @@
  
        import_statement: $ => seq(
          'import',
@@ -113,7 +185,7 @@
          $._semicolon,
        ),
  
-@@ -322,8 +344,11 @@
+@@ -322,18 +346,27 @@
          seq(
            'export',
            'type',
@@ -127,8 +199,13 @@
            $._semicolon,
          ),
          seq('export', '=', $.expression, $._semicolon),
-@@ -334,6 +359,12 @@
-         $.expression, '!',
+         seq('export', 'as', 'namespace', $.identifier, $._semicolon),
+       ),
+ 
+-      non_null_expression: $ => prec.left('unary', seq(
+-        $.expression, '!',
++      non_null_expression: $ => prec.left('member', seq(
++        choice($.expression, $.primary_expression), '!',
        )),
  
 +      lexical_declaration: $ => seq(
@@ -140,7 +217,7 @@
        variable_declarator: $ => choice(
          seq(
            field('name', choice($.identifier, $._destructuring_pattern)),
-@@ -465,6 +496,11 @@
+@@ -465,6 +498,11 @@
          field('body', $.statement_block),
        )),
  
@@ -152,7 +229,52 @@
        declaration: ($, previous) => choice(
          previous,
          $.function_signature,
-@@ -726,8 +762,6 @@
+@@ -478,28 +516,31 @@
+         $.ambient_declaration,
+       ),
+ 
+-      type_assertion: $ => prec.left('unary', seq(
++      type_assertion: $ => prec.left('unary_void', seq(
+         $.type_arguments,
+         $.expression,
+       )),
+ 
+-      as_expression: $ => prec.left('binary', seq(
++      as_expression: $ => prec.left('binary_relation', seq(
+         $.expression,
+         'as',
+         choice('const', $.type),
+       )),
+ 
+-      satisfies_expression: $ => prec.left('binary', seq(
++      satisfies_expression: $ => prec.left('binary_relation', seq(
+         $.expression,
+         'satisfies',
+         $.type,
+       )),
+ 
+       instantiation_expression: $ => prec('instantiation', seq(
+-        $.expression,
++        $._generic_callee,
+         field('type_arguments', $.type_arguments),
+       )),
+ 
++      // What type arguments can follow: `await f<T>(x)` calls `f`, not `await f`.
++      _generic_callee: $ => choice($.primary_expression, $.new_expression),
++
+       class_heritage: $ => choice(
+         seq($.extends_clause, optional($.implements_clause)),
+         $.implements_clause,
+@@ -592,7 +633,7 @@
+         $._semicolon,
+       ),
+ 
+-      nested_type_identifier: $ => prec('member', seq(
++      nested_type_identifier: $ => prec('type_member', seq(
+         field('module', choice($.identifier, $.nested_identifier)),
+         '.',
+         field('name', $._type_identifier),
+@@ -726,8 +767,6 @@
          $.readonly_type,
          $.constructor_type,
          $.infer_type,
@@ -161,7 +283,7 @@
        ),
  
        tuple_parameter: $ => seq(
-@@ -781,6 +815,8 @@
+@@ -781,6 +820,8 @@
          $.template_literal_type,
          $.intersection_type,
          $.union_type,
@@ -170,7 +292,7 @@
          'const',
        ),
  
-@@ -790,6 +826,7 @@
+@@ -790,6 +831,7 @@
          '`',
          repeat(choice(
            alias($._template_chars, $.string_fragment),
@@ -178,7 +300,7 @@
            $.template_type,
          )),
          '`',
-@@ -818,6 +855,7 @@
+@@ -818,6 +860,7 @@
          field('name', choice(
            $._type_identifier,
            $.nested_type_identifier,
@@ -186,7 +308,7 @@
          )),
          field('type_arguments', $.type_arguments),
        )),
-@@ -963,7 +1001,7 @@
+@@ -963,7 +1006,7 @@
          optional(seq(
            optional(choice(',', ';')),
            sepBy1(
@@ -195,7 +317,7 @@
              choice(
                $.export_statement,
                $.property_signature,
-@@ -973,7 +1011,7 @@
+@@ -973,7 +1016,7 @@
                $.method_signature,
              ),
            ),
@@ -204,7 +326,7 @@
          )),
          choice('}', '|}'),
        ),
-@@ -1003,8 +1041,8 @@
+@@ -1003,8 +1046,8 @@
        ),
  
        type_parameter: $ => seq(
@@ -215,7 +337,7 @@
          field('constraint', optional($.constraint)),
          field('value', optional($.default_type)),
        ),
-@@ -1028,6 +1066,7 @@
+@@ -1028,6 +1071,7 @@
        ),
  
        index_signature: $ => seq(
@@ -223,7 +345,7 @@
          optional(
            seq(
              field('sign', optional(choice('-', '+'))),
-@@ -1091,7 +1130,11 @@
+@@ -1091,7 +1135,11 @@
          'export',
          'object',
          'new',

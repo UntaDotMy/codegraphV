@@ -8,10 +8,10 @@ tree-sitter-javascript **0.23.1**, the release 0.23.2 itself was generated from.
 
 | file | sha256 as vendored |
 |---|---|
-| `typescript/parser.c` | `6b0d8b1310411319b355752ee2115f6dcb3ca39128ec3d1a4d51f682262822f7` |
+| `typescript/parser.c` | `2a7ee2ce29b95d2dfb6ba6b528a3ea8c0035660045b54b98dd01baa28a84482b` |
 | `typescript/scanner.h` (`common/scanner.h`, patched) | `46cb33e560c44170df820e9fa449bb48b6be20e47cd1d0d935bda39ae46bcc27` |
 | `typescript/scanner.c` (its include path changed) | `130693070291aa35649133e35e813a975668a65d6f093b8098b97e4b1bad80ec` |
-| `tsx/parser.c` | `c7c53d201f8859047790d4753f73d4d32a3bab5ab8eb4396ddaf54bc745661cf` |
+| `tsx/parser.c` | `e11cceb76868472af53cc9431452dad9716d7bab855331ee5d2f66df30c08338` |
 | `tsx/scanner.c` (its include path changed) | `8d2e0ca55da91efba830c18e78edc3b2dc2e77649ced139f86ec2375299fa629` |
 
 sha256 of the files with LF line endings, as git stores them. The TypeScript reference's `.wasm`
@@ -29,8 +29,20 @@ published sources:
 | RxJS, Zod, Redux Toolkit, TanStack Query Core, Effect (`src/`, 1,076 files) | 204 | 0 |
 | Twenty-one npm packages, sources and declarations (7,005 files) | 480 | 0 |
 
-The files that both read without an error (6,909) give the same trees, except where `using` was
-read as an assignment and where `A | import('x').B[]` was read as an array of the union.
+A tree without an error can still be the wrong one. In the 6,909 files that 0.23.2 reads cleanly,
+530 expressions and types are not what TypeScript's own parser says they are:
+
+| read as | is | count |
+|---|---|---:|
+| `readonly (T[] \| X)`, `(A \| import('x').B)[]` | `(readonly T[]) \| X`, `A \| (import('x').B[])` | 279 |
+| `(x as A.B).C`, `(x satisfies A.B).C` | `x as A.B.C`, `x satisfies A.B.C` | 118 |
+| `(a - b)!.now()`, `(!a)!`, `(new C)!(u)` | `a - (b!.now())`, `!(a!)`, `new (C!)(u)` | 103 |
+| `(await f)<T>(x)`, `(new () => A) & B`, the rest | `await (f<T>(x))`, `new () => (A & B)` | 30 |
+
+The patched grammar was compared with that parser on every call, member access, operator, `as`,
+`new`, function, literal, union, array and conditional type of every file it accepts and that is
+under 400 KB: 109,237 calls and 302,822 others, and none binds differently. The JavaScript grammar
+agrees on the 257,463 calls of the same packages.
 
 ## What the patch adds
 
@@ -47,9 +59,13 @@ read as an assignment and where `A | import('x').B[]` was read as an array of th
   decides early that `{ a }` is a type.
 - `static` index signatures, `global { … }` inside a declared module, escapes in template literal
   types, and `using`, `defer`, `accessor`, `abstract` and `global` as ordinary names.
+- The order in which operators bind, as TypeScript has it: `!` after a name binds tighter than any
+  operator before it, `as` and `satisfies` bind as `<` does and take a whole `A.B.C`, `readonly`
+  covers one type and not the union it stands in, a constructor type returns the whole of what
+  follows `=>`, and what type arguments follow is called before `await` or `!` applies.
 - A NUL character inside a template literal or a comment is text, not the end of the file.
 
-`crates/codegraph-extract/tests/typescript_syntax.rs` holds one case for each.
+`crates/codegraph-extract/tests/typescript_syntax.rs` holds the cases.
 
 ## Rebuild
 
