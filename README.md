@@ -74,7 +74,8 @@ Everything runs on your machine. The rewrite keeps:
 - **The same dynamic-dispatch bridges** (callbacks, events, React re-renders).
 - **The same agent installer** for Claude Code, Cursor, Codex, opencode, Gemini, Kiro,
   Hermes, Antigravity, GitHub Copilot, IBM Bob, Factory Droid, Windsurf, Qwen Code,
-  DeepSeek Harness, Grok Build, Kimi Code, Qoder CLI and Pi.
+  DeepSeek Harness, Grok Build, Kimi Code, Qoder CLI and Pi; and new in codegraphV: Devin,
+  Zed, Cline, Kilo Code, Amp, goose and Crush.
 - **Automatic sync:** the index follows your edits while an agent session runs, and catches
   up on edits made while no session was running.
 - **The Claude Code and Codex CLI prompt hook,** which adds codegraphV context to prompts that

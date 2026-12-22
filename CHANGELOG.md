@@ -26,6 +26,15 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `codegraphV install` sets up seven more agents: Devin (`devin`), Zed (`zed`),
+  the Cline CLI (`cline`), Kilo Code (`kilo`), Amp (`amp`), goose (`goose`) and
+  Crush (`crush`), 27 in all. Each entry goes where that agent's documentation
+  says, beside your own settings, and `uninstall` takes out only what was added.
+  Kilo Code 7.10.0 and Crush 1.1.0 connected to the server, Cline 3.0.77 started
+  it and Amp listed it from the files the installer wrote. Devin, Zed and goose
+  follow their documentation and were not run.
+- `codegraphV install --help` and `uninstall --help` describe every option and
+  name every target, and the documentation site lists the file each one writes.
 - Native arm64 release archives for Windows, macOS (Apple Silicon) and Linux,
   alongside the existing x64 archives: six platforms in total, each built and
   tested on a native runner (`windows-11-arm`, `macos-26`, `ubuntu-22.04-arm`).
@@ -46,6 +55,10 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Qwen Code and Kimi Code list codegraphV's tools from the first prompt. Both
+  leave an MCP server's tools out until the model searches for them, so an agent
+  could miss that codegraphV was there. Run `codegraphV install` again to change
+  an entry that is already in place.
 - Indexing JavaScript and TypeScript reads each file's assignments, brace
   depths and factory modules once instead of once per reference, and compiles
   one pattern for all names instead of one per name. Median of nine full
@@ -58,6 +71,16 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Installing for opencode or Pi no longer hides your own `CLAUDE.md`. Both read
+  `CLAUDE.md` only while there is no `AGENTS.md`, so the `AGENTS.md` the
+  installer made silently turned your rules off. The block now goes in the file
+  the agent reads, and installing again removes a global opencode `AGENTS.md`
+  that holds only the block.
+- Installing for Hermes again after the program moved updates the path in
+  `config.yaml`; it kept the old one, so the server no longer started.
+- `codegraphV uninstall` deletes a Hermes, Codex or Grok configuration file it
+  made once nothing else is in it. It left an empty file, or for Hermes an empty
+  `mcp_servers:` key.
 - Calls such as `function run({srv = {listen() {}}}) { srv.listen() }` can
   link to the method declared in that parameter default. A same-named parameter
   in a different function is not its owner. Explicit receiver and method

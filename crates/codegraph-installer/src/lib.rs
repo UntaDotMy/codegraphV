@@ -6,6 +6,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
 };
+mod crushrc;
 mod dsh;
 mod edit;
 pub mod upgrade;
@@ -35,6 +36,13 @@ pub const TARGETS: &[&str] = &[
     "kimi",
     "qoder",
     "pi",
+    "devin",
+    "zed",
+    "cline",
+    "kilo",
+    "amp",
+    "goose",
+    "crush",
 ];
 pub const INSTRUCTIONS: &str = include_str!("assets/instructions.md");
 /// Pi's hooks extension, bundled so `install -t pi` writes it beside the MCP entry. The
@@ -132,8 +140,17 @@ impl Environment {
             self.home_var(key, self.home.join(global))
         }
     }
-    /// The configuration folder of an agent added in upstream 61e16218: its presence is how
-    /// `auto` detects the agent, and its files live in it.
+    /// The per-user folder for program settings: `%APPDATA%` on Windows, `~/.config` elsewhere, macOS included.
+    fn roaming(&self) -> PathBuf {
+        if cfg!(windows) { self.env("APPDATA", self.home.join("AppData/Roaming")) } else { self.xdg() }
+    }
+    /// The first of `names` that is a file in `dir`, or the first name. @param dir: a folder. @param names: file names.
+    fn existing_or_first(dir: &Path, names: &[&str]) -> PathBuf {
+        let name = names.iter().find(|name| dir.join(name).is_file()).unwrap_or(&names[0]);
+        dir.join(name)
+    }
+    /// An agent's configuration folder: its presence is how `auto` detects the agent, and its files live in it.
+    /// @param id: target id. @param loc: install location.
     fn agent_dir(&self, id: &str, loc: Location) -> Option<PathBuf> {
         Some(match id {
             "bob" => self.base(loc, ".bob"),
@@ -145,6 +162,17 @@ impl Environment {
             "qoder" => self.agent_home(loc, "QODER_CONFIG_DIR", ".qoder", ".qoder"),
             "pi" => self.agent_home(loc, "PI_CODING_AGENT_DIR", ".pi/agent", ".pi"),
             "dsh" => self.home_var("DSH_HOME", self.home.join(".dsh")),
+            "devin" if loc == Location::Global => self.roaming().join("devin"),
+            "devin" => self.project.join(".devin"),
+            "zed" => self.roaming().join(if cfg!(windows) { "Zed" } else { "zed" }),
+            "cline" => self.env("CLINE_DIR", self.home.join(".cline")),
+            "kilo" if loc == Location::Global => self.xdg().join("kilo"),
+            "kilo" => self.project.join(".kilo"),
+            "amp" if loc == Location::Global => self.xdg().join("amp"),
+            "amp" => self.project.join(".amp"),
+            "goose" if cfg!(windows) => self.roaming().join("Block/goose/config"),
+            "goose" => self.xdg().join("goose"),
+            "crush" if loc == Location::Global => self.xdg().join("crush"),
             _ => return None,
         })
     }
@@ -167,13 +195,15 @@ impl Environment {
             self.env(key, self.home.join(dir))
         }
     }
+    /// Whether the agent has a file of this kind the installer can write. @param id: target id. @param loc: install location.
     pub fn supports(&self, id: &str, loc: Location) -> bool {
         loc == Location::Global
             || !matches!(
                 id,
-                "hermes" | "antigravity" | "copilot-cli" | "copilot-jetbrains" | "windsurf" | "dsh"
+                "hermes" | "antigravity" | "copilot-cli" | "copilot-jetbrains" | "windsurf" | "dsh" | "zed" | "cline" | "goose"
             )
     }
+    /// The file the MCP server entry goes in. @param id: target id. @param loc: install location.
     pub fn config_path(&self, id: &str, loc: Location) -> Result<PathBuf> {
         Ok(match id {
             "claude" => {
@@ -264,7 +294,21 @@ impl Environment {
                 }
             }
             "droid" | "kimi" | "pi" => self.agent_dir(id, loc).unwrap().join("mcp.json"),
-            "windsurf" => self.agent_dir(id, loc).unwrap().join("mcp_config.json"),
+            "windsurf" | "devin" => self.agent_dir(id, loc).unwrap().join("mcp_config.json"),
+            "zed" => self.agent_dir(id, loc).unwrap().join("settings.json"),
+            "cline" => {
+                let data = self.env("CLINE_DATA_DIR", self.agent_dir(id, loc).unwrap().join("data"));
+                self.env("CLINE_MCP_SETTINGS_PATH", data.join("settings/cline_mcp_settings.json"))
+            }
+            "kilo" => {
+                let names = ["kilo.jsonc", "kilo.json"];
+                let root = Self::existing_or_first(&self.project, &names);
+                if loc == Location::Local && root.is_file() { root } else { Self::existing_or_first(&self.agent_dir(id, loc).unwrap(), &names) }
+            }
+            "amp" => Self::existing_or_first(&self.agent_dir(id, loc).unwrap(), &["settings.json", "settings.jsonc"]),
+            "goose" => self.agent_dir(id, loc).unwrap().join("config.yaml"),
+            "crush" if loc == Location::Global => self.agent_dir(id, loc).unwrap().join("crushrc"),
+            "crush" => Self::existing_or_first(&self.project, &[".crushrc", "crushrc"]),
             "qwen" => self.agent_dir(id, loc).unwrap().join("settings.json"),
             "grok" => self.agent_dir(id, loc).unwrap().join("config.toml"),
             "qoder" => self.agent_dir(id, loc).unwrap().join(if loc == Location::Local { "settings.local.json" } else { "settings.json" }),
@@ -276,8 +320,15 @@ impl Environment {
             }
         })
     }
+    /// The file this target's instructions block goes in, which the agent reads.
+    /// @param id: target id. @param loc: install location.
     pub fn instructions_path(&self, id: &str, loc: Location) -> Option<PathBuf> {
         match id {
+            "opencode" | "kilo" | "amp" | "pi" => {
+                let files = self.instruction_files(id, loc);
+                let theirs = files.iter().find(|file| file.is_file() && !(loc == Location::Global && is_only_block(file)));
+                theirs.or(files.iter().find(|file| file.ends_with("AGENTS.md"))).cloned()
+            }
             "claude" if loc == Location::Local
                 && !self.project.join("CLAUDE.md").exists()
                 && !self.project.join(".claude/CLAUDE.md").exists() => Some(self.project.join("AGENTS.md")),
@@ -290,17 +341,12 @@ impl Environment {
             } else {
                 self.profile(loc, "CODEX_HOME", ".codex").join("AGENTS.md")
             }),
-            "opencode" => Some(if loc == Location::Local {
-                self.project.join("AGENTS.md")
-            } else {
-                self.xdg().join("opencode/AGENTS.md")
-            }),
             "gemini" => Some(if loc == Location::Local {
                 self.project.join("GEMINI.md")
             } else {
                 self.home.join(".gemini/GEMINI.md")
             }),
-            "droid" | "kimi" | "pi" => Some(if loc == Location::Local {
+            "droid" | "kimi" => Some(if loc == Location::Local {
                 self.project.join("AGENTS.md")
             } else {
                 self.agent_dir(id, loc)?.join("AGENTS.md")
@@ -311,10 +357,20 @@ impl Environment {
                 self.agent_dir(id, loc)?.join("QWEN.md")
             }),
             "grok" => Some(self.agent_dir(id, loc)?.join("rules/codegraphV.md")),
+            "cline" => Some(self.agent_dir(id, loc)?.join("rules/codegraphV.md")),
+            "goose" => Some(self.agent_dir(id, loc)?.join(".goosehints")),
+            "crush" if loc == Location::Global => Some(self.agent_dir(id, loc)?.join("CRUSH.md")),
+            "zed" => Some(self.agent_dir(id, loc)?.join("AGENTS.md")),
+            "devin" | "crush" => Some(if loc == Location::Local {
+                self.project.join("AGENTS.md")
+            } else {
+                self.agent_dir(id, loc)?.join("AGENTS.md")
+            }),
             "dsh" => Some(self.agent_dir(id, loc)?.join("AGENTS.md")),
             _ => None,
         }
     }
+    /// The server entry in the shape the agent documents. @param id: target id. @param loc: install location.
     pub fn entry(&self, id: &str, loc: Location) -> Value {
         let mut args = vec!["serve".to_owned(), "--mcp".to_owned()];
         if id == "cursor" || loc == Location::Local && id == "copilot-vscode" {
@@ -330,9 +386,13 @@ impl Environment {
             command.extend(args);
             return json!({"type":"local","command":command,"disabled":false,"codemode":false});
         }
+        if id == "kilo" {
+            let command: Vec<String> = std::iter::once(self.executable.clone()).chain(args).collect();
+            return json!({"type":"local","command":command,"enabled":true});
+        }
         let mut entry = json!({"type":"stdio","command":self.executable,"args":args});
         // Agents whose documented stdio entry is a bare `{ command, args }`.
-        if matches!(id, "antigravity" | "bob" | "windsurf" | "qwen" | "kimi" | "qoder" | "pi") {
+        if matches!(id, "antigravity" | "bob" | "windsurf" | "qwen" | "kimi" | "qoder" | "pi" | "devin" | "zed" | "cline" | "amp" | "goose" | "crush") {
             entry.as_object_mut().unwrap().remove("type");
         }
         if id == "pi" {
@@ -340,6 +400,12 @@ impl Environment {
         }
         if id == "claude" {
             entry["alwaysLoad"] = json!(true);
+        }
+        if id == "qwen" {
+            entry["alwaysLoadTools"] = json!(true);
+        }
+        if id == "kimi" {
+            entry["deferred"] = json!(false);
         }
         if id == "copilot-cli" {
             entry["tools"] = json!(["*"]);
@@ -364,7 +430,13 @@ impl Environment {
             return Ok(dsh::render_entry(CODEGRAPHV.server, &self.executable, &mcp_args(&entry)).join("\n") + "\n");
         }
         if id == "hermes" {
-            return edit::yaml("", CODEGRAPHV.server, Some(&entry));
+            return edit::yaml("", &edit::HERMES, CODEGRAPHV.server, Some(&entry));
+        }
+        if id == "goose" {
+            return edit::yaml("", &edit::GOOSE, &goose_key(&CODEGRAPHV), Some(&entry));
+        }
+        if id == "crush" {
+            return Ok(crushrc::install("", &self.executable, &mcp_args(&entry)).unwrap_or_default());
         }
         let mut object = json!({});
         let mut node = &mut object;
@@ -374,16 +446,15 @@ impl Environment {
         *node = entry;
         Ok(serde_json::to_string_pretty(&object)?)
     }
-    /// Whether the client looks installed here: its config or instructions
-    /// file exists, or the folder it keeps one in does. The home and project
-    /// folders themselves always exist, so they are no sign of any client
-    /// (`~/.claude.json` sits in the home folder; `~/.claude/` is Claude's).
+    /// Whether the client looks installed here: its config or instructions file is there, or the folder it keeps one in. The home and project folders are no sign of any client, nor is Claude's CLAUDE.md of opencode, which falls back to it.
+    /// @param id: target id. @param loc: install location.
     pub fn detected(&self, id: &str, loc: Location) -> bool {
         if let Some(dir) = self.agent_dir(id, loc) {
             return self.supports(id, loc) && dir.exists();
         }
         let evidence = |p: PathBuf| p.exists() || p.parent().is_some_and(|dir| dir != self.home && dir != self.project && dir.exists());
-        self.config_path(id, loc).is_ok_and(evidence) || self.instructions_path(id, loc).is_some_and(evidence)
+        let rules = if id == "opencode" { self.instruction_files(id, loc).into_iter().next() } else { self.instructions_path(id, loc) };
+        self.config_path(id, loc).is_ok_and(evidence) || rules.is_some_and(evidence)
     }
     /// @param id: target id. @param loc: install location.
     pub fn configured(&self, id: &str, loc: Location) -> bool {
@@ -438,6 +509,7 @@ impl Environment {
         canonical(&self.project) == canonical(&self.home)
     }
     /// Whether `brand`'s MCP server entry is in `id`'s config file.
+    /// @param brand: the product. @param id: target id. @param loc: install location.
     pub fn configured_as(&self, brand: &Brand, id: &str, loc: Location) -> bool {
         if loc == Location::Local && self.project_is_home() {
             return false;
@@ -464,7 +536,13 @@ impl Environment {
                 });
         }
         if id == "hermes" {
-            return edit::yaml_configured(&text, brand.server);
+            return edit::yaml_configured(&text, &edit::HERMES, brand.server);
+        }
+        if id == "goose" {
+            return edit::yaml_configured(&text, &edit::GOOSE, &goose_key(brand));
+        }
+        if id == "crush" {
+            return crushrc::has_server(&text, brand);
         }
         let Ok(Some(mut data)) = jsonc_parser::parse_to_serde_value(&text, &Default::default())
         else {
@@ -609,8 +687,14 @@ impl Environment {
         let mut notes = if remove { Vec::new() } else { self.install_notes(id, loc, &file) };
         let mut extra = Vec::new();
         let after = match id {
-            "codex" | "grok" => Some(edit::toml(&before, brand.server, value)?),
-            "hermes" => Some(edit::yaml(&before, brand.server, value)?),
+            "codex" | "grok" => without_blank(edit::toml(&before, brand.server, value)?, &before),
+            "hermes" => without_blank(edit::yaml(&before, &edit::HERMES, brand.server, value)?, &before),
+            "goose" => without_blank(edit::yaml(&before, &edit::GOOSE, &goose_key(brand), value)?, &before),
+            "crush" if remove => crushrc::remove(&before, brand),
+            "crush" => Some(crushrc::install(&before, &self.executable, &mcp_args(&entry)).unwrap_or_else(|| {
+                notes.insert(0, format!("Left your own `mcp add codegraphV` line in {} as it is.", file.display()));
+                before.clone()
+            })),
             "dsh" if remove => {
                 for profile in self.dsh_profile_patches() {
                     let text = read(&profile)?;
@@ -683,7 +767,14 @@ impl Environment {
         let instruction_paths: Vec<PathBuf> = if remove {
             self.instruction_files(id, loc)
         } else {
-            self.instructions_path(id, loc).into_iter().collect()
+            let primary = self.instructions_path(id, loc);
+            for file in self.instruction_files(id, loc).into_iter().take_while(|file| Some(file) != primary.as_ref()) {
+                if file.is_file() && is_only_block(&file) {
+                    let before = read(&file)?;
+                    planned.push(planned_file(file, true, before, None));
+                }
+            }
+            primary.into_iter().collect()
         };
         for file in instruction_paths {
             let existed = file.exists();
@@ -920,7 +1011,7 @@ impl Environment {
         }
         Ok((notes, planned))
     }
-    /// What a person should know after installing one of upstream 61e16218's agents.
+    /// What a person should know after installing. @param id: target id. @param loc: install location. @param file: the config file.
     fn install_notes(&self, id: &str, loc: Location, file: &Path) -> Vec<String> {
         let local = loc == Location::Local;
         let shown = file.display();
@@ -932,24 +1023,40 @@ impl Environment {
             "grok" => ("Start a new Grok session, or press r in /mcps, to pick up the MCP server.", local.then(|| format!("Grok applies {shown} only in a trusted folder: run /hooks-trust there, or start grok with --trust."))),
             "kimi" => ("Start a new Kimi Code session: a server added mid-session only joins later ones.", local.then(|| format!("Kimi Code runs {shown} only in a trusted folder: trust this folder when Kimi Code asks."))),
             "qoder" => ("This sets up the Qoder CLI. In the Qoder IDE, add the server under Settings > MCP.", local.then(|| format!("Qoder loads {shown} only in a trusted folder."))),
+            "devin" => ("Start a new Devin session to pick up the MCP server.", None),
+            "zed" => ("Zed starts the server when it reads its settings: check for a green dot under Settings > AI > MCP Servers.", None),
+            "cline" => ("This sets up the Cline CLI. In an editor, add the server under MCP Servers > Configure.", None),
+            "kilo" => ("Start a new Kilo session to pick up the MCP server.", None),
+            "amp" => ("Start a new Amp session to pick up the MCP server.", local.then(|| "Amp runs a project's server only after `amp mcp approve codegraphV`.".into())),
+            "goose" => ("Start a new goose session to pick up the extension.", None),
+            "crush" => ("Restart Crush to pick up the MCP server.", None),
             "pi" => ("Run /reload in Pi, or restart it, to pick up the MCP server.", local.then(|| format!("Pi reads {shown} only after you trust this project."))),
             _ => ("", None),
         };
         (!always.is_empty()).then(|| always.to_owned()).into_iter().chain(trusted).collect()
     }
-    /// Every path this target may have written its instructions block to. Claude uses
-    /// AGENTS.md only while no CLAUDE.md exists; removal must still find a block the user has
-    /// since shadowed by creating one (A34/A35).
+    /// Every path this target may have written its instructions block to: which one it uses depends on the files the user has at the time (A34/A35).
+    /// For opencode, Kilo, Amp and Pi, in the order they look: each reads only the first file there is. @param id: target id. @param loc: install location.
     fn instruction_files(&self, id: &str, loc: Location) -> Vec<PathBuf> {
-        let primary = self.instructions_path(id, loc);
-        if id == "claude" && loc == Location::Local {
-            let mut files = vec![self.project.join("AGENTS.md")];
-            files.extend(primary);
-            files.sort();
-            files.dedup();
-            files
-        } else {
-            primary.into_iter().collect()
+        let claude = || self.home.join(".claude/CLAUDE.md");
+        match (id, loc) {
+            ("opencode", Location::Global) => vec![self.xdg().join("opencode/AGENTS.md"), claude()],
+            ("kilo", Location::Global) => vec![self.xdg().join("kilo/AGENTS.md"), claude()],
+            ("opencode" | "kilo", Location::Local) => ["AGENTS.md", "CLAUDE.md"].map(|name| self.project.join(name)).into(),
+            ("amp", Location::Local) => ["AGENTS.md", "AGENT.md", "CLAUDE.md"].map(|name| self.project.join(name)).into(),
+            ("amp" | "pi", _) => {
+                let dir = if loc == Location::Global { self.agent_dir(id, loc).unwrap() } else { self.project.clone() };
+                let names: &[&str] = if id == "amp" { &["AGENTS.md"] } else { &["AGENTS.override.md", "AGENTS.md", "CLAUDE.md"] };
+                names.iter().map(|name| dir.join(name)).collect()
+            }
+            ("claude", Location::Local) => {
+                let mut files = vec![self.project.join("AGENTS.md")];
+                files.extend(self.instructions_path(id, loc));
+                files.sort();
+                files.dedup();
+                files
+            }
+            _ => self.instructions_path(id, loc).into_iter().collect(),
         }
     }
     /// Ownership is the marker on the first line only: a user's file that merely quotes
@@ -978,10 +1085,16 @@ impl Environment {
         )
     }
 }
+/// Whether `file` holds nothing but the instructions block the installer wrote: such an AGENTS.md hides the CLAUDE.md its user has written since.
+/// @param file: a rules file.
+fn is_only_block(file: &Path) -> bool {
+    read(file).is_ok_and(|text| markers::strip_preserving(&text, CODEGRAPHV.start, CODEGRAPHV.end) == Some(None))
+}
+/// @param file: a planned change. @param remove: an uninstall.
 fn action_for(file: &transaction::PlannedFile, remove: bool) -> &'static str {
     if file.after == file.before {
         if file.before.is_some() { "unchanged" } else { "not-found" }
-    } else if remove {
+    } else if remove || file.after.is_none() {
         "removed"
     } else if file.before.is_some() {
         "updated"
@@ -1027,6 +1140,15 @@ fn ts_string_escape(path: &str) -> String {
     out
 }
 /// The launch arguments of an MCP entry.
+/// goose keys an extension by its name in lower case. @param brand: whose extension it is.
+fn goose_key(brand: &Brand) -> String {
+    brand.server.to_ascii_lowercase()
+}
+/// `after`, or `None` when an edit left nothing in a file that had something, which deletes it.
+/// @param after: the edited text. @param before: the text it was.
+fn without_blank(after: String, before: &str) -> Option<String> {
+    (!after.trim().is_empty() || before.trim().is_empty()).then_some(after)
+}
 fn mcp_args(entry: &Value) -> Vec<String> {
     entry["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned)).collect()
 }
@@ -1078,9 +1200,13 @@ fn qwen_allow_rule(text: &str, brand: &Brand, remove: bool, options: InstallOpti
     let path: &[&str] = if only_allow { &["permissions"] } else { &["permissions", "allow"] };
     edit::json(text, path, None)
 }
+/// Where the server entry sits in a JSON config. @param id: target id. @param server: the server's name.
 fn config_keys<'a>(id: &str, server: &'a str) -> Vec<&'a str> {
     match id {
         "opencode" => vec!["mcp", "servers", server],
+        "kilo" => vec!["mcp", server],
+        "zed" => vec!["context_servers", server],
+        "amp" => vec!["amp.mcpServers", server],
         "copilot-vscode" | "copilot-jetbrains" => vec!["servers", server],
         _ => vec!["mcpServers", server],
     }
