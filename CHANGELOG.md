@@ -215,8 +215,14 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and not once per reference, and one pattern serves all names. Best of three
   on 4 cores, v0.0.16 and now: Koa 0.33 s and 0.27 s, Express 0.43 s and 0.39 s,
   Rich 0.72 s and 0.50 s, Redux Toolkit 0.70 s and 0.47 s, Zod 2.96 s and
-  2.18 s, Caddy 3.98 s and 2.30 s, webpack 68 s and 57 s. Several workers take more
-  memory than one: Caddy 311 MB and 424 MB, webpack 2,225 MB and 2,102 MB.
+  2.18 s, Caddy 3.98 s and 2.30 s, webpack 68 s and 57 s.
+- On Linux an index run and the MCP server take less memory. The allocator asked
+  for pages of 2 MB, and one byte in such a page takes all of it. It takes the
+  pages it uses now; the time is the same. Peak of an index run, v0.0.16 and now,
+  several workers included: Express 100 MB and 94 MB, Koa 89 MB and 70 MB, Mocha
+  157 MB and 132 MB, RxJS 129 MB and 91 MB, Rich 141 MB and 110 MB, Zod 298 MB
+  and 277 MB, Effect 711 MB and 531 MB; Caddy 312 MB and 317 MB, Fastify 194 MB
+  and 211 MB.
 - An answer is meant to be enough, so that an agent need not ask again for what
   was cut, or for all of it because the answer did not fit its client:
   - `explore` finishes the bodies it cut with the room the answer has left. A
