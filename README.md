@@ -14,7 +14,11 @@ Current release: **v0.0.16** (14 December 2026). Its release archives are x64 on
 Windows x64, macOS x64 (Intel) and Linux x64. From the next release, archives cover
 Windows, macOS and Linux in both x64 and arm64 (see [Install](#install)).
 
-Windows · macOS · Linux · MIT
+<a href="https://github.com/UntaDotMy/codegraphV/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/UntaDotMy/codegraphV?label=release"></a>
+<a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/github/license/UntaDotMy/codegraphV"></a>
+<a href="CONTRIBUTORS.md"><img alt="50 contributors" src="https://img.shields.io/badge/contributors-50-blue"></a>
+
+Windows · macOS · Linux
 
 </div>
 
@@ -642,7 +646,15 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Security reporting and supported version
 
 ### Contributors
 
-[UntaDotMy](https://github.com/UntaDotMy) and [Qwertyysl](https://github.com/Qwertyysl), on the work of [colbymchenry](https://github.com/colbymchenry) and the 47 others who built the original CodeGraph. [CONTRIBUTORS.md](CONTRIBUTORS.md) names everyone. An issue that proves right counts as much as a merged pull request.
+<table>
+  <tr>
+    <td align="center"><a href="https://github.com/UntaDotMy"><img src="https://avatars.githubusercontent.com/u/42847931?s=192" width="96" height="96" alt=""><br><b>UntaDotMy</b></a><br><sub>Owner and maintainer</sub></td>
+    <td align="center"><a href="https://github.com/Qwertyysl"><img src="https://avatars.githubusercontent.com/u/60127160?s=192" width="96" height="96" alt=""><br><b>Qwertyysl</b></a><br><sub>Pull requests</sub></td>
+    <td align="center"><a href="https://github.com/colbymchenry"><img src="https://avatars.githubusercontent.com/u/18431132?s=192" width="96" height="96" alt=""><br><b>colbymchenry</b></a><br><sub>The original CodeGraph</sub></td>
+  </tr>
+</table>
+
+[CONTRIBUTORS.md](CONTRIBUTORS.md) says what each did and names the 47 others who built the original CodeGraph. An issue that proves right counts as much as a merged pull request.
 
 ## License
 
