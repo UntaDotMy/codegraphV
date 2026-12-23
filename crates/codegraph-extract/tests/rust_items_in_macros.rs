@@ -152,3 +152,57 @@ fn a_macro_inside_a_method_body_is_left_alone() {
     let fns = names_in(source, "function");
     assert!(!fns.contains(&"hidden".to_string()), "functions: {fns:?}");
 }
+
+/// The nodes that name something a program can call or use, in the order of the file, as `kind name line`.
+fn declared(source: &str) -> Vec<String> {
+    let result = extract_source("src/pin.rs", source, Language::Rust).expect("extract");
+    let is_shown = |kind: &str| matches!(kind, "function" | "method" | "struct" | "enum" | "trait");
+    let mut nodes: Vec<_> = result.nodes.into_iter().filter(|n| is_shown(n.kind.as_str())).collect();
+    nodes.sort_by_key(|n| (n.start_line, n.start_column));
+    nodes.iter().map(|n| format!("{} {} {}", n.kind.as_str(), n.name, n.start_line)).collect()
+}
+
+/// Items stand in a macro's braces in more ways than one after the other: in a trait, before what is no item, and in groups behind conditions or labels.
+#[test]
+fn items_are_found_wherever_a_macro_holds_them() {
+    for (source, expected) in [
+        ("pub trait Io {\n    cfg_net! {\n        fn local(&self) -> u8;\n    }\n}\n", vec!["trait Io 1", "method local 3"]),
+        ("feature! {\n    pub fn on() {}\n    , rest\n}\n", vec!["function on 2"]),
+        (
+            "cfg_if::cfg_if! {\n    if #[cfg(unix)] {\n        pub fn open() {}\n    } else {\n        pub fn open() {}\n        pub struct Handle;\n    }\n}\n",
+            vec!["function open 3", "function open 5", "struct Handle 6"],
+        ),
+        ("cfg_select! {\n    unix => {\n        pub fn open() {}\n    }\n    _ => {\n        pub fn close() {}\n    }\n}\n", vec!["function open 3", "function close 6"]),
+    ] {
+        assert_eq!(declared(source), expected, "{source}");
+    }
+}
+
+/// A macro of the same file that names an item after a word in its call declares it there; what it names itself and what a macro of another file makes have no place to stand.
+#[test]
+fn what_a_files_own_macro_declares_stands_at_its_call() {
+    let handler = "macro_rules! handler {\n    ($name:ident, $kind:ident) => {\n        pub fn $name() -> $crate::Route {\n            $crate::on($kind)\n        }\n    };\n}\n\nhandler!(get, GET);\nhandler!(post, POST);\n";
+    assert_eq!(declared(handler), ["function get 9", "function post 10"]);
+    let within = "pub struct Route;\nmacro_rules! chained {\n    ($name:ident) => {\n        pub fn $name(self) -> Self { self }\n    };\n}\nimpl Route {\n    chained!(get);\n}\n";
+    assert_eq!(declared(within), ["struct Route 1", "method get 8"]);
+    let own_words = "macro_rules! make {\n    () => {\n        pub fn made() {}\n    };\n}\nmake!();\n";
+    assert_eq!(declared(own_words), Vec::<String>::new());
+    assert_eq!(declared("elsewhere!(get, GET);\n"), Vec::<String>::new());
+}
+
+/// Every file of the library that comes with the program is read to its end, also where it is written as only the library may be (`final fn`, `pub impl(self) trait`).
+#[test]
+fn the_packed_library_is_read_whole() {
+    use codegraph_extract::rust::{lex, library, parse};
+    let files = library::files();
+    assert!(files.len() > 500, "{} files", files.len());
+    for (_, root) in library::ROOTS {
+        assert!(files.iter().any(|(path, _)| path == root), "{root}");
+    }
+    let is_cut = |text: &std::sync::Arc<str>| {
+        let tokens = std::sync::Arc::new(lex::mended(text, 0));
+        parse::parse(&tokens, tokens.run(), parse::Read::Items, true).fault != lex::NONE
+    };
+    let cut: Vec<&str> = files.iter().filter(|(_, text)| is_cut(text)).map(|(path, _)| path.as_str()).collect();
+    assert!(cut.is_empty(), "{cut:?}");
+}

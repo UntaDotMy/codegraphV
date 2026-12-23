@@ -207,17 +207,18 @@ impl ReferenceResolver {
     }
 
     /// The references whose answer moved with the names a sync changed: their edges and the rows of the failed ones. Each that could read one of the names is asked again, and nothing is written; what the parameter-flow pass settled stays, for that pass runs last and decides it anew.
+    /// What an import, a base class or a trait names is asked about too in the languages where another module can hand the name on and nothing else follows that: a script's importers are reopened before.
     /// @param moved: hashes of the names; @param touched: the files the sync touched and those that imported one of them, or nothing if any file can see their names.
     pub fn references_answered_anew(&self, moved: &HashSet<u64>, touched: Option<Vec<String>>) -> DbResult<Moved> {
         let reach = touched.map(|touched| self.importing(touched)).transpose()?;
         let readers = crate::moved::Readers::new(&self.ctx, self.store.get_file_languages()?, moved, &reach);
         let mut found = Moved::default();
         for files in readers.files().chunks(ASKED_FILES) {
-            // @param kind: what a reference stands for.
-            let is_asked = |kind: EdgeKind| !matches!(kind, EdgeKind::Imports | EdgeKind::Exports | EdgeKind::Extends | EdgeKind::Implements);
+            // @param kind: what a reference stands for; @param language: its file's language.
+            let is_asked = |kind: EdgeKind, language: Language| matches!(language, Language::Rust | Language::Python) || !matches!(kind, EdgeKind::Imports | EdgeKind::Exports | EdgeKind::Extends | EdgeKind::Implements);
             let mut bound: IndexMap<Asked, Vec<ResolutionEdge>> = IndexMap::new();
             for edge in self.store.get_resolution_edges_from_files(None, files)? {
-                if !is_asked(edge.edge.kind) || is_flow_edge(edge.edge.metadata.as_ref()) || !readers.reads(&edge.source_file_path, edge.edge.line.unwrap_or(0)) {
+                if !is_asked(edge.edge.kind, edge.source_language) || is_flow_edge(edge.edge.metadata.as_ref()) || !readers.reads(&edge.source_file_path, edge.edge.line.unwrap_or(0)) {
                     continue;
                 }
                 if let Some(r) = resurrect_ref_from_dropped_edge(&edge.edge, &edge.source_file_path, edge.source_language) {
@@ -232,7 +233,7 @@ impl ReferenceResolver {
                 .collect();
             refs.extend(self.store.get_failed_references_by_files(files)?.into_iter().filter(|r| !is_flow_row(r.candidates.as_deref())).filter(|r| {
                 let ReferenceKind::Edge(kind) = r.reference_kind else { return true };
-                is_asked(kind) && r.file_path.as_ref().is_some_and(|path| readers.reads(path, r.line))
+                r.language.is_some_and(|language| is_asked(kind, language)) && r.file_path.as_ref().is_some_and(|path| readers.reads(path, r.line))
             }));
             refs.sort_by(|a, b| (&a.file_path, a.line, a.column).cmp(&(&b.file_path, b.line, b.column)));
             found.asked += refs.len();

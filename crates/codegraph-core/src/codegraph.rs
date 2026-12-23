@@ -584,7 +584,7 @@ impl CodeGraph {
             self.store.begin_bulk_parse_load()?;
         }
         let indexed = self.orchestrator.index_all(reborrow(on_progress), signal, options.verbose);
-        let tables = self.orchestrator.tables.take();
+        let (tables, library) = (self.orchestrator.tables.take(), self.orchestrator.library.take());
         if fresh_db {
             let t = Instant::now();
             self.store.end_bulk_parse_load()?;
@@ -611,6 +611,7 @@ impl CodeGraph {
             let parsed = self.resolver().context().parsed();
             parsed.scripts.hand_on(scripts);
             parsed.python.hand_on(python);
+            parsed.rust.hand_on(library);
             if timings() {
                 eprintln!("[phase-timing] resolver-reinit: {}ms", t.elapsed().as_millis());
             }

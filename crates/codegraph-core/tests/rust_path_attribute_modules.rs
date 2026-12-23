@@ -4,9 +4,9 @@
 //! so `use super::*` brings in that module's items, private ones included, and
 //! `crate::` is the declaring file's crate. The path is read from the
 //! declaring file's directory, or from an inline module's own directory. A
-//! module whose cfg alternatives each name a file, or whose path a `cfg_attr`
-//! sets, stays unread. A name only one of a module's cfg alternatives holds is
-//! that one's; a name two of them hold depends on the build. A file several
+//! module whose path a `cfg_attr` sets stays unread. A name only one of a
+//! module's cfg alternatives holds is that one's; a name two of them hold is
+//! the one's that a build for 64-bit Linux has. A file several
 //! declarations load is each one's from its own side, and an example the
 //! manifest places at a path of its own is its own crate's root.
 use codegraph_core::CodeGraph;
@@ -242,18 +242,18 @@ fn shared_helper_dotdot_folder_and_example_root() {
 }
 
 #[test]
-fn a_name_two_cfg_alternatives_hold_and_cfg_attr_stay_unread() {
+fn a_name_two_cfg_alternatives_hold_is_the_linux_builds_and_cfg_attr_stays_unread() {
     let f = index(&workspace());
     let mut c = Checks::default();
     c.is(
         "cfg alternatives name a file each",
         calls_of(&f.cg, "crates/core/src/platform.rs", "via_imp"),
-        &[],
+        &["function open_impl crates/core/src/platform/unix_impl.rs:1"],
     );
     c.is(
         "a name both cfg alternatives hold is the build's choice",
         calls_of(&f.cg, "crates/core/src/process/mod.rs", "via_either"),
-        &[],
+        &["function on_each crates/core/src/process/unix/mod.rs:5"],
     );
     c.is(
         "a cfg_attr sets the path",

@@ -3,7 +3,7 @@ version = 1
 generated = "2026-12-18"
 base_commit = "413682be1d5c89027d09d18ee38288d30ee31566"
 scope = "docs/**/*.md"
-document_count = 79
+document_count = 80
 status_values = ["current", "reference", "historical", "needs-review", "deprecated"]
 owner_values = ["documentation", "engineering", "testing", "design", "release", "security", "devops"]
 
@@ -63,6 +63,7 @@ documents = [
   { path = "docs/design/native-extraction-kernel.md", category = "design", owner = "engineering", reviewer = "documentation", status = "needs-review", review_cadence_days = 30, last_reviewed = "", next_review = "2027-01-17" },
   { path = "docs/design/php-kernel-port-checklist.md", category = "design", owner = "engineering", reviewer = "documentation", status = "reference", review_cadence_days = 90, last_reviewed = "", next_review = "2027-03-18" },
   { path = "docs/design/python-types.md", category = "design", owner = "engineering", reviewer = "documentation", status = "reference", review_cadence_days = 90, last_reviewed = "2026-12-23", next_review = "2027-03-23" },
+  { path = "docs/design/rust-types.md", category = "design", owner = "engineering", reviewer = "documentation", status = "reference", review_cadence_days = 90, last_reviewed = "2026-12-23", next_review = "2027-03-23" },
   { path = "docs/design/r-kernel-port-checklist.md", category = "design", owner = "engineering", reviewer = "documentation", status = "needs-review", review_cadence_days = 30, last_reviewed = "", next_review = "2027-01-17" },
   { path = "docs/design/ruby-kernel-port-checklist.md", category = "design", owner = "engineering", reviewer = "documentation", status = "reference", review_cadence_days = 90, last_reviewed = "", next_review = "2027-03-18" },
   { path = "docs/design/rust-kernel-migration-plan.md", category = "design", owner = "engineering", reviewer = "documentation", status = "needs-review", review_cadence_days = 30, last_reviewed = "", next_review = "2027-01-17" },

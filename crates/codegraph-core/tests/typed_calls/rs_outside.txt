@@ -1,0 +1,99 @@
+-- Cargo.toml --
+[package]
+name = "outside"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+missing = []
+-- src/lib.rs --
+use std::collections::VecDeque;
+use std::io::{self, Read, Write};
+
+/// Its methods have the names of the library's.
+pub struct Queue {
+    items: VecDeque<u8>,
+}
+
+impl Queue {
+    pub fn push(&mut self, item: u8) {
+        self.items.push_back(item);
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn clear(&mut self) {
+        self.items.clear();
+    }
+
+    pub fn next(&mut self) -> Option<u8> {
+        self.items.pop_front()
+    }
+
+    pub fn flush(&mut self) {
+        while self.next().is_some() {} //> Queue::next
+    }
+}
+
+pub fn new() -> Vec<u8> {
+    Vec::new()
+}
+
+/// None of these is the queue's.
+pub fn library(list: &mut Vec<u8>, text: &str) -> usize {
+    list.push(1);
+    list.clear();
+    text.chars().next();
+    let made = String::new();
+    made.len() + list.len()
+}
+
+/// A reader that counts what goes through it.
+pub struct Counted<R> {
+    inner: R,
+    count: usize,
+}
+
+impl<R: Read> Read for Counted<R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(into)?;
+        self.count += n;
+        Ok(n)
+    }
+}
+
+impl<W: Write> Write for Counted<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.inner.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+pub fn through(queue: &mut Queue) -> io::Result<()> {
+    let mut reader = Counted { inner: io::stdin(), count: 0 }; //> Counted
+    let mut into = [0; 8];
+    reader.read(&mut into)?; //> Counted::read
+    reader.read_exact(&mut into)?;
+    let mut out = Counted { inner: Vec::new(), count: 0 }; //> Counted
+    out.write_all(&into)?;
+    out.flush()?; //> Counted::flush
+    out.inner.flush()?;
+    io::stdout().flush()?;
+    queue.flush(); //> Queue::flush
+    Ok(())
+}
+
+#[cfg(feature = "missing")]
+mod unknown {
+    /// What is not known is not guessed.
+    pub fn unknown(thing: missing::Thing) {
+        thing.push(1);
+        thing.queue().len();
+        super::new().push(1); //> new
+    }
+}

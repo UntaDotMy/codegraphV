@@ -1,6 +1,8 @@
-//! What the types of TypeScript, JavaScript and Python say a call reaches, asked of whole small projects: `typed_calls/*.txt` holds one each, its files under `-- name --` lines.
-//! `//>`, or `#>` in Python, at the end of a line names all that the calls of that line reach in the project, `file/name` where the name alone is not enough; a line without it reaches nothing. The marks were compared with the answers of TypeScript's own checker and of Pyright.
+//! What the types of TypeScript, JavaScript, Python and Rust say a call reaches, asked of whole small projects: `typed_calls/*.txt` holds one each, its files under `-- name --` lines.
+//! `//>`, or `#>` in Python, at the end of a line names all that the calls of that line reach in the project, `file/name` where the name alone is not enough; a line without it reaches nothing. The marks were compared with the answers of TypeScript's own checker, of Pyright and of rust-analyzer.
+//! What no call says but the index adds, such as the way from a trait's method to those that implement it, is left out.
 use codegraph_core::CodeGraph;
+use codegraph_types::Provenance;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -42,7 +44,7 @@ fn answered(root: &Path, marks: &Calls) -> Calls {
     let mut found: BTreeMap<(String, u32), BTreeSet<(String, String)>> = BTreeMap::new();
     for node in cg.store().get_all_nodes().unwrap() {
         for edge in cg.get_outgoing_edges(&node.id).unwrap() {
-            if matches!(edge.kind.as_str(), "calls" | "instantiates") {
+            if matches!(edge.kind.as_str(), "calls" | "instantiates") && edge.provenance != Some(Provenance::Heuristic) {
                 let target = cg.get_node(&edge.target).unwrap().unwrap();
                 let line = edge.line.expect("a call has a line");
                 found.entry((node.file_path.clone(), line)).or_default().insert((target.qualified_name, target.file_path));

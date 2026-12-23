@@ -6,8 +6,9 @@
 //! Most red tests run the same site in two projects: `N` declares the namesake, `C` does not. `C`
 //! must show `by=instance-method`, which proves the fixture reaches the route, so a red result on `N`
 //! is the namesake. The guards pin the cases that must stay blocked: a project name the file really
-//! sees (declared, imported, globbed, read through a field of another file, or behind a `use super::*`)
-//! and an unresolvable or dependency glob.
+//! sees (declared, imported, globbed, read through a field of another file, or behind a `use super::*`).
+//! Nothing of such a type has the std methods, so what is called on their result is nothing's. A name
+//! that a file does not bring in itself is std's, also beside a `*` that cannot be followed.
 use codegraph_core::CodeGraph;
 use codegraph_types::{EdgeKind, NodeKind};
 use std::fs;
@@ -165,9 +166,9 @@ fn a_glob_holding_the_project_option_stays_blocked() {
     }
 }
 
-/// Guard: a glob the walk cannot resolve may bring the project's `Option`, so the site stays blocked.
+/// A glob that leads nowhere brings no `Option`, so the one every file has is meant.
 #[test]
-fn an_unresolvable_glob_keeps_the_project_option_blocked() {
+fn an_unresolvable_glob_leaves_the_std_option() {
     let fx = index(&[
         ("src/lib.rs", "pub mod link;\npub mod shadow;\npub mod unknown;\n"),
         ("src/link.rs", LINK),
@@ -179,7 +180,7 @@ fn an_unresolvable_glob_keeps_the_project_option_blocked() {
     ]);
     for function in ["unknown_else", "unknown_try"] {
         let calls = typed_calls_of(&fx.cg, "src/unknown.rs", function);
-        assert!(!typed_relay_call(&calls), "{function}: {calls:?}");
+        assert!(typed_relay_call(&calls), "{function}: {calls:?}");
     }
 }
 
@@ -221,9 +222,9 @@ fn a_field_typed_with_the_project_option_stays_blocked() {
     assert!(!typed_relay_call(&calls), "{calls:?}");
 }
 
-/// Guard: a glob from a declared dependency may bring the project's `Option`, so the site stays blocked.
+/// A glob from a dependency does not bring the project's `Option`, so the one every file has is meant.
 #[test]
-fn a_dependency_glob_keeps_the_project_option_blocked() {
+fn a_dependency_glob_leaves_the_std_option() {
     let fx = index(&[
         ("Cargo.toml", "[package]\nname = \"q\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nsome_dep = \"1\"\n"),
         ("src/lib.rs", "pub mod link;\npub mod shadow;\npub mod site_out;\n"),
@@ -236,7 +237,7 @@ fn a_dependency_glob_keeps_the_project_option_blocked() {
     ]);
     for function in ["out_else", "out_try"] {
         let calls = typed_calls_of(&fx.cg, "src/site_out.rs", function);
-        assert!(!typed_relay_call(&calls), "{function}: {calls:?}");
+        assert!(typed_relay_call(&calls), "{function}: {calls:?}");
     }
 }
 
@@ -538,9 +539,9 @@ fn std_refcell_borrow_stays_std_beside_a_refcell() {
     assert!(typed_relay_call(&calls), "{calls:?}");
 }
 
-/// Guard: a `Mutex` imported from a dependency is not the std one, so beside a project `Mutex` it stays blocked.
+/// A `Mutex` imported from a dependency is not the project's: what its methods give has to do with the `Relay` in it, the only type here with the method.
 #[test]
-fn a_dependency_mutex_stays_blocked_beside_a_project_mutex() {
+fn a_dependency_mutex_gives_what_it_holds_beside_a_project_mutex() {
     let fx = index(&[
         ("Cargo.toml", "[package]\nname = \"q\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nsome_dep = \"1\"\n"),
         ("src/lib.rs", "pub mod cells_dep;\npub mod link;\npub mod shadow;\n"),
@@ -552,7 +553,7 @@ fn a_dependency_mutex_stays_blocked_beside_a_project_mutex() {
         ),
     ]);
     let calls = typed_calls_of(&fx.cg, "src/cells_dep.rs", "dep_mutex_lock");
-    assert!(!typed_relay_call(&calls), "{calls:?}");
+    assert!(typed_relay_call(&calls), "{calls:?}");
 }
 
 /// Guard: a body-level `use std::option::Option;` does not change the parameter's type, which is read at
@@ -720,10 +721,9 @@ fn an_annotated_project_option_local_stays_blocked() {
     }
 }
 
-/// Guard: a dependency's `Option` (`some_dep::Option`) is not the std one, so the site stays blocked beside a
-/// project `Option`. Each call must be linked (so the guard is not vacuous) and not by the typed route.
+/// A dependency's `Option` (`some_dep::Option`) is not the project's: what its methods, `?`, `.await` and `for` give has to do with the `Relay` in it.
 #[test]
-fn a_dependency_option_stays_blocked_beside_a_project_option() {
+fn a_dependency_option_gives_what_it_holds_beside_a_project_option() {
     let fx = index(&[
         ("Cargo.toml", "[package]\nname = \"q\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nsome_dep = \"1\"\n"),
         ("src/lib.rs", "pub mod dep_site;\npub mod link;\npub mod shadow;\n"),
@@ -731,13 +731,12 @@ fn a_dependency_option_stays_blocked_beside_a_project_option() {
         ("src/shadow.rs", OPTION_ENUM),
         (
             "src/dep_site.rs",
-            "use crate::link::Relay;\n\npub fn dep_else(o: some_dep::Option<Relay>, line: &str) -> bool {\n    o.unwrap_or_else(|| Relay).from_daemon(line)\n}\n\npub fn dep_try(o: some_dep::Option<Relay>, line: &str) -> Option<bool> {\n    Some(o.as_ref()?.from_daemon(line))\n}\n",
+            "use crate::link::Relay;\n\npub fn dep_else(o: some_dep::Option<Relay>, line: &str) -> bool {\n    o.unwrap_or_else(|| Relay).from_daemon(line)\n}\n\npub fn dep_try(o: some_dep::Option<Relay>, line: &str) -> Option<bool> {\n    Some(o.as_ref()?.from_daemon(line))\n}\n\npub fn dep_direct(o: some_dep::Option<Relay>, line: &str) -> Option<bool> {\n    Some(o?.from_daemon(line))\n}\n\npub async fn dep_await(t: some_dep::Task<Relay>, line: &str) -> bool {\n    t.await.from_daemon(line)\n}\n\npub fn dep_loop(all: some_dep::List<Relay>, line: &str) -> bool {\n    for one in all {\n        return one.from_daemon(line);\n    }\n    false\n}\n",
         ),
     ]);
-    for function in ["dep_else", "dep_try"] {
+    for function in ["dep_else", "dep_try", "dep_direct", "dep_await", "dep_loop"] {
         let calls = typed_calls_of(&fx.cg, "src/dep_site.rs", function);
-        assert!(calls.iter().any(|c| c.contains("Relay::from_daemon")), "{function} is not linked: {calls:?}");
-        assert!(!typed_relay_call(&calls), "{function}: {calls:?}");
+        assert!(typed_relay_call(&calls), "{function}: {calls:?}");
     }
 }
 
@@ -756,8 +755,7 @@ fn a_trailing_module_import_still_blocks_the_project_option() {
     ]);
     for function in ["trailing_else", "trailing_try"] {
         let calls = typed_calls_of(&fx.cg, "src/trailing.rs", function);
-        assert!(calls.iter().any(|c| c.contains("Relay::from_daemon")), "{function} is not linked: {calls:?}");
-        assert!(!typed_relay_call(&calls), "{function}: {calls:?}");
+        assert!(!calls.iter().any(|c| c.contains("Relay::from_daemon")), "{function}: {calls:?}");
     }
 }
 
@@ -849,8 +847,7 @@ fn a_prelude_re_export_still_blocks_the_project_option() {
     ]);
     for function in ["prelude_else", "prelude_try"] {
         let calls = typed_calls_of(&fx.cg, "src/site_prelude.rs", function);
-        assert!(calls.iter().any(|c| c.contains("Relay::from_daemon")), "{function} is not linked: {calls:?}");
-        assert!(!typed_relay_call(&calls), "{function}: {calls:?}");
+        assert!(!calls.iter().any(|c| c.contains("Relay::from_daemon")), "{function}: {calls:?}");
     }
 }
 
@@ -869,7 +866,6 @@ fn a_block_scoped_trailing_import_still_blocks_the_project_option() {
     ]);
     for function in ["block_else", "block_try"] {
         let calls = typed_calls_of(&fx.cg, "src/site_block.rs", function);
-        assert!(calls.iter().any(|c| c.contains("Relay::from_daemon")), "{function} is not linked: {calls:?}");
-        assert!(!typed_relay_call(&calls), "{function}: {calls:?}");
+        assert!(!calls.iter().any(|c| c.contains("Relay::from_daemon")), "{function}: {calls:?}");
     }
 }

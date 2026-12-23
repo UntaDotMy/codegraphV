@@ -1,0 +1,104 @@
+-- Cargo.toml --
+[package]
+name = "methods"
+version = "0.1.0"
+edition = "2021"
+-- src/lib.rs --
+use std::ops::{Deref, DerefMut};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+pub struct Engine {
+    pub speed: u32,
+    parts: Vec<Part>,
+}
+
+#[derive(Clone, Default)]
+pub struct Part {
+    pub name: String,
+}
+
+impl Part {
+    pub fn new(name: &str) -> Self {
+        Self { name: name.to_string() } //> Part
+    }
+
+    pub fn len(&self) -> usize {
+        self.name.len()
+    }
+
+    fn renamed(mut self, name: &str) -> Part {
+        self.name = name.into();
+        self
+    }
+}
+
+impl Engine {
+    pub fn new() -> Engine {
+        Engine { speed: 0, parts: Vec::new() } //> Engine
+    }
+
+    pub fn start(&mut self) -> &mut Self {
+        self.speed += 1;
+        self
+    }
+
+    pub fn first(&self) -> Option<&Part> {
+        self.parts.first()
+    }
+
+    pub fn push(&mut self, part: Part) {
+        self.parts.push(part);
+    }
+
+    pub fn len(&self) -> usize {
+        self.parts.len() + self.parts[0].len() //> Part::len
+    }
+}
+
+/// Its methods are those of the engine it holds, save where it has its own.
+pub struct Car {
+    engine: Engine,
+}
+
+impl Deref for Car {
+    type Target = Engine;
+    fn deref(&self) -> &Engine {
+        &self.engine
+    }
+}
+
+impl DerefMut for Car {
+    fn deref_mut(&mut self) -> &mut Engine {
+        &mut self.engine
+    }
+}
+
+impl Car {
+    pub fn start(&mut self) {
+        self.engine.start(); //> Engine::start
+    }
+}
+
+pub fn drive(car: &mut Car) -> usize {
+    car.start(); //> Car::start
+    car.push(Part::new("wheel")); //> Engine::push Part::new
+    car.first().map(|part| part.len()); //> Engine::first Part::len
+    let first = car.first().map_or(0, Part::len); //> Engine::first
+    first + car.len() //> Engine::len
+}
+
+pub fn shared(engine: Arc<Mutex<Engine>>, part: Rc<Part>, boxed: Box<Part>) -> usize {
+    engine.lock().unwrap().start().start(); //> Engine::start
+    let copy = part.clone();
+    let own = Part::clone(&part);
+    copy.len() + own.renamed("x").len() + boxed.len() //> Part::len Part::renamed
+}
+
+pub fn chained() -> usize {
+    let mut engine = Engine::new(); //> Engine::new
+    engine.start().push(Part::default()); //> Engine::start Engine::push
+    let [first, ..] = [Part::new("a"), Part::new("b")]; //> Part::new
+    let (one, two) = (first.clone(), &engine);
+    one.len() + two.len() //> Part::len Engine::len
+}

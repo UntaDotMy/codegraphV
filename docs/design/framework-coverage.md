@@ -29,8 +29,8 @@ to write. That is why "add a router" is a small, self-contained job.
 ---
 
 A framework's resolver also has rules for plain names, such as Django's for a class whose name ends in `View` or `Form`.
-In Python the code's types answer a call before those rules, which are asked only where the types cannot say
-([python-types.md](python-types.md)); in every other language a framework's rule comes first.
+In Python and Rust the code's types answer a call before those rules, which are asked only where the types cannot say
+([python-types.md](python-types.md), [rust-types.md](rust-types.md)); in every other language a framework's rule comes first.
 
 ## Routers — routes AND navigation (done)
 

@@ -53,6 +53,7 @@ use crate::textutil as util;
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
+use crate::rust::made::{FileMacros, Item, Made};
 use crate::ts::Node;
 
 const MAX_VALUE_REF_NODES: usize = 20_000;
@@ -137,6 +138,8 @@ pub struct Walker<'t> {
     value_scopes: Vec<ValueScope<'t>>,
     /// This file's named struct and union fields, by name.
     fs_fields: HashMap<String, Vec<u32>>,
+    /// The macros this file declares, read when one is first called where items stand.
+    own_macros: Option<Option<FileMacros>>,
 }
 
 /// Walk `source` as written, for the stack-budget tests; an index goes through [`extract_with_text`], with the item-position macros blanked. @param file_path: the file. @param source: its text.
@@ -175,6 +178,7 @@ pub(crate) fn extract_with_text(file_path: &str, parse_text: &str, source: &str)
         fs_value_counts: HashMap::new(),
         value_scopes: Vec::new(),
         fs_fields: HashMap::new(),
+        own_macros: None,
     };
 
     let line_count = source.bytes().filter(|b| *b == b'\n').count() as u32 + 1;
@@ -234,9 +238,6 @@ impl<'t> Walker<'t> {
     fn col_of(&self, node: Node) -> u32 {
         util::col16(self.src, &self.line_starts, node.start_position().row, node.start_byte())
     }
-    fn end_col_of(&self, node: Node) -> u32 {
-        util::col16(self.src, &self.line_starts, node.end_position().row, node.end_byte())
-    }
     fn top_row(&self) -> u32 {
         self.stack.last().map(|s| s.row).unwrap_or(0)
     }
@@ -272,13 +273,27 @@ impl<'t> Walker<'t> {
     }
 
     fn create_node(&mut self, kind: &'static str, name: &str, node: Node<'t>, extra: Extra) -> Option<u32> {
+        let row = self.create_node_over(kind, name, node.byte_range(), extra)?;
+        if matches!(kind, "function" | "method" | "constant" | "variable") {
+            self.value_scopes.push(ValueScope { row, node, name: name.to_string() });
+        }
+        Some(row)
+    }
+
+    /// The line of a place, from 1, and its column. @param byte: the place.
+    fn place_of(&self, byte: usize) -> (u32, u32) {
+        let row = self.line_starts.partition_point(|start| *start <= byte) - 1;
+        (row as u32 + 1, util::col16(self.src, &self.line_starts, row, byte))
+    }
+
+    /// Adds a node and the edge from what holds it. @param kind: the node's kind; @param name: its name; @param span: its bytes; @param extra: what else is known of it.
+    fn create_node_over(&mut self, kind: &'static str, name: &str, span: std::ops::Range<usize>, extra: Extra) -> Option<u32> {
         if name.is_empty() {
             return None;
         }
-        let start_line = self.line_of(node);
-        let column = self.col_of(node);
+        let (start_line, column) = self.place_of(span.start);
         let id = self.node_id_allocator.generate(self.file_path, kind, name, start_line, column);
-        let end_line = node.end_position().row as u32 + 1;
+        let (end_line, end_column) = self.place_of(span.end);
 
         let qualified = extra.qualified_name.unwrap_or_else(|| {
             let mut parts: Vec<&str> = Vec::new();
@@ -315,8 +330,8 @@ impl<'t> Walker<'t> {
             flags,
             start_line,
             end_line,
-            start_column: self.col_of(node),
-            end_column: self.end_col_of(node),
+            start_column: column,
+            end_column,
             name: name_ref,
             qualified_name: qn_ref,
             id: id_ref,
@@ -361,9 +376,6 @@ impl<'t> Walker<'t> {
                 self.fs_values.insert(name.to_string(), row);
                 *self.fs_value_counts.entry(name.to_string()).or_insert(0) += 1;
             }
-        }
-        if matches!(kind, "function" | "method" | "constant" | "variable") {
-            self.value_scopes.push(ValueScope { row, node, name: name.to_string() });
         }
         Some(row)
     }
@@ -445,6 +457,16 @@ impl<'t> Walker<'t> {
             "reference_type" => self.impl_type_name(ty.child_by_field_name("type")),
             _ => None,
         }
+    }
+
+    /// The type a function returns by the text a macro gave it: its last name, `self` for `Self`; none for one without a name or of the language itself. @param text: the type.
+    fn returned_name(text: &str) -> Option<String> {
+        let text = text.trim_start_matches('&').trim_start();
+        let text = text.strip_prefix('\'').and_then(|rest| rest.split_once(' ')).map_or(text, |(_, rest)| rest);
+        let text = generic_angle_re().replace_all(text.strip_prefix("mut ").unwrap_or(text), "");
+        let last = text.rsplit("::").next().unwrap_or("").trim();
+        let is_named = simple_ident_re().is_match(last) && !last.starts_with(|c: char| c.is_ascii_lowercase());
+        is_named.then(|| if last == "Self" { "self".to_string() } else { last.to_string() })
     }
 
     /// rustExtractor.getReceiverType: parent-walk to the nearest impl_item and
@@ -534,6 +556,8 @@ impl<'t> Walker<'t> {
             // the declaration_list is visited at FILE scope (impl pushes
             // nothing on the stack).
             self.extract_rust_impl_item(node);
+        } else if kind == "macro_invocation" {
+            self.extract_item_macro(node);
         }
 
         if !skip_children {
@@ -602,32 +626,8 @@ impl<'t> Walker<'t> {
         let kind: &'static str = if as_method { "method" } else { "function" };
         let Some(row) = self.create_node(kind, &name, node, extra) else { return };
 
-        // Contains edge from the owner: receiver present AND not class-like —
-        // FIRST earlier-in-file struct/class/enum/trait of the receiver's name.
-        if as_method && !self.inside_class_like() {
-            if let Some(receiver) = &receiver {
-                let owner_row = self
-                    .nodes_meta
-                    .iter()
-                    .position(|m| {
-                        m.name == *receiver
-                            && matches!(m.kind, "struct" | "union" | "class" | "enum" | "trait")
-                    })
-                    .map(|i| i as u32);
-                if let Some(owner_row) = owner_row {
-                    self.tables.push_edge(&EdgeRow {
-                        source_idx: owner_row,
-                        target_idx: row,
-                        kind: edge_kind_index("contains").unwrap(),
-                        provenance: 0,
-                        line: NONE,
-                        column: NONE,
-                        metadata_json: NONE_STR,
-                        source_id_str: NONE_STR,
-                        target_id_str: NONE_STR,
-                    });
-                }
-            }
+        if let Some(receiver) = receiver.filter(|_| !self.inside_class_like()) {
+            self.contain_in(&receiver, row);
         }
 
         self.extract_type_annotations(node, row);
@@ -636,6 +636,86 @@ impl<'t> Walker<'t> {
             self.visit_function_body(body);
         }
         self.stack.pop();
+    }
+
+    /// Contains edge from the owner of a method that is not written inside it:
+    /// the FIRST earlier-in-file struct/class/enum/trait of the receiver's name.
+    /// @param receiver: the owner's name; @param row: the method.
+    fn contain_in(&mut self, receiver: &str, row: u32) {
+        let is_owner = |m: &NodeMeta| m.name == receiver && matches!(m.kind, "struct" | "union" | "class" | "enum" | "trait");
+        let Some(owner) = self.nodes_meta.iter().position(is_owner) else { return };
+        self.tables.push_edge(&EdgeRow {
+            source_idx: owner as u32,
+            target_idx: row,
+            kind: edge_kind_index("contains").unwrap(),
+            provenance: 0,
+            line: NONE,
+            column: NONE,
+            metadata_json: NONE_STR,
+            source_id_str: NONE_STR,
+            target_id_str: NONE_STR,
+        });
+    }
+
+    /// A macro called where items stand. What one of this file's own macros makes of a name written in the call is declared there (`handler!(get, GET);` is the function `get`), with the calls it holds; every other call written in it belongs to what the macro stands in. @param node: the call.
+    fn extract_item_macro(&mut self, node: Node<'t>) {
+        let group = node.named_children(&mut node.walk()).find(|c| c.kind() == "token_tree");
+        let (Some(path), Some(group)) = (node.child_by_field_name("macro"), group) else { return };
+        let name = self.text(path).rsplit("::").next().unwrap_or("").trim();
+        let receiver = self.receiver_type_of(node);
+        let is_member = receiver.is_some() || self.inside_class_like();
+        let source = self.src;
+        let own = self.own_macros.get_or_insert_with(|| source.contains("macro_rules!").then(|| FileMacros::read(source)).flatten());
+        let made = own.as_ref().and_then(|own| own.made(name, group.start_byte() as u32, is_member)).unwrap_or_default();
+        if made.is_empty() {
+            return self.extract_rust_macro_refs(node);
+        }
+        let is_one = made.len() == 1;
+        let mut placed: HashSet<usize> = HashSet::new();
+        for item in made {
+            placed.extend(item.calls.iter().map(|(_, at)| *at as usize));
+            self.extract_made(item, is_one.then_some(node), receiver.as_deref());
+        }
+        let mut others = Vec::new();
+        macro_called_names(group, self.src, &mut others);
+        let from = self.top_row();
+        for other in others.iter().filter(|other| !placed.contains(&other.at.start_byte())) {
+            self.push_ref_at(from, &other.name, edge_kind_index(other.kind).unwrap(), other.at);
+        }
+    }
+
+    /// Declares an item that a macro made of a name in its call. @param item: the item; @param call: the whole call, if that made nothing else; @param receiver: the type of the `impl` that the call stands in.
+    fn extract_made(&mut self, item: Made, call: Option<Node<'t>>, receiver: Option<&str>) {
+        let owner = item.owner.as_deref().or(receiver).filter(|_| item.kind == Item::Function);
+        let kind = match item.kind {
+            Item::Function if owner.is_some() || self.inside_class_like() => "method",
+            Item::Function => "function",
+            Item::Struct => "struct",
+            Item::Enum => "enum",
+            Item::Union => "union",
+            Item::Trait => "trait",
+            Item::Alias => "type_alias",
+        };
+        let span = call.map_or(item.span.0 as usize..item.span.1 as usize, |call| call.byte_range());
+        let extra = Extra {
+            docstring: call.and_then(|call| preceding_docstring(call, self.src)),
+            signature: item.signature,
+            visibility: Some(if item.is_public { 1 } else { 2 }),
+            is_async: (item.kind == Item::Function).then_some(false),
+            return_type: item.returned.as_deref().and_then(Self::returned_name),
+            qualified_name: owner.map(|owner| format!("{owner}::{}", item.name)),
+            ..Extra::default()
+        };
+        let Some(row) = self.create_node_over(kind, &item.name, span, extra) else { return };
+        if let Some(owner) = owner.filter(|_| !self.inside_class_like()) {
+            self.contain_in(owner, row);
+        }
+        let calls = edge_kind_index("calls").unwrap();
+        for (name, at) in &item.calls {
+            let (line, column) = self.place_of(*at as usize);
+            let reference_name = self.arena.put(name);
+            self.tables.push_ref(&RefRow { from_idx: row, kind: calls, line, column, reference_name, candidates: NONE_STR, from_id_str: NONE_STR });
+        }
     }
 
     /// extractInterface — kind `trait` (interfaceKind), inheritance from
@@ -2108,9 +2188,8 @@ fn macro_method_call_name(base: &MExpr, method: &str) -> Option<String> {
     })
 }
 
-/// rustMacroArgRefs: none unless `mac` is one of RUST_EXPRESSION_MACROS, or
-/// one of `declared`, the file's own, written bare or through `crate::` or
-/// `self::`.
+/// The calls and values in what a macro is given. The strategies that go by names read those of RUST_EXPRESSION_MACROS and of `declared`, the file's own that take Rust code, written bare or through `crate::` or `self::`; in any other the called names are all there is, for the types to settle.
+/// @param mac: the macro's call; @param src: the file's source; @param declared: the file's own macros that take Rust code.
 fn rust_macro_arg_refs<'t>(mac: Node<'t>, src: &'t str, declared: &HashSet<String>) -> Vec<MacroRef<'t>> {
     let mut out = Vec::new();
     let name_node = mac.named_child(0);
@@ -2120,8 +2199,30 @@ fn rust_macro_arg_refs<'t>(mac: Node<'t>, src: &'t str, declared: &HashSet<Strin
     let name = segments[segments.len() - 1];
     if RUST_EXPRESSION_MACROS.contains(&name) || (declared.contains(name) && macro_is_own_path(&segments)) {
         macro_scan_macro(tree, name, src, declared, &mut out);
+    } else {
+        macro_called_names(tree, src, &mut out);
     }
     out
+}
+
+/// Every name in a group that is called, whatever the macro makes of it: `().name`, placed at the name, which only types settle. @param group: the group; @param src: the file's source; @param out: takes the references.
+fn macro_called_names<'t>(group: Node<'t>, src: &'t str, out: &mut Vec<MacroRef<'t>>) {
+    stack_guard!();
+    let tokens = macro_group_tokens(group);
+    for (i, &t) in tokens.iter().enumerate() {
+        if t.kind() == "token_tree" {
+            macro_called_names(t, src, out);
+            continue;
+        }
+        if !macro_is_name(Some(&t), src) || i > 0 && matches!(macro_tok_text(tokens[i - 1], src), "fn" | "struct" | "$") {
+            continue;
+        }
+        let is_typed = tokens.get(i + 1).map(|t| t.kind()) == Some("::") && tokens.get(i + 2).map(|t| t.kind()) == Some("<");
+        let next = if is_typed { macro_skip_angles(&tokens, i + 2) } else { Some(i + 1) };
+        if next.and_then(|at| tokens.get(at)).is_some_and(|args| args.kind() == "token_tree" && macro_group_delim(*args) == "(") {
+            out.push(MacroRef { name: format!("().{}", macro_tok_text(t, src)), kind: "calls", at: t });
+        }
+    }
 }
 
 /// isOwnMacroPath: `wrap`, `crate::wrap`, `self::wrap`.
@@ -2507,6 +2608,8 @@ fn macro_parse_chain<'t>(tokens: &[Node<'t>], mut i: usize, in_pattern: bool, sr
             };
             if RUST_EXPRESSION_MACROS.contains(&name) || own {
                 macro_scan_macro(tokens[i + 1], name, src, declared, out);
+            } else {
+                macro_called_names(tokens[i + 1], src, out);
             }
             expr = MExpr::Other;
             i += 2;

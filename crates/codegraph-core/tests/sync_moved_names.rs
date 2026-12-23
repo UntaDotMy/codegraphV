@@ -131,3 +131,83 @@ fn a_renamed_type_moves_the_calls_on_what_it_typed() {
         assert_eq!(synced, snapshot(&cg), "{text}");
     }
 }
+
+const TWO: &str = "pub struct A;\npub trait T { fn t(&self) {} }\nimpl T for A {}\nimpl A { pub fn go(&self) {} }\npub fn h() {}\n";
+const MANIFEST: &str = "[package]\nname = \"t\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+/// What `f` of the Rust project below reaches while its names come from `a`, and from `b`.
+const FROM: [&[&str]; 2] = [&["src/a.rs:A::go", "src/a.rs:T::t", "src/a.rs:h"], &["src/b.rs:A::go", "src/b.rs:T::t", "src/b.rs:h"]];
+
+/// A crate whose module `mid` hands on the names of one of two others. @param mid: that module.
+fn handing_on(mid: &str) -> Vec<(&str, &str)> {
+    let used = "use crate::{h, A, T};\npub struct C(pub A);\nimpl T for C {}\npub fn f(x: &A) {\n    x.go();\n    h();\n    x.t();\n}\n";
+    vec![("Cargo.toml", MANIFEST), ("src/lib.rs", "mod a;\nmod b;\nmod mid;\nmod user;\npub use mid::*;\n"), ("src/a.rs", TWO), ("src/b.rs", TWO), ("src/mid.rs", mid), ("src/user.rs", used)]
+}
+
+#[test]
+fn a_name_handed_on_from_elsewhere_moves_its_importers() {
+    let one = "class A:\n    def go(self): pass\ndef h(): pass\n";
+    let used = "from p import A, h\nclass B(A):\n    pass\ndef f(x: A):\n    x.go()\n    h()\n";
+    for all in ["from .mid import A, h\n", "from .mid import *\n"] {
+        let project = [("p/__init__.py", all), ("p/mid.py", "from .a import A, h\n"), ("p/a.py", one), ("p/b.py", one), ("u.py", used)];
+        check(all, &project, &[("p/mid.py", Some("from .b import A, h\n"))], "f", [&["p/a.py:A::go", "p/a.py:h"], &["p/b.py:A::go", "p/b.py:h"]]);
+    }
+    for (label, from, to) in [
+        ("names", "pub use crate::a::{h, A, T};\n", "pub use crate::b::{h, A, T};\n"),
+        ("all", "pub use crate::a::*;\n", "pub use crate::b::*;\n"),
+        ("an alias", "pub use crate::a::{h, T};\npub type A = crate::a::A;\n", "pub use crate::b::{h, T};\npub type A = crate::b::A;\n"),
+    ] {
+        check(label, &handing_on(from), &[("src/mid.rs", Some(to))], "f", FROM);
+    }
+}
+
+#[test]
+fn where_the_modules_of_rust_are_moves_what_paths_reach() {
+    let project = handing_on("pub use crate::a::{h, A, T};\n");
+    let placed = "#[path = \"b.rs\"]\nmod a;\nmod mid;\nmod user;\npub use mid::*;\n";
+    check("a path", &project, &[("src/lib.rs", Some(placed))], "f", FROM);
+    let gone = "mod b;\nmod mid;\nmod user;\npub use mid::*;\n";
+    check("a module that no file declares any more", &project, &[("src/lib.rs", Some(gone))], "f", [FROM[0]; 2]);
+    let other = "mod a {}\nmod b;\nmod mid;\nmod user;\npub use mid::*;\n";
+    check("another module of the name", &project, &[("src/lib.rs", Some(other))], "f", [FROM[0], &[]]);
+    let member = |name: &str| MANIFEST.replace("\"t\"", &format!("{name:?}"));
+    let depends = |on: &str| member("r") + &format!("\n[dependencies]\nz = {{ path = \"../{on}\", package = \"{on}\" }}\n");
+    let (p, q, on_p, on_q) = (member("p"), member("q"), depends("p"), depends("q"));
+    let project = [
+        ("Cargo.toml", "[workspace]\nmembers = [\"p\", \"q\", \"r\"]\n"),
+        ("p/Cargo.toml", p.as_str()),
+        ("p/src/lib.rs", "pub fn h() {}\n"),
+        ("q/Cargo.toml", q.as_str()),
+        ("q/src/lib.rs", "pub fn h() {}\n"),
+        ("r/Cargo.toml", on_p.as_str()),
+        ("r/src/lib.rs", "pub fn f() {\n    z::h();\n}\n"),
+    ];
+    check("a dependency", &project, &[("r/Cargo.toml", Some(&on_q))], "f", [&["p/src/lib.rs:h"], &["q/src/lib.rs:h"]]);
+}
+
+#[test]
+fn what_a_rust_type_has_from_others_moves_the_calls_on_it() {
+    let pair = "pub struct X;\nimpl X { pub fn go(&self) {} }\npub struct Y;\nimpl Y { pub fn go(&self) {} }\n";
+    let twice = |go: &'static str| ["src/w.rs:make", "src/w.rs:make", go, go];
+    let (before, now) = (twice("src/x.rs:X::go"), twice("src/x.rs:Y::go"));
+    let wrap = "use crate::x::{X, Y};\npub struct W(X, Y);\npub fn make() -> W { W(X, Y) }\nimpl std::ops::Deref for W {\n    type Target = X;\n    fn deref(&self) -> &X { &self.0 }\n}\n";
+    let used = "use crate::w::make;\npub fn f() {\n    make().go();\n    let w = make();\n    w.go();\n}\n";
+    let project = [("Cargo.toml", MANIFEST), ("src/lib.rs", "mod w;\nmod x;\nmod u;\n"), ("src/x.rs", pair), ("src/w.rs", wrap), ("src/u.rs", used)];
+    let after = wrap.replace("Target = X", "Target = Y").replace("-> &X { &self.0", "-> &Y { &self.1");
+    check("what it derefs to", &project, &[("src/w.rs", Some(&after))], "f", [&before, &now]);
+    let rules = "macro_rules! make {\n    ($n:ident) => {\n        pub struct $n;\n        impl $n { pub fn build(&self) -> crate::x::X { crate::x::X } }\n    };\n}\nmake!(Bar);\n";
+    let used = "use crate::m::Bar;\npub fn f(b: &Bar) {\n    b.build().go();\n}\n";
+    let project = [("Cargo.toml", MANIFEST), ("src/lib.rs", "mod m;\nmod x;\nmod u;\n"), ("src/x.rs", pair), ("src/m.rs", rules), ("src/u.rs", used)];
+    let after = rules.replace("-> crate::x::X { crate::x::X", "-> crate::x::Y { crate::x::Y");
+    check("what a macro makes", &project, &[("src/m.rs", Some(&after))], "f", [&["src/x.rs:X::go"], &["src/x.rs:Y::go"]]);
+    let without = TWO.replace("impl T for A {}\n", "");
+    let mut project = handing_on("pub use crate::a::{h, A, T};\n");
+    project[2].1 = &without;
+    check("a trait it now has", &project, &[("src/a.rs", Some(TWO))], "f", [&["src/a.rs:A::go", "src/a.rs:h"], FROM[0]]);
+}
+
+#[test]
+fn a_rust_file_that_is_being_written_keeps_what_is_whole_in_it() {
+    let project = handing_on("pub use crate::a::{h, A, T};\n");
+    let open = format!("pub fn n() {{\n    if true {{\n{TWO}");
+    check("a bracket still open", &project, &[("src/a.rs", Some(&open))], "f", [FROM[0], FROM[0]]);
+}

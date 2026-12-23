@@ -1,0 +1,167 @@
+-- Cargo.toml --
+[workspace]
+members = ["app", "store", "tool"]
+resolver = "2"
+-- store/Cargo.toml --
+[package]
+name = "acme-store"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "store"
+-- store/src/lib.rs --
+pub mod disk;
+mod inner;
+
+pub use disk::open as open_disk;
+pub use inner::*;
+
+pub fn open() -> disk::Disk {
+    disk::open("/") //> store/src/disk.rs/open
+}
+-- store/src/disk.rs --
+pub struct Disk;
+
+impl Disk {
+    pub fn read(&self) -> u8 {
+        crate::hidden() //> hidden
+    }
+}
+
+pub fn open(_path: &str) -> Disk {
+    Disk
+}
+-- store/src/inner.rs --
+pub fn hidden() -> u8 {
+    self::deeper::value() //> value
+}
+
+mod deeper {
+    pub fn value() -> u8 {
+        super::base() //> base
+    }
+}
+
+fn base() -> u8 {
+    0
+}
+-- app/Cargo.toml --
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+acme-store = { path = "../store" }
+-- app/src/main.rs --
+mod config;
+mod held;
+#[path = "other/place.rs"]
+mod moved;
+#[cfg(unix)]
+#[path = "other/unix.rs"]
+mod system;
+#[cfg(windows)]
+#[path = "other/windows.rs"]
+mod system;
+
+use config::{load, Config as Settings};
+use store::{self as shelf, hidden, open_disk};
+
+fn open() -> u8 {
+    1
+}
+
+fn main() {
+    let settings: Settings = load(); //> load
+    settings.apply(); //> Config::apply
+    open(); //> app/src/main.rs/open
+    shelf::open().read(); //> store/src/lib.rs/open Disk::read
+    store::open().read(); //> store/src/lib.rs/open Disk::read
+    open_disk("x").read(); //> store/src/disk.rs/open Disk::read
+    hidden(); //> hidden
+    moved::here(); //> here
+    {
+        use shelf::open;
+        open(); //> store/src/lib.rs/open
+        fn load() -> u8 {
+            2
+        }
+        load(); //> main::load
+    }
+    let load = || 5;
+    load();
+    system::name(); //> app/src/other/unix.rs/name
+    held::all(|| 1); //> all
+}
+-- tool/Cargo.toml --
+[package]
+name = "tool"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+renamed = { path = "../store", package = "acme-store" }
+-- tool/src/main.rs --
+extern crate renamed as kept;
+
+fn main() {
+    renamed::hidden(); //> hidden
+    kept::disk::Disk.read(); //> Disk::read
+    r#loop(); //> r#loop
+}
+
+fn r#loop() {}
+-- app/src/config.rs --
+#[derive(Default)]
+pub struct Config;
+
+impl Config {
+    pub fn apply(self) {}
+}
+
+pub fn load() -> Config {
+    Config::default()
+}
+-- app/src/held.rs --
+use crate::config::Config;
+
+fn one() -> u8 {
+    1
+}
+
+pub fn all(one: fn() -> u8) -> u8 {
+    let before = one();
+    let load = || Config::default();
+    load().apply(); //> Config::apply
+    let inner = {
+        use crate::config::load;
+        use crate::held::one;
+        load().apply(); //> load Config::apply
+        let held = one(); //> one
+        let one = || held;
+        one()
+    };
+    before + inner + within(one) //> within
+}
+
+fn within(one: fn() -> u8) -> u8 {
+    use self::one as other;
+    fn load() -> u8 {
+        2
+    }
+    one() + other() + load() //> one within::load
+}
+-- app/src/other/unix.rs --
+pub fn name() -> &'static str {
+    "unix"
+}
+-- app/src/other/windows.rs --
+pub fn name() -> &'static str {
+    "windows"
+}
+-- app/src/other/place.rs --
+pub fn here() {
+    super::config::load().apply(); //> load Config::apply
+}

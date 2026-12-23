@@ -1,0 +1,141 @@
+-- Cargo.toml --
+[package]
+name = "traits"
+version = "0.1.0"
+edition = "2021"
+-- src/lib.rs --
+use std::fmt::{self, Display};
+
+pub trait Shape {
+    const SIDES: u32;
+    type Unit: Scale;
+
+    fn area(&self) -> f64;
+
+    fn describe(&self) -> String {
+        format!("{} with {} sides", self.area(), self.sides()) //> Shape::area Shape::sides
+    }
+
+    fn sides(&self) -> u32 {
+        Self::SIDES
+    }
+
+    fn unit(&self) -> Self::Unit;
+}
+
+pub trait Scale {
+    fn scale(&self, by: f64) -> f64;
+}
+
+pub struct Meter;
+pub struct Square(f64);
+pub struct Circle {
+    radius: f64,
+}
+
+impl Scale for Meter {
+    fn scale(&self, by: f64) -> f64 {
+        by
+    }
+}
+
+impl Shape for Square {
+    const SIDES: u32 = 4;
+    type Unit = Meter;
+
+    fn area(&self) -> f64 {
+        self.0 * self.0
+    }
+
+    fn unit(&self) -> Meter {
+        Meter
+    }
+}
+
+impl Shape for Circle {
+    const SIDES: u32 = 0;
+    type Unit = Meter;
+
+    fn area(&self) -> f64 {
+        self.radius * self.radius * 3.0
+    }
+
+    fn describe(&self) -> String {
+        "round".to_string()
+    }
+
+    fn unit(&self) -> Meter {
+        Meter
+    }
+}
+
+impl Display for Square {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(&self.describe()) //> Shape::describe
+    }
+}
+
+pub fn bounded<T: Shape>(shape: &T) -> f64 {
+    shape.unit().scale(shape.area()) //> Shape::unit Scale::scale Shape::area
+}
+
+pub fn hidden(shape: impl Shape<Unit = Meter>) -> f64 {
+    shape.unit().scale(1.0) //> Shape::unit Meter::scale
+}
+
+pub fn known(square: Square, circle: Circle) -> String {
+    bounded(&square); //> bounded
+    hidden(Square(2.0)); //> hidden Square
+    let text = square.describe() + &circle.describe(); //> Shape::describe Circle::describe
+    let unit = <Square as Shape>::unit(&square); //> Square::unit
+    unit.scale(Shape::area(&circle)); //> Meter::scale Circle::area
+    text
+}
+
+pub trait Named: Display {
+    fn name(&self) -> String {
+        self.to_string()
+    }
+}
+
+/// Everything that can be shown has a name.
+impl<T: Display + ?Sized> Named for T {}
+
+pub fn names(square: &Square, object: &dyn Named, list: &[Box<dyn Named>]) -> String {
+    let mut text = square.name() + &object.name() + &"text".name() + &5.name(); //> Named::name
+    for one in list {
+        text += &one.name(); //> Named::name
+    }
+    text
+}
+
+pub trait Make: Sized {
+    fn make() -> Self;
+
+    fn pair() -> (Self, Self) {
+        (Self::make(), Self::make()) //> Make::make
+    }
+}
+
+impl Make for Meter {
+    fn make() -> Self {
+        Meter
+    }
+}
+
+impl Make for u8 {
+    fn make() -> u8 {
+        7
+    }
+}
+
+pub fn made<M: Make>() -> M {
+    M::make() //> Make::make
+}
+
+pub fn from_what_is_expected() -> f64 {
+    let meter: Meter = made(); //> made
+    let (one, _) = Meter::pair(); //> Make::pair
+    let byte: u8 = Make::make(); //> make
+    meter.scale(one.scale(byte.into())) //> Meter::scale
+}

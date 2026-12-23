@@ -184,8 +184,9 @@ fn references_what_the_same_path_reaches_as_a_call_and_nothing_for_a_variant_or_
     m.assert_none();
 }
 
+/// `String::from` given an `Idi` is the project's `impl From<Idi> for String`; given a `&str` it is the library's.
 #[test]
-fn references_nothing_for_a_std_types_method_that_a_project_impl_may_or_may_not_be() {
+fn references_a_std_types_method_only_where_the_projects_impl_is_the_one() {
     let main = lines(&[
         "pub enum Idi { Install }",
         "impl From<Idi> for String { fn from(_e: Idi) -> Self { String::new() } }",
@@ -200,9 +201,9 @@ fn references_nothing_for_a_std_types_method_that_a_project_impl_may_or_may_not_
     ]);
     let (_dir, cg) = index(&[("src/main.rs", &main)]);
     let mut m = Misses::default();
-    for f in ["labels", "installs"] {
-        m.none(f, with(out_of(&cg, f), |e| e.starts_with("references") && e.contains("from")));
-    }
+    m.none("labels", with(out_of(&cg, "labels"), |e| e.contains("from")));
+    m.has("installs", out_of(&cg, "installs"), "references src/main.rs:String::from");
+    m.has("installs", out_of(&cg, "installs"), "calls src/main.rs:String::from");
     m.assert_none();
 }
 
@@ -265,11 +266,9 @@ fn references_a_macro_declared_types_inherent_method_and_a_traits_own_method() {
     m.assert_none();
 }
 
-// Which impl Rust picks for a value is past what the index can tell: one it doesn't hold
-// (derived, macro-written), the one the argument's type would choose, or the type's own method of
-// the name.
+/// The `impl` that Rust picks for a value is the one the argument's type chooses, and only one that is written has a method to point at: not a derived one, nor the type's own method of the name.
 #[test]
-fn references_no_method_of_an_impl_trait_for_t_block() {
+fn references_the_method_of_the_trait_impl_that_the_types_choose() {
     let main = lines(&[
         "use std::path::{Path, PathBuf};",
         "pub trait Probe {",
@@ -315,8 +314,11 @@ fn references_no_method_of_an_impl_trait_for_t_block() {
     ]);
     let (_dir, cg) = index(&[("src/main.rs", &main)]);
     let mut m = Misses::default();
-    for f in ["present", "paths", "infos", "single", "total", "conv"] {
+    for f in ["present", "infos", "total"] {
         m.none(f, with(out_of(&cg, f), is_ref_path));
+    }
+    for (f, method) in [("paths", "Path::normalize"), ("single", "One::from"), ("conv", "E::from")] {
+        m.has(f, out_of(&cg, f), &format!("references src/main.rs:{method}"));
     }
     m.assert_none();
 }
@@ -337,7 +339,7 @@ fn references_an_inherent_method_written_on_one_line_before_a_trait_impl() {
 }
 
 #[test]
-fn references_no_trait_impl_method_however_its_impl_is_written() {
+fn references_the_method_of_a_trait_impl_however_it_is_written() {
     let main = lines(&[
         "use std::path::Path;",
         "pub trait Probe { fn exists(&self) -> bool; }",
@@ -370,9 +372,10 @@ fn references_no_trait_impl_method_however_its_impl_is_written() {
     ]);
     let (_dir, cg) = index(&[("src/main.rs", &main)]);
     let mut m = Misses::default();
-    for f in ["present", "convs", "infos"] {
+    for f in ["present", "infos"] {
         m.none(f, with(out_of(&cg, f), is_ref_path));
     }
+    m.has("convs", out_of(&cg, "convs"), "references src/main.rs:W::conv");
     m.assert_none();
 }
 
@@ -453,7 +456,7 @@ fn references_the_method_through_a_renamed_import_a_type_alias_and_a_generic_bou
 }
 
 #[test]
-fn references_no_method_of_a_one_line_trait_impl_with_a_braced_const_argument() {
+fn references_the_method_of_a_one_line_trait_impl_with_a_braced_const_argument() {
     let main = lines(&[
         "pub trait Tr2 { fn c2() -> u8; }",
         "pub struct C2<const N: usize>;",
@@ -464,7 +467,7 @@ fn references_no_method_of_a_one_line_trait_impl_with_a_braced_const_argument() 
         "",
     ]);
     let (_dir, cg) = index(&[("src/main.rs", &main)]);
-    assert_eq!(with(out_of(&cg, "vals"), is_ref_path), Vec::<String>::new());
+    assert_eq!(with(out_of(&cg, "vals"), is_ref_path), ["references src/main.rs:C2::c2"]);
 }
 
 #[test]

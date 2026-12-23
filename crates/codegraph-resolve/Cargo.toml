@@ -23,4 +23,5 @@ icu_collator = "2.3"
 num_cpus = "1"
 
 [dev-dependencies]
+miniz_oxide = "0.8"
 tempfile = "3"
