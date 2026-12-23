@@ -348,7 +348,7 @@ pub fn show(checker: &Checker, ty: &Ty) -> String {
         Ty::Object(at, _) => format!("object@{}", line(at)),
         Ty::Mapped(at, _) => format!("mapped@{}", line(at)),
         Ty::Later(at, _) => format!("later@{}", line(at)),
-        Ty::Space(at) | Ty::Enum(at) => format!("{}", name(at)),
+        Ty::Space(at) | Ty::Enum(at) => name(at),
         Ty::Module(id) => format!("module {}", checker.path(*id)),
         other => format!("{other:?}"),
     }

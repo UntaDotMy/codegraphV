@@ -36,12 +36,17 @@ const GLOBAL: &str = "a global scope";
 /// Whether the names of a file are seen without an import, by its rows. @param rows: the rows.
 pub fn is_global(rows: &[u8]) -> bool {
     let name = hash_of(GLOBAL).to_le_bytes();
-    rows.chunks_exact(16).any(|row| row.starts_with(&name))
+    rows.as_chunks::<16>().0.iter().any(|row| row.starts_with(&name))
+}
+
+/// The pairs of numbers that rows are. @param rows: the rows.
+fn pairs(rows: &[u8]) -> impl Iterator<Item = (u64, u64)> + '_ {
+    rows.as_chunks::<8>().0.as_chunks::<2>().0.iter().map(|[name, text]| (u64::from_le_bytes(*name), u64::from_le_bytes(*text)))
 }
 
 /// The hashes of the names a file declares, by its rows. @param rows: the rows.
 pub fn names_of(rows: &[u8]) -> HashSet<u64> {
-    rows.chunks_exact(16).map(|row| u64::from_le_bytes(row[..8].try_into().unwrap_or_default())).collect()
+    pairs(rows).map(|(name, _)| name).collect()
 }
 
 /// The nodes whose own declarations every file sees without an import: the whole file when it is no module, or what `declare global` holds. @param ast: the file's tree.
@@ -91,13 +96,7 @@ pub(crate) fn bytes_of(rows: &[(u64, u64)]) -> Vec<u8> {
 
 /// The hashes of the names whose rows differ. @param before: a file's rows; @param after: its rows now.
 pub fn changed(before: &[u8], after: &[u8]) -> HashSet<u64> {
-    // @param rows: the rows of a file.
-    let read = |rows: &[u8]| -> Vec<(u64, u64)> {
-        // @param bytes: eight bytes.
-        let word = |bytes: &[u8]| u64::from_le_bytes(bytes.try_into().unwrap_or_default());
-        rows.chunks_exact(16).map(|row| (word(&row[..8]), word(&row[8..]))).collect()
-    };
-    let (before, after) = (read(before), read(after));
+    let (before, after): (Vec<_>, Vec<_>) = (pairs(before).collect(), pairs(after).collect());
     let (mut a, mut b) = (0, 0);
     let mut names = HashSet::new();
     while a < before.len() || b < after.len() {

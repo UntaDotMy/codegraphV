@@ -3,7 +3,7 @@
 use super::syntax::member_name;
 use super::{is_javascript, Ask, Checker, Fits, Look, Open, Place};
 use crate::ts_types::names::{declaration_of, is_class, name_text, At, Decl, Space};
-use crate::ts_types::ty::{intersection, is_open, named, no_env, union, value_of, Env, Sig, Ty};
+use crate::ts_types::ty::{intersection, is_open, named, union, value_of, Env, Sig, Ty};
 use codegraph_extract::tsast::{Field, Id, K};
 use std::rc::Rc;
 
@@ -236,7 +236,7 @@ impl Checker<'_> {
         }
         let first = self.force(args.first()?);
         if is_open(&first) && matches!(first, Ty::Param(_)) {
-            return Some(Ty::Later(At { file: name.file, node: self.file(name.file)?.ast.parent(name.node) }, no_env())).filter(|_| false).or(Some(Ty::Unknown));
+            return Some(Ty::Unknown);
         }
         Some(match text {
             "ReturnType" => union(self.signatures(&first).iter().map(|s| self.returned(s))),

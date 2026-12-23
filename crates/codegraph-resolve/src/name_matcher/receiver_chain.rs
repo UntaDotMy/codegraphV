@@ -1211,9 +1211,12 @@ impl Bindings {
     }
 }
 
+/// A file, and the lines that bind each name asked about in it.
+type FileBindings = (String, HashMap<String, Rc<Vec<usize>>>);
+
 /// Per context, the lines that bind each name asked about in the file asked about last: references come file by file, and most of a file's calls go to a few names.
 #[derive(Default)]
-struct BindingLines(RefCell<Option<(String, HashMap<String, Rc<Vec<usize>>>)>>);
+struct BindingLines(RefCell<Option<FileBindings>>);
 
 /// The lines of a file that bind a name, in order. @param name: the name; @param bindings: its patterns; @param path: the file; @param lines: the file's lines; @param ctx: graph context.
 fn binding_lines(name: &str, bindings: &Bindings, path: &str, lines: &[String], ctx: &Ctx) -> Rc<Vec<usize>> {
@@ -1241,9 +1244,12 @@ fn binding_lines(name: &str, bindings: &Bindings, path: &str, lines: &[String], 
 /// Lines longer than this are generated: what is asked of one at every call in it is read once.
 const LONG_LINE: usize = 1_000;
 
-/// Per context, the braces of the long line asked about last: the line, and by byte offset how much deeper the text behind each brace is than the line's start.
+/// A line of a file, and by byte offset how much deeper the text behind each brace is than the line's start.
+type BracedLine = (String, usize, Vec<(usize, i32)>);
+
+/// Per context, the braces of the long line asked about last.
 #[derive(Default)]
-struct LineBraces(RefCell<Option<(String, usize, Vec<(usize, i32)>)>>);
+struct LineBraces(RefCell<Option<BracedLine>>);
 
 /// How much deeper in braces a place in a line is than the line's start. @param path: file path; @param at: the line's index; @param line: the line; @param pos: a byte offset on a character boundary; @param ctx: graph context.
 fn depth_in_line(path: &str, at: usize, line: &str, pos: usize, ctx: &Ctx) -> i32 {

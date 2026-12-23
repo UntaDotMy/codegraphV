@@ -24,4 +24,4 @@ A script takes the type of a name only from the modules it imports. So in script
 ## How it is checked
 
 - `crates/codegraph-core/tests/sync_moved_names.rs` has the cases by name.
-- `cargo xtask sync-equivalence BASE HEAD` applies edits to real repositories and compares the index after each sync with a full index of the same files.
+- `cargo xtask sync-equivalence BASE HEAD` syncs real repositories with two builds and compares the two indexes: nodes, edges, unresolved references and synthesis inputs. The workflow `sync-equivalence.yml` runs it on every pull request that touches the sync, and prints wall time and peak memory for information. A change that means to alter an index declares every difference in `scripts/bench/sync-equivalence-expected.txt`: row by row, or, where more than 200 rows of a table differ, by their number and the SHA-256 digest of them all. One row more or less then fails the check.

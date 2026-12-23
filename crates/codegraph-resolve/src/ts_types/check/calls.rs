@@ -29,7 +29,7 @@ impl Checker<'_> {
         }
         let list = ast.child(sig.at.node, Field::Parameters).or_else(|| ast.child_of(sig.at.node, K::FormalParameters));
         list.map_or_else(Vec::new, |list| {
-            ast.children(list).filter(|p| ast.child(*p, Field::Pattern).map_or(true, |n| ast.kind(n) != K::This)).map(|node| At { file: sig.at.file, node }).collect()
+            ast.children(list).filter(|p| ast.child(*p, Field::Pattern).is_none_or(|n| ast.kind(n) != K::This)).map(|node| At { file: sig.at.file, node }).collect()
         })
     }
 

@@ -104,7 +104,7 @@ impl Checker<'_> {
 
     /// Whether the text of a type names a type parameter that has no value there. @param at: the type's node; @param env: the values around it.
     fn mentions(&self, at: At, env: &Env) -> bool {
-        self.mentioned(at).iter().any(|key| value_of(env, *key).map_or(true, |value| self.is_wanting(value)))
+        self.mentioned(at).iter().any(|key| value_of(env, *key).is_none_or(|value| self.is_wanting(value)))
     }
 
     /// The type parameters that the text of a type names; the type itself where a value or a body decides, which its text does not show. @param at: the type's node.

@@ -155,7 +155,7 @@ impl Checker<'_> {
         let Some(file) = self.file(body.file) else { return Vec::new() };
         let ast = &file.ast;
         ast.children(body.node)
-            .filter(|m| member_name(ast, *m).is_some_and(|n| n == name) && fixed.map_or(true, |fixed| ast.has(*m, K::WordStatic) == fixed))
+            .filter(|m| member_name(ast, *m).is_some_and(|n| n == name) && fixed.is_none_or(|fixed| ast.has(*m, K::WordStatic) == fixed))
             .map(|node| At { file: body.file, node })
             .collect()
     }

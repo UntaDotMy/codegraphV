@@ -260,7 +260,7 @@ impl Checker<'_> {
         }
         let list = ast.parent(at.node);
         let (function, index) = match ast.kind(list) {
-            K::FormalParameters => (ast.parent(list), ast.children(list).filter(|p| ast.child(*p, Field::Pattern).map_or(true, |n| ast.kind(n) != K::This)).position(|p| p == at.node).unwrap_or(0)),
+            K::FormalParameters => (ast.parent(list), ast.children(list).filter(|p| ast.child(*p, Field::Pattern).is_none_or(|n| ast.kind(n) != K::This)).position(|p| p == at.node).unwrap_or(0)),
             _ => (list, 0),
         };
         let rest = ast.kind(at.node) == K::RestPattern || ast.child(at.node, Field::Pattern).is_some_and(|p| ast.kind(p) == K::RestPattern);

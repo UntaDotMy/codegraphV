@@ -58,7 +58,7 @@ enum Prepared {
     ReadError(String),
     /// Over the size limit: stored as skipped, its bytes never read (#1910). `content` is the stamp.
     Oversize { content: String, stat: FileStat, language: Language },
-    Parsed { content: String, stat: FileStat, language: Language, result: ExtractionResult, script: Option<Ast> },
+    Parsed { content: String, stat: FileStat, language: Language, result: ExtractionResult, script: Option<Box<Ast>> },
 }
 
 /// Source bytes the parse window may hold at once: files being parsed plus files parsed and
@@ -137,7 +137,7 @@ fn prepare_file(shared: &Shared<'_>, resolvers: &[codegraph_resolve::frameworks:
     let language = detect_language(file_path, Some(&content), Some(shared.overrides), Some(Path::new(shared.root_dir)));
     let names = shared.gate.for_file(file_path, shared.framework_names);
     let (result, script) = extract_with_script(file_path, &content, language, &names, resolvers);
-    Prepared::Parsed { content, stat, language, result, script }
+    Prepared::Parsed { content, stat, language, result, script: script.map(Box::new) }
 }
 
 fn worker_loop(shared: &Shared<'_>, tx: mpsc::Sender<(usize, Prepared, u64)>) {
@@ -546,7 +546,7 @@ impl ExtractionOrchestrator {
             Prepared::Parsed { content, stat, language, result, script } => {
                 self.store_result(tally, file_path, &content, language, stat, result, total, emit)?;
                 if let Some(script) = script {
-                    self.scripts.borrow_mut().keep(file_path, script);
+                    self.scripts.borrow_mut().keep(file_path, *script);
                 }
             }
         }

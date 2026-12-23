@@ -145,6 +145,12 @@ pub struct Effort {
     pub steps: u32,
 }
 
+/// The files that declare a name for all others.
+type Globals = HashMap<(Box<str>, Space), Rc<[FileId]>>;
+
+/// The file that a module's name leads to from a file: outside the project, or not to be found, it is none.
+type Modules = HashMap<(FileId, Box<str>), Option<Option<FileId>>>;
+
 /// What is kept between questions.
 #[derive(Default)]
 pub struct State {
@@ -152,12 +158,12 @@ pub struct State {
     by_path: RefCell<HashMap<String, FileId>>,
     weight: Cell<usize>,
     clock: Cell<u64>,
-    modules: RefCell<HashMap<(FileId, Box<str>), Option<Option<FileId>>>>,
+    modules: RefCell<Modules>,
     /// The files that declare names for all others, and which of them declare a name.
     scripts: RefCell<Option<Rc<Scripts>>>,
     /// Where a variable is given something, by its declaration.
     writes: RefCell<HashMap<At, Rc<[Id]>>>,
-    globals: RefCell<HashMap<(Box<str>, Space), Rc<[FileId]>>>,
+    globals: RefCell<Globals>,
     types: RefCell<HashMap<Ask, Ty>>,
     open: RefCell<Vec<Open>>,
     /// The answers that ran into a question still open, and which.

@@ -3,10 +3,21 @@
 # One row per line: <repo> <table> <-|+> <row as the gate's report prints it>.
 # The rows count only in a change that edits this file; a change that alters
 # the graph replaces them with its own.
-# JS emitter, same object (#153, upstream ddac1222): the event-emitter pass no longer links the `handler` of the `.addListener("X", handler)` written at src/resolution/callback-synthesizer.ts:2961 to the only method of that name, in a file that file does not import (2 edges); the modules an emitter-site file imports become synthesis inputs (4 rows).
-codegraph edges - ('function:3985ec41255162b75277fd05eef49310', 'method:1ea42a0622ce271ca8ede58f8362fe65', 'calls', '{"synthesizedBy":"event-emitter","event":"X","registeredAt":"src/resolution/callback-synthesizer.ts:2961"}', None, None, 'heuristic')
-codegraph edges - ('function:e69d6876e691da3df32c8abdd5540c10', 'method:1ea42a0622ce271ca8ede58f8362fe65', 'calls', '{"synthesizedBy":"event-emitter","event":"X","registeredAt":"src/resolution/callback-synthesizer.ts:2961"}', None, None, 'heuristic')
-codegraph synthesis_inputs + ('__tests__/daemon-candidates.ts')
-codegraph synthesis_inputs + ('src/extraction/languages/index.ts')
-codegraph synthesis_inputs + ('src/extraction/languages/pascal-system.ts')
-codegraph synthesis_inputs + ('src/ui/types.ts')
+# Of a table and a sign with too many rows to list, one line stands for them all: `<repo> <table> <-|+> <count> rows sha256:<digest>`.
+# TypeScript and JavaScript calls go by their types (docs/design/typescript-types.md): a settled call says confidence 0.95 and how it was found, a call on what another call gives has a reference of its own (`().sort`), and a call that leaves the project stays unresolved instead of being tied to a like-named method. No node is gone: 643 are new (the methods of an object that a function returns, the members of an inline type), and 11 start at their name or belong to the function that holds them.
+codegraph edges + 54285 rows sha256:1c298a2c6da87e73ea1d197521b6f6ad9a8722f2ca530bad7965e2cfbef50f41
+codegraph edges - 53014 rows sha256:29c6eb08041139df28e0ba01def9e7b5a10eb764c44d62f07ebbf03ffd66b281
+codegraph nodes + 654 rows sha256:e96c0810f617c648c9f90be191de624af570d99aeba390240e0483ed8b23d8fb
+codegraph nodes - ('function:2bbbe3f9eb1dbf68bf3e6daf9fae8b5b', 'function', 'syncFn', 'syncFn', '__tests__/watcher.test.ts', 'typescript', 1338, 1341, 29, 7, None, '(paths?: string[])', None, 0, 1, 0, 0, None, None, None)
+codegraph nodes - ('function:31d39b7e15ad688dbf8f75223d3a86b5', 'function', 'onHashWritten', 'onHashWritten', 'ui/src/lib/navigation.ts', 'typescript', 215, 215, 32, 40, "The live route's re-read hook, registered by `router.svelte.ts`.\nThe driver has to tell the route store that the hash moved, and the store\nhas to attach window listeners — but a component importing the driver must\nnot drag those listeners in. So the dependency runs this way round: the store\nregisters itself with the driver, and a page that never loads the store gets\na driver that simply writes the hash.", '()', None, 0, 0, 0, 0, None, None, None)
+codegraph nodes - ('function:38337797bda0dde658f7f9687f116689', 'function', 'emit', 'readRustBindings::bindPattern::emit', 'src/resolution/rust-scopes.ts', 'typescript', 516, 516, 23, 113, None, '(name, at, site)', None, 0, 0, 0, 0, None, None, None)
+codegraph nodes - ('function:3a54b5100ac2da849c70749ef2ec35be', 'function', 'deprioritized', 'CodeGraph::wireLayers::deprioritized', 'src/index.ts', 'typescript', 240, 247, 52, 5, None, '(filePath: string): boolean', None, 1, 0, 0, 0, None, None, None)
+codegraph nodes - ('function:4124a93f446b6e06c7f159142fb4bef4', 'function', 'finish', 'createShimmerProgress::finish', 'src/ui/shimmer-progress.ts', 'typescript', 105, 112, 23, 9, None, '(): void', None, 1, 0, 0, 0, None, None, None)
+codegraph nodes - ('function:73385e78d2c6cefed09966a0514ab163', 'function', 'syncFn', 'syncFn', '__tests__/watcher.test.ts', 'typescript', 1465, 1468, 29, 7, None, '(paths?: string[])', None, 0, 1, 0, 0, None, None, None)
+codegraph nodes - ('function:9aafc25fa0126e7d244a80898b25755e', 'function', 'handler', 'createGraphApi::handler', 'src/ui-server/api/index.ts', 'typescript', 257, 309, 32, 3, 'Async because `/api/source` highlights: everything else answers straight\nout of SQLite and resolves on the same tick.', '(req, res, ctx)', None, 1, 1, 0, 0, None, None, None)
+codegraph nodes - ('function:9b73940650299e76d2f76fac806f8f22', 'function', 'syncFn', 'syncFn', '__tests__/watcher.test.ts', 'typescript', 1417, 1421, 29, 7, None, None, None, 0, 1, 0, 0, None, None, None)
+codegraph nodes - ('function:a8df7b1fbb872a350f09c50b2a2fc8b2', 'function', 'syncFn', 'syncFn', '__tests__/watcher.test.ts', 'typescript', 1391, 1395, 29, 7, None, None, None, 0, 1, 0, 0, None, None, None)
+codegraph nodes - ('function:d5bad5e2f53e6760b835c511aab895b7', 'function', 'add', 'importersOf::add', 'src/resolution/module-importers.ts', 'typescript', 529, 539, 29, 5, None, '(importer, language, source, module, onlyName)', None, 0, 0, 0, 0, None, None, None)
+codegraph nodes - ('function:de06051304b152fd36550258378a5211', 'function', 'syncFn', 'syncFn', '__tests__/watcher.test.ts', 'typescript', 1354, 1357, 29, 7, None, '(paths?: string[])', None, 0, 1, 0, 0, None, None, None)
+codegraph unresolved_refs + 3230 rows sha256:c3e003570cc246874940a944f7efd977bba6faca743dfcd12988cc0669651803
+codegraph unresolved_refs - 1066 rows sha256:6ff63752236f70f1d20375ca85a4af2e60d8b29ec0f5baf123049efc793b39e2
