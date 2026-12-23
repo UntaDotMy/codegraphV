@@ -1,38 +1,5 @@
-//! Drupal framework resolver. Port of `src/resolution/frameworks/drupal.ts`.
-//!
-//! Supports Drupal 8/9/10/11 (Composer-based projects). Drupal 7 is not supported.
-//!
-//! 1. **Detection** — reads composer.json and checks for any `drupal/*` dependency in `require`
-//!    or `require-dev`.
-//!
-//! 2. **Route extraction** — parses `*.routing.yml` files and emits `route` nodes for each Drupal
-//!    route, with `references` edges to the `_controller`, `_form`, or entity handler
-//!    class/method.
-//!
-//! 3. **Hook detection** — scans `.module`, `.install`, `.theme`, and `.inc` files for Drupal hook
-//!    implementations. Two strategies are used:
-//!      a. Docblock: `@Implements hook_X()` → precise, no false positives.
-//!      b. Name pattern: function `{moduleName}_{hookSuffix}()` → catches hooks without docblocks
-//!         but may produce false positives on helper functions.
-//!    Detected hooks emit an `UnresolvedRef` from the implementing function node to the canonical
-//!    `hook_X` name, linking implementations to the hook when `codegraph_callers` is invoked.
-//!
-//!    A method marked `#[Hook('x')]`, the way Drupal 11 writes one, does the same, from the
-//!    method; on a class, the attribute names the method or means `__invoke`.
-//!
-//! 4. **Services** — parses `*.services.yml`. Each service is a `component` node named
-//!    `service:<id>` (the class in `signature`), with `references` edges to its class and to the
-//!    services it is given. The prefix is load-bearing: an id is a free-form string, and a node
-//!    named `Currency` would answer every `new Currency()` in the project. A call on what the
-//!    container hands out (`\Drupal::service('x')->run()`, `$container->get('x')->run()`) links to
-//!    the method on that service's class.
-//!
-//! 5. **Plugins** — a class under `src/Plugin/`, `src/Entity/` or `src/Element/` carrying an
-//!    attribute or a docblock annotation with an `id` is a `component` node named `<Type>:<id>`
-//!    with a `references` edge to the class.
-//!
-//! Twig symbol extraction and virtual `hook_*` nodes are out of scope here exactly as they are in
-//! the TypeScript resolver.
+//! Drupal 8 to 11 resolver (Composer projects; not Drupal 7), the port of `src/resolution/frameworks/drupal.ts`: `*.routing.yml` files make `route` nodes that reference their controller, form or entity handler; hook implementations (a `@Implements hook_X()` docblock, a `{module}_{hook}()` name, which may match a helper, or an `#[Hook('x')]` attribute, which on a class names the method or means `__invoke`) refer to `hook_X`.
+//! A service of `*.services.yml` is a component `service:<id>` that references its class and the services it is given (the prefix keeps a service called `Currency` from answering every `new Currency()`), and a call on `\Drupal::service('x')` or `$container->get('x')` links to that class's method; a plugin class with an `id` is a component `<Type>:<id>`. Twig symbols and virtual `hook_*` nodes are left out as in the original.
 
 use super::now_ms;
 use super::object_literal::match_bracket;

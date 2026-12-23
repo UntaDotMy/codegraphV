@@ -84,6 +84,7 @@ pub fn anonymous_depth(qualified_name: &str) -> usize {
 }
 
 /// Can `r` see `candidate` by its bare name? Locals are visible only inside their function.
+/// @param candidate: the symbol; @param r: the reference; @param ctx: the resolver's context.
 pub fn is_lexically_reachable(candidate: &Node, r: &UnresolvedRef, ctx: &Ctx) -> bool {
     // An anonymous class's member — Java's `new Listener() { … }`, Kotlin's
     // `object : Listener { … }` — is named only inside the declaration holding
@@ -131,7 +132,7 @@ pub fn is_lexically_reachable(candidate: &Node, r: &UnresolvedRef, ctx: &Ctx) ->
     }
     if matches!(candidate.kind, NodeKind::Variable | NodeKind::Constant) || (candidate.kind == NodeKind::Field && candidate.language == Language::Scala) {
         let scope = local_declaration_scope(candidate, ctx);
-        return scope.map_or(true, |(s, e)| r.file_path == candidate.file_path && r.line >= s && r.line <= e);
+        return scope.is_none_or(|(s, e)| r.file_path == candidate.file_path && r.line >= s && r.line <= e);
     }
     if !matches!(candidate.kind, NodeKind::Function | NodeKind::Method) && !is_local_type_kind(candidate.kind) {
         return true;
@@ -140,10 +141,11 @@ pub fn is_lexically_reachable(candidate: &Node, r: &UnresolvedRef, ctx: &Ctx) ->
         return true;
     }
     let scope = lexical_scope_of(candidate, ctx);
-    scope.map_or(true, |(s, e)| r.file_path == candidate.file_path && r.line >= s && r.line <= e)
+    scope.is_none_or(|(s, e)| r.file_path == candidate.file_path && r.line >= s && r.line <= e)
 }
 
 /// The smallest enclosing multi-line function's line range, when the variable is a local.
+/// @param candidate: the variable; @param ctx: the resolver's context.
 fn local_declaration_scope(candidate: &Node, ctx: &Ctx) -> Option<(u32, u32)> {
     if no_nested_functions(candidate.language) {
         return None;
@@ -161,7 +163,7 @@ fn local_declaration_scope(candidate: &Node, ctx: &Ctx) -> Option<(u32, u32)> {
                 if n.start_line == candidate.start_line && n.start_column >= candidate.start_column {
                     continue;
                 }
-                if scope.map_or(true, |(s, e)| n.end_line - n.start_line < e - s) {
+                if scope.is_none_or(|(s, e)| n.end_line - n.start_line < e - s) {
                     scope = Some((n.start_line, n.end_line));
                 }
             }
@@ -431,6 +433,7 @@ fn is_esm_binding_kind(k: NodeKind) -> bool {
     )
 }
 
+/// @param file_path: the file's path; @param ctx: the resolver's context.
 fn export_list(file_path: &str, ctx: &Ctx) -> Rc<ExportList> {
     memoized::<ExportListMemo>(ctx, file_path.to_string(), || {
         let source = ctx.read_file(file_path).map(|s| s.to_string()).unwrap_or_default();
@@ -443,7 +446,7 @@ fn export_list(file_path: &str, ctx: &Ctx) -> Rc<ExportList> {
                     let trimmed = codegraph_types::jscompat::js_trim(item);
                     let stripped = re!(r"^type\s+").replace_first(trimmed, |_| String::new());
                     let local = re!(r"\s+as\s+").split(&stripped).into_iter().next().unwrap_or_default();
-                    let local = codegraph_types::jscompat::js_trim(&local);
+                    let local = codegraph_types::jscompat::js_trim(local);
                     if !local.is_empty() {
                         names.insert(local.to_string());
                     }

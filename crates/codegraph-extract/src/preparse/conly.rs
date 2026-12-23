@@ -29,6 +29,7 @@ pub(super) fn blank_keep_cr(line: &str) -> String {
     line.chars().map(|c| if c == '\r' { c } else { ' ' }).collect()
 }
 
+/// @param source: a C file's source.
 pub(crate) fn blank_c_cplusplus_guard_bodies(source: &str) -> String {
     if !source.contains("__cplusplus") {
         return source.to_string();
@@ -58,8 +59,8 @@ pub(crate) fn blank_c_cplusplus_guard_bodies(source: &str) -> String {
             i += 1;
             continue;
         };
-        for k in i + 1..end {
-            lines[k] = blank_keep_cr(&lines[k]);
+        for line in &mut lines[i + 1..end] {
+            *line = blank_keep_cr(line);
         }
         changed = true;
         i = end + 1;
@@ -196,6 +197,7 @@ fn scan_parens(line: &[u8], from: usize, depth: &mut i32, bail_on_stmt: bool) ->
     Ok(None)
 }
 
+/// @param source: a C file's source.
 pub(crate) fn blank_c_statement_macro_calls(source: &str) -> String {
     let raw = mask_cpp_raw_strings(source);
     let source = raw.source.as_str();
@@ -286,8 +288,8 @@ pub(crate) fn blank_c_statement_macro_calls(source: &str) -> String {
         } else {
             let rest = &line[ident_start + kept.len()..];
             lines[i] = format!("{}{}{}", &line[..ident_start], kept, blank_keep_cr(rest));
-            for j in i + 1..end_line {
-                lines[j] = blank_keep_cr(&lines[j]);
+            for line in &mut lines[i + 1..end_line] {
+                *line = blank_keep_cr(line);
             }
             lines[end_line] = format!("{}{}", blank_keep_cr(&end_line_str[..close + 1]), &end_line_str[close + 1..]);
             i = end_line; // the blanked span can't host another head
@@ -346,9 +348,10 @@ const C_KERNEL_ANNOTATIONS: &[&str] = &[
     "__nosavedata", "__no_kcsan", "__cpuidle", "__ksym", "__initdata_memblock", "__initdata_or_meminfo",
 ];
 
+/// The words as alternatives, the longest first so that no word hides a longer one; equally long ones keep their order. @param words: the words.
 fn sorted_alternation(words: &[&str]) -> String {
     let mut w: Vec<&str> = words.to_vec();
-    w.sort_by(|a, b| b.len().cmp(&a.len())); // longest first, ties keep list order
+    w.sort_by_key(|word| std::cmp::Reverse(word.len()));
     w.join("|")
 }
 

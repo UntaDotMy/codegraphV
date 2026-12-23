@@ -188,8 +188,8 @@ fn resolve_model_iterable_iter(ctx: &Ctx) -> Option<String> {
     iters.iter().find(|n| n.file_path == cls.file_path && n.start_line >= cls.start_line && n.start_line <= cls.end_line).map(|n| n.id.clone())
 }
 
-/// Parse a Django URL handler expression and return the symbol/module to link. `None` for shapes
-/// we can't confidently link (e.g. lambdas).
+/// Parse a Django URL handler expression and return the symbol/module to link. `None` for shapes we can't confidently link (e.g. lambdas).
+/// @param expr: the expression.
 fn resolve_handler_name(expr: &str) -> Option<(String, EdgeKind)> {
     // include('module.path')
     if let Some(include_match) = re!(r#"^include\s*\(\s*['"]([^'"]+)['"]"#).captures(expr) {
@@ -201,7 +201,7 @@ fn resolve_handler_name(expr: &str) -> Option<(String, EdgeKind)> {
     // Drop any other trailing method call
     let head = re!(r"\.\w+\s*\([^)]*\)\s*$").replace_first(&head, |_| String::new());
 
-    let last = head.split('.').filter(|s| !s.is_empty()).last()?;
+    let last = head.split('.').rfind(|s| !s.is_empty())?;
     if !re!(r"^[A-Za-z_][A-Za-z0-9_]*$").is_match(last) {
         return None;
     }

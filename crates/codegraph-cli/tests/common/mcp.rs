@@ -1,5 +1,4 @@
-//! Helpers shared by the CLI integration tests; each test file that needs one pulls this in with
-//! `mod common;`.
+//! An agent's MCP session, for the CLI integration tests that need one.
 
 use std::{
     io,
@@ -8,54 +7,28 @@ use std::{
     time::Duration,
 };
 
-/// Spawns `command`, retrying while the executable is busy.
-///
-/// A test runs a binary it has just copied. While another test thread's fork still holds the copy's
-/// write descriptor (before that child's exec), the kernel refuses to start the file with ETXTBSY
-/// ("Text file busy"). The window is brief, so a few short retries clear it. Every other error is
-/// returned at once.
-#[allow(dead_code)] // Not every test file that pulls in `common` spawns a copied binary.
-pub fn spawn_retrying(command: &mut Command) -> io::Result<Child> {
-    const ATTEMPTS: u32 = 50;
-    const PAUSE: Duration = Duration::from_millis(10);
-    let mut attempt = 1;
-    loop {
-        match command.spawn() {
-            Err(err) if err.kind() == io::ErrorKind::ExecutableFileBusy && attempt < ATTEMPTS => {
-                attempt += 1;
-                thread::sleep(PAUSE);
-            }
-            result => return result,
-        }
-    }
-}
-
-/// An agent's side of a stdio MCP session with the built binary: requests wait for their own
-/// response up to a deadline, a request from the server (`roots/list`) is answered with no roots,
-/// and dropping the session closes stdin and ends the server.
-#[allow(dead_code)]
+/// An agent's side of a stdio MCP session: a request waits up to a deadline for its own response,
+/// the server's requests (`roots/list`) get an answer without roots, and the drop ends the server.
 pub struct McpSession {
-    child: Child,
-    stdin: Option<std::process::ChildStdin>,
-    lines: std::sync::mpsc::Receiver<String>,
+    pub child: Child,
+    pub stdin: Option<std::process::ChildStdin>,
+    pub lines: std::sync::mpsc::Receiver<String>,
     next_id: u64,
 }
 
-#[allow(dead_code)]
 impl McpSession {
     /// How long one request may wait for its response.
     const DEADLINE: Duration = Duration::from_secs(60);
 
-    /// Starts `command` (a `serve --mcp` invocation) and completes the MCP handshake.
+    /// Starts a server and completes the MCP handshake. @param command: a `serve --mcp` invocation.
     pub fn start(command: &mut Command) -> McpSession {
         let params = serde_json::json!({"protocolVersion": "2025-06-18", "capabilities": {},
                                         "clientInfo": {"name": "cli-tests", "version": "0"}});
         Self::start_with(command, params)
     }
 
-    /// Starts `command` and completes the MCP handshake with the given
-    /// `initialize` params (for example a `rootUri` to test the default
-    /// project a session restores without an explicit `--path`).
+    /// Starts a server and completes the MCP handshake. @param command: a `serve --mcp` invocation.
+    /// @param params: those of `initialize`, such as a `rootUri` that names the default project.
     pub fn start_with(command: &mut Command, params: serde_json::Value) -> McpSession {
         use std::io::BufRead;
         use std::process::Stdio;
@@ -86,6 +59,7 @@ impl McpSession {
         session
     }
 
+    /// Writes a message as one line. @param message: the message.
     fn send(&mut self, message: &serde_json::Value) {
         use std::io::Write;
         let stdin = self.stdin.as_mut().unwrap();
@@ -93,27 +67,7 @@ impl McpSession {
         stdin.flush().unwrap();
     }
 
-    /// Writes raw bytes to the server's stdin with no newline added, for
-    /// tests that pipeline a burst in one write or send a partial line.
-    pub fn send_raw(&mut self, text: &str) {
-        use std::io::Write;
-        let stdin = self.stdin.as_mut().unwrap();
-        stdin.write_all(text.as_bytes()).unwrap();
-        stdin.flush().unwrap();
-    }
-
-    /// Receives the next parsed stdout line, or None on timeout. Lines that
-    /// are not JSON are skipped.
-    pub fn recv_value(&mut self, timeout: Duration) -> Option<serde_json::Value> {
-        loop {
-            let line = self.lines.recv_timeout(timeout).ok()?;
-            if let Ok(value) = serde_json::from_str(&line) {
-                return Some(value);
-            }
-        }
-    }
-
-    /// Sends a request and returns its response.
+    /// Sends a request and returns its response. @param method: its method; @param params: its params.
     pub fn request(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
         use serde_json::{json, Value};
         self.next_id += 1;
@@ -138,12 +92,8 @@ impl McpSession {
         }
     }
 
-    /// The server process id (for /proc inspection in tests).
-    pub fn pid(&self) -> u32 {
-        self.child.id()
-    }
-
     /// Calls a tool and returns the text of its answer, with whether it was an error.
+    /// @param tool: its name; @param arguments: what it is given.
     pub fn call(&mut self, tool: &str, arguments: serde_json::Value) -> (String, bool) {
         let answer = self.request(
             "tools/call",

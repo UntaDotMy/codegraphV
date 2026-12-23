@@ -3,7 +3,6 @@
 use codegraph_core::CodeGraph;
 use codegraph_types::EdgeKind;
 use std::fs;
-use std::path::Path;
 
 /// @param files: fixture paths and contents.
 fn index(files: &[(&str, &str)]) -> (tempfile::TempDir, CodeGraph) {

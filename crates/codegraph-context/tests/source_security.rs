@@ -38,7 +38,6 @@ fn config_context_contains_keys_and_never_values() {
     for block in c.code_blocks {
         assert!(!block.content.contains("top-secret"));
     }
-    drop(b);
     store.close().unwrap();
 }
 
@@ -69,7 +68,6 @@ fn refuses_lexical_escape_and_returns_none_for_missing_source() {
     assert_eq!(b.get_code("escape").unwrap(), None);
     assert_eq!(b.get_code("missing").unwrap(), None);
     assert_eq!(b.get_code("no-node").unwrap(), None);
-    drop(b);
     store.close().unwrap();
 }
 
@@ -109,7 +107,6 @@ fn source_positions_keep_crlf_and_utf16_size_accounting() {
         c.stats.total_code_size,
         c.code_blocks[0].content.encode_utf16().count()
     );
-    drop(b);
     store.close().unwrap();
 }
 
@@ -143,7 +140,6 @@ fn symlinks_outside_project_are_refused_and_internal_symlinks_work() {
     let b = ContextBuilder::new(root.to_str().unwrap(), &store);
     assert_eq!(b.get_code("escape").unwrap(), None);
     assert_eq!(b.get_code("inside").unwrap().as_deref(), Some("allowed"));
-    drop(b);
     store.close().unwrap();
 }
 
@@ -181,7 +177,6 @@ fn windows_junction_escape_is_refused() {
         .unwrap();
     let b = ContextBuilder::new(root.to_str().unwrap(), &store);
     assert_eq!(b.get_code("escape").unwrap(), None);
-    drop(b);
     store.close().unwrap();
     std::fs::remove_dir(link).unwrap();
 }

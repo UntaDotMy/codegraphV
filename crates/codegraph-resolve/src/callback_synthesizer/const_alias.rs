@@ -39,8 +39,8 @@ struct Link {
     via: String,
 }
 
-/// What `code` does at its own top level, past its strings and brackets.
-/// `None` when it can't be read that way, or is an arrow function.
+/// What `code` does at its own top level, past its strings and brackets. `None` when it can't be read that way, or is an arrow function.
+/// @param code: the expression.
 fn read_top_level(code: &str) -> Option<Top> {
     let bytes = code.as_bytes();
     let mut operands: Vec<String> = Vec::new();
@@ -87,11 +87,10 @@ fn read_top_level(code: &str) -> Option<Top> {
             i += 1;
             continue;
         }
-        if ch == b':' && question.is_some() {
+        if let (b':', Some(q)) = (ch, question) {
             let at_zero = nested == 0;
             nested -= 1;
             if at_zero {
-                let q = question.unwrap();
                 return Some(Top {
                     operands: Some(vec![code[q + 1..i].to_string(), code[i + 1..].to_string()]),
                     cast: None,
@@ -129,6 +128,7 @@ fn read_top_level(code: &str) -> Option<Top> {
     Some(Top { operands: Some(operands), cast: None })
 }
 
+/// @param code: the expression; @param nesting: how many expressions it is nested in.
 fn paths_in(code: &str, nesting: usize) -> Vec<String> {
     let text = js_trim(code);
     if text.is_empty() || nesting > MAX_NESTING {
@@ -148,8 +148,8 @@ fn paths_in(code: &str, nesting: usize) -> Vec<String> {
         }
         return paths_in(&text[..cast], nesting + 1);
     }
-    if text.ends_with('!') {
-        return paths_in(&text[..text.len() - 1], nesting + 1);
+    if let Some(value) = text.strip_suffix('!') {
+        return paths_in(value, nesting + 1);
     }
     if text.starts_with('(') {
         return match match_bracket(text, 0) {
@@ -184,8 +184,8 @@ fn aliased_paths(initializer: &str) -> Vec<String> {
     out
 }
 
-/// A module-level value's initializer: what extraction kept, or the declaration itself when that
-/// kept only the start. `None` when the initializer can't hand a name on.
+/// A module-level value's initializer: what extraction kept, or the declaration itself when that kept only the start. `None` when the initializer can't hand a name on.
+/// @param value: the constant or variable; @param ctx: the resolver's context.
 fn initializer_of(value: &Node, ctx: &Ctx) -> Option<String> {
     if value.qualified_name != value.name {
         return None;
@@ -201,9 +201,7 @@ fn initializer_of(value: &Node, ctx: &Ctx) -> Option<String> {
     // Most long initializers are one call, and its arguments are no reason to open the file.
     if let Some(call) = re!(r"^[\w$.]+(?:<[^(]*>)?\s*\(").captures(kept) {
         let open = call.get(0)?.end() - 1;
-        if match_bracket(kept, open).is_none() {
-            return None;
-        }
+        match_bracket(kept, open)?;
     }
     let body = declaration_text(value, ctx);
     let code = strip_comments_for_regex(&body, "typescript");

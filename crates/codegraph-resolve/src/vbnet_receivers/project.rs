@@ -30,13 +30,14 @@ fn project_key(file: &str, ctx: &Ctx) -> String {
 memo_map!(VbFileTypes, String, Rc<Vec<NodeRef>>);
 
 /// The VB.NET types a line is written inside, innermost first.
+/// @param file: the file's path; @param line: the 1-based line; @param ctx: the resolver's context.
 pub fn types_around(file: &str, line: u32, ctx: &Ctx) -> Vec<NodeRef> {
     let memo = ctx.memo::<VbFileTypes>();
     let types = match memo.lookup(&file.to_string()) {
         Some(t) => t,
         None => {
             let mut v: Vec<NodeRef> = ctx.get_nodes_in_file(file).iter().filter(|n| is_vb(n) && VB_TYPE_KINDS.contains(&n.kind)).cloned().collect();
-            v.sort_by(|a, b| b.start_line.cmp(&a.start_line));
+            v.sort_by_key(|node| std::cmp::Reverse(node.start_line));
             let v = Rc::new(v);
             memo.store(file.to_string(), Rc::clone(&v));
             v

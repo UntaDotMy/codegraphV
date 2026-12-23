@@ -65,7 +65,7 @@ pub static CPP_DECLARATOR_TYPE: LazyLock<String> = LazyLock::new(|| {
 });
 
 static CPP_TYPE_LINE: LazyLock<Re> = LazyLock::new(|| {
-    Re::new(&format!(r"^\s*(?:(?:const|volatile|static|mutable|constexpr|inline)\s+)*{}\s*$", &*CPP_DECLARATOR_TYPE), "")
+    Re::new(&format!(r"^\s*(?:(?:const|volatile|static|mutable|constexpr|inline)\s+)*{}\s*$", *CPP_DECLARATOR_TYPE), "")
 });
 
 /// `CPP_TYPE_LINE.test(line)`: the line is nothing but a type.
@@ -73,7 +73,7 @@ pub fn is_cpp_type_line(line: &str) -> bool {
     CPP_TYPE_LINE.is_match(line)
 }
 
-static CPP_DECLARED_TYPE_TAIL: LazyLock<Re> = LazyLock::new(|| Re::new(&format!(r"({})\s*$", &*CPP_DECLARATOR_TYPE), ""));
+static CPP_DECLARED_TYPE_TAIL: LazyLock<Re> = LazyLock::new(|| Re::new(&format!(r"({})\s*$", *CPP_DECLARATOR_TYPE), ""));
 static CPP_RANGE_FOR_DECLARATION: LazyLock<Re> =
     LazyLock::new(|| Re::new(r#"\bfor\s*\(([^;=(){}?."']*?)\b([A-Za-z_]\w*)\s*:(?!:)"#, "g"));
 static CPP_DECLARATOR_ANNOTATION_WORD: LazyLock<Re> = LazyLock::new(|| Re::new(&format!("^{CPP_DECLARATOR_ANNOTATION}$"), ""));
@@ -366,11 +366,12 @@ impl CppDeclMatch {
 }
 
 /// `buildDeclaratorRegex(escapedReceiver)`.
+/// @param escaped_receiver: the receiver's name, escaped for a pattern.
 pub fn build_declarator_regex(escaped_receiver: &str) -> Arc<Re> {
     Re::cached(
         &format!(
             r"({})\s*\b{escaped_receiver}\b(?:\s*{CPP_TRAILING_ANNOTATION})*\s*(?=[;=,)\[{{(]|$)",
-            &*CPP_DECLARATOR_TYPE
+            *CPP_DECLARATOR_TYPE
         ),
         "",
     )

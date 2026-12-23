@@ -48,10 +48,10 @@ enum Task {
         /// Repositories and queries [default: scripts/bench/queries.json].
         #[arg(long)]
         queries: Option<PathBuf>,
-        /// Work folder for the copies and the report [default: <temp>/cg-bench].
+        /// Work folder for the copies and the report [default: TEMP/cg-bench].
         #[arg(long)]
         work: Option<PathBuf>,
-        /// Report path [default: <work>/bench-report.json]; the table goes beside it as .md.
+        /// Report path [default: WORK/bench-report.json]; the table goes beside it as .md.
         #[arg(long)]
         out: Option<PathBuf>,
         /// Comma list of repository names [default: all].
@@ -101,7 +101,7 @@ enum Task {
         repos: Vec<String>,
         #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
         rounds: u32,
-        /// Work folder for the copies [default: <temp>/sync-equivalence].
+        /// Work folder for the copies [default: TEMP/sync-equivalence].
         #[arg(long)]
         work: Option<PathBuf>,
         /// Append the Markdown report to this file.
@@ -132,7 +132,7 @@ enum Task {
         /// Seconds to wait for each sync.
         #[arg(long, default_value_t = 300.0)]
         timeout: f64,
-        /// Work folder for the copies [default: <temp>/server-memory].
+        /// Work folder for the copies [default: TEMP/server-memory].
         #[arg(long)]
         work: Option<PathBuf>,
         /// Append the Markdown report to this file.
@@ -142,7 +142,7 @@ enum Task {
         #[arg(long)]
         queries: Option<PathBuf>,
     },
-    /// Index benchmark repositories fresh and diff each against BASELINE_DIR/<repo>.db; exit 1
+    /// Index benchmark repositories fresh and diff each against BASELINE_DIR/REPO.db; exit 1
     /// when any differs.
     VerifyIdentical {
         baseline: PathBuf,

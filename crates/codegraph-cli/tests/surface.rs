@@ -2,6 +2,7 @@
 //! session with all eight tools turned on lists them and gets a success-shaped answer from each.
 //! Ported from `scripts/smoke/surface.py` (its install round trip is `uninstall_cli.rs` and the
 //! installer's contract tests).
+#[path = "common/mcp.rs"]
 mod common;
 
 use common::McpSession;

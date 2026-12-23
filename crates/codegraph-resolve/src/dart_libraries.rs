@@ -408,10 +408,13 @@ struct PubPackage {
     root: String,
 }
 
+/// What a file imports under one prefix: the filter of each import and the file it names.
+type PrefixedImports = Vec<(Filter, String)>;
+
 struct FileScope {
     own: IndexSet<String>,
     importers: Vec<String>,
-    imported: RefCell<Option<HashMap<String, Vec<(Filter, String)>>>>,
+    imported: RefCell<Option<HashMap<String, PrefixedImports>>>,
     visible: RefCell<HashMap<String, Rc<Vec<Filter>>>>,
 }
 
@@ -809,11 +812,11 @@ fn scope_of(file: &str, ctx: &Ctx, memo: &Memo) -> Option<Rc<FileScope>> {
     scope
 }
 
-/// The filters a prefix lets through for names declared in `decl_file`; `None` when the prefix
-/// is not one the file imports under.
+/// The filters a prefix lets through for names declared in `decl_file`; `None` when the prefix is not one the file imports under.
+/// @param scope: the importing library; @param prefix: the import's `as` prefix, or empty; @param decl_file: the file that declares the name; @param ctx: the resolver's context; @param memo: what was read before.
 fn imported_filters(scope: &FileScope, prefix: &str, decl_file: &str, ctx: &Ctx, memo: &Memo) -> Option<Rc<Vec<Filter>>> {
     if scope.imported.borrow().is_none() {
-        let mut imported: HashMap<String, Vec<(Filter, String)>> = HashMap::new();
+        let mut imported: HashMap<String, PrefixedImports> = HashMap::new();
         for importer in &scope.importers {
             for directive in directives_of(importer, ctx, memo).map(|d| d.imports.clone()).unwrap_or_default() {
                 let key = directive.prefix.clone().unwrap_or_default();
@@ -829,7 +832,7 @@ fn imported_filters(scope: &FileScope, prefix: &str, decl_file: &str, ctx: &Ctx,
         }
         *scope.imported.borrow_mut() = Some(imported);
     }
-    let libraries: Option<Vec<(Filter, String)>> = scope.imported.borrow().as_ref().unwrap().get(prefix).cloned();
+    let libraries: Option<PrefixedImports> = scope.imported.borrow().as_ref().unwrap().get(prefix).cloned();
     let Some(libraries) = libraries else {
         return if prefix.is_empty() { Some(Rc::new(Vec::new())) } else { None };
     };

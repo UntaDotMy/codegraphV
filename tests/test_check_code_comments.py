@@ -30,6 +30,41 @@ class CodeCommentGateTests(unittest.TestCase):
         text = "/// @param input — source text; @param limit — maximum results.\nfn take(input: &str, limit: usize) -> &str { input }\n"
         self.assertEqual([], self.scan("sample.rs", text))
 
+    def test_rust_closure_binding_takes_a_plain_param_comment(self):
+        """rustc warns about a doc comment above a `let`, so a plain one counts there and nowhere else."""
+        head = "/// @param of: a number.\nfn f(of: u32) {\n"
+        for binding in (
+            "let read = move |line: &mut Vec<u8>| line.len();",
+            "let mut read: Box<dyn Fn(u32) -> u32> = Box::new(|line: u32| line);",
+            "let read =\n        |line: u32| line;",
+        ):
+            text = head + "    // @param line: buffer.\n    " + binding + "\n}\n"
+            self.assertEqual([], self.scan("sample.rs", text), binding)
+            wrong = text.replace("@param line:", "@param other:")
+            self.assertEqual(["C003", "C004"], sorted(self.codes(self.scan("sample.rs", wrong))), binding)
+            words = text.replace("@param line: buffer.", "Reads a line.")
+            self.assertEqual(["C002", "C003"], sorted(self.codes(self.scan("sample.rs", words))), binding)
+        for other in ("let read = of + 1;", "read(|line| line);", "fn read(line: u32) {}"):
+            text = head + "    // @param line: buffer.\n    " + other + "\n}\n"
+            self.assertIn("C002", self.codes(self.scan("sample.rs", text)), other)
+
+    def test_rust_file_may_end_with_blank_lines(self):
+        """The blank lines count as lines of the file, so the scan of its closures stays in step."""
+        head = "/// @param of: a number.\nfn f(of: u32) {\n"
+        binding = "    // @param line: buffer.\n    let read = |line: u32| line;\n}\n"
+        for blank in ("", "\n", "\n\n\n"):
+            self.assertEqual([], self.scan("sample.rs", head + binding + blank), repr(blank))
+
+    def test_documented_tests_are_separate_blocks(self):
+        text = "/// One.\n/// Two.\n#[test]\nfn first() {}\n\n/// Three.\n/// Four.\n#[test]\nfn second() {}\n"
+        self.assertNotIn("C001", self.codes(self.scan("sample.rs", text, {8})))
+        split = "/// One.\n#[test]\n/// Two.\n/// Three.\nfn run() {}\n"
+        self.assertIn("C001", self.codes(self.scan("sample.rs", split)))
+        blank = "/// One.\n#[test]\n\n/// Two.\n/// Three.\nfn run() {}\n"
+        self.assertIn("C001", self.codes(self.scan("sample.rs", blank)))
+        multiline = "/// One.\n#[cfg_attr(\n    test,\n    allow(dead_code)\n)]\n/// Two.\n/// Three.\nfn run() {}\n"
+        self.assertIn("C001", self.codes(self.scan("sample.rs", multiline)))
+
     def test_rust_summary_and_missing_param(self):
         text = "// Summarizes the input.\nfn take(input: &str, limit: usize) -> &str { input }\n"
         self.assertEqual(["C002", "C003", "C003"], self.codes(self.scan("sample.rs", text)))
@@ -1634,6 +1669,51 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertEqual([], self.scan("lib.rs", documented))
         self.assertEqual(["C003"], [item.code for item in self.scan("lib.rs", earlier + "fn second(value: u8) {}\n")])
         self.assertEqual([], self.scan("lib.rs", "/// @param value: v.\n#[inline]\npub fn second(value: u8) {}\n"))
+
+    def test_doc_below_an_attributed_constant(self):
+        """The attribute of the item above is no part of the one that follows it."""
+        earlier = "/// How long to wait.\n#[cfg(unix)]\nconst WAIT: u8 = 1;\n\n"
+        documented = earlier + "/// Runs it.\n/// @param value: v.\n#[cfg(unix)]\nfn second(\n    value: u8,\n) {}\n"
+        self.assertEqual([], self.scan("lib.rs", documented))
+        quoted = 'const MARK: &str = "#[cfg(unix)]";\n\n' + documented.split("\n\n", 1)[1]
+        self.assertEqual([], self.scan("lib.rs", quoted))
+        bare = earlier + "#[cfg(unix)]\nfn second(\n    value: u8,\n) {}\n"
+        self.assertEqual(["C003"], self.codes(self.scan("lib.rs", bare)))
+
+    def test_data_files_declare_no_functions(self):
+        """An expression in a workflow is a call, never a declaration."""
+        for name, text in (
+            ("ci.yml", "    if: endsWith(matrix.name, '-x64')\n"),
+            ("deploy.yaml", "  if: contains(name, 'a')\n"),
+            ("config.toml", "flags = \"a b(c)\"\n"),
+        ):
+            self.assertEqual([], self.scan(name, text), text)
+
+    def test_a_wildcard_in_a_line_comment_starts_no_block_comment(self):
+        """`src/*.ts` in one comment and `**/` in a later one used to make a block of all between them."""
+        for name, line in (("lib.rs", "///"), ("lib.rs", "//!"), ("sample.go", "// go:build linux //")):
+            text = f"{line} Reads `src/*.ts`.\nfn first() {{}}\n\nfn second() {{}}\n{line} `a/**/b`.\n"
+            found = [item for item in self.scan(name, text) if "block" in item.message]
+            self.assertEqual([], found, text)
+        kept = "fn first() {}\n/* one\ntwo\nthree */\nfn second() {}\n"
+        self.assertEqual(["C001", "C002"], sorted(self.codes(self.scan("lib.rs", kept))))
+        nested = "fn first() {}\n/* one /* two */\nthree */\nfn second() {}\n"
+        self.assertEqual(["C002"], self.codes(self.scan("lib.rs", nested)))
+
+    def test_alternatives_after_a_string_are_no_closure(self):
+        """The masked string left a bare `| x |` behind, which reads like a closure's parameters."""
+        text = 'fn f() -> u8 {\n    let of = match pair {\n        ("a" | "b", &[element] | &[element, _]) => element,\n        _ => 0,\n    };\n    of\n}\n'
+        self.assertEqual([], self.scan("lib.rs", text))
+        stored = "fn f() -> u8 {\n    let of = |element: u8| element;\n    of(1)\n}\n"
+        self.assertEqual(["C003"], self.codes(self.scan("lib.rs", stored)))
+
+    def test_only_sources_that_can_name_a_file_are_searched(self):
+        """`include!` and `#[path]` are the two ways a Rust source takes in another file."""
+        for text in ('include!("x.inc");', '#[path = "x.inc"]\nmod x;', '#[path /* c */ = "x.inc"]\nmod x;', '#[path // c\n = "x.inc"]\nmod x;'):
+            self.assertTrue(CHECKER.names_a_file(text), text)
+        for text in ('fn path(p: &str) {}', 'let includes = 1;', 'path.join("x")'):
+            self.assertFalse(CHECKER.names_a_file(text), text)
+
 
 if __name__ == "__main__":
     unittest.main()

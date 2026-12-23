@@ -1849,6 +1849,7 @@ impl<'t> Walker<'t> {
     }
 
     /// extractPascalCall.
+    /// @param node: the call; @param receiver_link: whether it is the receiver of another call.
     fn extract_call(&mut self, node: Node<'t>, receiver_link: bool) {
         stack_guard!();
         let Some(caller) = self.stack.last().map(|s| s.row) else {
@@ -1863,9 +1864,7 @@ impl<'t> Walker<'t> {
             let inner_call = children.iter().copied().find(|c| c.kind() == "exprCall");
             let outer_id = children
                 .iter()
-                .copied()
-                .filter(|c| c.kind() == "identifier")
-                .last();
+                .copied().rfind(|c| c.kind() == "identifier");
             let method = outer_id.map(|o| self.text(o)).unwrap_or("");
             if let (Some(ic), true) = (inner_call, !method.is_empty() && is_word(method)) {
                 let inner_callee = match ic.named_child(0) {
@@ -1948,6 +1947,7 @@ impl<'t> Walker<'t> {
     }
 
     /// extractPascalParenlessCall: a statement-level `Obj.Method;`.
+    /// @param node: the statement.
     fn parenless_call(&mut self, node: Node<'t>) {
         stack_guard!();
         let Some(caller) = self.stack.last().map(|s| s.row) else {
@@ -1955,9 +1955,7 @@ impl<'t> Walker<'t> {
         };
         let receiver = node.named_child(0);
         let outer_id = named_children(node)
-            .into_iter()
-            .filter(|c| c.kind() == "identifier")
-            .last();
+            .into_iter().rfind(|c| c.kind() == "identifier");
         let method = outer_id.map(|o| self.text(o)).unwrap_or("");
         if method.is_empty() {
             return;
@@ -2452,6 +2450,7 @@ impl<'t> Walker<'t> {
     }
 
     /// pascalNameMode: how a name in `parent` may run a parameterless routine.
+    /// @param name: the name; @param parent: the node it stands in.
     fn name_mode(&self, name: Node<'t>, parent: Node<'t>) -> Option<&'static str> {
         let is = |field: &str| same(parent.child_by_field_name(field), name);
         match parent.kind() {
@@ -2466,9 +2465,7 @@ impl<'t> Walker<'t> {
                 }
                 let last = if target.kind() == "exprDot" {
                     named_children(target)
-                        .into_iter()
-                        .filter(|c| c.kind() == "identifier")
-                        .last()
+                        .into_iter().rfind(|c| c.kind() == "identifier")
                 } else {
                     Some(target)
                 };

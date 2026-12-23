@@ -617,7 +617,7 @@ fn js_pattern_assigned(code: &str, open: usize) -> bool {
     let head = code[..open].trim_end();
     let declared = ["const", "let", "var"].iter().any(|kw| {
         head.ends_with(kw)
-            && head[..head.len() - kw.len()].chars().last().map_or(true, |c| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+            && head[..head.len() - kw.len()].chars().last().is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
     });
     if declared {
         return false;
@@ -767,7 +767,7 @@ fn binds_at_sites(source: &str, name: &str, sites: &LocalBindingSites) -> bool {
         let Some(start) = end.checked_sub(name.len()) else { continue };
         if source.get(start..).is_some_and(|s| s.starts_with(name)) {
             let prev = if start == 0 { None } else { Some(bytes[start - 1]) };
-            if prev.map_or(true, |b| !(b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'.'))) {
+            if prev.is_none_or(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'.'))) {
                 return true;
             }
         }

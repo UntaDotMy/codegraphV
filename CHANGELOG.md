@@ -284,6 +284,15 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   still validates values, including "true"/"false" boolean strings. The
   compact no-root tools list falls from 1,902 to 1,573 bytes, inside its
   1,703-byte budget.
+- The build prints no warning, on any platform, and CI refuses a new one. The
+  compiler's, Clippy's and rustdoc's warnings are gone at their causes, and so
+  are those of the C grammars, which `-Wno-…` flags had kept out of sight
+  (`docs/grammars/compiler-warnings.md` lists each). `rust-pr.yml` treats every
+  one as an error, in Rust, in C and in the documentation, and
+  `rust-toolchain.toml` names the one compiler for local work, CI and releases.
+  Four crates that nothing used are no longer built.
+- The documentation site is built and checked on every pull request that changes
+  it, no longer only when it is published, and by this repository's own steps.
 
 ### Fixed
 

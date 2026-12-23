@@ -710,6 +710,7 @@ impl RuleSet for JsRules {
         &["statement_block", "program", "switch_case", "switch_default"]
     }
 
+    /// @param parent: the node around `child`; @param child: the node being left on the way up; @param source: the file's source; @param out: takes the guards, innermost first.
     fn enclosing(&self, parent: Node<'_>, child: Node<'_>, source: &str, out: &mut Vec<BranchGuard>) {
         match parent.kind() {
             "if_statement" => {
@@ -782,8 +783,8 @@ impl RuleSet for JsRules {
                     _ => {}
                 }
             }
-            "catch_clause" => {
-                if !is_field(parent, "parameter", child) {
+            "catch_clause"
+                if !is_field(parent, "parameter", child) => {
                     push(
                         out,
                         guard(
@@ -797,7 +798,6 @@ impl RuleSet for JsRules {
                         ),
                     );
                 }
-            }
             _ => {}
         }
     }
@@ -1076,6 +1076,7 @@ impl RuleSet for PythonRules {
         &["block", "module"]
     }
 
+    /// @param parent: the node around `child`; @param child: the node being left on the way up; @param source: the file's source; @param out: takes the guards, innermost first.
     fn enclosing(&self, parent: Node<'_>, child: Node<'_>, source: &str, out: &mut Vec<BranchGuard>) {
         match parent.kind() {
             "if_statement" => {
@@ -1166,8 +1167,8 @@ impl RuleSet for PythonRules {
                     _ => {}
                 }
             }
-            "except_clause" | "except_group_clause" => {
-                if child.kind() == "block" {
+            "except_clause" | "except_group_clause"
+                if child.kind() == "block" => {
                     push(
                         out,
                         guard(
@@ -1181,7 +1182,6 @@ impl RuleSet for PythonRules {
                         ),
                     );
                 }
-            }
             _ => {}
         }
     }
@@ -1284,6 +1284,7 @@ impl RuleSet for JavaRules {
         &["block", "switch_block_statement_group", "program", "constructor_body"]
     }
 
+    /// @param parent: the node around `child`; @param child: the node being left on the way up; @param source: the file's source; @param out: takes the guards, innermost first.
     fn enclosing(&self, parent: Node<'_>, child: Node<'_>, source: &str, out: &mut Vec<BranchGuard>) {
         match parent.kind() {
             "if_statement" => {
@@ -1341,8 +1342,8 @@ impl RuleSet for JavaRules {
                     _ => {}
                 }
             }
-            "catch_clause" => {
-                if is_field(parent, "body", child) {
+            "catch_clause"
+                if is_field(parent, "body", child) => {
                     push(
                         out,
                         guard(
@@ -1356,7 +1357,6 @@ impl RuleSet for JavaRules {
                         ),
                     );
                 }
-            }
             _ => {}
         }
     }
@@ -1432,6 +1432,7 @@ impl RuleSet for KotlinRules {
         &["statements", "function_body", "source_file"]
     }
 
+    /// @param parent: the node around `child`; @param child: the node being left on the way up; @param source: the file's source; @param out: takes the guards, innermost first.
     fn enclosing(&self, parent: Node<'_>, child: Node<'_>, source: &str, out: &mut Vec<BranchGuard>) {
         match parent.kind() {
             "if_expression" => {
@@ -1505,8 +1506,8 @@ impl RuleSet for KotlinRules {
                     push(out, guard(GuardForm::Or, Some(left), true, None, None, None, source));
                 }
             }
-            "catch_block" => {
-                if child.kind() == "statements" {
+            "catch_block"
+                if child.kind() == "statements" => {
                     push(
                         out,
                         guard(
@@ -1520,7 +1521,6 @@ impl RuleSet for KotlinRules {
                         ),
                     );
                 }
-            }
             _ => {}
         }
     }
@@ -1599,6 +1599,7 @@ impl RuleSet for CSharpRules {
         &["block", "switch_section", "compilation_unit"]
     }
 
+    /// @param parent: the node around `child`; @param child: the node being left on the way up; @param source: the file's source; @param out: takes the guards, innermost first.
     fn enclosing(&self, parent: Node<'_>, child: Node<'_>, source: &str, out: &mut Vec<BranchGuard>) {
         match parent.kind() {
             "if_statement" => {
@@ -1696,8 +1697,8 @@ impl RuleSet for CSharpRules {
                     _ => {}
                 }
             }
-            "catch_clause" => {
-                if is_field(parent, "body", child) {
+            "catch_clause"
+                if is_field(parent, "body", child) => {
                     push(
                         out,
                         guard(
@@ -1711,7 +1712,6 @@ impl RuleSet for CSharpRules {
                         ),
                     );
                 }
-            }
             _ => {}
         }
     }
@@ -1795,6 +1795,7 @@ impl RuleSet for GoRules {
         ]
     }
 
+    /// @param parent: the node around `child`; @param child: the node being left on the way up; @param source: the file's source; @param out: takes the guards, innermost first.
     fn enclosing(&self, parent: Node<'_>, child: Node<'_>, source: &str, out: &mut Vec<BranchGuard>) {
         match parent.kind() {
             "if_statement" => {
@@ -1816,9 +1817,7 @@ impl RuleSet for GoRules {
                 let stmt = parent.parent();
                 let subject = cond_text(stmt.and_then(|s| s.child_by_field_name("value")), source);
                 let v = cond_text(value, source);
-                let text = if parent.kind() == "communication_case" {
-                    v
-                } else if subject.is_empty() {
+                let text = if parent.kind() == "communication_case" || subject.is_empty() {
                     v
                 } else {
                     format!("{subject} == {v}")
@@ -1933,6 +1932,7 @@ impl RuleSet for CRules {
         &["compound_statement", "case_statement", "translation_unit"]
     }
 
+    /// @param parent: the node around `child`; @param child: the node being left on the way up; @param source: the file's source; @param out: takes the guards, innermost first.
     fn enclosing(&self, parent: Node<'_>, child: Node<'_>, source: &str, out: &mut Vec<BranchGuard>) {
         match parent.kind() {
             "if_statement" => {
@@ -2007,8 +2007,8 @@ impl RuleSet for CRules {
                     _ => {}
                 }
             }
-            "catch_clause" => {
-                if is_field(parent, "body", child) {
+            "catch_clause"
+                if is_field(parent, "body", child) => {
                     push(
                         out,
                         guard(
@@ -2022,7 +2022,6 @@ impl RuleSet for CRules {
                         ),
                     );
                 }
-            }
             _ => {}
         }
     }
@@ -2275,11 +2274,12 @@ fn status_set_before(call: Node<'_>, callee: &str, source: &str) -> Option<u32> 
     None
 }
 
+/// @param call: the call; @param source: the file's source.
 fn enclosing_call_text(call: Node<'_>, source: &str) -> Option<String> {
     let boundary = re!(r"function|lambda|closure|block|statement|body|declaration");
     let mut node = call.parent();
     for _ in 0..12 {
-        let Some(current) = node else { return None };
+        let current = node?;
         if boundary.is_match(current.kind()) {
             return None;
         }
@@ -2672,6 +2672,7 @@ fn is_js_family(language: &str) -> bool {
     matches!(language, "typescript" | "tsx" | "javascript" | "jsx")
 }
 
+/// @param root: the file's tree; @param source: the file's source; @param line: the call's 1-based line; @param column: its column, when known.
 pub fn trigger_in_tree(
     root: Node<'_>,
     source: &str,
@@ -2686,7 +2687,7 @@ pub fn trigger_in_tree(
     let mut prev: Option<Node<'_>> = None;
     let mut deferred = false;
     for _ in 0..MAX_TRIGGER_CLIMB {
-        let Some(current) = node else { return None };
+        let current = node?;
         let kind = current.kind();
         if TRIGGER_BOUNDARIES.contains(&kind) {
             return None;

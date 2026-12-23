@@ -1,10 +1,5 @@
-//! Tree-sitter extraction — port of `src/extraction/*`.
-//!
-//! The per-language walkers (`tsjs`, `python`, `java`, …) are the native kernel
-//! of the TypeScript engine carried over unchanged: each parses a file with its
-//! grammar and writes the file's nodes, edges and unresolved references into the
-//! flat tables of `buffers`. [`decode`] turns those tables into the
-//! `codegraph_types::ExtractionResult` the rest of the engine consumes.
+//! Tree-sitter extraction, the port of `src/extraction/*`: each per-language walker (`tsjs`, `python`, `java`, …) parses a file with its grammar and writes the file's nodes,
+//! edges and unresolved references into the flat tables of `buffers`, which `decode` turns into the `codegraph_types::ExtractionResult` the rest of the engine consumes.
 
 #![deny(clippy::all)]
 

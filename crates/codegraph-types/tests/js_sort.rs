@@ -3,7 +3,11 @@
 use codegraph_types::jssort::js_sort_by_num;
 use serde_json::Value;
 
-fn comparator(name: &str) -> fn(&(i64, i64, usize), &(i64, i64, usize)) -> f64 {
+/// What the vectors sort: two values to compare by, and the place before sorting.
+type Item = (i64, i64, usize);
+
+/// A comparator of the vectors. @param name: its name there.
+fn comparator(name: &str) -> fn(&Item, &Item) -> f64 {
     match name {
         "eps" => |a, b| if (a.0 - b.0).abs() > 30 { (b.0 - a.0) as f64 } else { (a.1 - b.1) as f64 },
         "chaos" => |a, b| ((a.0 * 7 + b.0 * 13) % 5 - 2) as f64,

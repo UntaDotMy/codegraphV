@@ -133,14 +133,13 @@ fn kotlin_class_header(owner: &Node, in_file: &[NodeRef], lines: &[String]) -> S
 }
 
 /// Whether `s` starts with the word `where` at a word boundary.
+/// @param s: the text.
 fn starts_with_where(s: &[u8]) -> bool {
-    s.starts_with(b"where") && s.get(5).map_or(true, |c| !(c.is_ascii_alphanumeric() || *c == b'_'))
+    s.starts_with(b"where") && s.get(5).is_none_or(|c| !(c.is_ascii_alphanumeric() || *c == b'_'))
 }
 
-/// The supertype names a Kotlin class header lists after its primary constructor (`class A(…) :
-/// Base(…), Iface<T>, Api by impl {`), as [`kotlin_type_name`] gives them. Colons and commas
-/// inside the constructor or type arguments are skipped; a `where` clause or the body ends the
-/// list.
+/// The supertype names a Kotlin class header lists after its primary constructor (`class A(…) : Base(…), Iface<T>, Api by impl {`), as [`kotlin_type_name`] gives them. Colons and commas inside the constructor or type arguments are skipped; a `where` clause or the body ends the list.
+/// @param header: the class's head; @param class_name: the class's name.
 fn kotlin_supertype_names(header: &str, class_name: &str) -> Vec<String> {
     let decl = Re::cached(&format!(r"\b(?:class|object|interface)\s+{}\b", escape_regex(class_name)), "");
     let Some(decl) = decl.find(header) else { return Vec::new() };
@@ -156,19 +155,16 @@ fn kotlin_supertype_names(header: &str, class_name: &str) -> Vec<String> {
             paren += 1;
         } else if c == b')' {
             paren -= 1;
-        } else if paren > 0 {
+        } else if paren > 0 || (angle > 0 && !matches!(c, b'<' | b'>')) {
             i += 1;
             continue;
         } else if c == b'<' {
             angle += 1;
         } else if c == b'>' {
             angle -= 1;
-        } else if angle > 0 {
-            i += 1;
-            continue;
-        } else if c == b'{' {
-            break;
-        } else if start.is_some() && c == b'w' && starts_with_where(&bytes[i..]) && !bytes.get(i.wrapping_sub(1)).is_some_and(|p| p.is_ascii_alphanumeric() || *p == b'_') {
+        } else if c == b'{'
+            || (start.is_some() && c == b'w' && starts_with_where(&bytes[i..]) && !bytes.get(i.wrapping_sub(1)).is_some_and(|p| p.is_ascii_alphanumeric() || *p == b'_'))
+        {
             break;
         } else if c == b':' && start.is_none() {
             start = Some(i + 1);
@@ -191,10 +187,11 @@ fn kotlin_supertype_names(header: &str, class_name: &str) -> Vec<String> {
 }
 
 /// The tightest Kotlin class or interface enclosing `r`'s line.
+/// @param r: the reference; @param ctx: the resolver's context.
 fn kotlin_enclosing_class(r: &UnresolvedRef, ctx: &Ctx) -> Option<NodeRef> {
     let mut best: Option<NodeRef> = None;
     for n in ctx.get_nodes_in_file(&r.file_path).iter() {
-        if matches!(n.kind, NodeKind::Class | NodeKind::Interface) && n.language == Language::Kotlin && n.start_line <= r.line && n.end_line >= r.line && best.as_ref().map_or(true, |b| n.start_line > b.start_line) {
+        if matches!(n.kind, NodeKind::Class | NodeKind::Interface) && n.language == Language::Kotlin && n.start_line <= r.line && n.end_line >= r.line && best.as_ref().is_none_or(|b| n.start_line > b.start_line) {
             best = Some(n.clone());
         }
     }
@@ -440,12 +437,12 @@ fn kotlin_qualified_call_result_type(owner: Option<&str>, fn_name: &str, r: &Unr
     result
 }
 
-/// The tightest class or interface enclosing the call's line, in any language the file holds (the
-/// call-result reader's "own class").
+/// The tightest class or interface enclosing the call's line, in any language the file holds (the call-result reader's "own class").
+/// @param r: the reference; @param ctx: the resolver's context.
 fn kotlin_enclosing_type_of_call(r: &UnresolvedRef, ctx: &Ctx) -> Option<NodeRef> {
     let mut best: Option<NodeRef> = None;
     for n in ctx.get_nodes_in_file(&r.file_path).iter() {
-        if matches!(n.kind, NodeKind::Class | NodeKind::Interface) && n.start_line <= r.line && n.end_line >= r.line && best.as_ref().map_or(true, |b| n.start_line > b.start_line) {
+        if matches!(n.kind, NodeKind::Class | NodeKind::Interface) && n.start_line <= r.line && n.end_line >= r.line && best.as_ref().is_none_or(|b| n.start_line > b.start_line) {
             best = Some(n.clone());
         }
     }
@@ -595,19 +592,14 @@ pub(crate) fn kotlin_class_start_at(file_path: &str, line: u32, ctx: &Ctx) -> u3
     kotlin_line_scopes(file_path, ctx).class_at.get(line as usize).and_then(Option::as_ref).map_or(0, |c| c.start_line)
 }
 
-/// The 0-based lines a Kotlin local visible at `r` may be declared on, nearest first: the enclosing
-/// function above the call, then — when that function is nested in another (a member of an
-/// anonymous object, a local function) — each outer function above the nested one, whose locals it
-/// captures. Lines of a function nested in a scanned one that does not enclose `r` are skipped: its
-/// locals are not visible. Outside any function (a property's initializer, top-level code), the
-/// lines above the call that such code sees ([`kotlin_hidden_outside_functions`]): a property of
-/// its class above it, never a local of a method written above it.
+/// The 0-based lines a Kotlin local visible at `r` may be declared on, nearest first: the enclosing function above the call, then — when that function is nested in another (a member of an anonymous object, a local function) — each outer function above the nested one, whose locals it captures. Lines of a function nested in a scanned one that does not enclose `r` are skipped: its locals are not visible. Outside any function (a property's initializer, top-level code), the lines above the call that such code sees ([`kotlin_hidden_outside_functions`]): a property of its class above it, never a local of a method written above it.
+/// @param r: the reference; @param ctx: the resolver's context; @param line_count: how many lines the file has.
 fn kotlin_local_scan_lines(r: &UnresolvedRef, ctx: &Ctx, line_count: usize) -> Vec<usize> {
     let call_idx = (r.line as usize).saturating_sub(1).min(line_count.saturating_sub(1));
     let in_file = ctx.get_nodes_in_file(&r.file_path);
     let fns: Vec<&NodeRef> = in_file.iter().filter(|n| matches!(n.kind, NodeKind::Function | NodeKind::Method) && n.language == Language::Kotlin).collect();
     let mut enclosing: Vec<&NodeRef> = fns.iter().copied().filter(|n| n.start_line <= r.line && n.end_line >= r.line).collect();
-    enclosing.sort_by(|a, b| b.start_line.cmp(&a.start_line));
+    enclosing.sort_by_key(|n| std::cmp::Reverse(n.start_line));
     let mut out: Vec<usize> = Vec::new();
     if enclosing.is_empty() {
         let hidden = kotlin_hidden_outside_functions(r, ctx);
@@ -752,7 +744,7 @@ pub enum KotlinChain {
     /// The chain's type is unknown: resolve this bare method name, the ref the extractor emitted
     /// before it kept the chain.
     Method(String),
-    Resolved(ResolvedRef),
+    Resolved(Box<ResolvedRef>),
 }
 
 /// The package a Kotlin file declares.
@@ -819,9 +811,8 @@ pub fn gate_kotlin_extension(resolved: Option<ResolvedRef>, r: &UnresolvedRef, c
     imported.then_some(resolved)
 }
 
-/// A Kotlin call through a receiver chain (`engine.pump.drain()`), resolved on the chain's declared
-/// type. No edge when the chain ends in a type the project does not declare (or passes through
-/// one) and the project has no extension of that name on a library type.
+/// A Kotlin call through a receiver chain (`engine.pump.drain()`), resolved on the chain's declared type. No edge when the chain ends in a type the project does not declare (or passes through one) and the project has no extension of that name on a library type.
+/// @param r: the reference; @param ctx: the resolver's context.
 pub fn match_kotlin_receiver_chain(r: &UnresolvedRef, ctx: &Ctx) -> KotlinChain {
     let Some(m) = re!(r"^((?:this|[A-Za-z_]\w*)(?:\.[A-Za-z_]\w*){1,3})\.(\w+)$").captures(&r.reference_name) else {
         return KotlinChain::NotAChain;
@@ -830,8 +821,8 @@ pub fn match_kotlin_receiver_chain(r: &UnresolvedRef, ctx: &Ctx) -> KotlinChain 
     let declared = kotlin_chain_declared_type(m.text(1).unwrap_or(""), r, ctx).filter(|d| !d.is_empty());
     let Some(declared) = declared else { return KotlinChain::Method(method) };
     if declared != KOTLIN_EXTERNAL_TYPE {
-        if let Some(typed) = resolve_method_on_type(&declared, &method, r, ctx, 0.9, ResolvedBy::InstanceMethod, None, 0) {
-            return KotlinChain::Resolved(typed);
+        if let Some(typed) = resolve_method_on_type(&declared, &method, r, ctx, (0.9, ResolvedBy::InstanceMethod), None, 0) {
+            return KotlinChain::Resolved(Box::new(typed));
         }
         if is_project_type(&declared, r, ctx) {
             return KotlinChain::Method(method);

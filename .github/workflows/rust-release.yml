@@ -51,7 +51,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: rustup toolchain install
       - run: cargo test --workspace --locked --no-fail-fast
       - name: Windows installer recovery
         if: runner.os == 'Windows'
@@ -89,7 +89,7 @@ jobs:
             *-x64) case "$native" in *ARM64*|*arm64*|*aarch64*) echo "expected x64 runner, got $native"; exit 1 ;; *x86_64*|*AMD64*|*amd64*) ;; *) echo "expected x64 runner, got $native"; exit 1 ;; esac ;;
             *) echo "unknown platform ${{ matrix.name }}"; exit 1 ;;
           esac
-      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add ${{ matrix.target }}
+      - run: rustup toolchain install && rustup target add ${{ matrix.target }}
       - name: Build
         shell: bash
         # Windows: link the C runtime statically so the exe needs no VC++ redistributable.

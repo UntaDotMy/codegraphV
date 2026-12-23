@@ -8,7 +8,7 @@
 //! `types`) to files (#2502), so the resolver can rewrite `@scope/ui` →
 //! `packages/ui/src/index.ts` and `@scope/ui/widgets` → `packages/ui/widgets`.
 
-use codegraph_jsre::{escape_regex, re, Re};
+use codegraph_jsre::{re, Re};
 use codegraph_types::jscompat::js_trim;
 use codegraph_types::log::log_debug;
 use codegraph_types::nodepath;
@@ -798,11 +798,6 @@ fn read_package_name(dir_abs: &str) -> Option<String> {
     let text = read_text(&nodepath::join(&[dir_abs, "package.json"]))?;
     let pkg: Value = serde_json::from_str(&text).ok()?;
     pkg.get("name")?.as_str().filter(|n| !n.is_empty()).map(String::from)
-}
-
-#[allow(dead_code)]
-fn _escape_unused() -> String {
-    escape_regex("")
 }
 
 #[cfg(test)]

@@ -359,6 +359,7 @@ pub fn cpp_own_template_parameters(f: &Node, ctx: &Ctx) -> Vec<String> {
 }
 
 /// `cppMemberTemplateReturn`: the return type of a member template instantiated with `args`.
+/// @param methods: the declarations of the member; @param args: the template arguments as written; @param site: where the call is written; @param ctx: the resolver's context.
 pub fn cpp_member_template_return(methods: &[NodeRef], args: &str, site: &CppWrittenType, ctx: &Ctx) -> Option<CppWrittenType> {
     struct Slot {
         index: usize,
@@ -371,16 +372,12 @@ pub fn cpp_member_template_return(methods: &[NodeRef], args: &str, site: &CppWri
         let stripped = re!(r"\b(?:const|volatile)\b|[*&]", "g").replace_all_str(&written, " ");
         let param = js_trim(&stripped).to_string();
         let index = if param.is_empty() { None } else { cpp_own_template_parameters(f, ctx).iter().position(|p| *p == param) };
-        match index {
-            None => return None,
-            Some(index) => {
-                if slot.as_ref().is_some_and(|s| s.index != index) {
-                    return None;
-                }
-                if slot.is_none() {
-                    slot = Some(Slot { index, written, param });
-                }
-            }
+        let index = index?;
+        if slot.as_ref().is_some_and(|s| s.index != index) {
+            return None;
+        }
+        if slot.is_none() {
+            slot = Some(Slot { index, written, param });
         }
     }
     let slot = slot?;
@@ -466,7 +463,8 @@ memo_map!(CppNestedSpans, String, Rc<Vec<(u32, u32)>>);
 memo_map!(CppClassParenDepths, String, Rc<Vec<i64>>);
 memo_map!(CppCallersMembers, String, Option<CppWrittenType>);
 
-/// `cppDataMemberIn`: the type a class declares for the data member `name`.
+/// `cppDataMemberIn`: the type a class declares for a data member.
+/// @param decl: the class; @param name: the member's name; @param ctx: the resolver's context.
 pub fn cpp_data_member_in(decl: &Node, name: &str, ctx: &Ctx) -> Option<CppWrittenType> {
     if !is_c_family_node(decl) || !is_cpp_class_kind(decl.kind) {
         return None;
@@ -526,8 +524,7 @@ pub fn cpp_data_member_in(decl: &Node, name: &str, ctx: &Ctx) -> Option<CppWritt
                 }
             }
             let ty = if depth <= 0 { normalize_cpp_type_name(&m.ty) } else { None };
-            if let Some(ty) = ty.filter(|t| t != "auto") {
-                let _ = ty;
+            if ty.is_some_and(|t| t != "auto") {
                 let array = cpp_array_dimensions(rest);
                 member = Some(CppWrittenType {
                     text: m.ty.clone(),
@@ -1292,4 +1289,3 @@ pub fn cpp_statement_end(text: &str) -> Option<usize> {
     }
     None
 }
-

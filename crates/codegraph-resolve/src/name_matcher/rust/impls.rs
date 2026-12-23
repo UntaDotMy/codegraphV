@@ -295,10 +295,10 @@ fn rust_receiver_is_outside_only(r: &UnresolvedRef, ctx: &Ctx) -> bool {
     receiver.is_some_and(|v| rust_outside_only_value(&v, start, &scopes, r, ctx, 0))
 }
 
-/// Whether a Rust value, as written at `at`, holds only std's or a dependency's types
-/// (rust_receiver_is_outside_only).
+/// Whether a Rust value, as written at `at`, holds only std's or a dependency's types (rust_receiver_is_outside_only).
+/// @param value: the value as written; @param at: the offset it is read at; @param scopes: the file's Rust scopes; @param r: the reference; @param ctx: the resolver's context; @param depth: how many steps deep the reading is; it stops past a few.
 fn rust_outside_only_value(value: &str, at: usize, scopes: &crate::rust_scopes::RustScopes, r: &UnresolvedRef, ctx: &Ctx, depth: u32) -> bool {
-    use super::types::{rust_read_type, rust_type_lookup, rust_use_path, RustReadKind, RustTypeRead, RustWrittenType};
+    use super::types::{rust_read_type, rust_type_lookup, rust_use_path, RustReadKind, RustWrittenType};
     if depth > 6 {
         return false;
     }
@@ -319,7 +319,7 @@ fn rust_outside_only_value(value: &str, at: usize, scopes: &crate::rust_scopes::
     }
     let Some((binding, ambiguous)) = crate::rust_scopes::rust_binding_at(scopes, v, at) else { return false };
     let Some(ty) = binding.ty.as_ref().filter(|_| !ambiguous) else { return false };
-    let RustTypeRead::Read(read) = rust_read_type(&RustWrittenType::plain(ty.clone(), r.file_path.clone(), binding.at), r, ctx) else {
+    let Some(read) = rust_read_type(&RustWrittenType::plain(ty.clone(), r.file_path.clone(), binding.at), r, ctx) else {
         return false;
     };
     let RustReadKind::Named { name, path, args } = &read.kind else { return false };

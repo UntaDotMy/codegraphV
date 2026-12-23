@@ -334,8 +334,10 @@ mod declared_import_roots {
     }
 
     /// The top project's calls by function name, and the files `tests/test_attr.py` imports.
-    fn top() -> &'static (HashMap<String, Vec<String>>, Vec<String>) {
-        static T: OnceLock<(HashMap<String, Vec<String>>, Vec<String>)> = OnceLock::new();
+    type Top = (HashMap<String, Vec<String>>, Vec<String>);
+
+    fn top() -> &'static Top {
+        static T: OnceLock<Top> = OnceLock::new();
         T.get_or_init(|| {
             let p = index(AT_THE_TOP);
             let file = p.in_file("tests/test_attr.py").into_iter().find(|n| n.kind == NodeKind::File).expect("file node");

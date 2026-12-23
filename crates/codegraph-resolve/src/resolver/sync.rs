@@ -82,21 +82,8 @@ impl ReferenceResolver {
         Ok(refs.len())
     }
 
-    /// The failed python attribute-chain references (`self.client.send`, `make().send`) an edit to
-    /// `touched` can newly resolve. Such an answer is read only from files reached through imports
-    /// — the owner class, its bases, a factory and the class it returns are each looked up through
-    /// the imports of the file before — so these are the references of the files that import a
-    /// touched file, directly or within six hops, and keep the ones that now resolve.
-    ///
-    /// Over `ceiling` distinct (symbol, name) pairs, only those whose answer a touched file can
-    /// have moved are asked: an attribute a touched file assigns, a call receiver it defines, a
-    /// class that subclasses one of its classes, or an attribute assigned from a call to something
-    /// it defines. `None` when even that is over the ceiling; those refs wait for a full index.
-    ///
-    /// Past the ceiling, then, these become resolvable only at the next full index: a factory two
-    /// hops from the edit, a subclass two hops away, and an attribute typed by an annotation — a
-    /// parameter `c: Client`, or a class-level `c: Client` in a class that only gains the base or
-    /// import that resolves `Client` in the touched file.
+    /// The failed python attribute-chain references (`self.client.send`, `make().send`) an edit to `touched` can newly resolve. Such an answer is read only from files reached through imports — the owner class, its bases, a factory and the class it returns are each looked up through the imports of the file before — so these are the references of the files that import a touched file, directly or within six hops, and keep the ones that now resolve. Over `ceiling` distinct (symbol, name) pairs, only those whose answer a touched file can have moved are asked: an attribute a touched file assigns, a call receiver it defines, a class that subclasses one of its classes, or an attribute assigned from a call to something it defines. `None` when even that is over the ceiling; those refs wait for a full index. Past the ceiling, then, these become resolvable only at the next full index: a factory two hops from the edit, a subclass two hops away, and an attribute typed by an annotation — a parameter `c: Client`, or a class-level `c: Client` in a class that only gains the base or import that resolves `Client` in the touched file.
+    /// @param touched: the files edited; @param ceiling: the most references to give.
     pub fn python_attr_retry_candidates(&self, touched: &[String], ceiling: usize) -> DbResult<Option<Vec<UnresolvedReference>>> {
         let touched_set: HashSet<&str> = touched.iter().map(String::as_str).collect();
         let closure: Vec<String> =
@@ -185,13 +172,9 @@ impl ReferenceResolver {
                     false
                 } else {
                     let attr = segs[1];
-                    if assigned.contains(attr) {
-                        true
-                    } else if subclassing.contains(&r.file_path) && (segs[0] == "self" || segs[0] == "cls") {
-                        true
-                    } else {
-                        calling.contains(&r.file_path) && assigned_callees(&r.file_path, attr).iter().any(|c| defined.contains(c))
-                    }
+                    assigned.contains(attr)
+                        || (subclassing.contains(&r.file_path) && (segs[0] == "self" || segs[0] == "cls"))
+                        || (calling.contains(&r.file_path) && assigned_callees(&r.file_path, attr).iter().any(|c| defined.contains(c)))
                 }
             };
             if keep {

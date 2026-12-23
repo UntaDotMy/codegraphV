@@ -31,7 +31,7 @@ use codegraph_search::query_utils::derive_project_name_tokens;
 use codegraph_types::{ExtractionError, FileRecord, IndexHealth, Language, Node, NodeKind, Severity, UnresolvedReference};
 use indexmap::IndexSet;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -322,6 +322,7 @@ impl CodeGraph {
     }
 
     /// Open an existing CodeGraph project.
+    /// @param project_root: the project's folder; @param options: how to open it.
     pub fn open(project_root: &str, options: OpenOptions) -> Result<CodeGraph> {
         let root = Self::resolve_root(project_root);
         if !is_initialized(&root) {
@@ -331,7 +332,7 @@ impl CodeGraph {
         if !validation.valid {
             return Err(CodeGraphError::other(format!("Invalid CodeGraphV directory: {}", validation.errors.join(", "))));
         }
-        let store = Store::open(database_path(Path::new(&root)), DbOpenOptions { read_only: options.read_only, ..Default::default() })?;
+        let store = Store::open(database_path(Path::new(&root)), DbOpenOptions { read_only: options.read_only })?;
         let mut instance = Self::from_store(Rc::new(store), root);
         if options.sync && !options.read_only {
             instance.sync(&IndexOptions::default(), None)?;
@@ -474,7 +475,7 @@ impl CodeGraph {
         }
         // Open the live file FIRST — if that throws (e.g. mid-recreate), the old handle stays in
         // place and the caller retries on the next query.
-        let fresh = Rc::new(Store::open(self.store.path(), DbOpenOptions { read_only: self.store.is_read_only(), ..Default::default() })?);
+        let fresh = Rc::new(Store::open(self.store.path(), DbOpenOptions { read_only: self.store.is_read_only() })?);
         self.orchestrator = Self::wire_layers(&fresh, &self.project_root);
         self.store = fresh;
         self.resolver = std::cell::OnceCell::new();
@@ -538,7 +539,7 @@ impl CodeGraph {
             let _ = self.store.set_wal_autocheckpoint(0);
         }
 
-        let outcome = self.index_all_inner(options, &mut on_progress, signal, fresh_db, fast_init, (nodes_before, edges_before), started);
+        let outcome = self.index_all_inner(options, &mut on_progress, signal, fresh_db, (nodes_before, edges_before), started);
 
         if defer_wal {
             let _ = self.store.set_wal_autocheckpoint(prior_autocheckpoint.max(0) as u32);
@@ -551,8 +552,8 @@ impl CodeGraph {
         outcome
     }
 
-    /// Full index run.
-    /// @param options index options; @param on_progress progress callback; @param signal cancel flag; @param fresh_db new database; @param fast_init fast init; @param before node/edge counts; @param started start time.
+    /// Full index run, with the frameworks detected from the index as it stands before it writes (as at open).
+    /// @param options index options; @param on_progress progress callback; @param signal cancel flag; @param fresh_db new database; @param before node/edge counts; @param started start time.
     #[allow(clippy::too_many_arguments)]
     fn index_all_inner(
         &self,
@@ -560,12 +561,9 @@ impl CodeGraph {
         on_progress: &mut Option<ProgressFn<'_>>,
         signal: Option<&AtomicBool>,
         fresh_db: bool,
-        fast_init: bool,
         before: (i64, i64),
         started: Instant,
     ) -> Result<IndexResult> {
-        let _ = fast_init;
-        // Detect frameworks from the index as it stands before this run writes (as at open).
         self.resolver();
         let git_state = self.orchestrator.begin_git_index_state(true)?;
         // Mark the index as in-flight BEFORE any writes: a run killed mid-index leaves this marker
@@ -1697,12 +1695,12 @@ impl CodeGraph {
         Ok(self.store().get_all_files()?)
     }
 
-    /// Whether an OS watcher event points at a file whose index metadata is still current. Used on
-    /// Windows to discard NTFS last-access notifications (#1451).
+    /// Whether an OS watcher event points at a file whose index metadata is still current. Used on Windows to discard NTFS last-access notifications (#1451).
+    /// @param file_path: the file, relative to the project.
     pub fn is_indexed_file_state_current(&self, file_path: &str) -> bool {
         let Ok(Some(tracked)) = self.store().get_file_by_path(file_path) else { return false };
         let Ok(stat) = crate::orchestrator::FileStat::of(&Path::new(&self.project_root).join(file_path)) else { return false };
-        stat.size == tracked.size as u64 && stat.mtime_ms.floor() == (tracked.modified_at as f64).floor()
+        stat.size == tracked.size && stat.mtime_ms.floor() == (tracked.modified_at as f64).floor()
     }
 
     /// Optimize the database (vacuum and analyze).
@@ -1729,6 +1727,3 @@ impl CodeGraph {
 fn min_refs_for_bulk() -> usize {
     std::env::var("CODEGRAPHV_PARALLEL_RESOLVE_MIN").ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(150_000)
 }
-
-#[allow(dead_code)]
-fn _assert_send_free(_: &HashMap<String, String>) {}

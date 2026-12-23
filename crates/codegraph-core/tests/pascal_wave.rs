@@ -11,7 +11,6 @@
 //!
 //! Each module keeps its file's own helpers (`reached` differs between them) and its fixture text
 //! verbatim.
-#![allow(clippy::needless_raw_string_hashes)]
 
 use codegraph_core::extract::extract_from_source;
 use codegraph_core::CodeGraph;
@@ -43,8 +42,9 @@ impl Fixture {
     }
 
     /// The 1-based line of `file` that `pick` accepts first; panics naming `what` when none does.
+    /// @param file: the file, relative to the project; @param what: what is looked for, for the message; @param pick: accepts the line.
     pub fn line_where(&self, file: &str, what: &str, pick: impl Fn(&str) -> bool) -> u32 {
-        let at = self.text(file).split('\n').position(|l| pick(l));
+        let at = self.text(file).split('\n').position(pick);
         at.unwrap_or_else(|| panic!("no line for {what} in {file}")) as u32 + 1
     }
 
@@ -420,8 +420,8 @@ mod pascal_implementation_tools_06803b28 {
         want.sort();
         assert_eq!(callees, want);
         let callers = |id: &str| -> Vec<String> { cg.get_callers(id, 1).unwrap().into_iter().map(|r| r.node.id).collect() };
-        assert_eq!(callers(&stop.id), [after.id.clone()]);
-        assert_eq!(callers(&reset.id), [after.id.clone()]);
+        assert_eq!(callers(&stop.id), std::slice::from_ref(&after.id));
+        assert_eq!(callers(&reset.id), std::slice::from_ref(&after.id));
         assert!(callers(&after.id).is_empty());
     }
 }

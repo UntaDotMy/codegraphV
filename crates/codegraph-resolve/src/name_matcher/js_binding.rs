@@ -63,6 +63,15 @@ struct Scope {
     parent: usize,
 }
 
+/// A name at an offset.
+type AtOffset = (usize, String);
+
+/// What declares each name of a file.
+type DeclaredNames = HashMap<String, Vec<JsDeclaredName>>;
+
+/// A receiver, a member of it and where the receiver is bound.
+type MemberOfBinding = (String, String, Option<usize>);
+
 /// A JS/TS file's code read for the bindings its names have: comments, strings, templates and
 /// regex literals blanked; line starts; braces as a tree of scopes, the first the file's own.
 pub struct JsScopeFile {
@@ -79,15 +88,15 @@ pub struct JsScopeFile {
     arrows: Vec<usize>,
     bindings: RefCell<HashMap<String, Rc<Vec<Site>>>>,
     /// Possible writes to one destructured default, per binding location and member.
-    default_writes: RefCell<HashMap<(usize, String), Rc<Vec<usize>>>>,
+    default_writes: RefCell<HashMap<AtOffset, Rc<Vec<usize>>>>,
     /// Per name, what every `const`/`let`/`var` of the file declares (js_declared_names), read
     /// when first asked.
-    declared: RefCell<Option<Rc<HashMap<String, Vec<JsDeclaredName>>>>>,
+    declared: RefCell<Option<Rc<DeclaredNames>>>,
     /// Per name, the file's writes of it (js_name_writes) and the values it is given (js_assigned_values).
     writes: RefCell<HashMap<String, Rc<Vec<NameWrite>>>>,
     assigned: RefCell<HashMap<String, Rc<Vec<AssignedValue>>>>,
     /// Per receiver, member and binding, js_called_require_abstains's answer.
-    abstains: RefCell<HashMap<(String, String, Option<usize>), bool>>,
+    abstains: RefCell<HashMap<MemberOfBinding, bool>>,
     /// Per receiver and binding, the called require its declaration writes (js_called_require_at).
     called: RefCell<HashMap<(String, usize), Option<CalledRequire>>>,
     /// Whether the source writes `require` anywhere.
@@ -433,7 +442,7 @@ fn js_formal_pattern(file: &JsScopeFile, site: &Site, name: &str) -> Option<(usi
     let mut i = js_skip_space(&file.units, open + 1, true);
     while i < site.at {
         if matches!(file.at(i), Some(123 | 91)) {
-            let Some(end) = js_matching_bracket(&file.units, i) else { return None };
+            let end = js_matching_bracket(&file.units, i)?;
             if site.at < end {
                 let mut names = Vec::new();
                 return (js_pattern_names(&file.units, i, end, &mut names, 0)
@@ -442,8 +451,7 @@ fn js_formal_pattern(file: &JsScopeFile, site: &Site, name: &str) -> Option<(usi
         }
         while i < site.at && file.at(i) != Some(',' as u16) {
             if matches!(file.at(i), Some(40 | 91 | 123)) {
-                let Some(close) = js_matching_bracket(&file.units, i) else { return None };
-                i = close + 1;
+                i = js_matching_bracket(&file.units, i)? + 1;
             } else { i += 1; }
         }
         i = js_skip_space(&file.units, i + 1, true);
@@ -483,7 +491,7 @@ fn js_default_writes(file: &JsScopeFile, name: &str, method: &str, site: &Site) 
     if let Some(writes) = file.default_writes.borrow().get(&key) { return Rc::clone(writes) }
     let start = site.from.max(0) as usize;
     let body = file.slice(start, site.to);
-    /// @param b: byte offset relative to the body.
+    // @param b: byte offset relative to the body.
     let offset = |b| file.unit(file.byte(start) + b);
     let mut writes: Vec<_> = js_name_reassigned_at(body, name).into_iter().map(offset).collect();
     let ident = named_re!(name, format!(r"(?<![\w$.]){NAME}(?![\w$])"));
@@ -525,7 +533,7 @@ fn js_default_writes(file: &JsScopeFile, name: &str, method: &str, site: &Site) 
 /// A lexically later write can still precede a read if either executes in a nested scope or loop.
 /// @param file: scope file; @param site: binding; @param name: receiver; @param method: member; @param call: read offset.
 fn js_default_may_have_changed(file: &JsScopeFile, site: &Site, name: &str, method: &str, call: usize) -> bool {
-    /// @param at: UTF-16 offset inside the calling file.
+    // @param at: UTF-16 offset inside the calling file.
     let direct = |at| file.scopes[file.scope_at(at)].start == site.from;
     let writes = js_default_writes(file, name, method, site);
     if writes.is_empty() { return false }
@@ -582,10 +590,7 @@ fn js_binding_sites(name: &str, file: &JsScopeFile) -> Rc<Vec<Site>> {
             Some(w) => w.start(),
             None => 0,
         };
-        let value_at = match m.get(1) {
-            Some(g) => Some(at + JsScopeFile::len16(&whole[..g.start() - whole_start])),
-            None => None,
-        };
+        let value_at = m.get(1).map(|g| at + JsScopeFile::len16(&whole[..g.start() - whole_start]));
         let bound = match value_at {
             Some(v) => js_import_binding_value(&file.slice_original(v, v + 240), false),
             None => false,
@@ -921,10 +926,8 @@ fn js_pattern_default_end(code: &[u16], i: usize, close: usize) -> Option<usize>
     (i >= close || is(i, ',')).then_some(i)
 }
 
-/// Past a declarator's type annotation that starts at `i` (after its `:`): the `=` before its
-/// value, or the comma, semicolon or line break that ends it, with brackets, angle brackets and a
-/// function type's `=>` read as part of the type. A line starting with `|`, `&` or `=` carries it
-/// on. None when it doesn't end.
+/// Past a declarator's type annotation that starts at `i` (after its `:`): the `=` before its value, or the comma, semicolon or line break that ends it, with brackets, angle brackets and a function type's `=>` read as part of the type. A line starting with `|`, `&` or `=` carries it on. None when it doesn't end.
+/// @param code: the file's text without comments and strings; @param i: where the annotation starts.
 fn js_type_end(code: &[u16], mut i: usize) -> Option<usize> {
     let mut depth = 0i64;
     while i < code.len() {
@@ -933,9 +936,9 @@ fn js_type_end(code: &[u16], mut i: usize) -> Option<usize> {
             i += 1;
         } else if c == b'=' as u16 && depth == 0 {
             return Some(i);
-        } else if [b'(', b'[', b'{', b'<'].iter().any(|&o| c == o as u16) {
+        } else if b"([{<".iter().any(|&o| c == o as u16) {
             depth += 1;
-        } else if [b')', b']', b'}', b'>'].iter().any(|&o| c == o as u16) {
+        } else if b")]}>".iter().any(|&o| c == o as u16) {
             depth -= 1;
             if depth < 0 {
                 return Some(i);
@@ -1107,7 +1110,10 @@ fn js_declaration_reading(name: &str, site: &Site, file: &JsScopeFile) -> Option
 /// Per context and file: how many functions and methods hold each line, and the names the file's
 /// module scope gives a variable or constant node.
 #[derive(Default)]
-struct JsModuleValues(RefCell<IndexMap<String, Rc<(Vec<i32>, HashSet<String>)>>>);
+struct JsModuleValues(RefCell<IndexMap<String, Rc<ModuleValues>>>);
+
+/// How many functions and methods hold each line of a file, and its module scope's names.
+type ModuleValues = (Vec<i32>, HashSet<String>);
 
 /// Whether a receiver binding may lie outside the calling function.
 /// @param name: receiver name. @param r: reference. @param ctx: context.
@@ -1504,9 +1510,7 @@ fn js_value_segment(file: &JsScopeFile, from: usize) -> String {
                     operand = true;
                     i += 1;
                 } else {
-                    if c == b')' as u16 || c == b']' as u16 {
-                        operand = true;
-                    } else if c < 128 && ((c as u8).is_ascii_alphanumeric() || c == b'_' as u16 || c == b'$' as u16) {
+                    if c < 128 && ((c as u8).is_ascii_alphanumeric() || matches!(c as u8, b')' | b']' | b'_' | b'$')) {
                         operand = true;
                     } else if !matches!(c, 9 | 10 | 13 | 32 | 0x2028 | 0x2029) {
                         operand = false;
@@ -1540,7 +1544,7 @@ fn js_class_receiver_abstains(file: &JsScopeFile, receiver: &str, method: &str, 
 
 /// Inner text of the bracket pair opening `text`, if it starts with one.
 /// @param text: segment text; @param open: opening bracket; @param close: closing bracket.
-fn js_bracket_inner<'a>(text: &'a str, open: char, close: char) -> Option<&'a str> {
+fn js_bracket_inner(text: &str, open: char, close: char) -> Option<&str> {
     let text = text.trim_start();
     if !text.starts_with(open) {
         return None;
@@ -1785,8 +1789,8 @@ fn js_object_pattern_known(whole: &str, receiver: &str, segment: &str) -> bool {
     let mut found: Option<(String, Option<String>)> = None;
     for entry in js_split_top_level(inner) {
         let entry = entry.trim();
-        if entry.starts_with("...") {
-            if entry[3..].trim() == receiver {
+        if let Some(rest) = entry.strip_prefix("...") {
+            if rest.trim() == receiver {
                 found = None;
             }
             continue;
@@ -2128,7 +2132,7 @@ fn js_read_called_require_abstains(receiver: &str, method: &str, file: &JsScopeF
             let mut effective = segment.clone();
             let mut skip_own = kind == 7 && current.is_some_and(|i| sites[i].at != name_at);
             if kind == 2 {
-                match js_destructured_element(whole, name_rel, receiver, &segment) {
+                match js_destructured_element(whole, name_rel, receiver, segment) {
                     None => skip_own = true,
                     Some(None) => return true,
                     Some(Some(element)) => effective = element,
@@ -2167,7 +2171,7 @@ fn js_read_called_require_abstains(receiver: &str, method: &str, file: &JsScopeF
                     own_value = true;
                     continue;
                 }
-                if kind <= 1 && !has_called && js_import_binding_value(&segment, true) {
+                if kind <= 1 && !has_called && js_import_binding_value(segment, true) {
                     if reassigned {
                         return true;
                     }
@@ -2232,7 +2236,7 @@ fn js_read_called_require_abstains(receiver: &str, method: &str, file: &JsScopeF
                         _ => false,
                     },
                     (3 | 5, _) => {
-                        let elements = if js_bracket_whole(&segment, '[', ']') {
+                        let elements = if js_bracket_whole(segment, '[', ']') {
                             js_bracket_inner(segment.trim_start(), '[', ']')
                         } else {
                             None
@@ -2247,15 +2251,15 @@ fn js_read_called_require_abstains(receiver: &str, method: &str, file: &JsScopeF
                         whole,
                         name_rel,
                         receiver,
-                        &segment,
+                        segment,
                     ) {
                         Some(Some(element)) => js_whole_known_value(&element),
                         Some(None) => false,
-                        None => js_object_pattern_known(whole, receiver, &segment),
+                        None => js_object_pattern_known(whole, receiver, segment),
                     },
-                    _ => js_whole_known_value(&segment),
+                    _ => js_whole_known_value(segment),
                 };
-                let hidden_optional_default = nested.is_some() && js_whole_known_value(&segment);
+                let hidden_optional_default = nested.is_some() && js_whole_known_value(segment);
                 if known || hidden_optional_default {
                     shadowed = true;
                 }
@@ -2392,8 +2396,8 @@ fn js_called_require_at(receiver: &str, file: &JsScopeFile, site: &Site, source:
                 let call_open = js_window_unit(file, first, &window, whole.end() - 1);
                 let mut depth = 0i32;
                 let mut close = None;
-                for at in call_open..file.units.len() {
-                    match file.units[at] {
+                for (at, unit) in file.units.iter().enumerate().skip(call_open) {
+                    match *unit {
                         c if c == b'(' as u16 => depth += 1,
                         c if c == b')' as u16 => {
                             depth -= 1;

@@ -156,6 +156,7 @@ fn is_java_visible_type_kind(kind: NodeKind) -> bool {
 }
 
 /// The type classes around `r`, the tightest first.
+/// @param r: the reference; @param ctx: the resolver's context.
 fn types_around(r: &UnresolvedRef, ctx: &Ctx) -> Vec<NodeRef> {
     let mut around: Vec<NodeRef> = ctx
         .get_nodes_in_file(&r.file_path)
@@ -163,7 +164,7 @@ fn types_around(r: &UnresolvedRef, ctx: &Ctx) -> Vec<NodeRef> {
         .filter(|n| is_java_visible_type_kind(n.kind) && n.start_line <= r.line && n.end_line >= r.line)
         .cloned()
         .collect();
-    around.sort_by(|a, b| b.start_line.cmp(&a.start_line));
+    around.sort_by_key(|node| std::cmp::Reverse(node.start_line));
     around
 }
 

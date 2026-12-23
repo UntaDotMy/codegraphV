@@ -50,7 +50,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install the pinned Rust and build older revisions with it too
+        run: rustup toolchain install && rustup default "$(rustup show active-toolchain | cut -d' ' -f1)"
       - uses: Swatinem/rust-cache@v2
 
       # The negative controls (a one-row difference fails the comparison) are xtask unit tests that

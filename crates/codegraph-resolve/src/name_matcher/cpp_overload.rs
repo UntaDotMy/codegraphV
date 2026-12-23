@@ -195,11 +195,11 @@ fn cpp_argument_const(arg: &str, param: &str) -> Option<bool> {
     }
 }
 
-/// `cppUnqualifiedTypeFit`.
+/// How well an argument fits a parameter, both without qualifiers: the more, the better (`cppUnqualifiedTypeFit`).
+/// @param arg: the argument's type; @param param: the parameter's; @param category: the parameter's category.
 fn cpp_unqualified_type_fit(arg: &str, param: &str, category: Category) -> i32 {
     let arg_category = cpp_type_category(arg);
     let pointer = |c: Category| c == Category::Pointer || c == Category::CString;
-    let _ = param;
     if normalize_cpp_type_name(arg) == normalize_cpp_type_name(param) && pointer(arg_category) == pointer(category) {
         return 3;
     }
@@ -563,6 +563,7 @@ pub fn cpp_argument_type_choice(tied: Vec<NodeRef>, name: &str, args: &[String],
 memo_map!(CppDeletedFunctions, String, bool);
 
 /// `isCppDeletedFunction`.
+/// @param n: the function; @param name: its name; @param ctx: the resolver's context.
 fn is_cpp_deleted_function(n: &Node, name: &str, ctx: &Ctx) -> bool {
     if cpp_macro_method_head(n).is_some() {
         return false;
@@ -577,7 +578,7 @@ fn is_cpp_deleted_function(n: &Node, name: &str, ctx: &Ctx) -> bool {
     let text = if from < to { lines[from..to].join("\n") } else { String::new() };
     let at = Re::cached(&format!(r"\b{}\s*\(", esc(name)), "").find(&text).map(|m| m.start());
     let declaration = match at {
-        Some(at) => text[at..].split(|c| c == ';' || c == '{').next().unwrap_or("").to_string(),
+        Some(at) => text[at..].split([';', '{']).next().unwrap_or("").to_string(),
         None => String::new(),
     };
     let deleted = re!(r"=\s*delete\b").is_match(&declaration);
@@ -926,4 +927,3 @@ pub fn match_cpp_macro_namespaced(r: &UnresolvedRef, ctx: &Ctx) -> Option<Resolv
     };
     Some(ResolvedRef::new(r, best.id.clone(), 0.8, ResolvedBy::QualifiedName))
 }
-

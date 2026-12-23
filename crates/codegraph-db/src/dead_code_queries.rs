@@ -21,8 +21,9 @@ pub struct UnreferencedNode {
     pub generated: bool,
 }
 
+/// @param n: how many.
 fn placeholders(n: usize) -> String {
-    std::iter::repeat("?").take(n).collect::<Vec<_>>().join(",")
+    std::iter::repeat_n("?", n).collect::<Vec<_>>().join(",")
 }
 
 fn unique(items: impl IntoIterator<Item = String>) -> Vec<String> {

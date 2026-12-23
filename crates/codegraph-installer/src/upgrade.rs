@@ -636,6 +636,7 @@ pub fn read_auto_upgrade_attempt(dir: &Path) -> Option<(String, f64)> {
 
 static ATTEMPT_RECORD_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// @param dir: the folder the record is kept in; @param tag: the release tried; @param now_ms: the time, in milliseconds.
 pub fn record_auto_upgrade_attempt(dir: &Path, tag: &str, now_ms: f64) {
     // Fail silent: a read-only home must not break the server. Written to a unique
     // temp file and renamed, so a concurrent reader never sees a torn record and
@@ -647,12 +648,11 @@ pub fn record_auto_upgrade_attempt(dir: &Path, tag: &str, now_ms: f64) {
         ".auto-upgrade-attempt-{}-{unique}.tmp",
         std::process::id()
     ));
-    if std::fs::write(&tmp, &text).is_ok() {
-        if std::fs::rename(&tmp, auto_upgrade_attempt_path(dir)).is_err() {
+    if std::fs::write(&tmp, &text).is_ok()
+        && std::fs::rename(&tmp, auto_upgrade_attempt_path(dir)).is_err() {
             let _ = std::fs::remove_file(&tmp);
             let _ = std::fs::write(auto_upgrade_attempt_path(dir), text);
         }
-    }
 }
 
 /// One attempt per tag per day: a new tag is always due; the same tag is due again only

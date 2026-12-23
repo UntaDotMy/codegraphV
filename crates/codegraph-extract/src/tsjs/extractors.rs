@@ -413,15 +413,8 @@ impl<'t> Walker<'t> {
         self.stack.pop();
     }
 
-    /// A wrapper with no render function of its own (`styled.div\`…\``,
-    /// `styled(Base).attrs(…)<P>\`…\``, `styled(Base)(styles)`, `memo(Base)`),
-    /// walked with its component on the stack as a constant's initializer is
-    /// (#693): the template's interpolations and the `.attrs()` / options /
-    /// style-function / comparator arguments are the component's code. The
-    /// wrapper's own chain (`styled`, `styled.div`, `.attrs`, `memo`) is not
-    /// recorded, the component it wraps is left to the JSX synthesizer (it is
-    /// what this one renders), and a typed tag's type operands are not walked.
-    /// Mirrors TreeSitterExtractor.walkComponentWrapper.
+    /// A wrapper with no render function of its own (``styled.div`…` ``, ``styled(Base).attrs(…)<P>`…` ``, `styled(Base)(styles)`, `memo(Base)`), walked with its component on the stack as a constant's initializer is (#693): the template's interpolations and the `.attrs()` / options / style-function / comparator arguments are the component's code. The wrapper's own chain (`styled`, `styled.div`, `.attrs`, `memo`) is not recorded, the component it wraps is left to the JSX synthesizer (it is what this one renders), and a typed tag's type operands are not walked. Mirrors TreeSitterExtractor.walkComponentWrapper.
+    /// @param link: the outermost call or template of the wrapper.
     fn walk_component_wrapper(&mut self, link: Node<'t>) {
         stack_guard!();
         match link.kind() {
@@ -604,11 +597,11 @@ impl<'t> Walker<'t> {
             node = node.parent()?;
         }
         let parent = node.parent()?;
-        /// @param n: candidate node.
+        // @param n: candidate node.
         let ident = |n: Option<Node<'t>>| {
             n.filter(|x| x.kind() == "identifier").map(|x| self.text(x).to_string())
         };
-        /// @param n: candidate node.
+        // @param n: candidate node.
         let is_node = |n: Option<Node<'t>>| n.is_some_and(|x| x.id() == node.id());
         match parent.kind() {
             "variable_declarator" if is_node(parent.child_by_field_name("value")) => {
@@ -677,7 +670,7 @@ impl<'t> Walker<'t> {
         if pattern.kind() != "array_pattern" || value.kind() != "array" {
             return None;
         }
-        /// @param n: pattern or value node.
+        // @param n: pattern or value node.
         let hole = |n: Node<'t>| {
             let compact: String = self.text(n).chars().filter(|c| !c.is_whitespace()).collect();
             compact.contains(",,") || compact.starts_with("[,")
@@ -1394,7 +1387,7 @@ impl<'t> Walker<'t> {
         if value.kind() != "array" {
             return false;
         }
-        /// @param n: pattern or value node.
+        // @param n: pattern or value node.
         let hole = |n: Node<'t>| {
             let compact: String = self.text(n).chars().filter(|c| !c.is_whitespace()).collect();
             compact.contains(",,") || compact.starts_with("[,")
@@ -1528,10 +1521,8 @@ impl<'t> Walker<'t> {
         }
     }
 
-    /// objectOwnerPath: an assignment target's links written as plain names
-    /// (`dw_page` → [dw_page], `App.utils.dom` → [App, utils, dom]), or None
-    /// for anything else — `this.x`, `a[k]`, a call, CommonJS's
-    /// `module.exports` / `exports.x`, or a prototype.
+    /// objectOwnerPath: an assignment target's links written as plain names (`dw_page` → `[dw_page]`, `App.utils.dom` → `[App, utils, dom]`), or None for anything else — `this.x`, `a[k]`, a call, CommonJS's `module.exports` / `exports.x`, or a prototype.
+    /// @param left: the assignment's target.
     fn object_owner_path(&self, left: Option<Node<'t>>) -> Option<Vec<String>> {
         let mut path: Vec<String> = Vec::new();
         let mut cur = left?;
@@ -3180,12 +3171,11 @@ impl<'t> Walker<'t> {
     }
 }
 
-/// A class expression's head, `class Widget extends Base`: its text up to the
-/// body, trailing spaces and line breaks dropped. Mirrors classExpressionHead
-/// (tree-sitter.ts).
+/// A class expression's head, `class Widget extends Base`: its text up to the body, trailing spaces and line breaks dropped. Mirrors classExpressionHead (tree-sitter.ts).
+/// @param src: the file's source; @param node: the class expression; @param body: its body.
 fn class_expression_head(src: &str, node: Node<'_>, body: Node<'_>) -> String {
     src[node.start_byte()..body.start_byte()]
-        .trim_end_matches(|c: char| matches!(c, ' ' | '\t' | '\r' | '\n'))
+        .trim_end_matches([' ', '\t', '\r', '\n'])
         .to_string()
 }
 

@@ -82,8 +82,8 @@ fn is_define(n: &codegraph_types::Node) -> bool {
     n.kind == NodeKind::Constant && is_cpp_define_signature(n.signature.as_deref().unwrap_or(""))
 }
 
-/// Is `r`, a C/C++ call, an expansion of a function-like macro defined before it in its
-/// translation unit?
+/// Is `r`, a C/C++ call, an expansion of a function-like macro defined before it in its translation unit?
+/// @param r: the reference; @param ctx: the resolver's context.
 pub fn is_visible_cpp_macro(r: &UnresolvedRef, ctx: &Ctx) -> bool {
     if !matches!(r.language, Language::C | Language::Cpp) {
         return false;
@@ -116,15 +116,12 @@ pub fn is_visible_cpp_macro(r: &UnresolvedRef, ctx: &Ctx) -> bool {
     if r.line as usize >= timeline.cutoff {
         return false;
     }
-    let before = timeline.events.get(&r.reference_name).map(|e| e.iter().filter(|e| e.line <= r.line as usize).last().copied());
+    let before = timeline.events.get(&r.reference_name).map(|e| e.iter().rfind(|e| e.line <= r.line as usize).copied());
     matches!(before, Some(Some(e)) if e.defined == Some(true))
 }
 
-/// Is `name` certainly defined as a macro at `line` of `file`, read as a translation unit?
-///
-/// A `#define` under a flag no file sets is not: redis's `#define RedisModuleString robj`
-/// holds in the core, which sets `REDISMODULE_CORE`, and not in a module that includes the
-/// same header.
+/// Is `name` certainly defined as a macro at `line` of `file`, read as a translation unit? A `#define` under a flag no file sets is not: redis's `#define RedisModuleString robj` holds in the core, which sets `REDISMODULE_CORE`, and not in a module that includes the same header.
+/// @param name: the name to look up; @param file: the file's path; @param line: the 1-based line; @param language: C or C++; @param ctx: the resolver's context.
 pub fn is_cpp_macro_defined_at(name: &str, file: &str, line: usize, language: Language, ctx: &Ctx) -> bool {
     let cache = ctx.memo::<CacheCell>();
     let key = format!("{}\0{}\0{}", language.as_str(), file, name);
@@ -142,7 +139,7 @@ pub fn is_cpp_macro_defined_at(name: &str, file: &str, line: usize, language: La
     if line >= timeline.cutoff {
         return false;
     }
-    let before = timeline.events.get(name).and_then(|events| events.iter().filter(|e| e.line <= line).last().copied());
+    let before = timeline.events.get(name).and_then(|events| events.iter().rfind(|e| e.line <= line).copied());
     matches!(before, Some(e) if e.defined == Some(true))
 }
 
@@ -392,6 +389,7 @@ impl Walker<'_> {
         }
     }
 
+    /// @param file: the file's path; @param inherited: whether the lines including it are read; @param include_line: the line of the outermost file that includes it.
     fn scan(&mut self, file: &str, inherited: Truth, include_line: Option<usize>) {
         if inherited == Some(false) || self.once.get(file).copied() == Some(Some(true)) || self.cutoff != usize::MAX {
             return;
@@ -435,32 +433,29 @@ impl Walker<'_> {
             if self.cutoff != usize::MAX {
                 break;
             }
-            match ev {
-                FileEvent::Branch { op, expression, guard, .. } => {
-                    if op == "if" || op == "ifdef" || op == "ifndef" {
-                        let known = self.definitions.get(expression.trim()).and_then(|d| d.defined);
-                        let mut selected = if op == "if" {
-                            self.condition(expression)
-                        } else if op == "ifndef" {
-                            not(known)
-                        } else {
-                            known
-                        };
-                        if selected.is_none() && *guard {
-                            selected = Some(true);
-                        }
-                        frames.push(Frame { parent: active, taken: selected });
-                        active = and(active, selected);
-                    } else if op == "endif" {
-                        active = frames.pop().map(|f| f.parent).unwrap_or(inherited);
-                    } else if let Some(frame) = frames.last_mut() {
-                        let test = if op == "else" { Some(true) } else { self.condition_of(expression) };
-                        active = and(frame.parent, and(not(frame.taken), test));
-                        frame.taken = or(frame.taken, test);
+            if let FileEvent::Branch { op, expression, guard, .. } = ev {
+                if op == "if" || op == "ifdef" || op == "ifndef" {
+                    let known = self.definitions.get(expression.trim()).and_then(|d| d.defined);
+                    let mut selected = if op == "if" {
+                        self.condition(expression)
+                    } else if op == "ifndef" {
+                        not(known)
+                    } else {
+                        known
+                    };
+                    if selected.is_none() && *guard {
+                        selected = Some(true);
                     }
-                    continue;
+                    frames.push(Frame { parent: active, taken: selected });
+                    active = and(active, selected);
+                } else if op == "endif" {
+                    active = frames.pop().map(|f| f.parent).unwrap_or(inherited);
+                } else if let Some(frame) = frames.last_mut() {
+                    let test = if op == "else" { Some(true) } else { self.condition_of(expression) };
+                    active = and(frame.parent, and(not(frame.taken), test));
+                    frame.taken = or(frame.taken, test);
                 }
-                _ => {}
+                continue;
             }
             if active == Some(false) {
                 continue;
@@ -483,13 +478,8 @@ impl Walker<'_> {
                     let prior = self.definitions.get(name).cloned();
                     let defining = !*undef;
                     let macro_ = defining && *function_like && !*wraps_itself;
-                    let now: Truth = if active == Some(true) {
-                        Some(macro_)
-                    } else if prior.as_ref().and_then(|p| p.macro_) == Some(macro_) {
-                        Some(macro_)
-                    } else {
-                        None
-                    };
+                    let settled = active == Some(true) || prior.as_ref().and_then(|p| p.macro_) == Some(macro_);
+                    let now: Truth = settled.then_some(macro_);
                     let prior_defined = prior.as_ref().and_then(|p| p.defined);
                     let next = Definition {
                         defined: if defining { or(prior_defined, active) } else { and(prior_defined, not(active)) },

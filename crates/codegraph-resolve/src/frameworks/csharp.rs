@@ -41,6 +41,7 @@ impl FrameworkResolver for AspnetResolver {
         Some(&RESOLVE_LANGUAGES)
     }
 
+    /// ASP.NET, by a project file, or by what the sources say where that is not among them (feature folders, endpoint groups). @param ctx: the resolver's context.
     fn detect(&self, ctx: &Ctx) -> bool {
         // Check for .csproj files with ASP.NET references
         let all_files = ctx.get_all_files();
@@ -66,12 +67,6 @@ impl FrameworkResolver for AspnetResolver {
             return true;
         }
 
-        // ASP.NET signatures in controller/entrypoint SOURCE — covers feature-folder apps with no
-        // `/Controllers/` dir and a subdir `Program.cs` that the root-only checks above miss (e.g.
-        // realworld: Features/*/FooController.cs). `.csproj` often isn't in the indexed source set,
-        // so source-scan is the reliable signal. Endpoint-group apps (`Endpoints/TodoItems.cs :
-        // IEndpointGroup`) have none of those names: their files, and the extension that maps
-        // them, count.
         for file in &all_files {
             if !re!(r"(?:Controller|Program|Startup|Endpoints?|Extensions)\.cs$").is_match(file) && !re!(r"(?:^|/)Endpoints/[^/]+\.cs$").is_match(file) {
                 continue;
@@ -465,7 +460,8 @@ fn endpoint_group_routes(ctx: &Ctx) -> Vec<Node> {
     updates
 }
 
-/// Join a class-level [Route] prefix and an action's path into one normalized `/path`.
+/// Join a class-level `[Route]` prefix and an action's path into one normalized `/path`.
+/// @param prefix: the class's route; @param sub: the action's route.
 fn join_cs_path(prefix: &str, sub: &str) -> String {
     let parts: Vec<&str> = [prefix, sub].iter().map(|p| p.trim_matches('/')).filter(|p| !p.is_empty()).collect();
     format!("/{}", parts.join("/"))

@@ -480,7 +480,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("config.json");
         std::fs::write(&file, "original").unwrap();
-        let first = backup(&[file.clone()], dir.path()).unwrap();
+        let first = backup(std::slice::from_ref(&file), dir.path()).unwrap();
         std::fs::write(&file, "partially migrated").unwrap();
         let second = backup(&[file], dir.path()).unwrap();
         assert_ne!(first, second);

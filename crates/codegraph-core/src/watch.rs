@@ -45,6 +45,7 @@ impl WatchReadView {
 }
 
 impl CodeGraph {
+    /// @param options: the debounce and what to call back.
     pub fn watch(&mut self, mut options: WatchOptions) -> Result<bool> {
         if self.is_watching() {
             return Ok(true);
@@ -61,7 +62,8 @@ impl CodeGraph {
         let runs = full_syncs.clone();
         let factory = Box::new(move || {
             let mut engine: Option<CodeGraph> = None;
-            Box::new(move |paths: Option<Vec<String>>| {
+            // @param paths: the files that changed; none asks for a full sync.
+            let sync = move |paths: Option<Vec<String>>| {
                 // A full sync (no paths) reports its outcome to whoever asked for one. The guard
                 // records an early return or a panic as a failure, so no waiter is left behind.
                 let run = paths.is_none().then(|| runs.begin());
@@ -104,7 +106,7 @@ impl CodeGraph {
                     )
                     .map_err(map_error);
                 if let Some(run) = run {
-                    run.finish(result.as_ref().map(Clone::clone).map_err(ToString::to_string));
+                    run.finish(result.as_ref().map_err(ToString::to_string).cloned());
                 }
                 let result = result?;
                 Ok(WatchSyncResult {
@@ -114,14 +116,16 @@ impl CodeGraph {
                     duration_ms: result.duration_ms,
                     rerun_after_ms: result.synthesis_deferred_ms,
                 })
-            }) as codegraph_sync::watcher::SyncCallback
+            };
+            Box::new(sync) as codegraph_sync::watcher::SyncCallback
         });
         let guard = if cfg!(windows) {
             let guard_root = root.clone();
             let path = crate::directory::database_path(Path::new(&root));
             Some(Box::new(move || {
                 let mut store: Option<Store> = None;
-                Box::new(move |rel: &str| {
+                // @param rel: the file, relative to the project.
+                let is_current = move |rel: &str| {
                     if store.as_ref().is_none_or(|s| s.is_replaced_on_disk()) {
                         store = Store::open(&path, DbOptions { read_only: true }).ok();
                     }
@@ -134,9 +138,10 @@ impl CodeGraph {
                     let Ok(stat) = FileStat::of(&Path::new(&guard_root).join(rel)) else {
                         return false;
                     };
-                    stat.size == file.size as u64
+                    stat.size == file.size
                         && stat.mtime_ms.floor() == file.modified_at as f64
-                }) as codegraph_sync::watcher::MetadataGuard
+                };
+                Box::new(is_current) as codegraph_sync::watcher::MetadataGuard
             })
                 as Box<
                     dyn FnOnce() -> codegraph_sync::watcher::MetadataGuard + Send,

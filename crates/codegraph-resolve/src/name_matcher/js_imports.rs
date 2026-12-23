@@ -209,6 +209,7 @@ fn dynamic_import_scan(file_path: &str, ctx: &Ctx) -> Rc<DynamicImportScan> {
 }
 
 /// The module a destructured dynamic import binds `name` from, where `r` sits inside its scope.
+/// @param name: the bound name; @param r: the reference; @param ctx: the resolver's context.
 pub fn dynamic_import_source(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<String> {
     if !is_js_family(r.language) {
         return None;
@@ -220,7 +221,7 @@ pub fn dynamic_import_source(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option
     let at = scan.line_starts.get((r.line as usize).wrapping_sub(1)).map_or(usize::MAX, |&s| s.saturating_add(r.column as usize));
     let mut found: Option<&DynamicBinding> = None;
     for b in &scan.bindings {
-        if b.at < at && at <= b.scope_end && b.names.iter().any(|n| n == name) && found.map_or(true, |f| b.at > f.at) {
+        if b.at < at && at <= b.scope_end && b.names.iter().any(|n| n == name) && found.is_none_or(|f| b.at > f.at) {
             found = Some(b);
         }
     }

@@ -32,7 +32,7 @@ mod tests {
 
     #[test]
     fn works_over_borrowed_candidates_of_any_type() {
-        let nodes = vec![("a", String::from("pkg/a/Thing.vue")), ("b", String::from("pkg/ab/Thing.vue"))];
+        let nodes = [("a", String::from("pkg/a/Thing.vue")), ("b", String::from("pkg/ab/Thing.vue"))];
         let picked: Vec<&str> = in_referencing_folder("pkg/a/Page.vue", nodes.iter(), |n| n.1.as_str()).map(|n| n.0).collect();
         assert_eq!(picked, ["a"]);
     }

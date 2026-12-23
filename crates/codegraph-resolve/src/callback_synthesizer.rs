@@ -484,11 +484,11 @@ fn run_passes(store: &Store, ctx: &Ctx, passes: &[SynthPass]) -> Vec<Vec<Edge>> 
     results.into_iter().map(|(edges, _)| edges).collect()
 }
 
-/// Run `passes` on `threads` threads, each with its own read-only connection to `db_path` that
-/// `prepare` readies first (a thread whose connection does not open or prepare runs nothing),
-/// while the calling thread runs `while_waiting`. The threads take the passes in `order` (indices
-/// into `passes`). Each pass's edges and time, in `passes` order; `None` for a pass no thread
-/// finished.
+/// The edges a pass made and how long it took.
+type TimedEdges = (Vec<Edge>, std::time::Duration);
+
+/// Run `passes` on `threads` threads, each with its own read-only connection to `db_path` that `prepare` readies first (a thread whose connection does not open or prepare runs nothing), while the calling thread runs `while_waiting`. The threads take the passes in `order` (indices into `passes`). Each pass's edges and time, in `passes` order; `None` for a pass no thread finished.
+/// @param db_path: the index; @param root: the project's folder; @param threads: how many threads; @param passes: the passes; @param order: the order to start them in; @param prepare: readies a connection; false when it cannot be used; @param while_waiting: runs on this thread meanwhile.
 fn on_threads(
     db_path: &std::path::Path,
     root: &str,
@@ -497,9 +497,9 @@ fn on_threads(
     order: &[usize],
     prepare: &(dyn Fn(&Store) -> bool + Sync),
     while_waiting: impl FnOnce(),
-) -> Vec<Option<(Vec<Edge>, std::time::Duration)>> {
+) -> Vec<Option<TimedEdges>> {
     use std::sync::{atomic::{AtomicUsize, Ordering}, Mutex};
-    let slots: Vec<Mutex<Option<(Vec<Edge>, std::time::Duration)>>> = passes.iter().map(|_| Mutex::new(None)).collect();
+    let slots: Vec<Mutex<Option<TimedEdges>>> = passes.iter().map(|_| Mutex::new(None)).collect();
     // Read once, before any thread starts: every pass thread of a run uses the same limit.
     let cache_limit = crate::ctx::synthesis_cache_limit();
     // What the threads' contexts were built with, as they report it.
@@ -521,8 +521,7 @@ fn on_threads(
                     // they run): outside one, every statement takes SQLite's WAL read lock anew.
                     let _ = store.begin_batch();
                     ctx.warm_caches();
-                    loop {
-                        let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
+                    while let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
                         let Some(pass) = passes.get(i) else { break };
                         let start = std::time::Instant::now();
                         if let Ok(edges) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (pass.run)(&ctx))) {

@@ -119,8 +119,8 @@ pub fn go_embedded_types(type_node: &NodeRef, ctx: &Ctx) -> Rc<Vec<GoTypeRef>> {
     })
 }
 
-/// `type_name`'s method in `pkg_dir`, the way Go finds it: the package's own methods, then an
-/// alias's target, then the embedded types'. Undefined when the package declares no such type.
+/// `type_name`'s method in `pkg_dir`, the way Go finds it: the package's own methods, then an alias's target, then the embedded types'. Undefined when the package declares no such type.
+/// @param type_name: the type's name; @param method_name: the method's name; @param pkg_dir: the package's folder; @param matches: the methods of that name; @param r: the reference; @param ctx: the resolver's context; @param confidence: the confidence of an answer; @param resolved_by: how the answer says it was found; @param depth: how many steps deep the reading is; it stops past a few.
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_go_method_in_package(
     type_name: &str,
@@ -159,7 +159,7 @@ pub fn resolve_go_method_in_package(
             aliased => {
                 match aliased {
                     Tri::Value(a) => {
-                        if let Some(via) = resolve_method_on_type(&a.name, method_name, r, ctx, confidence, resolved_by, Some(&a.pkg_dir), depth + 1) {
+                        if let Some(via) = resolve_method_on_type(&a.name, method_name, r, ctx, (confidence, resolved_by), Some(&a.pkg_dir), depth + 1) {
                             return Tri::Value(via);
                         }
                     }
@@ -169,7 +169,7 @@ pub fn resolve_go_method_in_package(
             }
         }
         for embedded in go_embedded_types(t, ctx).iter() {
-            if let Some(via) = resolve_method_on_type(&embedded.name, method_name, r, ctx, confidence, resolved_by, Some(&embedded.pkg_dir), depth + 1) {
+            if let Some(via) = resolve_method_on_type(&embedded.name, method_name, r, ctx, (confidence, resolved_by), Some(&embedded.pkg_dir), depth + 1) {
                 return Tri::Value(via);
             }
         }
@@ -364,9 +364,10 @@ pub fn match_go_stdlib_local_call(receiver: &str, method: &str, r: &UnresolvedRe
     }
 }
 
+/// @param receiver: the receiver as written; @param method: the method's name; @param value: what the local was assigned; @param r: the reference; @param ctx: the resolver's context.
 fn match_go_stdlib_named_local_call(receiver: &str, method: &str, value: &GoLocalValue, r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     let origin = match value {
-        GoLocalValue::Type(t) => return resolve_method_on_type(&t.name, method, r, ctx, 0.9, ResolvedBy::InstanceMethod, Some(&t.dir), 0),
+        GoLocalValue::Type(t) => return resolve_method_on_type(&t.name, method, r, ctx, (0.9, ResolvedBy::InstanceMethod), Some(&t.dir), 0),
         GoLocalValue::Origin(o) => o,
     };
     let methods: Vec<NodeRef> = ctx
@@ -466,6 +467,7 @@ fn go_value_type(value: &str, file_path: &str, ctx: &Ctx) -> Tri<PackageValueTyp
 }
 
 /// `value.Method()` where `value` is a package-level variable of the reference's own package.
+/// @param receiver: the receiver as written; @param method: the method's name; @param r: the reference; @param ctx: the resolver's context.
 pub fn match_go_package_value_call(receiver: &str, method: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRef> {
     let dir = go_package_dir(&r.file_path);
     let decls: Vec<NodeRef> = ctx
@@ -524,7 +526,7 @@ pub fn match_go_package_value_call(receiver: &str, method: &str, r: &UnresolvedR
     };
     let Some(pkg_dir) = pkg_dir.filter(|d| !d.is_empty() && !go_package_types(name, d, ctx).is_empty()) else { return Tri::Undefined };
     // Methods of the type may live in a file the index never read.
-    match resolve_method_on_type(name, method, r, ctx, 0.9, ResolvedBy::InstanceMethod, Some(&pkg_dir), 0) {
+    match resolve_method_on_type(name, method, r, ctx, (0.9, ResolvedBy::InstanceMethod), Some(&pkg_dir), 0) {
         Some(found) => Tri::Value(found),
         None if go_unread_file_declares(name, method, &pkg_dir, ctx) => Tri::Null,
         None => Tri::Undefined,
@@ -536,21 +538,20 @@ fn is_go_outside_type_name(written: &str, file_path: &str, ctx: &Ctx) -> bool {
     re!(r"^[*&\s]*([A-Za-z_]\w*)\s*\.").captures(written).and_then(|c| c.text(1).map(String::from)).is_some_and(|q| is_go_outside_package(&q, file_path, ctx))
 }
 
-// -- Assertions and field chains ------------------------------------------------------------------
-
-/// `x.(pkg.T).Method()`: the method on the asserted type.
+/// `x.(pkg.T).Method()`: the method on the asserted type. @param r: the reference; @param ctx: the resolver's context.
 pub fn match_go_asserted_call(r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRef> {
     if r.language != Language::Go || !is_calls(r) || !re!(r"^[A-Za-z_]\w*$").is_match(&r.reference_name) {
         return Tri::Undefined;
     }
     let Some(asserted) = go_asserted_type(r, ctx) else { return Tri::Undefined };
     match go_written_type(&asserted, r, ctx) {
-        Tri::Value(t) => Tri::from(resolve_method_on_type(&t.name, &r.reference_name, r, ctx, 0.9, ResolvedBy::InstanceMethod, Some(&t.dir), 0)),
+        Tri::Value(t) => Tri::from(resolve_method_on_type(&t.name, &r.reference_name, r, ctx, (0.9, ResolvedBy::InstanceMethod), Some(&t.dir), 0)),
         _ => Tri::Null,
     }
 }
 
 /// `base.field.Method()` where `base` is a local of a struct type declaring `field`.
+/// @param receiver_chain: the receiver as written; @param method_name: the method's name; @param r: the reference; @param ctx: the resolver's context.
 pub fn match_go_field_chain_call(receiver_chain: &str, method_name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     let segs: Vec<&str> = receiver_chain.split('.').collect();
     if segs.len() != 2 || segs[0].is_empty() || segs[1].is_empty() {
@@ -629,7 +630,7 @@ pub fn match_go_field_chain_call(receiver_chain: &str, method_name: &str, r: &Un
             if go_has_no_project_methods(&raw_type, &probe, ctx) {
                 continue;
             }
-            if let Some(resolved) = resolve_method_on_type(field_type_name, method_name, r, ctx, 0.85, ResolvedBy::InstanceMethod, pkg_dir.as_deref(), 0) {
+            if let Some(resolved) = resolve_method_on_type(field_type_name, method_name, r, ctx, (0.85, ResolvedBy::InstanceMethod), pkg_dir.as_deref(), 0) {
                 return Some(resolved);
             }
         }

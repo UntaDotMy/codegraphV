@@ -191,8 +191,6 @@ pub struct GoTypeText {
 type GoTyped = Tri<GoTypeText>;
 
 pub struct GoTypeSpec {
-    #[allow(dead_code)]
-    alias: bool,
     params: Params,
     underlying: String,
 }
@@ -388,6 +386,7 @@ fn go_type_params_at(index: &GoScopeIndex, file_path: &str, at: usize, ctx: &Ctx
 }
 
 /// The right-hand side of a `type` declaration: its type parameters and what it is defined as.
+/// @param node: the declaration; @param ctx: the resolver's context.
 fn go_type_spec(node: &NodeRef, ctx: &Ctx) -> Option<Rc<GoTypeSpec>> {
     memoized::<TypeSpecMemo>(ctx, node.id.clone(), || {
         let lines = lines_of(ctx, &node.file_path);
@@ -426,7 +425,7 @@ fn go_type_spec(node: &NodeRef, ctx: &Ctx) -> Option<Rc<GoTypeSpec>> {
         if underlying.is_empty() {
             None
         } else {
-            Some(Rc::new(GoTypeSpec { alias, params: Rc::new(params), underlying }))
+            Some(Rc::new(GoTypeSpec { params: Rc::new(params), underlying }))
         }
     })
 }
@@ -499,6 +498,7 @@ fn go_named_type_decls(t: &GoTypeText, ctx: &Ctx) -> Tri<GoNamedDecls> {
 }
 
 /// The method a call names on a receiver of type `t` (an element, a field, a call's result).
+/// @param t: the type; @param r: the reference; @param ctx: the resolver's context.
 fn go_method_on_element(t: &GoTypeText, r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRef> {
     let mut text = t.text.strip_prefix('*').unwrap_or(&t.text).to_string();
     if text.starts_with('*') || go_is_type_literal(&text) {
@@ -523,7 +523,7 @@ fn go_method_on_element(t: &GoTypeText, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Res
     if named.nodes.iter().all(|n| matches!(go_alias_target(n, ctx), Tri::Null)) {
         return Tri::Null;
     }
-    Tri::from(resolve_method_on_type(&named.name, &r.reference_name, r, ctx, 0.9, ResolvedBy::InstanceMethod, Some(&named.dir), 0))
+    Tri::from(resolve_method_on_type(&named.name, &r.reference_name, r, ctx, (0.9, ResolvedBy::InstanceMethod), Some(&named.dir), 0))
 }
 
 // -- Values ------------------------------------------------------------------------------------------
@@ -807,7 +807,6 @@ fn go_result_text(signature: &str, result: usize) -> Option<String> {
 
 /// The type of an expression written as text. @param expr: expression text; @param at: source offset; @param file_path: defining file; @param index: Go scope index, when present.
 /// @param ctx: resolution context; @param depth: recursion depth; @param result: result index for multi-value calls.
-#[allow(clippy::too_many_arguments)]
 pub fn go_expr_type(expr: &str, at: usize, file_path: &str, index: Option<&GoScopeIndex>, ctx: &Ctx, depth: u32, result: usize) -> GoTyped {
     let s = js_trim(expr);
     if s.is_empty() || depth > GO_VALUE_DEPTH {

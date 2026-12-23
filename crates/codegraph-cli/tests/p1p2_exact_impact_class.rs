@@ -64,7 +64,8 @@ fn assert_fact_accounting(text: &str) {
     let unique: HashSet<&&str> = facts.iter().collect();
     assert_eq!(unique.len(), facts.len(), "duplicate assertion lines: {text}");
 }
-fn section<'a>(text: &'a str, depth: usize) -> &'a str {
+/// @param text: the command's output; @param depth: which section.
+fn section(text: &str, depth: usize) -> &str {
     let marker = format!("~depth {depth}\n");
     let start = text.find(&marker).unwrap_or_else(|| panic!("no {marker:?} section: {text}")) + marker.len();
     let rest = &text[start..];

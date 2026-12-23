@@ -7,7 +7,7 @@
 //! the resulting graph deterministic (#1015) instead of drifting with parse timing. The buffer of
 //! out-of-order results is bounded by a window the workers wait on.
 
-use super::git_state::{is_mpeg_ts_bytes, read_source_or_stamp};
+use super::git_state::is_mpeg_ts_bytes;
 use super::{ExtractionOrchestrator, FileStat, FrameworkGate, IndexPhase, IndexProgress, IndexResult, ProgressFn, UnsupportedExtension, WINDOW_PER_WORKER};
 use crate::errors::{CodeGraphError, Result};
 use crate::extract::{extract_from_source, has_grammar_load_failure};
@@ -683,12 +683,6 @@ impl ExtractionOrchestrator {
         // Store in database
         self.store_extraction_result(relative_path, content, language, stats, result.clone())?;
         Ok(result)
-    }
-
-    /// The file's content as change detection sees it (see [`read_source_or_stamp`]).
-    #[allow(dead_code)]
-    pub(crate) fn read_for_hash(&self, relative_path: &str) -> std::io::Result<Option<String>> {
-        read_source_or_stamp(&Path::new(&self.root_dir).join(relative_path), relative_path)
     }
 }
 

@@ -85,9 +85,8 @@ impl FrameworkResolver for NestjsResolver {
         Some(&LANGUAGES)
     }
 
+    /// Whether a package of the project, the root or a workspace, depends on `@nestjs/*`, or the usual files hold its decorators. @param ctx: the resolver's context.
     fn detect(&self, ctx: &Ctx) -> bool {
-        // Primary, fast path: any @nestjs/* dependency in a package.json — the root's, or a
-        // workspace's (`apps/api/`, `server/`).
         if declared_dependencies(ctx).iter().any(|name| name.starts_with("@nestjs/")) {
             return true;
         }
@@ -757,11 +756,13 @@ struct ClassScope {
     end: usize,
 }
 
-/// Build the list of class-level decorator scopes, sorted by position. Each scope runs from its
-/// decorator up to the next class decorator (of any kind), which lets a method decorator find its
-/// enclosing class regardless of how many classes share a file.
+/// A class decorator: what it makes the class, its name, and how to read the prefix from its arguments.
+type ClassDecorator = (ClassKind, &'static str, fn(&str) -> String);
+
+/// Build the list of class-level decorator scopes, sorted by position. Each scope runs from its decorator up to the next class decorator (of any kind), which lets a method decorator find its enclosing class regardless of how many classes share a file.
+/// @param safe: the file's text without comments.
 fn build_class_scopes(safe: &str) -> Vec<ClassScope> {
-    let defs: [(ClassKind, &str, fn(&str) -> String); 6] = [
+    let defs: [ClassDecorator; 6] = [
         (ClassKind::Controller, "Controller", parse_controller_prefix),
         (ClassKind::Resolver, "Resolver", |_| String::new()),
         (ClassKind::Gateway, "WebSocketGateway", parse_gateway_namespace),

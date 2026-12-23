@@ -279,6 +279,7 @@ fn gallop_right<T>(arr: &[T], key: &T, base: usize, length: usize, hint: usize, 
     offset as usize
 }
 
+/// @param v: the items; @param s: the sort's state; @param base_a: where the first run starts; @param length_a_arg: its length; @param base_b: where the second run starts; @param length_b_arg: its length; @param cmp: compares two items.
 #[allow(clippy::too_many_arguments)]
 fn merge_low<T: Clone>(
     v: &mut [T],
@@ -353,9 +354,7 @@ fn merge_low<T: Clone>(
                 let key = v[cursor_b].clone();
                 wins_a = gallop_right(&temp, &key, cursor_temp, length_a, 0, cmp);
                 if wins_a > 0 {
-                    for k in 0..wins_a {
-                        v[dest + k] = temp[cursor_temp + k].clone();
-                    }
+                    v[dest..dest + wins_a].clone_from_slice(&temp[cursor_temp..cursor_temp + wins_a]);
                     dest += wins_a;
                     cursor_temp += wins_a;
                     length_a -= wins_a;
@@ -399,11 +398,7 @@ fn merge_low<T: Clone>(
         }
     };
     match exit {
-        Exit::Succeed => {
-            for k in 0..length_a {
-                v[dest + k] = temp[cursor_temp + k].clone();
-            }
-        }
+        Exit::Succeed => v[dest..dest + length_a].clone_from_slice(&temp[cursor_temp..cursor_temp + length_a]),
         Exit::CopyB => {
             for k in 0..length_b {
                 v[dest + k] = v[cursor_b + k].clone();

@@ -113,7 +113,7 @@ pub use super::cpp_tu::{cpp_visible_first, within_cpp_translation_unit};
 /// was read on this line, but the inference must agree with it".
 pub enum RustTyped {
     Undefined,
-    Resolved(Option<ResolvedRef>),
+    Resolved(Option<Box<ResolvedRef>>),
     Unread(u32),
 }
 

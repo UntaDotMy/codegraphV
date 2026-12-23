@@ -58,9 +58,8 @@ fn split_chain(r: &UnresolvedRef) -> Option<(String, String)> {
     Some((inner.to_string(), method.to_string()))
 }
 
-/// A `::`-scoped factory chain `Cls::factory().method`. A `self` marker (PHP `: self` /
-/// `: static`, Rust `-> Self`) resolves to the factory's own type, a concrete return type to that
-/// type. Shared by the `::`-receiver languages (PHP, Rust).
+/// A `::`-scoped factory chain `Cls::factory().method`. A `self` marker (PHP `: self` / `: static`, Rust `-> Self`) resolves to the factory's own type, a concrete return type to that type. Shared by the `::`-receiver languages (PHP, Rust).
+/// @param r: the reference; @param ctx: the resolver's context.
 pub fn match_scoped_call_chain(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     let (inner, method) = split_chain(r)?;
     // Only static-factory (`Cls::method`) chains.
@@ -69,7 +68,7 @@ pub fn match_scoped_call_chain(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedR
     let ret = lookup_callee_return_type(&inner, r, ctx)?;
     // `self` (the extractor's marker for self/static/$this) → the factory's class.
     let resolved_class = if ret == "self" { factory_class } else { ret.as_str() };
-    resolve_method_on_type(resolved_class, &method, r, ctx, 0.85, ResolvedBy::InstanceMethod, None, 0)
+    resolve_method_on_type(resolved_class, &method, r, ctx, (0.85, ResolvedBy::InstanceMethod), None, 0)
 }
 
 /// Languages where an unprefixed capitalized call `Foo(args)` constructs the class (so a
@@ -81,15 +80,8 @@ fn constructs_via_bare_call(language: Language) -> bool {
     matches!(language, Language::Kotlin | Language::Swift | Language::Scala | Language::Dart | Language::Pascal)
 }
 
-/// A dotted chain whose receiver is a static factory / fluent call, `Foo.getInstance().bar()`,
-/// encoded as `Foo.getInstance().bar`. Shared by the dot-notation languages (Java, Kotlin, C#,
-/// Swift, Go, Dart, Objective-C, Pascal).
-/// A C# call written on what a bare call returns — `GetMailer().Send("c")`,
-/// `this.GetMailer().Send("c")` — encoded `GetMailer().Send` (upstream #2906). C# reads the bare call
-/// as one of a method of the types around it or their bases, or of a `using static` type (not after
-/// `this.` / `base.`). The receiver is the type that method's declaration returns, and the call is to
-/// that type's method or to nothing (`resolve_method_on_type` checks it is there). `None` when no
-/// such method is found, or the ones found don't declare one return type.
+/// A dotted chain whose receiver is a static factory / fluent call, `Foo.getInstance().bar()`, encoded as `Foo.getInstance().bar`. Shared by the dot-notation languages (Java, Kotlin, C#, Swift, Go, Dart, Objective-C, Pascal). A C# call written on what a bare call returns — `GetMailer().Send("c")`, `this.GetMailer().Send("c")` — encoded `GetMailer().Send` (upstream #2906). C# reads the bare call as one of a method of the types around it or their bases, or of a `using static` type (not after `this.` / `base.`). The receiver is the type that method's declaration returns, and the call is to that type's method or to nothing (`resolve_method_on_type` checks it is there). `None` when no such method is found, or the ones found don't declare one return type.
+/// @param inner: the call before the last dot; @param method: the method's name; @param r: the reference; @param ctx: the resolver's context.
 fn match_csharp_call_result_call(inner: &str, method: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     let self_len = re!(r"^(?:this|base)\s*\.\s*").find(inner).map(|m| m.end());
     let mut name = &inner[self_len.unwrap_or(0)..];
@@ -119,9 +111,10 @@ fn match_csharp_call_result_call(inner: &str, method: &str, r: &UnresolvedRef, c
         return None;
     }
     let ret = return_types.into_iter().next()?;
-    resolve_method_on_type(&ret, method, r, ctx, 0.85, ResolvedBy::InstanceMethod, imported_fqn_of(&ret, r, ctx).as_deref(), 0)
+    resolve_method_on_type(&ret, method, r, ctx, (0.85, ResolvedBy::InstanceMethod), imported_fqn_of(&ret, r, ctx).as_deref(), 0)
 }
 
+/// @param r: the reference; @param ctx: the resolver's context.
 pub fn match_dotted_call_chain(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     let (inner, method) = split_chain(r)?;
     let last_dot = inner.rfind('.');
@@ -130,7 +123,7 @@ pub fn match_dotted_call_chain(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedR
         // `New` returns; resolve the method on that.
         if r.language == Language::Go {
             if let Some(ret) = lookup_callee_return_type(&inner, r, ctx) {
-                return resolve_method_on_type(&ret, &method, r, ctx, 0.85, ResolvedBy::InstanceMethod, imported_fqn_of(&ret, r, ctx).as_deref(), 0);
+                return resolve_method_on_type(&ret, &method, r, ctx, (0.85, ResolvedBy::InstanceMethod), imported_fqn_of(&ret, r, ctx).as_deref(), 0);
             }
             // `inner` isn't a function with a captured return type — typically a package-level
             // VARIABLE holding a function value, whose type we can't recover. Fall back to
@@ -162,7 +155,7 @@ pub fn match_dotted_call_chain(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedR
         if !constructs_via_bare_call(r.language) || !re!(r"^[A-Z]").is_match(&inner) {
             return None;
         }
-        return resolve_method_on_type(&inner, &method, r, ctx, 0.85, ResolvedBy::InstanceMethod, imported_fqn_of(&inner, r, ctx).as_deref(), 0);
+        return resolve_method_on_type(&inner, &method, r, ctx, (0.85, ResolvedBy::InstanceMethod), imported_fqn_of(&inner, r, ctx).as_deref(), 0);
     };
 
     // C#: `this.GetMailer().Send()` / `base.GetMailer().Send()` likewise.
@@ -181,7 +174,7 @@ pub fn match_dotted_call_chain(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedR
     if r.language == Language::Dart {
         let declared = ret
             .as_deref()
-            .and_then(|t| resolve_method_on_type(t, &method, r, ctx, 0.85, ResolvedBy::InstanceMethod, imported_fqn_of(t, r, ctx).as_deref(), 0));
+            .and_then(|t| resolve_method_on_type(t, &method, r, ctx, (0.85, ResolvedBy::InstanceMethod), imported_fqn_of(t, r, ctx).as_deref(), 0));
         if declared.is_some() {
             return declared;
         }
@@ -212,16 +205,16 @@ pub fn match_dotted_call_chain(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedR
         // resolve_method_on_type validates against X (and its supertypes), so a class whose method
         // actually lives elsewhere yields NO edge, not a wrong one.
         if r.language == Language::ObjC && re!(r"^[A-Z]").is_match(factory_class) {
-            return resolve_method_on_type(factory_class, &method, r, ctx, 0.8, ResolvedBy::InstanceMethod, imported_fqn_of(factory_class, r, ctx).as_deref(), 0);
+            return resolve_method_on_type(factory_class, &method, r, ctx, (0.8, ResolvedBy::InstanceMethod), imported_fqn_of(factory_class, r, ctx).as_deref(), 0);
         }
         // Pascal/Delphi: the extractor only re-encodes a `TFoo`/`IFoo`-prefixed chain, so
         // `factory_class` is always a real class here. A factory whose return type wasn't
         // captured is a CONSTRUCTOR (or an unannotated function): the receiver's type is the
         // class itself.
         if r.language == Language::Pascal && re!(r"^[TI]").is_match(factory_class) {
-            return resolve_method_on_type(factory_class, &method, r, ctx, 0.8, ResolvedBy::InstanceMethod, imported_fqn_of(factory_class, r, ctx).as_deref(), 0);
+            return resolve_method_on_type(factory_class, &method, r, ctx, (0.8, ResolvedBy::InstanceMethod), imported_fqn_of(factory_class, r, ctx).as_deref(), 0);
         }
         return None;
     };
-    resolve_method_on_type(&ret, &method, r, ctx, 0.85, ResolvedBy::InstanceMethod, imported_fqn_of(&ret, r, ctx).as_deref(), 0)
+    resolve_method_on_type(&ret, &method, r, ctx, (0.85, ResolvedBy::InstanceMethod), imported_fqn_of(&ret, r, ctx).as_deref(), 0)
 }

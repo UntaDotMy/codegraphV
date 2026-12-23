@@ -566,9 +566,8 @@ impl<'t> Walker<'t> {
             .any(|c| c.kind() == "modifiers" && self.text(c).contains("async"))
     }
 
-    /// extractSwiftReturnType — POSITIONAL: first user_type/optional_type after
-    /// the name simple_identifier, before function_body; last dotted segment;
-    /// generics stripped non-nesting; Void → None.
+    /// extractSwiftReturnType — POSITIONAL: first user_type/optional_type after the name simple_identifier, before function_body; last dotted segment; generics stripped non-nesting; Void → None.
+    /// @param node: the function declaration.
     fn return_type_of(&self, node: Node) -> Option<String> {
         let mut seen_name = false;
         for i in 0..node.named_child_count() {
@@ -591,7 +590,7 @@ impl<'t> Walker<'t> {
                 _ => None,
             };
             if child.kind() == "user_type" || child.kind() == "optional_type" {
-                let Some(t) = type_node else { return None };
+                let t = type_node?;
                 let name = generic_args_re()
                     .replace_all(self.text(t).trim(), "")
                     .into_owned();
@@ -1166,8 +1165,8 @@ impl<'t> Walker<'t> {
         }
     }
 
-    /// extractStaticMemberRef — swift's navigation_expression value reads,
-    /// body walker + walkAttrArgs only.
+    /// extractStaticMemberRef — swift's navigation_expression value reads, body walker + walkAttrArgs only.
+    /// @param node: the member access.
     fn extract_static_member_ref(&mut self, node: Node<'t>) {
         if node.kind() != "navigation_expression" {
             return;
@@ -1205,7 +1204,7 @@ impl<'t> Walker<'t> {
         ) {
             let text = self.text(recv);
             if capitalized_re().is_match(text) {
-                self.push_ref_at(owner, &text.to_string(), edge_kind_index("references").unwrap(), recv);
+                self.push_ref_at(owner, text, edge_kind_index("references").unwrap(), recv);
             }
         }
     }

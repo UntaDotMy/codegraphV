@@ -27,7 +27,8 @@ fn rel(path: &str) -> String {
     path.replace('\\', "/")
 }
 
-fn nodes_named<'a>(cg: &'a CodeGraph, name: &str) -> Vec<Node> {
+/// @param cg: the open project; @param name: the name.
+fn nodes_named(cg: &CodeGraph, name: &str) -> Vec<Node> {
     cg.get_nodes_by_name(name)
         .unwrap()
         .into_iter()

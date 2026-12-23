@@ -463,20 +463,8 @@ pub fn reopen_references_through_declared_packages(
     Ok(reopen_edges(store, &bindings, &|e| e.edge_id <= resolved_up_to_edge_id)? + store.reopen_failed_references(&failed)?)
 }
 
-/// Re-open, for the sync's sweep, what reads the default of any of `files` when it moved: an edit
-/// made `export default A` into `export default B`, or took the default away, while `A` stayed
-/// declared (`was`, see `ReferenceResolver::changed_default_exports`). `new Y()` after `import Y
-/// from './x'` kept `A`, the node that replaced its old target. The edges bound before this sync
-/// resolved anything (up to `resolved_up_to_edge_id`) go back:
-/// - those through every binding that reads the default: a default import, `{ default as Y }`,
-///   `require('./x').default`, the names a module passes it on as (`export { default as Y } from
-///   './x'`), and a route rendering one as its layout (`layout:Y`). A named import reads what it
-///   did, and a default import's own edge links the module's file, which stays;
-/// - those into the members `A` declares, wherever they are written: a value typed by the binding
-///   reaches them by their own name (`document.delete()` with `document: Document`, a subclass's
-///   `this.add`). `A` itself is reached through a binding, the default's or a named import's,
-///   which reads it still.
-/// Returns the number re-opened.
+/// Re-open, for the sync's sweep, what reads the default of any of `files` when it moved: an edit made `export default A` into `export default B`, or took the default away, while `A` stayed declared (`was`, see `ReferenceResolver::changed_default_exports`). `new Y()` after `import Y from './x'` kept `A`, the node that replaced its old target. The edges bound before this sync resolved anything (up to `resolved_up_to_edge_id`) go back: - those through every binding that reads the default: a default import, `{ default as Y }`, `require('./x').default`, the names a module passes it on as (`export { default as Y } from './x'`), and a route rendering one as its layout (`layout:Y`). A named import reads what it did, and a default import's own edge links the module's file, which stays; - those into the members `A` declares, wherever they are written: a value typed by the binding reaches them by their own name (`document.delete()` with `document: Document`, a subclass's `this.add`). `A` itself is reached through a binding, the default's or a named import's, which reads it still. Returns the number re-opened.
+/// @param store: the project's index; @param reader: reads a file's imports; @param files: the files whose default export moved; @param resolved_up_to_edge_id: the last edge from before this sync.
 pub fn reopen_references_through_changed_defaults(
     store: &Store,
     reader: &ImportReader,
@@ -796,10 +784,8 @@ fn reopen_module_edges(store: &Store, outranked: &[OutrankedImport]) -> DbResult
     Ok(refs.len())
 }
 
-/// The files with an import statement naming one of `files`, or one of the modules re-exporting
-/// from them, other than `files` themselves (going away, or just resolved with the others in
-/// place); `outranked` imports name the added file they now resolve to. `names` limits what of
-/// `files` counts: all of it (`None`), or what they export under these names.
+/// The files with an import statement naming one of `files`, or one of the modules re-exporting from them, other than `files` themselves (going away, or just resolved with the others in place); `outranked` imports name the added file they now resolve to. `names` limits what of `files` counts: all of it (`None`), or what they export under these names.
+/// @param store: the project's index; @param files: the files that changed; @param reader: reads a file's imports; @param outranked: the import edges an added file outranks; @param names: the names to follow through re-exports; every name when absent.
 fn importers_of(
     store: &Store,
     files: &[ChangedFile],
@@ -864,8 +850,6 @@ fn importers_of(
         if !python.is_empty() {
             add_python_importers(store, &python, reader, &mut add)?;
         }
-        drop(add);
-        // The next level: the importers that pass on what they import from these.
         let mut next: Vec<ModuleRef> = Vec::new();
         for (importer, Naming { language, statements }) in &naming {
             if seen.contains(importer) || depth > re_export_depth(*language) {
@@ -881,11 +865,8 @@ fn importers_of(
     Ok(importers)
 }
 
-/// What `importer` passes on of what its `statements` import, under the names its own importers
-/// use — `Some(None)` for whatever it has — or `None` when the resolver reads no name through it:
-/// an ES module what it `export … from`s and the imports it exports again (`import Card from
-/// './Card'; export { Card as AppCard }`); a Python module what it star-imports, and a package's
-/// `__init__.py` the names it imports too.
+/// What `importer` passes on of what its `statements` import, under the names its own importers use — `Some(None)` for whatever it has — or `None` when the resolver reads no name through it: an ES module what it `export … from`s and the imports it exports again (`import Card from './Card'; export { Card as AppCard }`); a Python module what it star-imports, and a package's `__init__.py` the names it imports too.
+/// @param importer: the importing file; @param language: its language; @param statements: its import statements; @param reader: reads a file's imports.
 fn passed_on(importer: &str, language: Language, statements: &[Statement], reader: &ImportReader) -> Option<Option<IndexSet<String>>> {
     /// `undefined` / `null` (everything) / a set of names.
     enum Passes {
@@ -904,7 +885,8 @@ fn passed_on(importer: &str, language: Language, statements: &[Statement], reade
             }
         };
     };
-    let passing = |module: &Module, name: &str| module.passes.as_ref().map_or(true, |p| p.contains(name));
+    // @param module: the module; @param name: the name imported.
+    let passing = |module: &Module, name: &str| module.passes.as_ref().is_none_or(|p| p.contains(name));
     let entry = reader.entry(importer, language);
     if language != Language::Python {
         for rex in &entry.re_exports {
@@ -972,17 +954,16 @@ fn passed_on(importer: &str, language: Language, statements: &[Statement], reade
     }
 }
 
-/// Python's other ways to name the modules: an import node whose module path denotes one,
-/// relative to the importer's own package or absolutely (`from . import Order`, `from .. import
-/// Order`, `from shop import Order`), which never resolve to a file, or the package around one
-/// with its module among the names imported (`from django.db import models`). An import inside a
-/// function has no import node, so a file that reaches what the modules pass on — the targets of
-/// their own import edges — counts too when its imports name one.
+/// Takes an importer: the node, its language, its file, the module it imports and the name it binds, if any.
+type AddsImporter<'a> = dyn FnMut(&str, Language, &str, &ModuleRef, Option<&str>) + 'a;
+
+/// Python's other ways to name the modules: an import node whose module path denotes one, relative to the importer's own package or absolutely (`from . import Order`, `from .. import Order`, `from shop import Order`), which never resolve to a file, or the package around one with its module among the names imported (`from django.db import models`). An import inside a function has no import node, so a file that reaches what the modules pass on — the targets of their own import edges — counts too when its imports name one.
+/// @param store: the project's index; @param modules: the modules to look for; @param reader: reads a file's imports; @param add: takes each importing file.
 fn add_python_importers(
     store: &Store,
     modules: &[ModuleRef],
     reader: &ImportReader,
-    add: &mut dyn FnMut(&str, Language, &str, &ModuleRef, Option<&str>),
+    add: &mut AddsImporter<'_>,
 ) -> DbResult<()> {
     // What a module path a statement names stands for: a module whole, or a package with the
     // module of `only_name` among the names imported.

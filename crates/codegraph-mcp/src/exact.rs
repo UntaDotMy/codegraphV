@@ -171,7 +171,6 @@ fn dispatch_tier(e: &Value) -> u8 {
 /// @param path: definition file path.
 fn is_test_path(path: &str) -> bool {
     path.split('/').any(
-        /// @param seg: path segment.
         |seg| {
             matches!(seg, "test" | "tests" | "__tests__" | "spec" | "fixture" | "fixtures")
                 || seg.starts_with("test_")
@@ -249,7 +248,6 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
     let mut call_linked_ids: HashSet<String> = HashSet::new();
     for def in data["definitions"].as_array().unwrap() {
         let target_ids: HashSet<&str> = def["overloads"].as_array().into_iter().flatten().filter_map(
-            /// @param n: overload definition.
             |n| n["id"].as_str(),
         ).collect();
         for row in def[rows_key0].as_array().into_iter().flatten() {
@@ -257,7 +255,6 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
             let tier = edges
                 .iter()
                 .filter(
-                    /// @param e: serialized graph edge.
                     |e| {
                         let (src, dst) = (e["source"].as_str().unwrap_or_default(), e["target"].as_str().unwrap_or_default());
                         is_dispatch_edge(e)
@@ -265,7 +262,6 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
                     },
                 )
                 .map(
-                    /// @param e: serialized graph edge.
                     |e| dispatch_tier(e),
                 )
                 .min();
@@ -463,21 +459,17 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
             let tier = edges
                 .iter()
                 .filter(
-                    /// @param e: serialized graph edge.
                     |e| {
                         e["source"].as_str() == Some(id)
                             && is_dispatch_edge(e)
                             && e["target"].as_str().is_some_and(
-                                /// @param dst: edge target id.
                                 |dst| depth.get(dst).is_some_and(
-                                    /// @param dd: target depth.
                                     |&dd| dd < d,
                                 ),
                             )
                     },
                 )
                 .map(
-                    /// @param e: serialized graph edge.
                     |e| dispatch_tier(e),
                 )
                 .min()
@@ -527,7 +519,7 @@ pub fn impact(cg: &CodeGraph, args: &Value) -> Result<ToolResult> {
                 );
                 if src == id
                     && is_dispatch_edge(e)
-                    && depth.get(dst).is_some_and(|&dd| dd + 1 <= requested_depth)
+                    && depth.get(dst).is_some_and(|&dd| dd < requested_depth)
                     && name_of(src) != name_of(dst)
                 {
                     let line = format!("E {} -calls-> {}", name_of(src), name_of(dst));
@@ -646,7 +638,7 @@ pub(crate) fn question_tokens(query: &str) -> Vec<String> {
             }
         }
         let token: String = chars[start..i].iter().collect();
-        if let Some(last) = token.rsplit(|c| c == '.' || c == ':').next() {
+        if let Some(last) = token.rsplit(['.', ':']).next() {
             if last != token && !last.is_empty() {
                 tokens.push(token.clone());
                 tokens.push(last.to_string());
@@ -717,6 +709,9 @@ pub(crate) fn named_symbols(cg: &CodeGraph, query: &str) -> Result<Vec<NamedSymb
     Ok(named)
 }
 
+/// A path of calls: each node with the kind of the edge that led to it.
+pub(crate) type CallPath = Vec<(Node, Option<String>)>;
+
 /// @param cg: indexed graph; @param sources: starting definitions; @param targets: target definition ids; @param wide: follow context edges when true; @param overrides: follow recorded overrides edges when true.
 pub(crate) fn shortest_call_path(
     cg: &CodeGraph,
@@ -724,7 +719,7 @@ pub(crate) fn shortest_call_path(
     targets: &HashSet<String>,
     wide: bool,
     overrides: bool,
-) -> Result<Option<Vec<(Node, Option<String>)>>> {
+) -> Result<Option<CallPath>> {
     const MAX_DEPTH: usize = 12;
     const VISIT_CAP: usize = 20_000;
     let mut parent: HashMap<String, (Option<String>, Option<String>, Node)> = HashMap::new();
@@ -771,7 +766,7 @@ pub(crate) fn shortest_call_path(
             }
         }
         next.sort_by(|a, b| {
-            /// @param kind: edge kind being ranked.
+            // @param kind: edge kind being ranked.
             let rank = |kind: &str| match kind {
                 "calls" => 0,
                 "instantiates" => 1,
@@ -800,7 +795,7 @@ pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
     // Candidate pairs in written direction, best tier first: both symbols
     // identifier-shaped, then both repeated in the question. The first
     // tier that connects wins; inside it the shortest path wins.
-    let mut best: Option<Vec<(Node, Option<String>)>> = None;
+    let mut best: Option<CallPath> = None;
     for wide in [false, true] {
         if best.is_some() {
             break;
@@ -810,7 +805,7 @@ pub fn explore(cg: &CodeGraph, query: &str) -> Result<String> {
                 break;
             }
             for tier in (0..=2).rev() {
-                let mut tier_best: Option<Vec<(Node, Option<String>)>> = None;
+                let mut tier_best: Option<CallPath> = None;
                 for a in &named {
                     for b in &named {
                         let written = a.first < b.first;

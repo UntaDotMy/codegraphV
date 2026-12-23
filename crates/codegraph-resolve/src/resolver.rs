@@ -1040,7 +1040,7 @@ impl ReferenceResolver {
                         resolved
                     });
                 }
-                KotlinChain::Resolved(resolved) => return self.gate_language(Some(resolved), r),
+                KotlinChain::Resolved(resolved) => return self.gate_language(Some(*resolved), r),
             }
         }
 
@@ -1328,9 +1328,9 @@ impl ReferenceResolver {
 
         if candidates.is_empty() {
             // A chained call waits for the conformance edges the main pass is still writing.
-            if r.is_kind(EdgeKind::Calls) && is_chain_language(r.language) && re!(r"^(.+)\(\)\.(\w+)$").is_match(&r.reference_name) {
-                self.defer_reference(r, &self.deferred_chain_refs);
-            } else if r.is_kind(EdgeKind::Calls) && r.language == Language::Php && re!(r"^this->\w+\.\w+$").is_match(&r.reference_name) {
+            let is_chained = (is_chain_language(r.language) && re!(r"^(.+)\(\)\.(\w+)$").is_match(&r.reference_name))
+                || (r.language == Language::Php && re!(r"^this->\w+\.\w+$").is_match(&r.reference_name));
+            if r.is_kind(EdgeKind::Calls) && is_chained {
                 self.defer_reference(r, &self.deferred_chain_refs);
             }
             return None;
@@ -1753,15 +1753,8 @@ impl ReferenceResolver {
         Ok((plan.retarget.len() + plan.drop.len() + plan.restore.len(), Some(plan.stats)))
     }
 
-    // -- Index run -------------------------------------------------------------------
-
-    /// Resolve every pending reference in keyset batches, persisting each batch before the next
-    /// is read, then synthesize the callback edges. Returns the aggregate stats.
-    ///
-    /// A big run splits each batch across worker threads (see [`resolve_worker_count`]). Every
-    /// worker owns a read-only connection and its own resolver; a reference reads only what the
-    /// batches before its own persisted, so the merged result (chunks in order) is the one a
-    /// single thread produces.
+    /// Resolve every pending reference in keyset batches, persisting each batch before the next is read, then synthesize the callback edges. Returns the aggregate stats. A big run splits each batch across worker threads (see `resolve_worker_count`). Every worker owns a read-only connection and its own resolver; a reference reads only what the batches before its own persisted, so the merged result (chunks in order) is the one a single thread produces.
+    /// @param on_progress: told how many are done, of how many; @param batch_size: how many references a batch has; @param synthesize: whether to add the callback edges after.
     pub fn resolve_and_persist_batched(
         &self,
         on_progress: Option<&dyn Fn(usize, usize)>,
@@ -2853,12 +2846,12 @@ impl ReferenceResolver {
 }
 
 /// The highest-confidence candidate; the earliest wins a tie.
+/// @param candidates: the candidates.
 fn best_candidate(candidates: Vec<ResolvedRef>) -> Option<ResolvedRef> {
     let mut best: Option<ResolvedRef> = None;
     for curr in candidates {
-        match &best {
-            Some(b) if !(curr.confidence > b.confidence) => {}
-            _ => best = Some(curr),
+        if best.as_ref().is_none_or(|b| curr.confidence > b.confidence) {
+            best = Some(curr);
         }
     }
     best

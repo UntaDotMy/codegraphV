@@ -476,13 +476,8 @@ pub fn serve_with_session<R: BufRead + Send + 'static, W: Write>(
     serve_loop(writer, session, lines, None)
 }
 
-/// Serve a session on the process's own stdin/stdout (Unix), with a reader
-/// that can be drained at exec time (see [`LinePump`]). `prefix` seeds the
-/// reader's line buffer: bytes a previous process consumed but never framed
-/// (a handoff's `pending_input`, or a drained tail after an aborted exec
-/// attempt). The production entry point; `serve`/`serve_with_session` are
-/// the generic form for tests and for Windows, where this reader is not
-/// available.
+/// Serve a session on the process's own stdin/stdout (Unix), with a reader that can be drained at exec time (see `LinePump`). `prefix` seeds the reader's line buffer: bytes a previous process consumed but never framed (a handoff's `pending_input`, or a drained tail after an aborted exec attempt). The production entry point; `serve`/`serve_with_session` are the generic form for tests and for Windows, where this reader is not available.
+/// @param writer: takes the replies; @param session: the session to serve; @param prefix: bytes already read from the input.
 #[cfg(unix)]
 pub fn serve_stdio<W: Write>(
     writer: W,
@@ -617,30 +612,8 @@ trait PumpDrain {
     fn at_eof(&self) -> bool;
 }
 
-/// What the reader thread hands back when it stops: the bytes it had
-/// consumed from stdin but never framed (a partial line tail), and whether
-/// it stopped because stdin ended rather than because it was asked to.
-#[cfg(unix)]
-struct PumpDone {
-    leftover: Vec<u8>,
-    at_eof: bool,
-}
-
-/// The stdin reader for [`serve_stdio`]: a thread that polls fd 0 with a
-/// short timeout instead of blocking in `read_line`, so it can be stopped
-/// on demand and hand back every byte it consumed but never forwarded.
-///
-/// The old reader thread did `read_line` on a `BufReader<Stdin>`, whose
-/// 8 KB userspace buffer could hold whole pipelined lines while the main
-/// thread saw an empty channel: invisible to every exec abort check, those
-/// lines died with the old process image on exec. This pump instead reads
-/// raw chunks off the fd (no userspace buffering anywhere: the fd is read
-/// with `libc::read`, never through `Stdin`'s own buffer) and forwards
-/// every complete line the moment it is read, so the only bytes it can
-/// hold at drain time are a partial line tail, which the drain returns.
-///
-/// The pump borrows its fd and never closes it: fd 0 belongs to the
-/// process (or, in tests, to a socket the test owns).
+/// The stdin reader for [`serve_stdio`]: a thread that polls fd 0 with a short timeout, reads raw chunks with `libc::read` (never through `Stdin`'s buffer, in which whole pipelined lines died with the old process image on exec) and forwards every complete line at once.
+/// So it can be stopped on demand, and the only bytes it can hold then are a partial line's, which the drain returns. It borrows its fd and never closes it: fd 0 belongs to the process, or in tests to a socket the test owns.
 #[cfg(unix)]
 pub(crate) struct LinePump {
     fd: std::os::unix::io::RawFd,
@@ -650,7 +623,7 @@ pub(crate) struct LinePump {
     pending: crate::requests::PendingRequests,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     eof: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    done: Option<std::sync::mpsc::Receiver<PumpDone>>,
+    done: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
     running: bool,
 }
 
@@ -728,10 +701,10 @@ impl PumpDrain for LinePump {
             return Vec::new();
         };
         match done_rx.recv_timeout(PUMP_DRAIN_TIMEOUT) {
-            Ok(done) => {
+            Ok(leftover) => {
                 self.running = false;
                 self.done = None;
-                done.leftover
+                leftover
             }
             Err(_) => Vec::new(),
         }
@@ -769,18 +742,8 @@ const PUMP_POLL_TIMEOUT_MS: i32 = 50;
 #[cfg(unix)]
 const PUMP_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The reader thread body: poll fd 0, read what is ready, frame complete
-/// lines at once. Never blocks in a read while holding bytes: `poll` says
-/// data is ready before every `read`, and each chunk is fully framed
-/// before the next poll, so at any moment the only unforwarded bytes are
-/// the partial line tail in `buf`. A carried tail only glues to a new
-/// chunk when the bytes that finish it make a whole JSON text: a genuine
-/// continuation glues, but a fresh complete line that merely follows the
-/// tail is framed on its own, so a seeded tail is never swallowed into
-/// the next line and lost from the drain. Once a tail is proven orphaned
-/// by such a fresh line it is kept in a separate buffer from the live
-/// line, so a later chunk completing the live line is glue-probed against
-/// the live line only; the drain returns orphan then live, in stream order.
+/// The reader thread body: poll fd 0, read what is ready, frame complete lines at once. Never blocks in a read while holding bytes: `poll` says data is ready before every `read`, and each chunk is fully framed before the next poll, so at any moment the only unforwarded bytes are the partial line tail in `buf`. A carried tail only glues to a new chunk when the bytes that finish it make a whole JSON text: a genuine continuation glues, but a fresh complete line that merely follows the tail is framed on its own, so a seeded tail is never swallowed into the next line and lost from the drain. Once a tail is proven orphaned by such a fresh line it is kept in a separate buffer from the live line, so a later chunk completing the live line is glue-probed against the live line only; the drain returns orphan then live, in stream order.
+/// @param fd: the input; @param sender: takes the framed requests; @param pending: the requests not answered yet; @param prefix: bytes already read from the input; @param stop: ends the thread when set; @param eof: set when the input has ended.
 #[cfg(unix)]
 fn pump_run(
     fd: std::os::unix::io::RawFd,
@@ -789,7 +752,7 @@ fn pump_run(
     prefix: Vec<u8>,
     stop: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     eof: &std::sync::Arc<std::sync::atomic::AtomicBool>,
-) -> PumpDone {
+) -> Vec<u8> {
     use std::sync::atomic::Ordering;
     // A tail proven orphaned by a fresh complete line (it can never be
     // finished by later bytes, which belong to later lines) is kept apart
@@ -800,10 +763,7 @@ fn pump_run(
     // A handoff's pending_input (or a drained tail) may already hold
     // whole lines: frame them before reading anything new, in order.
     if flush_lines(&mut buf, sender, pending).is_err() {
-        return PumpDone {
-            leftover: join_leftover(orphan, &buf),
-            at_eof: false,
-        };
+        return join_leftover(orphan, &buf);
     }
     let mut scratch = vec![0u8; 16384];
     loop {
@@ -875,7 +835,7 @@ fn pump_run(
                 )));
                 let mut leftover = join_leftover(orphan, &buf);
                 leftover.extend_from_slice(chunk);
-                return PumpDone { leftover, at_eof: false };
+                return leftover;
             }
             // Frame the chunk's lines on their own and keep the tail
             // carried, in its own buffer.
@@ -883,7 +843,7 @@ fn pump_run(
             if flush_lines(&mut chunk_buf, sender, pending).is_err() {
                 let mut leftover = join_leftover(orphan, &buf);
                 leftover.extend_from_slice(&chunk_buf);
-                return PumpDone { leftover, at_eof: false };
+                return leftover;
             }
             // What is left of the chunk is its own partial tail, a new
             // partial line: it becomes the live buffer, and the orphaned
@@ -900,25 +860,16 @@ fn pump_run(
                     io::ErrorKind::InvalidData,
                     "MCP frame exceeds 1 MiB",
                 )));
-                return PumpDone {
-                    leftover: join_leftover(orphan, &buf),
-                    at_eof: false,
-                };
+                return join_leftover(orphan, &buf);
             }
             continue;
         }
         buf.extend_from_slice(chunk);
         if flush_lines(&mut buf, sender, pending).is_err() {
-            return PumpDone {
-                leftover: join_leftover(orphan, &buf),
-                at_eof: false,
-            };
+            return join_leftover(orphan, &buf);
         }
     }
-    PumpDone {
-        leftover: join_leftover(orphan, &buf),
-        at_eof: eof.load(Ordering::Relaxed),
-    }
+    join_leftover(orphan, &buf)
 }
 
 /// True when `bytes` are one whole JSON text (a complete JSON-RPC line,
@@ -1187,11 +1138,8 @@ fn resume_check_runs(exe: &Path, handoff: &Path) -> bool {
     crate::handoff::probe_runs(cmd)
 }
 
-/// Replace this process with `exe serve --mcp --resume <handoff>` (Unix exec), or
-/// spawn it with inherited stdio and leave (Windows). Either way the successor
-/// inherits stdin/stdout, so the client's connection survives. Only returns on
-/// failure. The Windows path needs verification on a real Windows machine via CI:
-/// the local machine is Linux.
+/// Replace this process with `exe serve --mcp --resume <handoff>` (Unix exec), or spawn it with inherited stdio and leave (Windows). Either way the successor inherits stdin/stdout, so the client's connection survives. Only returns on failure. The Windows path needs verification on a real Windows machine via CI: the local machine is Linux.
+/// @param exe: the new program; @param handoff: where the state is written; @param state: the state to hand over.
 fn exec_into(exe: &Path, handoff: &Path, state: &ResumeState) -> io::Error {
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("serve").arg("--mcp");
@@ -1207,7 +1155,7 @@ fn exec_into(exe: &Path, handoff: &Path, state: &ResumeState) -> io::Error {
         use std::os::unix::process::CommandExt;
         // exec replaces this process image; the PID and the stdio fds survive.
         // On success this never returns.
-        return cmd.exec();
+        cmd.exec()
     }
     #[cfg(windows)]
     {

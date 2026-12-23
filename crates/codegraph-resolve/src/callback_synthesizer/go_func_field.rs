@@ -718,7 +718,7 @@ impl<'a> Synth<'a> {
         let ref_identity = if matching.len() == 1 && matching[0].metadata.as_ref().and_then(|m| m.get("fnRefIdentity")).and_then(|v| v.as_str()) == Some("proven") { "proven" } else { "unproven" };
         let ref_fn = reference.filter(|r| r.kind == NodeKind::Function || r.kind == NodeKind::Method);
         let is_undefined = matches!(local, Lookup::Undefined);
-        let Some(dot) = dot else {
+        if dot.is_none() {
             // A bare name is a package-level function: Go names no method bare, and a local holds
             // some other function.
             if !is_undefined {
@@ -734,8 +734,7 @@ impl<'a> Synth<'a> {
             let owner_dir = pkg_dir(&owner.file_path);
             let fns: Vec<NodeRef> = self.nodes_named(&name).iter().filter(|n| n.kind == NodeKind::Function && pkg_dir(&n.file_path) == owner_dir).cloned().collect();
             return if fns.len() == 1 { Some(ValueOutcome::Fn(fns[0].clone(), "unproven")) } else { None };
-        };
-        let _ = dot;
+        }
         let t = match &local {
             Lookup::Found(l) => self.resolve_type(&l.ty, &l.file, 0),
             _ => None,
@@ -870,7 +869,7 @@ impl<'a> Synth<'a> {
             return out.clone();
         }
         let mut by_target: IndexMap<String, FieldValue> = IndexMap::new();
-        /// @param by_target: values by target id; @param v: candidate value.
+        // @param by_target: values by target id; @param v: candidate value.
         let add = |by_target: &mut IndexMap<String, FieldValue>, v: FieldValue| match by_target.get(&v.target.id) {
             Some(had) if had.identity == "proven" && v.identity != "proven" || v.identity == had.identity && wiring_order(&v, had).is_ge() => {}
             _ => {

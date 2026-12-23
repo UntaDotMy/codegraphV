@@ -140,7 +140,8 @@ struct TSLanguage {
   start:                        \
   skip = false;                 \
   lookahead = lexer->lookahead; \
-  eof = lexer->eof(lexer);
+  eof = lexer->eof(lexer);     \
+  (void)eof;
 
 #define ADVANCE(state_value) \
   {                          \

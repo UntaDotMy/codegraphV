@@ -35,7 +35,10 @@ pub struct ParsedConfig {
     pub web_root: Option<String>,
 }
 
-static CACHE: OnceLock<Mutex<HashMap<String, (SystemTime, Arc<ParsedConfig>)>>> = OnceLock::new();
+/// A project's configuration, and when its file was last changed.
+type CachedConfig = (SystemTime, Arc<ParsedConfig>);
+
+static CACHE: OnceLock<Mutex<HashMap<String, CachedConfig>>> = OnceLock::new();
 
 fn warn(message: &str, file: &Path) {
     log_warn(message, &[("file", file.display().to_string())]);

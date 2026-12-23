@@ -197,8 +197,11 @@ pub struct CppNameSite {
     pub declared: bool,
     /// Which declarations the file writing the name can see, when that is narrower than a
     /// header's being anyone's.
-    pub sees: Option<Rc<dyn Fn(&Node) -> bool>>,
+    pub sees: Option<Sees>,
 }
+
+/// Tells which declarations a file can see.
+pub type Sees = Rc<dyn Fn(&Node) -> bool>;
 
 #[derive(Debug, Clone)]
 pub struct CppWrittenClass {
@@ -393,9 +396,8 @@ fn class_node(named: Tri<CppNamedType>, site: &CppNameSite, ctx: &Ctx, visible: 
     }
 }
 
-/// The declaration a type name stands for among every node of that qualified name.
-/// What the file itself declares or includes comes first. A class beats an alias, and the
-/// alias is the class's when a file that includes the alias defines it.
+/// The declaration a type name stands for among every node of that qualified name. What the file itself declares or includes comes first. A class beats an alias, and the alias is the class's when a file that includes the alias defines it.
+/// @param named: what the name was found to stand for; @param site: where the name is written; @param ctx: the resolver's context; @param visible: which files can be seen from there.
 fn declaration_node(named: CppNamedType, site: &CppNameSite, ctx: &Ctx, visible: Visible) -> Option<NodeRef> {
     let name = match &named {
         CppNamedType::Class(CppNamedClass::Cls(c)) => c.clone(),
@@ -417,7 +419,7 @@ fn declaration_node(named: CppNamedType, site: &CppNameSite, ctx: &Ctx, visible:
     let seen: Vec<NodeRef> = all.iter().filter(|n| visible.is_none_or(|v| v(n))).cloned().collect();
     let own: Vec<NodeRef> = seen.iter().filter(|n| n.file_path == site.file).cloned().collect();
     let mut above: Vec<NodeRef> = own.iter().filter(|n| (n.start_line as usize) <= site.line).cloned().collect();
-    above.sort_by(|a, b| b.start_line.cmp(&a.start_line));
+    above.sort_by_key(|n| std::cmp::Reverse(n.start_line));
     let included: Vec<NodeRef> = if !above.is_empty() {
         vec![above.into_iter().next().unwrap()]
     } else if !own.is_empty() {
@@ -427,8 +429,7 @@ fn declaration_node(named: CppNamedType, site: &CppNameSite, ctx: &Ctx, visible:
     };
     let near = if !included.is_empty() { included } else { seen };
     let defined_near = defined(&near);
-    let found = pick(if !defined_near.is_empty() { &defined_near } else { &near }, &site.file);
-    let Some(found) = found else { return None };
+    let found = pick(if !defined_near.is_empty() { &defined_near } else { &near }, &site.file)?;
     if found.kind != NodeKind::TypeAlias {
         return Some(found);
     }

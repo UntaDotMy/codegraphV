@@ -211,7 +211,7 @@ pub fn relation_data(cg: &CodeGraph, args: &Value, callers: bool) -> Result<Valu
     }
     let mut union_nodes: Vec<&Node> = union.values().collect();
     union_nodes.sort_by(|a, b| {
-        /// @param n: union row node.
+        // @param n: union row node.
         let rank = |n: &Node| union_rank.get(&n.id).copied().unwrap_or(2).min(2);
         (rank(a), codegraph_search::query_utils::is_test_path(&a.file_path), &a.file_path, a.start_line, &a.name, &a.id)
             .cmp(&(rank(b), codegraph_search::query_utils::is_test_path(&b.file_path), &b.file_path, b.start_line, &b.name, &b.id))
@@ -308,16 +308,15 @@ pub fn relations(cg: &CodeGraph, args: &Value, callers: bool) -> Result<ToolResu
         // A callee reached only by a type or value reference is not called (real-usage report
         // 0.0.14, finding 14): calls come first, the references after under their own heading.
         let group_ids: Vec<&Value> = definition["overloads"].as_array().into_iter().flatten().collect();
-        /// @param row: relation row being classified.
+        // @param row: relation row being classified.
         let called = |row: &Value| {
             callers
                 || data["edges"].as_array().into_iter().flatten().any(|e| {
                     group_ids.iter().any(|node| node["id"] == e["source"])
                         && e["target"] == row["id"]
-                        && ((matches!(e["kind"].as_str(), Some("calls" | "instantiates"))
+                        && (matches!(e["kind"].as_str(), Some("calls" | "instantiates"))
                                 && !(e["metadata"]["fnRef"].as_bool() == Some(true)
                                     && e["metadata"]["fnRefIdentity"].as_str() != Some("proven")))
-                            )
                 })
         };
         let (calls, references): (Vec<&Value>, Vec<&Value>) = rows.into_iter().partition(|row| called(row));
@@ -1264,14 +1263,20 @@ fn reads_body(kind: NodeKind) -> bool {
         | NodeKind::Interface | NodeKind::Trait | NodeKind::Enum | NodeKind::Import | NodeKind::Export)
 }
 
-/// For each file, how many of the question's words its listed definitions use, a definition's
-/// own name line not counted (so a function named like a word does not rank on its name alone);
-/// and the lines that use them, most words first.
+/// What is shown of a file: its definitions and the places in it that matter.
+type Shown = (Vec<Node>, Vec<Focus>);
+/// A file and what is shown of it.
+type FileShown = (String, Shown);
+/// A line that uses the question's words: its file, its number, its text and the words.
+type WordLine = (String, u32, String, Vec<String>);
+
+/// For each file, how many of the question's words its listed definitions use, a definition's own name line not counted (so a function named like a word does not rank on its name alone); and the lines that use them, most words first.
+/// @param cg: the open project; @param relevant: the files with their listed definitions; @param words: the question's words.
 fn rank_by_question_words(
     cg: &CodeGraph,
-    relevant: &IndexMap<String, (Vec<Node>, Vec<Focus>)>,
+    relevant: &IndexMap<String, Shown>,
     words: &[QuestionWord],
-) -> (HashMap<String, usize>, Vec<(String, u32, String, Vec<String>)>) {
+) -> (HashMap<String, usize>, Vec<WordLine>) {
     let mut order = HashMap::new();
     let mut found: Vec<(usize, usize, String, u32, String, Vec<String>)> = Vec::new();
     for (rank, (file, (listed_nodes, _))) in relevant.iter().enumerate() {
@@ -1528,8 +1533,9 @@ pub fn explore(
     let demoted: Vec<Node> = named.values().filter(|n| demoted_ids.contains(&n.id)).cloned().collect();
     let named: IndexMap<String, Node> = named.into_iter().filter(|(id, _)| !demoted_ids.contains(id)).collect();
     // Files in order of importance; each with the symbols to list and the ranges to show.
-    let mut relevant = IndexMap::<String, (Vec<Node>, Vec<Focus>)>::new();
-    let add = |relevant: &mut IndexMap<String, (Vec<Node>, Vec<Focus>)>, n: &Node, focus: bool| {
+    let mut relevant = IndexMap::<String, Shown>::new();
+    // @param relevant: the files collected; @param n: the symbol to list; @param focus: whether its range is shown.
+    let add = |relevant: &mut IndexMap<String, Shown>, n: &Node, focus: bool| {
         let (list, ranges) = relevant.entry(n.file_path.clone()).or_default();
         if !list.iter().any(|v| v.id == n.id) {
             list.push(n.clone());
@@ -1640,7 +1646,7 @@ pub fn explore(
                     add(&mut relevant, &n, true);
                 }
             }
-            let mut entries: Vec<(usize, (String, (Vec<Node>, Vec<Focus>)))> = relevant.into_iter().enumerate().collect();
+            let mut entries: Vec<(usize, FileShown)> = relevant.into_iter().enumerate().collect();
             entries.sort_by_key(|(i, (file, _))| (!pinned.contains(file), std::cmp::Reverse(order.get(file).copied().unwrap_or(0)), *i));
             relevant = entries.into_iter().map(|(_, entry)| entry).collect();
             if !lines.is_empty() {
@@ -1673,7 +1679,7 @@ pub fn explore(
                         add(&mut relevant, n, true);
                     }
                 }
-                let mut entries: Vec<(usize, (String, (Vec<Node>, Vec<Focus>)))> = relevant
+                let mut entries: Vec<(usize, FileShown)> = relevant
                     .into_iter()
                     .filter_map(|(file, (nodes, focus))| {
                         let dropped: Vec<&Node> = nodes.iter().filter(|n| noise(n)).collect();
@@ -2099,7 +2105,7 @@ impl SourcePart {
 /// @param lines: the file's lines. @param start: the definition's first line. @param end: its last line.
 fn around(lines: &[&str], start: u32, end: u32) -> (u32, u32) {
     let last = lines.len() as u32;
-    /// @param n: a line's number.
+    // @param n: a line's number.
     let says = |n: u32| lines.get(n as usize - 1).is_some_and(|l| l.contains(|c: char| c.is_alphanumeric()));
     let start = start.max(1);
     let first = (start.saturating_sub(2).max(1)..start).find(|&n| says(n)).unwrap_or(start);

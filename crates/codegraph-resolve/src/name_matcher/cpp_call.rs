@@ -324,9 +324,7 @@ pub fn match_cpp_unspelled_receiver_call(r: &UnresolvedRef, ctx: &Ctx) -> Tri<Re
     }
 }
 
-// -- Construction -----------------------------------------------------------------------------------------
-
-/// `cppTypeWrittenAt`: the type name written at the start of `text`.
+/// `cppTypeWrittenAt`: the type name written at the start of `text`. @param text: the text.
 fn cpp_type_written_at(text: &str) -> Option<String> {
     let b = text.as_bytes();
     let mut end = 0usize;
@@ -342,7 +340,7 @@ fn cpp_type_written_at(text: &str) -> Option<String> {
         end += open.end();
         let (mut angles, mut parens) = (1i64, 0i64);
         while angles > 0 {
-            let Some(&c) = b.get(end) else { return None };
+            let &c = b.get(end)?;
             if c == b'(' {
                 parens += 1;
             } else if c == b')' {
@@ -519,6 +517,7 @@ fn match_cpp_chain_on_written_type(inner: &str, method: &str, r: &UnresolvedRef,
 }
 
 /// `matchCppCallChain`: `f().g()` — type `f`'s return value, then look `g` up on it.
+/// @param r: the reference; @param ctx: the resolver's context.
 pub fn match_cpp_call_chain(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     let m = re!(r"^(.+)\(\)\.(\w+)$").captures(&r.reference_name)?;
     let (inner, method) = (m.text(1).filter(|s| !s.is_empty())?, m.text(2).filter(|s| !s.is_empty())?);
@@ -527,5 +526,5 @@ pub fn match_cpp_call_chain(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef>
         return looked.value();
     }
     let cls = resolve_cpp_call_result_type(inner, r, ctx, 0)?;
-    resolve_method_on_type(&cls, method, r, ctx, 0.85, ResolvedBy::InstanceMethod, None, 0)
+    resolve_method_on_type(&cls, method, r, ctx, (0.85, ResolvedBy::InstanceMethod), None, 0)
 }

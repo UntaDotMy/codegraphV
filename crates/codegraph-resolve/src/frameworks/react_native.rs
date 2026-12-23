@@ -424,10 +424,8 @@ impl FrameworkResolver for ReactNativeBridgeResolver {
         Some(FrameworkExtractionResult { nodes, references: Vec::new() })
     }
 
-    /// Detect: package.json depends on `react-native`, OR any source file uses the
-    /// `RCT_EXPORT_MODULE` / `RCT_EXTERN_MODULE` / `TurboModuleRegistry` markers. Either signal
-    /// is enough — different libraries split the JS package from the native code, so we don't
-    /// require both.
+    /// Detect: package.json depends on `react-native`, OR any source file uses the `RCT_EXPORT_MODULE` / `RCT_EXTERN_MODULE` / `TurboModuleRegistry` markers. Either signal is enough — different libraries split the JS package from the native code, so we don't require both.
+    /// @param ctx: the resolver's context.
     fn detect(&self, ctx: &Ctx) -> bool {
         if ctx.read_file("package.json").is_some_and(|p| !p.is_empty() && re!(r#"["']react-native["']\s*:"#).is_match(&p)) {
             return true;
@@ -438,16 +436,14 @@ impl FrameworkResolver for ReactNativeBridgeResolver {
             if f.is_empty() {
                 continue;
             }
-            if f.ends_with(".mm") || f.ends_with(".m") {
-                if ctx.read_file(f).is_some_and(|src| !src.is_empty() && re!(r"RCT_EXPORT_MODULE\b|RCT_EXTERN_(?:REMAP_)?MODULE\b").is_match(&src)) {
+            if (f.ends_with(".mm") || f.ends_with(".m"))
+                && ctx.read_file(f).is_some_and(|src| !src.is_empty() && re!(r"RCT_EXPORT_MODULE\b|RCT_EXTERN_(?:REMAP_)?MODULE\b").is_match(&src)) {
                     return true;
                 }
-            }
-            if f.ends_with(".ts") || f.ends_with(".tsx") {
-                if ctx.read_file(f).is_some_and(|src| !src.is_empty() && re!(r"TurboModuleRegistry\.(?:get|getEnforcing)\s*<").is_match(&src)) {
+            if (f.ends_with(".ts") || f.ends_with(".tsx"))
+                && ctx.read_file(f).is_some_and(|src| !src.is_empty() && re!(r"TurboModuleRegistry\.(?:get|getEnforcing)\s*<").is_match(&src)) {
                     return true;
                 }
-            }
         }
         false
     }

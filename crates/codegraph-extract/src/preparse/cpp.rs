@@ -362,9 +362,10 @@ const CPP_INLINE_MACROS: &[&str] = &[
     "ALWAYS_INLINE", "FORCE_INLINE", "NOINLINE",
 ];
 
+/// The longest macro is tried first, so that none hides a longer one.
 static INLINE_MACRO: LazyLock<Re> = LazyLock::new(|| {
     let mut macros: Vec<&str> = CPP_INLINE_MACROS.to_vec();
-    macros.sort_by(|a, b| b.len().cmp(&a.len())); // longest token first (stable)
+    macros.sort_by_key(|name| std::cmp::Reverse(name.len()));
     Re::new(&format!(r"\b({})\b(?=\s+[A-Za-z_])", macros.join("|")))
 });
 

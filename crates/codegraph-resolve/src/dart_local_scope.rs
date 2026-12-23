@@ -757,6 +757,7 @@ fn blank_dart_literals(source: &str) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
+/// @param code: the file's text without comments and strings.
 fn blank_type_arguments(code: &str) -> String {
     if !code.contains('<') {
         return code.to_string();
@@ -770,9 +771,9 @@ fn blank_type_arguments(code: &str) -> String {
             let glued = start > 0 && is_word_byte(b(code, start - 1));
             let next = b(code, skip_space(code, end + 1));
             if glued || matches!(next, b'(' | b'[' | b'{' | b'.') {
-                for k in start..=end {
-                    if out[k] != b'\n' && out[k] != b'\r' {
-                        out[k] = b' ';
+                for byte in &mut out[start..=end] {
+                    if *byte != b'\n' && *byte != b'\r' {
+                        *byte = b' ';
                     }
                 }
                 i = code[(end + 1).min(code.len())..].find('<').map(|p| p + end + 1);

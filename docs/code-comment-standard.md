@@ -136,6 +136,11 @@ do not fail an unrelated change, while `cfg_attr` alternatives of one
 declaration rescan together. Declaration detection is line-granular,
 so two declarations on one changed line both rescan.
 
+rustc warns about a doc comment above a statement and asks for a plain one,
+so directly above `let name = |…|` (also with `move`, a type, or inside
+`Box::new`, `Rc::new` or `Arc::new`) the `@param` line is written with `//`.
+A plain comment anywhere else, or one that says anything else, is a finding.
+
 ## Repository enforcement settings
 
 The workflow alone is advisory until a repository ruleset protects `main`.

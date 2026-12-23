@@ -91,8 +91,9 @@ const C_TYPE_KEYWORDS: [&[u8]; 17] = [
     b"const", b"struct", b"union", b"enum", b"static", b"volatile", b"register", b"inline",
 ];
 
+/// @param w: the word.
 fn is_type_keyword(w: &[u8]) -> bool {
-    C_TYPE_KEYWORDS.iter().any(|k| *k == w)
+    C_TYPE_KEYWORDS.contains(&w)
 }
 
 const MODIFIERS: [&[u8]; 5] = [b"static", b"const", b"extern", b"register", b"volatile"];
@@ -158,6 +159,7 @@ fn boundary_before(s: &[u8], i: usize) -> bool {
     i == 0 || !is_word(s[i - 1])
 }
 
+/// @param s: the text; @param needle: what to find; @param from: the offset to start at.
 fn find_bytes(s: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     if needle.is_empty() || s.len() < needle.len() {
         return None;
@@ -165,16 +167,12 @@ fn find_bytes(s: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     let mut i = from;
     while i + needle.len() <= s.len() {
         // memchr on the first byte keeps this fast on 20KB+ files.
-        match s[i..s.len() - needle.len() + 1].iter().position(|&b| b == needle[0]) {
-            None => return None,
-            Some(off) => {
-                i += off;
-                if &s[i..i + needle.len()] == needle {
-                    return Some(i);
-                }
-                i += 1;
-            }
+        let off = s[i..s.len() - needle.len() + 1].iter().position(|&b| b == needle[0])?;
+        i += off;
+        if &s[i..i + needle.len()] == needle {
+            return Some(i);
         }
+        i += 1;
     }
     None
 }
@@ -266,8 +264,8 @@ pub fn strip_c(src: &[u8]) -> Vec<u8> {
     out
 }
 
-/// One space per UTF-16 code unit (`\n` preserved): ASCII and 2-3-byte chars
-/// are one unit, 4-byte (astral) chars are a surrogate pair — two units.
+/// One space per UTF-16 code unit (`\n` preserved): ASCII and 2-3-byte chars are one unit, 4-byte (astral) chars are a surrogate pair — two units.
+/// @param out: takes the spaces; @param region: the bytes they stand for.
 fn emit_blank(out: &mut Vec<u8>, region: &[u8]) {
     let mut i = 0;
     while i < region.len() {
@@ -277,10 +275,8 @@ fn emit_blank(out: &mut Vec<u8>, region: &[u8]) {
             i += 1;
             continue;
         }
-        let len = if b < 0x80 {
+        let len = if b < 0xC0 {
             1
-        } else if b < 0xC0 {
-            1 // continuation byte at region start — invalid UTF-8; count singly
         } else if b < 0xE0 {
             2
         } else if b < 0xF0 {
@@ -349,7 +345,7 @@ fn close_call_tail(s: &[u8], i: usize) -> Option<usize> {
 
 // ---------- scanners ----------
 
-/// FNPTR_TYPEDEF_RE: /\btypedef\b[^;{}]*?\(\s*(?:\w+\s+)*\*\s*(\w+)\s*\)\s*\(/g
+/// FNPTR_TYPEDEF_RE: `/\btypedef\b[^;{}]*?\(\s*(?:\w+\s+)*\*\s*(\w+)\s*\)\s*\(/g`. @param s: the text; @param out: where the names go.
 fn scan_fnptr_typedefs(s: &[u8], out: &mut Vec<String>) {
     let mut last = 0;
     while let Some(t) = find_word(s, b"typedef", last) {
@@ -380,9 +376,8 @@ fn scan_fnptr_typedefs(s: &[u8], out: &mut Vec<String>) {
     }
 }
 
-/// FNTYPE_TYPEDEF_STMT_RE (/\btypedef\b([^;{}]*);/g) + the TS-side guts
-/// checks: skip when guts contains `(*` or `( *`; else the FIRST
-/// /\b(\w+)\s*\(/ capture, filtered through C_TYPE_KEYWORDS.
+/// FNTYPE_TYPEDEF_STMT_RE (`/\btypedef\b([^;{}]*);/g`) and the TS-side checks of what it holds: none with `(*` or `( *`, else the first `/\b(\w+)\s*\(/`
+/// that is not in C_TYPE_KEYWORDS. @param s: the text; @param out: where the names go.
 fn scan_fntype_typedefs(s: &[u8], out: &mut Vec<String>) {
     let mut last = 0;
     while let Some(t) = find_word(s, b"typedef", last) {
@@ -842,11 +837,8 @@ fn field_assign_at(s: &[u8], p: usize) -> Option<(Range, Range, usize)> {
     Some(((f1s, f1e), (f2s, f2e), f2e))
 }
 
-/// DISPATCH_RE: /((?:\w+(?:\s*\[[^\][]*\])?\s*(?:->|\.)\s*)+)(\w+)\s*\)?\s*\(/g
-/// The `+` loop is consumed greedily, then the field tail is tried at each
-/// segment count k descending — the JS engine's observable backtracking. The
-/// per-segment optional subscript needs no cross-product: the with/without
-/// parses diverge at the arrow and at most one can complete a segment.
+/// DISPATCH_RE: `/((?:\w+(?:\s*\[[^\][]*\])?\s*(?:->|\.)\s*)+)(\w+)\s*\)?\s*\(/g`. The `+` loop is consumed greedily, then the field tail is tried at each segment count k descending: the JS engine's observable backtracking.
+/// The per-segment optional subscript needs no cross-product: the with/without parses diverge at the arrow and at most one can complete a segment. @param s: the text; @param out: where the names go.
 fn scan_dispatch(s: &[u8], out: &mut Vec<String>) {
     let mut pos = 0usize;
     while pos < s.len() {
@@ -915,7 +907,7 @@ fn arrow_tail(s: &[u8], i: usize) -> Option<usize> {
     Some(skip_jsws(s, a))
 }
 
-/// ARRAY_DISPATCH_RE: /(?:\(\s*\*\s*)?\b(\w+)\s*\[[^\][]*\]\s*\)?\s*\(/g
+/// ARRAY_DISPATCH_RE: `/(?:\(\s*\*\s*)?\b(\w+)\s*\[[^\][]*\]\s*\)?\s*\(/g`. @param s: the text; @param out: where the names go.
 fn scan_array_dispatch(s: &[u8], out: &mut Vec<String>) {
     let mut pos = 0usize;
     while pos < s.len() {
@@ -952,7 +944,7 @@ fn scan_array_dispatch(s: &[u8], out: &mut Vec<String>) {
     }
 }
 
-/// INCLUDE_RE over RAW text: /#[ \t]*include[ \t]+"([^"\n]+)"/g
+/// INCLUDE_RE over the text as it is: `/#[ \t]*include[ \t]+"([^"\n]+)"/g`. @param raw: the text; @param out: where the paths go.
 fn scan_includes(raw: &[u8], out: &mut Vec<String>) {
     let mut pos = 0usize;
     while pos < raw.len() {

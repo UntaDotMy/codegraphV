@@ -6,7 +6,7 @@
 use super::impls::*;
 use super::uses::*;
 use crate::ctx::Ctx;
-use crate::name_matcher::util::{lines_of, memo_map, memoized, Bounded};
+use crate::name_matcher::util::{memo_map, memoized, Bounded};
 use crate::rust_scopes::*;
 use crate::types::{NodeRef, UnresolvedRef};
 use codegraph_jsre::{escape_regex, re, Re};
@@ -185,11 +185,8 @@ pub struct RustReadBody {
     pub written: RustWrittenType,
 }
 
-#[derive(Debug, Clone)]
-pub enum RustTypeRead {
-    Unread,
-    Read(RustReadBody),
-}
+/// A type as read, or `None` where it can't be.
+pub type RustTypeRead = Option<RustReadBody>;
 
 /// The index of the `>` closing the `<` at `open`.
 pub fn rust_angle_end(text: &str, open: usize) -> Option<usize> {
@@ -803,12 +800,13 @@ fn alias_is_std_result(alias: &Node, ctx: &Ctx) -> bool {
 }
 
 /// The first type parameter of a generics list: lifetimes are skipped, bounds and defaults dropped.
+/// @param generics: the list, without its brackets.
 fn first_type_parameter(generics: &str) -> Option<String> {
     split_rust_top_level(generics, ',')
         .iter()
         .map(|p| p.trim())
         .find(|p| !p.is_empty() && !p.starts_with('\''))
-        .map(|p| p.split(|c| c == ':' || c == '=').next().unwrap_or("").trim().to_string())
+        .map(|p| p.split([':', '=']).next().unwrap_or("").trim().to_string())
 }
 
 /// The traits bounding generic `name` where `written` is written (`None` when it isn't a generic there).
@@ -845,6 +843,7 @@ fn real_traits(bounds: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// @param written: the type as written, and where; @param r: the reference; @param ctx: the resolver's context.
 pub fn rust_read_type(written: &RustWrittenType, r: &UnresolvedRef, ctx: &Ctx) -> RustTypeRead {
     let mut wrappers: Vec<String> = written.wrappers.clone().unwrap_or_default();
     let by_ref = trim(&written.text).starts_with('&');
@@ -879,8 +878,9 @@ pub fn rust_read_type(written: &RustWrittenType, r: &UnresolvedRef, ctx: &Ctx) -
             break;
         }
     }
+    // @param kind: what the type is; @param wrappers: the smart pointers around it.
     let body = |kind: RustReadKind, wrappers: Vec<String>| {
-        RustTypeRead::Read(RustReadBody {
+        Some(RustReadBody {
             kind,
             wrappers,
             by_ref,
@@ -888,7 +888,7 @@ pub fn rust_read_type(written: &RustWrittenType, r: &UnresolvedRef, ctx: &Ctx) -
         })
     };
     if t.is_empty() || t == "_" || t == "!" {
-        return RustTypeRead::Unread;
+        return None;
     }
     if let Some(object) = re!(r"^(dyn|impl)\s+([\s\S]+)$").captures(&t) {
         let traits: Vec<String> = split_rust_top_level(object.text(2).unwrap_or(""), '+')
@@ -915,9 +915,7 @@ pub fn rust_read_type(written: &RustWrittenType, r: &UnresolvedRef, ctx: &Ctx) -
             wrappers,
         );
     }
-    let Some(head) = rust_path_head(&t) else {
-        return RustTypeRead::Unread;
-    };
+    let head = rust_path_head(&t)?;
     let RustPathHead {
         segments,
         name,
@@ -926,7 +924,7 @@ pub fn rust_read_type(written: &RustWrittenType, r: &UnresolvedRef, ctx: &Ctx) -
     if !segments.is_empty()
         && (segments[0] == "Self" || rust_generic_bounds(&segments[0], written, ctx).is_some())
     {
-        return RustTypeRead::Unread;
+        return None;
     }
     if segments.is_empty() && name == "Self" {
         if let Some(self_) = &written.self_ {
@@ -945,9 +943,7 @@ pub fn rust_read_type(written: &RustWrittenType, r: &UnresolvedRef, ctx: &Ctx) -
         at_ref.line = scopes
             .as_ref()
             .map_or(r.line, |s| rust_line_at(s, written.at));
-        let Some(self_) = rust_self_type(&at_ref, ctx) else {
-            return RustTypeRead::Unread;
-        };
+        let self_ = rust_self_type(&at_ref, ctx)?;
         if self_.is_trait {
             return body(RustReadKind::Traits(vec![self_.type_]), wrappers);
         }
@@ -963,14 +959,14 @@ pub fn rust_read_type(written: &RustWrittenType, r: &UnresolvedRef, ctx: &Ctx) -
     }
     if segments.is_empty() {
         if written.opaque.as_ref().is_some_and(|o| o.contains(&name)) {
-            return RustTypeRead::Unread;
+            return None;
         }
         if let Some(known) = written.bounds.as_ref().and_then(|b| b.get(&name)) {
             let traits = real_traits(&known.traits);
             if traits.is_empty() {
-                return RustTypeRead::Unread;
+                return None;
             }
-            return RustTypeRead::Read(RustReadBody {
+            return Some(RustReadBody {
                 kind: RustReadKind::Traits(traits),
                 wrappers,
                 by_ref,
@@ -985,7 +981,7 @@ pub fn rust_read_type(written: &RustWrittenType, r: &UnresolvedRef, ctx: &Ctx) -
                 })
                 .collect();
             return if traits.is_empty() {
-                RustTypeRead::Unread
+                None
             } else {
                 body(RustReadKind::Traits(traits), wrappers)
             };
@@ -1006,6 +1002,7 @@ pub fn rust_read_type(written: &RustWrittenType, r: &UnresolvedRef, ctx: &Ctx) -
 
 // -- Binding and value types ---------------------------------------------------------------
 
+/// @param binding: the local; @param scopes: the file's Rust scopes; @param r: the reference; @param ctx: the resolver's context; @param depth: how many steps deep the reading is; it stops past a few.
 pub fn rust_binding_type(
     binding: &RustBinding,
     scopes: &RustScopes,
@@ -1029,10 +1026,9 @@ pub fn rust_binding_type(
             return element;
         };
         let element = element?;
-        return if site.path.is_empty() && site.index.is_some() {
-            rust_tuple_field(&element, site.index.unwrap())
-        } else {
-            None
+        return match site.index {
+            Some(index) if site.path.is_empty() => rust_tuple_field(&element, index),
+            _ => None,
         };
     }
     if binding.kind == BindingKind::Closure {
@@ -1568,6 +1564,7 @@ fn is_std_cell_type(
     }
 }
 
+/// @param owner: the path of the type; @param fn_: the function's name; @param unwraps: how many `?` or unwraps follow; @param at: the offset it is read at; @param r: the reference; @param ctx: the resolver's context.
 fn rust_associated_return(
     owner: &[String],
     fn_: &str,
@@ -1581,9 +1578,7 @@ fn rust_associated_return(
     let constructs =
         re!(r"^(?:new|default|from|open|create|connect|bind|empty|(?:new|with|from)_\w+)$")
             .is_match(fn_);
-    let RustTypeRead::Read(body) = read else {
-        return None;
-    };
+    let body = read?;
     let (name, path) = match &body.kind {
         RustReadKind::Outside(_) => return if constructs { Some(written) } else { None },
         RustReadKind::Named { name, path, .. } => (name.clone(), path.clone()),
@@ -1805,26 +1800,15 @@ fn apply_unwraps(made: Option<RustWrittenType>, unwraps: u32) -> Option<RustWrit
     }
 }
 
-/// What a method returns when a standard type is its receiver and no project declaration of
-/// that type answers. A receiver whose path is rooted at `std`, `core` or `alloc` is read as the
-/// standard type even when a project declares the same name, such as a `Result<T>` alias.
-/// A `RefCell` hands out the value it holds (`borrow`, `borrow_mut`); a `Mutex` or `RwLock`
-/// lock hands it out inside a result (`lock`, `try_lock`, `read`, `write`, `try_read`,
-/// `try_write`); an `Option` or `Result` `unwrap_or`, `unwrap_or_else` or `unwrap_or_default`
-/// hands out the value it holds. A deref wrapper (any of `RUST_DEREF_WRAPPERS`) is passed
-/// through to the type it holds, so `Rc<RefCell<T>>` reads as `RefCell<T>`.
-/// Not modelled: a file that imports `std::borrow::Borrow`, where `borrow` on a pointer is that
-/// trait's method. A bare project name that shadows a standard one (a `Result<T>` alias declared
-/// anywhere in the project) is left unread. A project module or crate named `core`, `std` or
-/// `alloc`, when written as a path root, is read as the standard one. Undefined for anything
-/// else, so every other receiver keeps the lookup it had.
+/// What a method returns when a standard type is its receiver and no project declaration of that type answers. A receiver whose path is rooted at `std`, `core` or `alloc` is read as the standard type even when a project declares the same name, such as a `Result<T>` alias. A `RefCell` hands out the value it holds (`borrow`, `borrow_mut`); a `Mutex` or `RwLock` lock hands it out inside a result (`lock`, `try_lock`, `read`, `write`, `try_read`, `try_write`); an `Option` or `Result` `unwrap_or`, `unwrap_or_else` or `unwrap_or_default` hands out the value it holds. A deref wrapper (any of `RUST_DEREF_WRAPPERS`) is passed through to the type it holds, so `Rc<RefCell<T>>` reads as `RefCell<T>`. Not modelled: a file that imports `std::borrow::Borrow`, where `borrow` on a pointer is that trait's method. A bare project name that shadows a standard one (a `Result<T>` alias declared anywhere in the project) is left unread. A project module or crate named `core`, `std` or `alloc`, when written as a path root, is read as the standard one. Undefined for anything else, so every other receiver keeps the lookup it had.
+/// @param read: the type; @param method: the method's name; @param written: the type as written, and where; @param ctx: the resolver's context.
 fn rust_std_accessor_result(
     read: &RustTypeRead,
     method: &str,
     written: &RustWrittenType,
     ctx: &Ctx,
 ) -> Option<RustWrittenType> {
-    let RustTypeRead::Read(body) = read else {
+    let Some(body) = read else {
         return None;
     };
     let RustReadKind::Named { name, args, path } = &body.kind else {
@@ -1864,6 +1848,7 @@ fn identifier_names(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// @param made: the return type as written, and where; @param target: the function called; @param turbofish: its type arguments, when written; @param read: the receiver's type; @param at: the offset it is read at; @param r: the reference; @param ctx: the resolver's context.
 fn rust_return_instance(
     made: RustWrittenType,
     target: &Node,
@@ -1889,7 +1874,7 @@ fn rust_return_instance(
         ))
         .to_string();
         if bare == "Self" {
-            if let RustTypeRead::Read(RustReadBody {
+            if let Some(RustReadBody {
                 kind: RustReadKind::Named { name, path, args },
                 written,
                 ..
@@ -2034,6 +2019,7 @@ fn rust_future_output(written: &RustWrittenType) -> Option<RustWrittenType> {
     })
 }
 
+/// @param receiver: the receiver as written; @param field: the field's name; @param at: the offset it is read at; @param scopes: the file's Rust scopes; @param r: the reference; @param ctx: the resolver's context; @param depth: how many steps deep the reading is; it stops past a few.
 pub fn rust_field_value(
     receiver: &str,
     field: &str,
@@ -2051,9 +2037,7 @@ pub fn rust_field_value(
     } else {
         rust_value_type(recv, at, scopes, r, ctx, depth + 1)
     }?;
-    let RustTypeRead::Read(body) = rust_read_type(&written, r, ctx) else {
-        return None;
-    };
+    let body = rust_read_type(&written, r, ctx)?;
     // `self.pair.0` on a field declared `(Config, u8)`: the tuple's field at that place.
     if matches!(&body.kind, RustReadKind::Outside(n) if n == "(") && re!(r"^\d+$").is_match(field) {
         return rust_tuple_field(&written, field.parse().ok()?);
@@ -2242,6 +2226,7 @@ fn item_projection(name: &str) -> Option<Projection> {
     })
 }
 
+/// @param iter: the value iterated over; @param at: the offset it is read at; @param scopes: the file's Rust scopes; @param r: the reference; @param ctx: the resolver's context; @param depth: how many steps deep the reading is; it stops past a few.
 fn rust_iterated_element(
     iter: &str,
     at: usize,
@@ -2268,7 +2253,7 @@ fn rust_iterated_element(
         let m = call
             .as_ref()
             .and_then(|(callee, _)| re!(r"^([\s\S]+?)\s*\.\s*([a-z_]\w*)$").captures(callee));
-        let Some(m) = m else { return None };
+        let m = m?;
         let step = m.text(2).unwrap_or("").to_string();
         if !(RUST_ITEM_ADAPTERS.contains(&step.as_str()) || item_projection(&step).is_some()) {
             return None;
@@ -2526,6 +2511,7 @@ struct PatternDeclaration {
     generics: String,
 }
 
+/// @param segments: the pattern's path; @param at: the offset it is read at; @param r: the reference; @param ctx: the resolver's context.
 fn rust_pattern_declaration(
     segments: &[&str],
     at: usize,
@@ -2543,7 +2529,7 @@ fn rust_pattern_declaration(
             r,
             ctx,
         );
-        let RustTypeRead::Read(RustReadBody {
+        let Some(RustReadBody {
             kind: RustReadKind::Named { name, path, .. },
             written,
             ..
@@ -2768,9 +2754,4 @@ pub fn rust_owned_methods(
                     .any(|n| ids.contains(&n.id))
         })
         .collect()
-}
-
-#[allow(dead_code)]
-fn _keep() {
-    let _ = lines_of;
 }

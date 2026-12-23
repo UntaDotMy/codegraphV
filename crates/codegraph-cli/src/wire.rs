@@ -57,7 +57,7 @@ pub fn relations(cg: &CodeGraph, args: &Value, incoming: bool) -> Result<Value> 
         out[direction] = json!(rows
             .iter()
             .map(|r| {
-                let mut n = compact(&r["node"].is_object().then(|| &r["node"]).unwrap_or(r), true);
+                let mut n = compact(if r["node"].is_object() { &r["node"] } else { r }, true);
                 n["lines"] = r["lines"].clone();
                 n["recursive"] = r["recursive"].clone();
                 n["relationships"] = relationships(n["id"].as_str().unwrap_or_default());
@@ -136,8 +136,38 @@ pub fn files(
         })
         .collect())
 }
+/// @param files: the indexed files.
 pub fn file_json(files: &[FileRecord]) -> Value {
-    json!(files.iter().map(|f|{let errors=f.errors.as_deref().unwrap_or(&[]).iter().map(|e|{let mut out=json!({"severity":e.severity,"message":e.message});if let Some(code)=&e.code{out["code"]=json!(code);}if let Some(line)=e.line{out["line"]=json!(line);}out}).collect::<Vec<_>>();json!({"path":f.path,"isTest":codegraph_search::query_utils::is_test_path(&f.path),"language":f.language,"nodeCount":f.node_count,"size":f.size,"errors":errors})}).collect::<Vec<_>>())
+    // @param file: the file whose errors are listed.
+    let errors = |file: &FileRecord| -> Vec<Value> {
+        file.errors
+            .iter()
+            .flatten()
+            .map(|e| {
+                let mut out = json!({"severity": e.severity, "message": e.message});
+                if let Some(code) = &e.code {
+                    out["code"] = json!(code);
+                }
+                if let Some(line) = e.line {
+                    out["line"] = json!(line);
+                }
+                out
+            })
+            .collect()
+    };
+    json!(files
+        .iter()
+        .map(|f| {
+            json!({
+                "path": f.path,
+                "isTest": codegraph_search::query_utils::is_test_path(&f.path),
+                "language": f.language,
+                "nodeCount": f.node_count,
+                "size": f.size,
+                "errors": errors(f),
+            })
+        })
+        .collect::<Vec<_>>())
 }
 pub fn affected(
     cg: &CodeGraph,

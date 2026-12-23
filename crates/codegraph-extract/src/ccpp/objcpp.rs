@@ -1135,10 +1135,8 @@ impl<'a> Split<'a> {
     }
 }
 
-/// Split an Objective-C++ file into what the Objective-C grammar reads and what
-/// the C++ grammar reads. None when no part of it is C++, or when the file's
-/// blocks can't be told apart by its text. An item that starts at an offset in
-/// `exclude` stays with the Objective-C grammar whatever it holds.
+/// Split an Objective-C++ file into what the Objective-C grammar reads and what the C++ grammar reads. None when no part of it is C++, or when the file's blocks can't be told apart by its text. An item that starts at an offset in `exclude` stays with the Objective-C grammar whatever it holds.
+/// @param source: the file's text; @param exclude: openings of blocks already found to belong to neither.
 pub(crate) fn split_objcpp(source: &Utf16Bytes, exclude: Option<&HashSet<usize>>) -> Option<ObjcppParts> {
     let s = &source.bytes[..];
     // Most Objective-C files stop here.
@@ -1200,7 +1198,7 @@ pub(crate) fn split_objcpp(source: &Utf16Bytes, exclude: Option<&HashSet<usize>>
         }
     }
     let mut edits = std::mem::take(&mut split.edits);
-    edits.sort_by(|a, b| a.0.cmp(&b.0));
+    edits.sort_by_key(|a| a.0);
     let items = split.items;
 
     let mut cpp: Vec<u8> = Vec::with_capacity(n);
@@ -1537,11 +1535,11 @@ static std::string tail() { return pick(true); }
     fn gives_each_character_of_the_file_to_one_grammar_only() {
         let parts = split(MIXED).unwrap();
         let objc = without_objcpp_items(MIXED.as_bytes(), &parts.items);
-        for k in 0..MIXED.len() {
+        for (k, (objc, cpp)) in objc.iter().zip(&parts.cpp).enumerate() {
             if parts.items.iter().any(|item| k >= item.start && k < item.end) {
-                assert!(matches!(objc[k], b' ' | b'\n' | b';'), "offset {k}");
+                assert!(matches!(objc, b' ' | b'\n' | b';'), "offset {k}");
             } else {
-                assert!(matches!(parts.cpp[k], b' ' | b'\n'), "offset {k}");
+                assert!(matches!(cpp, b' ' | b'\n'), "offset {k}");
             }
         }
     }

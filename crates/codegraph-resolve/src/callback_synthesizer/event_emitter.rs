@@ -80,6 +80,17 @@ fn named(pattern: &str, name: &str, flags: &str) -> std::sync::Arc<Re> {
     Re::cached(&pattern.replace("@N@", &escape_regex(name)), flags)
 }
 
+/// A handler, and how it was found.
+type Handler = (NodeRef, &'static str);
+/// The handlers found on a line by the names they are written with.
+type HandlersByName = HashMap<String, Option<Handler>>;
+/// The lines of a function, and a name in it.
+type NameAt = (u32, u32, String);
+/// The lines of a function, a name in it, and the function's comment.
+type DocumentedNameAt = (u32, u32, String, String);
+/// A line, whether the name there is one of `this`, and the name.
+type HandlerKey = (u32, bool, String);
+
 struct FileFacts {
     file: String,
     language: Language,
@@ -90,12 +101,12 @@ struct FileFacts {
     /// name → the offsets of the file's `const|let|var` declarations of it.
     declarations: RefCell<HashMap<String, Rc<Vec<usize>>>>,
     chains: RefCell<HashMap<u32, Rc<Vec<NodeRef>>>>,
-    declared: RefCell<HashMap<(u32, u32, String), HandlerDeclaration>>,
-    bindings: RefCell<HashMap<(u32, u32, String, String), Option<LocalBinding>>>,
-    handlers: RefCell<HashMap<(u32, bool, String), Option<(NodeRef, &'static str)>>>,
+    declared: RefCell<HashMap<NameAt, HandlerDeclaration>>,
+    bindings: RefCell<HashMap<DocumentedNameAt, Option<LocalBinding>>>,
+    handlers: RefCell<HashMap<HandlerKey, Option<Handler>>>,
     sources: RefCell<HashMap<u32, Rc<Vec<String>>>>,
-    resolved_at_line: RefCell<HashMap<u32, Rc<HashMap<String, Option<(NodeRef, &'static str)>>>>>,
-    resolved_any: RefCell<HashMap<u32, Rc<HashMap<String, Option<(NodeRef, &'static str)>>>>>,
+    resolved_at_line: RefCell<HashMap<u32, Rc<HandlersByName>>>,
+    resolved_any: RefCell<HashMap<u32, Rc<HandlersByName>>>,
 }
 
 struct Site {
@@ -361,7 +372,7 @@ fn same_lines(a: &Node, b: &Node) -> bool {
 }
 
 /// @param ctx: resolution context; @param env: synthesis cache; @param facts: file facts; @param m: registration match; @param line: registration line; @param chain: enclosing functions.
-fn handler_at(ctx: &Ctx, env: &mut Env, facts: &FileFacts, m: &Caps, line: u32, chain: &[NodeRef]) -> Option<(NodeRef, &'static str)> {
+fn handler_at(ctx: &Ctx, env: &mut Env, facts: &FileFacts, m: &Caps, line: u32, chain: &[NodeRef]) -> Option<Handler> {
     if let Some(inline) = m.text(2) {
         if !inline.is_empty() {
             let end = match m.get(0) {
@@ -389,7 +400,7 @@ fn handler_at(ctx: &Ctx, env: &mut Env, facts: &FileFacts, m: &Caps, line: u32, 
 }
 
 /// @param ctx: resolution context; @param env: synthesis cache; @param facts: file facts; @param name: handler name; @param via_this: written as `this.name`; @param line: registration line; @param chain: enclosing functions.
-fn named_handler_at(ctx: &Ctx, env: &mut Env, facts: &FileFacts, name: &str, via_this: bool, line: u32, chain: &[NodeRef]) -> Option<(NodeRef, &'static str)> {
+fn named_handler_at(ctx: &Ctx, env: &mut Env, facts: &FileFacts, name: &str, via_this: bool, line: u32, chain: &[NodeRef]) -> Option<Handler> {
     let ref_name = if via_this { format!("this.{name}") } else { name.to_string() };
     let sources = reference_sources(facts, line, chain);
     if !via_this {
@@ -487,7 +498,7 @@ fn local_binding_in(facts: &FileFacts, func: &Node, name: &str, js_doc: &str) ->
 }
 
 /// @param ctx: resolution context; @param env: synthesis cache; @param facts: file facts; @param method: method name; @param line: registration line; @param chain: enclosing functions; @param sources: reference source ids.
-fn method_or_reference(ctx: &Ctx, env: &mut Env, facts: &FileFacts, method: &str, line: u32, chain: &[NodeRef], sources: &[String]) -> Option<(NodeRef, &'static str)> {
+fn method_or_reference(ctx: &Ctx, env: &mut Env, facts: &FileFacts, method: &str, line: u32, chain: &[NodeRef], sources: &[String]) -> Option<Handler> {
     match own_method(ctx, env, facts, method, chain) {
         Tri::Value(n) => Some((n, "unproven")),
         _ => match resolved_on_line(ctx, env, facts, line, sources, &format!("this.{method}"), false) {
@@ -498,7 +509,7 @@ fn method_or_reference(ctx: &Ctx, env: &mut Env, facts: &FileFacts, method: &str
 }
 
 /// @param ctx: resolution context; @param env: synthesis cache; @param sources: reference source ids; @param ref_name: written reference name; @param only_line: required edge line, if any.
-fn resolved_reference(ctx: &Ctx, env: &mut Env, sources: &[String], ref_name: &str, only_line: Option<u32>) -> Option<(NodeRef, &'static str)> {
+fn resolved_reference(ctx: &Ctx, env: &mut Env, sources: &[String], ref_name: &str, only_line: Option<u32>) -> Option<Handler> {
     let mut accepted = Vec::new();
     for source in sources {
         let refs = fn_refs_of(ctx, env, source);
@@ -528,7 +539,7 @@ fn resolved_reference(ctx: &Ctx, env: &mut Env, sources: &[String], ref_name: &s
 const MANY_SOURCES: usize = 64;
 
 /// @param ctx: resolution context; @param env: synthesis cache; @param facts: file facts; @param line: registration line; @param sources: reference source ids; @param ref_name: written reference name; @param at_line: only references on the line.
-fn resolved_on_line(ctx: &Ctx, env: &mut Env, facts: &FileFacts, line: u32, sources: &[String], ref_name: &str, at_line: bool) -> Option<(NodeRef, &'static str)> {
+fn resolved_on_line(ctx: &Ctx, env: &mut Env, facts: &FileFacts, line: u32, sources: &[String], ref_name: &str, at_line: bool) -> Option<Handler> {
     if sources.len() <= MANY_SOURCES {
         return resolved_reference(ctx, env, sources, ref_name, if at_line { Some(line) } else { None });
     }
@@ -559,7 +570,7 @@ fn resolved_on_line(ctx: &Ctx, env: &mut Env, facts: &FileFacts, line: u32, sour
             }
         }
     }
-    let mut by_name: HashMap<String, Option<(NodeRef, &'static str)>> = HashMap::new();
+    let mut by_name: HashMap<String, Option<Handler>> = HashMap::new();
     for (name, (count, first)) in found {
         let answer = match first {
             Some((target, proven)) => Some((target, if count == 1 && proven { "proven" } else { "unproven" })),
@@ -649,7 +660,7 @@ fn own_function(facts: &FileFacts, name: &str, line: u32, chain: &[NodeRef]) -> 
         })
         .collect();
     in_scope.sort_by_key(|n| n.start_line);
-    let before = in_scope.iter().filter(|n| n.start_line <= line).next_back();
+    let before = in_scope.iter().rfind(|n| n.start_line <= line);
     match before.or(in_scope.first()) {
         Some(n) => Tri::Value(Rc::clone(n)),
         None => Tri::Null,
@@ -857,9 +868,8 @@ fn inside_anonymous_function(facts: &FileFacts, func: &Node, index: usize) -> bo
     false
 }
 
-/// The class of what `owner` keeps in a field: the type its declaration names (`transport:
-/// Transport`, as the resolver bound it), else the class a constructor parameter property or a
-/// `this.field = new C(…)` names.
+/// The class of what `owner` keeps in a field: the type its declaration names (`transport: Transport`, as the resolver bound it), else the class a constructor parameter property or a `this.field = new C(…)` names.
+/// @param ctx: the resolver's context; @param env: what this pass has read so far; @param owner: the class that keeps it; @param field: the field's name.
 fn field_class(ctx: &Ctx, env: &mut Env, owner: &Node, field: &str) -> Option<NodeRef> {
     let memo_key = format!("{}#{field}", owner.id);
     if let Some(hit) = env.fields.get(&memo_key) {
@@ -874,7 +884,7 @@ fn field_class(ctx: &Ctx, env: &mut Env, owner: &Node, field: &str) -> Option<No
             .find(|n| matches!(n.kind, NodeKind::Property | NodeKind::Field) && n.name == field && n.start_line >= owner.start_line && end_of(n) <= end_of(owner))
             .cloned();
         if let Some(declared) = declared {
-            cls = class_referenced_at(ctx, env, &owner.file_path, &[declared.id.clone()], declared.start_line, None);
+            cls = class_referenced_at(ctx, env, &owner.file_path, std::slice::from_ref(&declared.id), declared.start_line, None);
         }
         if cls.is_none() {
             let (text, start) = node_text(&facts, owner);

@@ -891,13 +891,8 @@ fn f3_counts(stems: Vec<String>) -> HashMap<String, usize> {
     map
 }
 
-/// Independent BM25F oracle for the F3 pins: recomputes every (Node, score)
-/// from the fixture sources alone — its own counting, its own formula — so
-/// the test fails bit-for-bit if the compact stats lose a count. Field order
-/// is [name, path, doc, body]; weights 3/2/2/1, K1 1.2, B 0.75, test factor
-/// 0.2, body window capped at start + 400 lines — all as `answer_capped`
-/// has them. Fixtures hold no calls between definitions, so the callee
-/// follow-on is a no-op and the oracle does not model it.
+/// Independent BM25F oracle for the F3 pins: recomputes every (Node, score) from the fixture sources alone — its own counting, its own formula — so the test fails bit-for-bit if the compact stats lose a count. Field order is [name, path, doc, body]; weights 3/2/2/1, K1 1.2, B 0.75, test factor 0.2, body window capped at start + 400 lines — all as `answer_capped` has them. Fixtures hold no calls between definitions, so the callee follow-on is a no-op and the oracle does not model it.
+/// @param files: the fixture's files; @param words: the question's words.
 fn f3_oracle(files: &[F3File], words: &[&str]) -> Vec<(String, String, String, u64)> {
     let mut seen = HashSet::new();
     let mut query: Vec<String> = Vec::new();
@@ -925,9 +920,10 @@ fn f3_oracle(files: &[F3File], words: &[&str]) -> Vec<(String, String, String, u
                 | "spec"
         )
     });
-    // (file, name, id, fields [name, path, doc, body], length, factor, bonus)
-    let mut docs: Vec<(String, String, String, [HashMap<String, usize>; 4], f64, f64, bool)> =
-        Vec::new();
+    /// A definition's file, name and id, the words of its name, path, comment and body, its
+    /// length, its factor and whether the question names it.
+    type Doc = (String, String, String, [HashMap<String, usize>; 4], f64, f64, bool);
+    let mut docs: Vec<Doc> = Vec::new();
     for file in files {
         let lines: Vec<&str> = file.source.lines().collect();
         let path_stems =

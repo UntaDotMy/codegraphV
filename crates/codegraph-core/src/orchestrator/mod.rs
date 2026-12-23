@@ -1,8 +1,5 @@
-//! Extraction orchestrator — port of `ExtractionOrchestrator` in `src/extraction/index.ts`.
-//!
-//! Coordinates file scanning, parsing and database storage. [`index`] holds the full and
-//! single-file indexing paths, [`sync`] the incremental reconcile; this file holds the shared
-//! state, the per-file store and the re-resolution helpers they both lean on.
+//! Extraction orchestrator, the port of `ExtractionOrchestrator` in `src/extraction/index.ts`: file scanning, parsing and storage. `index` holds the full and single-file
+//! indexing paths, `sync` the incremental reconcile; this file holds the shared state, the per-file store and the re-resolution helpers they both lean on.
 
 mod git_state;
 mod index;
@@ -201,13 +198,8 @@ fn group_node_identities<'a>(nodes: &[&'a NodeIdentity], key: IdentityTier) -> I
     groups
 }
 
-/// Pair each node a file had before a re-index with the node that replaces it, old id → new id.
-/// Ids embed the start line, so they can't be compared across an edit. Each tier of
-/// [`REINDEX_IDENTITY_TIERS`] splits the groups the one before left ambiguous, and a group down to
-/// one node on each side is a pair. Nodes still identical after every tier (overloads in a language
-/// that records no signature) pair by position, but only when both sides have the same number of
-/// them. Anything else stays unpaired: the caller re-resolves its edges from their original
-/// reference instead of handing them all to whichever same-named node happens to come last (#2276).
+/// Pair each node a file had before a re-index with the node that replaces it, old id → new id. Ids embed the start line, so they can't be compared across an edit. Each tier of `REINDEX_IDENTITY_TIERS` splits the groups the one before left ambiguous, and a group down to one node on each side is a pair. Nodes still identical after every tier (overloads in a language that records no signature) pair by position, but only when both sides have the same number of them. Anything else stays unpaired: the caller re-resolves its edges from their original reference instead of handing them all to whichever same-named node happens to come last (#2276).
+/// @param prior: the file's nodes before; @param next: its nodes after.
 pub fn pair_reindexed_nodes(prior: &[NodeIdentity], next: &[NodeIdentity]) -> HashMap<String, String> {
     fn pair_groups<'a>(before: &[&'a NodeIdentity], after: &[&'a NodeIdentity], tier: usize, pairs: &mut HashMap<String, String>) {
         let key = REINDEX_IDENTITY_TIERS[tier];

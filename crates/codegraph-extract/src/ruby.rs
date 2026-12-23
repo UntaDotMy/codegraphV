@@ -116,9 +116,12 @@ struct Cand {
     row: usize,
 }
 
+/// Each named child of a node, start byte → index, and the visibility in force before each.
+type ChildVisibility = (HashMap<usize, usize>, Vec<u8>);
+
 pub struct Walker<'t> {
-    /// visibility_of per parent node id: each named child's start byte → index, and the visibility in force before each.
-    visibility_by_parent: std::cell::RefCell<HashMap<usize, (HashMap<usize, usize>, Vec<u8>)>>,
+    /// visibility_of per parent node id.
+    visibility_by_parent: std::cell::RefCell<HashMap<usize, ChildVisibility>>,
     src: &'t str,
     file_path: &'t str,
     line_starts: Vec<usize>,
@@ -796,8 +799,8 @@ impl<'t> Walker<'t> {
         self.push_ref_at(parent, &ref_path, imports_kind, node);
     }
 
-    /// extractCall — the bespoke ruby branch (tree-sitter.ts:3905-3960),
-    /// reached only from the body walker.
+    /// extractCall — the bespoke ruby branch (tree-sitter.ts:3905-3960), reached only from the body walker.
+    /// @param node: the call.
     fn extract_call(&mut self, node: Node<'t>) {
         if self.stack.is_empty() {
             return;
@@ -816,7 +819,7 @@ impl<'t> Walker<'t> {
 
         let Some(receiver) = node.child_by_field_name("receiver") else {
             // Bare `foo(...)` — just the method name.
-            self.push_ref(caller, &method_name.to_string(), calls_kind, line, col);
+            self.push_ref(caller, method_name, calls_kind, line, col);
             return;
         };
         let receiver_name = self.text(receiver);
@@ -832,7 +835,7 @@ impl<'t> Walker<'t> {
             if class_name.as_bytes().first().map(|b| b.is_ascii_uppercase()).unwrap_or(false) {
                 self.push_ref(
                     caller,
-                    &class_name.to_string(),
+                    class_name,
                     edge_kind_index("instantiates").unwrap(),
                     line,
                     col,
@@ -863,7 +866,7 @@ impl<'t> Walker<'t> {
         if !skip && is_constant_path(receiver) {
             self.push_ref_at(
                 caller,
-                &receiver_name.to_string(),
+                receiver_name,
                 edge_kind_index("references").unwrap(),
                 receiver,
             );
@@ -1158,30 +1161,30 @@ impl<'t> Walker<'t> {
     }
 }
 
-/// A constant, or a `scope_resolution` path of constants (`A::B::C`, a
-/// top-level `::A` / `::A::B`): what Ruby reads as a constant (isRubyConstantPath).
+/// A constant, or a `scope_resolution` path of constants (`A::B::C`, a top-level `::A` / `::A::B`): what Ruby reads as a constant (isRubyConstantPath).
+/// @param node: the node.
 fn is_constant_path(node: Node) -> bool {
     match node.kind() {
         "constant" => true,
         "scope_resolution" => {
-            node.child_by_field_name("name").map_or(false, |n| n.kind() == "constant")
-                && node.child_by_field_name("scope").map_or(true, is_constant_path)
+            node.child_by_field_name("name").is_some_and(|n| n.kind() == "constant")
+                && node.child_by_field_name("scope").is_none_or(is_constant_path)
         }
         _ => false,
     }
 }
 
-/// isRubyClassMethod (languages/ruby.ts): `def self.x` / `def Widget.x` (a
-/// singleton_method), or a `def` inside `class << self`.
+/// isRubyClassMethod (languages/ruby.ts): `def self.x` / `def Widget.x` (a singleton_method), or a `def` inside `class << self`.
+/// @param node: the method.
 fn is_class_method(node: Node) -> bool {
     match node.kind() {
         "singleton_method" => true,
         "method" => {
             let mut parent = node.parent();
-            if parent.map_or(false, |p| p.kind() == "body_statement") {
+            if parent.is_some_and(|p| p.kind() == "body_statement") {
                 parent = parent.and_then(|p| p.parent());
             }
-            parent.map_or(false, |p| p.kind() == "singleton_class")
+            parent.is_some_and(|p| p.kind() == "singleton_class")
         }
         _ => false,
     }

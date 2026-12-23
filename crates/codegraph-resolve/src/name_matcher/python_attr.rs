@@ -601,12 +601,12 @@ fn python_assign_targets(statement: &str) -> Vec<String> {
 }
 
 struct DefStatement {
-    line: usize,
     statements: Vec<String>,
     nested: Option<String>,
 }
 
 /// A `def` header and the top-level statements of its body up to line `upto`.
+/// @param lines: the file's lines; @param def_line: the `def`'s 1-based line; @param upto: the last line to read.
 fn python_def_statements(lines: &[String], def_line: usize, upto: usize) -> (String, Vec<DefStatement>) {
     let mut header = String::new();
     let mut ln = def_line;
@@ -626,7 +626,6 @@ fn python_def_statements(lines: &[String], def_line: usize, upto: usize) -> (Str
     while k < upto {
         let raw = line_text(lines, k - 1);
         k += 1;
-        let line = k - 1;
         if js_trim(raw).is_empty() {
             continue;
         }
@@ -652,16 +651,14 @@ fn python_def_statements(lines: &[String], def_line: usize, upto: usize) -> (Str
         let text = js_trim(&blanked);
         if let Some(nested) = re!(r"^(?:async\s+)?(?:def|class)\s+(\w+)").captures(text) {
             nested_indent = indent_of(raw) as i64;
-            body.push(DefStatement { line, statements: Vec::new(), nested: nested.text(1).map(String::from) });
+            body.push(DefStatement { statements: Vec::new(), nested: nested.text(1).map(String::from) });
             continue;
         }
         body.push(DefStatement {
-            line,
             statements: text.split(';').map(|t| js_trim(t).to_string()).filter(|t| !t.is_empty()).collect(),
             nested: None,
         });
     }
-    let _ = body.iter().map(|b| b.line).count();
     (header, body)
 }
 
@@ -977,6 +974,7 @@ fn python_hierarchy_known(cls: &Node, ctx: &Ctx, seen: &mut HashSet<String>) -> 
     true
 }
 
+/// @param cls: the class; @param method_name: the method's name; @param ctx: the resolver's context; @param read: takes every file the answer was read from; @param seen: the classes already looked at.
 fn python_find_method(cls: &Node, method_name: &str, ctx: &Ctx, read: &mut BTreeSet<String>, seen: &mut HashSet<String>) -> Option<(NodeRef, bool)> {
     if seen.contains(&cls.id) || seen.len() >= 5 {
         return None;
@@ -998,11 +996,9 @@ fn python_find_method(cls: &Node, method_name: &str, ctx: &Ctx, read: &mut BTree
         return Some((own, false));
     }
     read.insert(cls.file_path.clone());
-    for base in python_class_bases(cls, ctx).iter() {
-        if let Some(base) = base {
-            if let Some((method, _)) = python_find_method(base, method_name, ctx, read, seen) {
-                return Some((method, true));
-            }
+    for base in python_class_bases(cls, ctx).iter().flatten() {
+        if let Some((method, _)) = python_find_method(base, method_name, ctx, read, seen) {
+            return Some((method, true));
         }
     }
     None
@@ -1096,6 +1092,7 @@ fn python_factory_type(callee: &str, awaited: bool, from_file: &str, ctx: &Ctx, 
     hit.0.clone()
 }
 
+/// @param callee: what is called, as written; @param awaited: whether the call is awaited; @param from_file: the file it is written in; @param ctx: the resolver's context; @param read: takes every file the answer was read from; @param depth: how many steps deep the reading is; it stops past a few.
 fn python_factory_type_uncached(callee: &str, awaited: bool, from_file: &str, ctx: &Ctx, read: &mut BTreeSet<String>, depth: u32) -> PyTypeAnswer {
     if depth > 3 {
         return None;
@@ -1103,15 +1100,13 @@ fn python_factory_type_uncached(callee: &str, awaited: bool, from_file: &str, ct
     let segs: Vec<&str> = callee.split('.').collect();
     let fname = segs[segs.len() - 1];
     let prefix = segs[..segs.len() - 1].join(".");
-    let mut receiver: Option<NodeRef> = None;
-    let func: Option<NodeRef>;
-    if !prefix.is_empty() && segs.len() >= 2 && is_upper_first(segs[segs.len() - 2]) {
-        receiver = python_class_named(&prefix, from_file, ctx, PyKind::Class);
-        func = receiver.as_ref().and_then(|r| python_find_method(r, fname, ctx, read, &mut HashSet::new()).map(|(m, _)| m));
+    let is_method = !prefix.is_empty() && segs.len() >= 2 && is_upper_first(segs[segs.len() - 2]);
+    let receiver = is_method.then(|| python_class_named(&prefix, from_file, ctx, PyKind::Class)).flatten();
+    let func = if is_method {
+        receiver.as_ref().and_then(|r| python_find_method(r, fname, ctx, read, &mut HashSet::new()).map(|(m, _)| m))
     } else {
-        func = python_class_named(callee, from_file, ctx, PyKind::Function);
-    }
-    let func = func?;
+        python_class_named(callee, from_file, ctx, PyKind::Function)
+    }?;
     read.insert(func.file_path.clone());
     let lines = python_lines(ctx, &func.file_path)?;
     let def_line = js_trim(line_text(&lines, (func.start_line as usize).saturating_sub(1)));
@@ -1178,7 +1173,7 @@ fn python_factory_type_uncached(callee: &str, awaited: bool, from_file: &str, ct
         if expr.is_empty() || expr == "None" {
             continue;
         }
-        let Some(ev) = python_value_evidence(expr, None) else { return None };
+        let ev = python_value_evidence(expr, None)?;
         if python_value_callees(expr).iter().any(|c| c != "cls" && python_bound_in_def(&lines, func.start_line as usize, at, c.split('.').next().unwrap_or(""), true)) {
             return None;
         }
@@ -1544,11 +1539,12 @@ pub fn match_python_local_class_call(receiver: &str, method_name: &str, r: &Unre
 }
 
 /// A python file's functions and methods, the latest-starting first.
+/// @param file_path: the file's path; @param ctx: the resolver's context.
 fn python_file_defs(file_path: &str, ctx: &Ctx) -> Rc<Vec<NodeRef>> {
     memoized::<PyFileDefsMemo>(ctx, file_path.to_string(), || {
         let mut defs: Vec<NodeRef> =
             ctx.get_nodes_in_file(file_path).iter().filter(|n| matches!(n.kind, NodeKind::Function | NodeKind::Method)).cloned().collect();
-        defs.sort_by(|a, b| b.start_line.cmp(&a.start_line));
+        defs.sort_by_key(|n| std::cmp::Reverse(n.start_line));
         Rc::new(defs)
     })
 }
@@ -1684,6 +1680,7 @@ fn python_local_class(scope: &Node, name: &str, r: &UnresolvedRef, ctx: &Ctx, re
     hit.0.clone()
 }
 
+/// @param scope: the function around the reference; @param name: the local's name; @param r: the reference; @param ctx: the resolver's context; @param read: takes every file the answer was read from; @param via_local_calls: whether calls on other locals' methods may be read.
 fn python_local_class_uncached(scope: &Node, name: &str, r: &UnresolvedRef, ctx: &Ctx, read: &mut BTreeSet<String>, via_local_calls: bool) -> PyTypeAnswer {
     let file_path = &scope.file_path;
     let sb = python_scope_bindings(scope, name, ctx);
@@ -1708,9 +1705,7 @@ fn python_local_class_uncached(scope: &Node, name: &str, r: &UnresolvedRef, ctx:
                 }
                 _ => None,
             };
-            if held.is_none() {
-                return None;
-            }
+            held.as_ref()?;
             made.push(held);
             continue;
         }
@@ -1739,9 +1734,7 @@ fn python_local_class_uncached(scope: &Node, name: &str, r: &UnresolvedRef, ctx:
             if let Some(call) = via_local_calls.then(|| python_local_method_call(value)).flatten() {
                 if call.head != name && python_binds_locally(&call.head, &at, ctx, false) {
                     let result = python_local_method_result(&call, &at, ctx, read);
-                    if result.is_none() {
-                        return None;
-                    }
+                    result.as_ref()?;
                     made.push(result);
                     continue;
                 }
@@ -2161,10 +2154,8 @@ const PYTHON_ELEMENT_CONTAINERS: &[&str] = &[
     "Iterator", "Reversible", "deque", "Deque", "AsyncIterable", "AsyncIterator",
 ];
 
-/// What iterating a value of the annotation `raw` gives, as written: `list[T]`, `Sequence[T]`,
-/// `t.Iterator[T]`, `tuple[T, ...]`, a generator's `Generator[T, S, R]`. The container must be the
-/// typing or builtin one: a project class of that name read from `from_file` is its own business.
-/// None for anything else, a dict and a fixed-length tuple included.
+/// What iterating a value of the annotation `raw` gives, as written: `list[T]`, `Sequence[T]`, `t.Iterator[T]`, `tuple[T, ...]`, a generator's `Generator[T, S, R]`. The container must be the typing or builtin one: a project class of that name read from `from_file` is its own business. None for anything else, a dict and a fixed-length tuple included.
+/// @param raw: the annotation; @param from_file: the file it is written in; @param ctx: the resolver's context.
 fn python_element_annotation(raw: &str, from_file: &str, ctx: &Ctx) -> Option<String> {
     let t = unquote(raw);
     let m = re!(r"^((?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*)\s*\[([\s\S]*)\]$").captures(&t)?;
@@ -2179,14 +2170,11 @@ fn python_element_annotation(raw: &str, from_file: &str, ctx: &Ctx) -> Option<St
     if args.last() == Some(&"") {
         args.pop();
     }
-    let element = if PYTHON_ELEMENT_CONTAINERS.contains(&head) && args.len() == 1 {
-        args[0]
-    } else if (head == "tuple" || head == "Tuple") && args.len() == 2 && args[1] == "..." {
-        args[0]
-    } else if (head == "Generator" || head == "AsyncGenerator") && (1..=3).contains(&args.len()) {
-        args[0]
-    } else {
-        return None;
+    let element = match (head, args.as_slice()) {
+        ("tuple" | "Tuple", &[element, "..."]) => element,
+        ("Generator" | "AsyncGenerator", &[element] | &[element, _] | &[element, _, _]) => element,
+        (_, &[element]) if PYTHON_ELEMENT_CONTAINERS.contains(&head) => element,
+        _ => return None,
     };
     if element.is_empty() || python_class_named(container, from_file, ctx, PyKind::Class).is_some() {
         return None;

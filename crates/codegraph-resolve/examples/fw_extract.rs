@@ -56,7 +56,7 @@ fn main() {
                             let mut v = json!({
                                 "fromNodeId": r.from_node_id,
                                 "referenceName": r.reference_name,
-                                "referenceKind": serde_json::to_value(&r.reference_kind).unwrap(),
+                                "referenceKind": serde_json::to_value(r.reference_kind).unwrap(),
                                 "line": r.line,
                                 "column": r.column,
                                 "filePath": r.file_path,

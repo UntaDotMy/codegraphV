@@ -68,6 +68,7 @@ pub fn split_cpp_top_level(text: &str) -> Vec<String> {
     out
 }
 
+/// @param chars: the text; @param at: the offset of its `<`.
 fn cpp_template_arguments_end_chars(chars: &[char], at: usize) -> isize {
     let before_is_word = at > 0 && (chars[at - 1].is_alphanumeric() || chars[at - 1] == '_');
     let next = chars.get(at + 1).copied();
@@ -80,7 +81,7 @@ fn cpp_template_arguments_end_chars(chars: &[char], at: usize) -> isize {
     while i < chars.len() {
         let ch = chars[i];
         if ch == '"' || ch == '\'' {
-            i = skip_quoted(&chars, i, false);
+            i = skip_quoted(chars, i, false);
         } else if ch == '(' || ch == '[' || ch == '{' {
             others += 1;
         } else if ch == ')' || ch == ']' || ch == '}' {

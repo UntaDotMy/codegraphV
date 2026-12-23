@@ -402,42 +402,7 @@ pub fn is_word_str(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn identifiers_follow_the_javascript_patterns() {
-        assert!(is_js_ident("$el"));
-        assert!(is_js_ident("a1"));
-        assert!(!is_js_ident("1a"));
-        assert!(!is_js_ident("a-b"));
-        assert!(is_plain_ident("_x"));
-        assert!(!is_plain_ident("$x"));
-        assert!(is_word_str("a_1"));
-        assert!(!is_word_str(""));
-    }
-
-    #[test]
-    fn path_proximity_counts_shared_directories_up_to_a_cap() {
-        assert_eq!(compute_path_proximity("a/b/c.ts", "a/b/d.ts"), 30);
-        assert_eq!(compute_path_proximity("a/b/c.ts", "a/x/d.ts"), 15);
-        assert_eq!(compute_path_proximity("a/b/c.ts", "z/d.ts"), 0);
-        assert_eq!(compute_path_proximity("a/b/c/d/e/f/g.ts", "a/b/c/d/e/f/h.ts"), 80);
-    }
-
-    #[test]
-    fn qualified_names_split_on_the_last_separator() {
-        assert_eq!(last_qualified_segment("a::b::c"), "c");
-        assert_eq!(qualified_owner("a::b::c"), "a::b");
-        assert_eq!(qualified_owner("c"), "");
-    }
-}
-
-// -- Bounded per-context caches ---------------------------------------------------------------
-
-/// A small insertion-ordered cache of the last `N` entries, for per-file scans that are large
-/// and only revisited while a file's references are being resolved. The oldest entry goes first.
+/// A small insertion-ordered cache of the last `N` entries, for per-file scans that are large and only revisited while a file's references are being resolved. The oldest entry goes first.
 pub struct Bounded<V, const N: usize>(std::cell::RefCell<std::collections::VecDeque<(String, V)>>);
 
 impl<V, const N: usize> Default for Bounded<V, N> {
@@ -497,4 +462,36 @@ pub fn locale_compare_numeric(a: &str, b: &str) -> std::cmp::Ordering {
         Collator::try_new(prefs, CollatorOptions::default()).expect("compiled root collation data")
     });
     COLLATOR.compare(a, b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identifiers_follow_the_javascript_patterns() {
+        assert!(is_js_ident("$el"));
+        assert!(is_js_ident("a1"));
+        assert!(!is_js_ident("1a"));
+        assert!(!is_js_ident("a-b"));
+        assert!(is_plain_ident("_x"));
+        assert!(!is_plain_ident("$x"));
+        assert!(is_word_str("a_1"));
+        assert!(!is_word_str(""));
+    }
+
+    #[test]
+    fn path_proximity_counts_shared_directories_up_to_a_cap() {
+        assert_eq!(compute_path_proximity("a/b/c.ts", "a/b/d.ts"), 30);
+        assert_eq!(compute_path_proximity("a/b/c.ts", "a/x/d.ts"), 15);
+        assert_eq!(compute_path_proximity("a/b/c.ts", "z/d.ts"), 0);
+        assert_eq!(compute_path_proximity("a/b/c/d/e/f/g.ts", "a/b/c/d/e/f/h.ts"), 80);
+    }
+
+    #[test]
+    fn qualified_names_split_on_the_last_separator() {
+        assert_eq!(last_qualified_segment("a::b::c"), "c");
+        assert_eq!(qualified_owner("a::b::c"), "a::b");
+        assert_eq!(qualified_owner("c"), "");
+    }
 }

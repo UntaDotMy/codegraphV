@@ -515,6 +515,7 @@ impl FrameworkResolver for ExpressResolver {
         None
     }
 
+    /// @param file_path: the file's path; @param content: the file's source.
     fn extract(&self, file_path: &str, content: &str) -> Option<FrameworkExtractionResult> {
         if !is_script_file(file_path) {
             return Some(FrameworkExtractionResult::default());
@@ -585,7 +586,7 @@ impl FrameworkResolver for ExpressResolver {
             let open_paren = whole.start() + open_rel;
             let call = scan_call(safe, open_paren);
             let args = call.as_ref().map(|c| inner(&c.structure)).unwrap_or("");
-            references.extend(handler_refs(safe, &line_at, open_paren + 1, args, &route_id, line, file_path, lang));
+            references.extend(handler_refs(safe, &line_at, open_paren + 1, args, &Site { node_id: &route_id, line, file_path, language: lang }));
         }
         // The chained form: `router.route('/:id').get(getProduct).put(protect, updateProduct)` —
         // one path, several methods, each with its own handler. One route node per method, at the
@@ -611,7 +612,7 @@ impl FrameworkResolver for ExpressResolver {
                 let node = route_node(line, method, route_path, utf16_len(link_whole.as_str()) as u32);
                 let route_id = node.id.clone();
                 nodes.push(node);
-                references.extend(handler_refs(safe, &line_at, open_paren + 1, args, &route_id, line, file_path, lang));
+                references.extend(handler_refs(safe, &line_at, open_paren + 1, args, &Site { node_id: &route_id, line, file_path, language: lang }));
                 at = call.close + 1;
             }
         }
@@ -941,26 +942,24 @@ fn top_level_args(args: &str) -> Vec<Arg> {
     out
 }
 
-/// What a route call's handler contributes. The handler is the LAST argument — the ones before it
-/// are middleware, and an arrow inside one of those (`rateLimit({ keyGenerator: (req) => req.ip
-/// })`, `(req, res, next) => next()`) says nothing about the handler. A handler that is a function
-/// — an arrow, a `function` expression, or one wrapped in a call (`asyncHandler(async (req, res)
-/// => …)`) — is anonymous, so its body's calls are attributed to the route as `calls` edges and
-/// `trace(route, service)` connects: the body is the balanced `{…}` after the arrow or parameter
-/// list, or an arrow's expression tail. Anything else is a named handler: a `references` edge to
-/// its last name (`listUsers`, `userController.list`).
-///
-/// `args_start` is where `args` begins in `safe`, for the reply-call offsets.
+/// Where a reference stands: the node it is of, its line, and its file with that file's language.
+struct Site<'a> {
+    node_id: &'a str,
+    line: u32,
+    file_path: &'a str,
+    language: Language,
+}
+
+/// What a route call's handler contributes. The handler is the LAST argument — the ones before it are middleware, and an arrow inside one of those (`rateLimit({ keyGenerator: (req) => req.ip })`, `(req, res, next) => next()`) says nothing about the handler. A handler that is a function — an arrow, a `function` expression, or one wrapped in a call (`asyncHandler(async (req, res) => …)`) — is anonymous, so its body's calls are attributed to the route as `calls` edges and `trace(route, service)` connects: the body is the balanced `{…}` after the arrow or parameter list, or an arrow's expression tail. Anything else is a named handler: a `references` edge to its last name (`listUsers`, `userController.list`). `args_start` is where `args` begins in `safe`, for the reply-call offsets.
+/// @param safe: the file's text without comments; @param line_at: gives the line of an offset; @param args_start: where the arguments start; @param args: the text of the arguments; @param route: the route they belong to.
 fn handler_refs(
     safe: &str,
     line_at: &LineAt<'_>,
     args_start: usize,
     args: &str,
-    from_node_id: &str,
-    line: u32,
-    file_path: &str,
-    language: Language,
+    route: &Site<'_>,
 ) -> Vec<UnresolvedRef> {
+    let &Site { node_id: from_node_id, line, file_path, language } = route;
     // A trailing options object (`…, handler, { cache: true }`) is not the handler; a trailing
     // array of handlers (`[validate, ctrl.create]`) is read as its last element.
     let mut parts: Vec<Arg> = top_level_args(args).into_iter().filter(|a| !js_trim(&a.text).is_empty()).collect();

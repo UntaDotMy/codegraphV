@@ -28,6 +28,7 @@ pub fn escape_project_path(real: &str) -> String {
 }
 
 /// `path` resolved to its real form, without Windows' verbatim prefix (`\\?\C:\a` reads `C:\a`).
+/// @param path: the path.
 fn real_path(path: &Path) -> Result<String, String> {
     let real = std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let text = real.to_string_lossy().into_owned();
@@ -113,7 +114,7 @@ impl Tokens {
 /// The counts, most first (ties in first-seen order), one per line.
 fn format_counts(counts: &[(String, usize)]) -> String {
     let mut sorted = counts.to_vec();
-    sorted.sort_by(|a, b| b.1.cmp(&a.1));
+    sorted.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
     if sorted.is_empty() {
         return "    (none)".into();
     }
@@ -155,7 +156,7 @@ pub fn report_logs(logs: &Path) -> Result<String, String> {
         })
         .collect::<Result<_, String>>()?;
     // Stable: a tie keeps byte order.
-    sessions.sort_by(|a, b| b.1.cmp(&a.1));
+    sessions.sort_by_key(|(_, changed)| std::cmp::Reverse(*changed));
     let Some((newest, _)) = sessions.first() else {
         return Err(format!("no .jsonl sessions in {}", logs.display()));
     };

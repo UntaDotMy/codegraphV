@@ -11,7 +11,7 @@ use crate::frameworks::cargo_workspace::{
 use crate::name_matcher::util::{memo_map, memoized};
 use crate::rust_scopes::{blank_rust_code, rust_units};
 use crate::types::UnresolvedRef;
-use codegraph_jsre::{re, Re};
+use codegraph_jsre::re;
 use codegraph_types::jscompat::js_trim;
 use codegraph_types::nodepath::posix;
 use codegraph_types::{Node, NodeKind, Visibility};
@@ -652,6 +652,7 @@ fn rust_use_tree_bindings(tree: &str) -> Vec<UseBinding> {
 }
 
 /// The offsets of every `{` and `}` outside strings, raw strings and char literals.
+/// @param text: the Rust source.
 fn rust_code_braces(text: &str) -> Vec<usize> {
     let scan = re!(r#"[{}]|\b(?:b?r(#*)")|"|'"#, "g");
     let mut braces: Vec<usize> = Vec::new();
@@ -682,7 +683,7 @@ fn rust_code_braces(text: &str) -> Vec<usize> {
                         while end > slashes && bytes[end - 1 - slashes] == b'\\' {
                             slashes += 1;
                         }
-                        if slashes % 2 == 0 {
+                        if slashes.is_multiple_of(2) {
                             break Some(end);
                         }
                     }
@@ -1660,8 +1661,8 @@ type RustWalk = HashMap<RustWalkKey, Option<RustModule>>;
 /// block, root, alt), the name looked up in it, the depth, and `public_only`.
 type RustWalkKey = (String, String, Option<usize>, bool, Option<String>, String, u32, bool);
 
-/// The module `name` in `m`. `public_only` is a glob's view of `m` from outside it: only a module
-/// `m` declares `pub`, or passes on with a `pub use`.
+/// The module `name` in `m`. `public_only` is a glob's view of `m` from outside it: only a module `m` declares `pub`, or passes on with a `pub use`.
+/// @param m: the module; @param name: the name to look up; @param ctx: the resolver's context; @param depth: how many steps deep the reading is; it stops past a few; @param public_only: leaves out what `m` does not make public; @param walk: the modules already gone through.
 fn rust_submodule_in(
     m: &RustModule,
     name: &str,
@@ -1695,9 +1696,7 @@ fn rust_submodule_in(
             .collect();
         let mut files: Vec<String> = Vec::new();
         for decl in &decls {
-            let Some(target) = decl.target.as_deref().filter(|target| ctx.file_exists(target)) else {
-                return None;
-            };
+            let target = decl.target.as_deref().filter(|target| ctx.file_exists(target))?;
             if !files.iter().any(|f| f == target) {
                 files.push(target.to_string());
             }
@@ -2509,9 +2508,6 @@ pub fn is_in_rust_inline_module(candidate: &Node, name: &str, ctx: &Ctx) -> bool
     let at = layout.offset_of(candidate.start_line, candidate.start_column);
     rust_block_at(&layout.blocks, at).is_some_and(|b| layout.blocks[b].name == name)
 }
-
-#[allow(dead_code)]
-fn _keep(_: &Re) {}
 
 #[cfg(test)]
 mod tests {

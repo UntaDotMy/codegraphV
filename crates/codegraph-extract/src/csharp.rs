@@ -1254,8 +1254,8 @@ impl<'t> Walker<'t> {
         self.stack.pop();
     }
 
-    /// extractStaticMemberRef — csharp ∈ STATIC_MEMBER_LANGS; C#'s
-    /// member-access node with the `expression` receiver field.
+    /// extractStaticMemberRef — csharp ∈ STATIC_MEMBER_LANGS; C#'s member-access node with the `expression` receiver field.
+    /// @param node: the member access.
     fn extract_static_member_ref(&mut self, node: Node<'t>) {
         if node.kind() != "member_access_expression" {
             return;
@@ -1290,7 +1290,7 @@ impl<'t> Walker<'t> {
         ) {
             let text = self.text(recv);
             if capitalized_re().is_match(text) {
-                self.push_ref_at(owner, &text.to_string(), edge_kind_index("references").unwrap(), recv);
+                self.push_ref_at(owner, text, edge_kind_index("references").unwrap(), recv);
             }
         }
     }
@@ -1376,6 +1376,7 @@ impl<'t> Walker<'t> {
     }
 
     /// walkCsharpTypePosition (5955).
+    /// @param node: the type; @param from_row: the row the references are recorded on.
     fn walk_type_position(&mut self, node: Node<'t>, from_row: u32) {
         stack_guard!();
         match node.kind() {
@@ -1383,7 +1384,7 @@ impl<'t> Walker<'t> {
             "identifier" => {
                 let name = self.text(node);
                 if !name.is_empty() && !is_builtin_type(name) {
-                    self.push_ref_at(from_row, &name.to_string(), edge_kind_index("references").unwrap(), node);
+                    self.push_ref_at(from_row, name, edge_kind_index("references").unwrap(), node);
                 }
             }
             "qualified_name" => {
@@ -1391,7 +1392,7 @@ impl<'t> Walker<'t> {
                 let text = self.text(node);
                 let last = text.rsplit('.').next().unwrap_or(text);
                 if !last.is_empty() && !is_builtin_type(last) {
-                    self.push_ref_at(from_row, &last.to_string(), edge_kind_index("references").unwrap(), node);
+                    self.push_ref_at(from_row, last, edge_kind_index("references").unwrap(), node);
                 }
             }
             "tuple_element" => {

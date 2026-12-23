@@ -11,17 +11,8 @@ use std::sync::LazyLock;
 static DOC_DATA_EXT: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"\.(md|markdown|txt|rst|json|ya?ml|toml|lock|csv|tsv|log|ini|cfg|conf|env|xml|html?|png|jpe?g|gif|svg|pdf)$", "i"));
 
-/// Identifier-shaped tokens in `prompt` — camelCase / PascalCase-with-inner-cap, snake_case, a
-/// `name(` call, or the two sides of an `a.b` member access. Naming a symbol is a code question
-/// whatever the surrounding human language, and these shapes almost never occur in ordinary
-/// prose, so they catch the common "<symbol> 的调用链?" / "where is <symbol> 定義" prompts no
-/// keyword list would.
-///
-/// These are *candidates*, not a verdict: a tech brand like `JavaScript` or `GitHub` is
-/// identifier-shaped too, so the front-load hook checks each token against the actual index and
-/// only fires when one is a real symbol here — otherwise a brand-name prompt would inject ~16KB
-/// of low-relevance context (issue #994 follow-up). A doc/data filename ("README.md") is excluded
-/// from the member-access form since it's a file reference, not a symbol.
+/// Identifier-shaped tokens in `prompt` — camelCase / PascalCase-with-inner-cap, snake_case, a `name(` call, or the two sides of an `a.b` member access. Naming a symbol is a code question whatever the surrounding human language, and these shapes almost never occur in ordinary prose, so they catch the common `<symbol> 的调用链?` / `where is <symbol> 定義` prompts no keyword list would. These are *candidates*, not a verdict: a tech brand like `JavaScript` or `GitHub` is identifier-shaped too, so the front-load hook checks each token against the actual index and only fires when one is a real symbol here — otherwise a brand-name prompt would inject ~16KB of low-relevance context (issue #994 follow-up). A doc/data filename ("README.md") is excluded from the member-access form since it's a file reference, not a symbol.
+/// @param prompt: the user's prompt.
 pub fn extract_code_tokens(prompt: &str) -> Vec<String> {
     if prompt.is_empty() {
         return Vec::new();

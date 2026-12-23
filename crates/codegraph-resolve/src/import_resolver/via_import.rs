@@ -421,6 +421,7 @@ pub fn resolve_php_imported_static_call(r: &UnresolvedRef, ctx: &Ctx) -> Tri<Res
 }
 
 /// A PHP fully-qualified class name (`\App\Foo`, `Models\User`) resolved to its declaration.
+/// @param r: the reference; @param ctx: the resolver's context.
 pub fn resolve_php_qualified_class_ref(r: &UnresolvedRef, ctx: &Ctx) -> Tri<ResolvedRef> {
     if r.language != Language::Php {
         return Tri::Undefined;
@@ -457,7 +458,7 @@ pub fn resolve_php_qualified_class_ref(r: &UnresolvedRef, ctx: &Ctx) -> Tri<Reso
         } else {
             let mut namespaces: Vec<NodeRef> =
                 ctx.get_nodes_in_file(&r.file_path).iter().filter(|n| n.kind == NodeKind::Namespace && n.start_line <= r.line).cloned().collect();
-            namespaces.sort_by(|a, b| b.start_line.cmp(&a.start_line));
+            namespaces.sort_by_key(|n| std::cmp::Reverse(n.start_line));
             match namespaces.first() {
                 Some(ns) => format!("{}\\{name}", ns.qualified_name),
                 None => name.clone(),
@@ -509,7 +510,8 @@ fn types_first_key(n: &Node) -> u8 {
     (!is_type_declaration_kind(n.kind)) as u8
 }
 
-fn innermost_block<'a>(line: u32, column: u32, blocks: &'a [NamespaceBlock]) -> Option<&'a NamespaceBlock> {
+/// @param line: the 1-based line; @param column: the column; @param blocks: the file's namespaces.
+fn innermost_block(line: u32, column: u32, blocks: &[NamespaceBlock]) -> Option<&NamespaceBlock> {
     let mut inner: Option<&NamespaceBlock> = None;
     for block in blocks {
         if !in_block(line, column, block) {
@@ -680,6 +682,7 @@ fn type_qualifier(r: &UnresolvedRef, ctx: &Ctx) -> Option<Vec<String>> {
     }
 }
 
+/// @param imp: the import of the first name; @param path: the names after it; @param r: the reference; @param ctx: the resolver's context.
 fn imported_type_member(imp: &ImportMapping, path: &[String], r: &UnresolvedRef, ctx: &Ctx) -> Tri<NodeRef> {
     let file = resolve_import_path(&imp.source, &r.file_path, r.language, ctx);
     let found: Option<NodeRef>;
@@ -688,8 +691,8 @@ fn imported_type_member(imp: &ImportMapping, path: &[String], r: &UnresolvedRef,
         let w = want(false, true, &path[0], Some(&path[0]));
         let amb = AmbientWant { is_default: false, is_namespace: true, exported_name: &path[0], member_name: Some(&path[0]) };
         found = find_imported_export(&imp.source, file.as_deref(), &w, &amb, r, ctx);
-        if found.is_some() && path.len() == 1 {
-            return Tri::Value(found.unwrap());
+        if let (1, Some(found)) = (path.len(), &found) {
+            return Tri::Value(found.clone());
         }
         rest = path[1..].to_vec();
     } else {
@@ -735,11 +738,12 @@ fn imported_type_member(imp: &ImportMapping, path: &[String], r: &UnresolvedRef,
     }
 }
 
+/// @param head: the first name; @param path: the names after it; @param r: the reference; @param ctx: the resolver's context.
 fn own_type_member(head: &str, path: &[String], r: &UnresolvedRef, ctx: &Ctx) -> Tri<NodeRef> {
     let blocks = namespace_blocks(&r.file_path, ctx);
     let mut scopes: Vec<Vec<String>> =
         blocks.iter().filter(|b| in_block(r.line, r.column, *b)).map(|b| b.path.split('.').map(|s| s.to_string()).collect()).collect();
-    scopes.sort_by(|a, b| b.len().cmp(&a.len()));
+    scopes.sort_by_key(|scope| std::cmp::Reverse(scope.len()));
     scopes.push(Vec::new());
     for scope in scopes {
         let mut qualified = scope.clone();
@@ -902,6 +906,7 @@ fn resolve_python_module_member(r: &UnresolvedRef, imports: &[ImportMapping], ct
     None
 }
 
+/// The file a plain module import names. @param r: the import; @param imports: the bindings of its file; @param ctx: the resolver's context.
 fn resolve_module_import_to_file(r: &UnresolvedRef, imports: &[ImportMapping], ctx: &Ctx) -> Option<ResolvedRef> {
     if !r.is_kind(EdgeKind::Imports) || r.reference_name.contains('.') {
         return None;
@@ -910,18 +915,18 @@ fn resolve_module_import_to_file(r: &UnresolvedRef, imports: &[ImportMapping], c
         if imp.local_name != r.reference_name {
             continue;
         }
-        let module_path: String;
-        if imp.is_namespace || imp.is_default {
-            module_path = imp.source.clone();
+        let module_path = if imp.is_namespace || imp.is_default {
+            imp.source.clone()
         } else if r.language == Language::Python {
             if python_package_binds(imp, &r.file_path, ctx) {
                 continue;
             }
             let module_name = if imp.exported_name == "*" { imp.local_name.as_str() } else { imp.exported_name.as_str() };
-            module_path = if imp.source.ends_with('.') { format!("{}{module_name}", imp.source) } else { format!("{}.{module_name}", imp.source) };
+            let dot = if imp.source.ends_with('.') { "" } else { "." };
+            format!("{}{dot}{module_name}", imp.source)
         } else {
             continue;
-        }
+        };
         if let Some(declaring) = declared_module_file(&module_path, r, ctx) {
             return Some(imported(r, &declaring.id, 0.9));
         }
@@ -948,6 +953,7 @@ fn resolve_python_absolute_module(r: &UnresolvedRef, ctx: &Ctx) -> Option<Resolv
 
 // -- Lua -----------------------------------------------------------------------------------------
 
+/// @param r: the reference; @param ctx: the resolver's context.
 fn resolve_lua_require(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     let name = &r.reference_name;
     if name.is_empty() {
@@ -964,7 +970,7 @@ fn resolve_lua_require(r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
         if matches.is_empty() {
             continue;
         }
-        matches.sort_by(|x, y| shared(y, &r.file_path).cmp(&shared(x, &r.file_path)));
+        matches.sort_by_key(|file| std::cmp::Reverse(shared(file, &r.file_path)));
         let best = &matches[0];
         if *best == r.file_path {
             continue;
@@ -1028,7 +1034,7 @@ fn resolve_imported_instance_member(value: &Node, r: &UnresolvedRef, local_name:
         } else {
             None
         };
-        if let Some(resolved) = resolve_method_on_type(&type_name, member, r, ctx, 0.85, ResolvedBy::InstanceMethod, declaring.as_deref(), 0) {
+        if let Some(resolved) = resolve_method_on_type(&type_name, member, r, ctx, (0.85, ResolvedBy::InstanceMethod), declaring.as_deref(), 0) {
             return Some(resolved);
         }
     }

@@ -100,12 +100,11 @@ pub mod posix {
     }
 
     /// `path.posix.basename(p, ext)`.
+    /// @param p: the path; @param ext: the ending to drop.
     pub fn basename_ext(p: &str, ext: &str) -> String {
         let base = basename(p);
         if !ext.is_empty() && base.len() > ext.len() && base.ends_with(ext) {
             base[..base.len() - ext.len()].to_string()
-        } else if base == ext {
-            base
         } else {
             base
         }
@@ -264,6 +263,7 @@ pub mod win32 {
     }
 
     /// `path.win32.dirname`.
+    /// @param p: the path.
     pub fn dirname(p: &str) -> String {
         if p.is_empty() {
             return ".".to_string();
@@ -278,8 +278,6 @@ pub mod win32 {
             None => {
                 if root.is_empty() {
                     ".".to_string()
-                } else if trimmed.is_empty() {
-                    root
                 } else {
                     root
                 }

@@ -283,10 +283,8 @@ impl StemCounter {
         keep
     }
 
-    /// Scan one text, handing every stem `stems(text)` would build to `sink`,
-    /// in order. The end of the text ends the piece in progress, exactly as a
-    /// separator would — so scanning body lines one by one yields the stems of
-    /// the lines joined with `"\n"`, whose newline is itself a separator.
+    /// Scan one text, handing every stem `stems(text)` would build to `sink`, in order. The end of the text ends the piece in progress, exactly as a separator would — so scanning body lines one by one yields the stems of the lines joined with `"\n"`, whose newline is itself a separator.
+    /// @param text: the text; @param sink: takes each stem; false ends the scan.
     fn scan_text(&mut self, text: &str, sink: &mut impl FnMut(&str) -> bool) {
         for c in text.chars() {
             if !(c.is_alphanumeric() || c == '_') || c == '_' {
@@ -296,12 +294,11 @@ impl StemCounter {
                 }
                 continue;
             }
-            if c.is_uppercase() && self.prev_lower && !self.piece.is_empty() {
-                if !self.flush(sink) {
+            if c.is_uppercase() && self.prev_lower && !self.piece.is_empty()
+                && !self.flush(sink) {
                     self.discard_piece();
                     return;
                 }
-            }
             self.prev_lower = c.is_lowercase() || c.is_ascii_digit();
             self.piece_ascii &= c.is_ascii();
             self.piece.push(c);
@@ -705,43 +702,24 @@ impl MissingWordsScanner {
         }
     }
 
-    /// Feed one byte chunk; returns false when the bytes are not valid UTF-8.
-    /// A trailing incomplete sequence is carried in `pending` for the next
-    /// chunk. Once every stem is found only validity is checked, never tokens.
+    /// Feed one byte chunk; returns false when the bytes are not valid UTF-8. A trailing incomplete sequence is carried in `pending` for the next chunk. Once every stem is found only validity is checked, never tokens.
+    /// @param bytes: the next chunk.
     fn feed_bytes(&mut self, bytes: &[u8]) -> bool {
-        let mut start = 0;
-        loop {
-            match std::str::from_utf8(&bytes[start..]) {
-                Ok(text) => {
-                    if !self.can_stop() {
-                        self.feed_str(text);
-                    }
-                    return true;
+        let (text, rest) = match std::str::from_utf8(bytes) {
+            Ok(text) => (text, &[][..]),
+            Err(e) => {
+                let (valid, rest) = bytes.split_at(e.valid_up_to());
+                if e.error_len().is_some() {
+                    return false;
                 }
-                Err(e) => {
-                    let valid_up_to = e.valid_up_to();
-                    if valid_up_to > 0 {
-                        if !self.can_stop() {
-                            // `valid_up_to` is a char boundary, so this
-                            // prefix is valid UTF-8.
-                            let text = std::str::from_utf8(&bytes[start..start + valid_up_to])
-                                .unwrap_or("");
-                            self.feed_str(text);
-                        }
-                        start += valid_up_to;
-                    }
-                    match e.error_len() {
-                        Some(_) => return false,
-                        None => {
-                            // The input ends in the middle of a character:
-                            // carry those bytes to the next chunk.
-                            self.pending.extend_from_slice(&bytes[start..]);
-                            return true;
-                        }
-                    }
-                }
+                (std::str::from_utf8(valid).unwrap_or(""), rest)
             }
+        };
+        if !self.can_stop() {
+            self.feed_str(text);
         }
+        self.pending.extend_from_slice(rest);
+        true
     }
 
     /// Scan `reader` to the end in fixed-size chunks. Returns false when the
@@ -1155,43 +1133,24 @@ impl<'q> AdmissionScanner<'q> {
         }
     }
 
-    /// Feed one byte chunk; returns false when the bytes are not valid UTF-8.
-    /// A trailing incomplete sequence is carried in `pending` for the next
-    /// chunk. Once a match is found only validity is checked, never tokens.
+    /// Feed one byte chunk; returns false when the bytes are not valid UTF-8. A trailing incomplete sequence is carried in `pending` for the next chunk. Once a match is found only validity is checked, never tokens.
+    /// @param bytes: the next chunk.
     fn feed_bytes(&mut self, bytes: &[u8]) -> bool {
-        let mut start = 0;
-        loop {
-            match std::str::from_utf8(&bytes[start..]) {
-                Ok(text) => {
-                    if !self.matched {
-                        self.feed_str(text);
-                    }
-                    return true;
+        let (text, rest) = match std::str::from_utf8(bytes) {
+            Ok(text) => (text, &[][..]),
+            Err(e) => {
+                let (valid, rest) = bytes.split_at(e.valid_up_to());
+                if e.error_len().is_some() {
+                    return false;
                 }
-                Err(e) => {
-                    let valid_up_to = e.valid_up_to();
-                    if valid_up_to > 0 {
-                        if !self.matched {
-                            // `valid_up_to` is a char boundary, so this
-                            // prefix is valid UTF-8.
-                            let text = std::str::from_utf8(&bytes[start..start + valid_up_to])
-                                .unwrap_or("");
-                            self.feed_str(text);
-                        }
-                        start += valid_up_to;
-                    }
-                    match e.error_len() {
-                        Some(_) => return false,
-                        None => {
-                            // The input ends in the middle of a character:
-                            // carry those bytes to the next chunk.
-                            self.pending.extend_from_slice(&bytes[start..]);
-                            return true;
-                        }
-                    }
-                }
+                (std::str::from_utf8(valid).unwrap_or(""), rest)
             }
+        };
+        if !self.matched {
+            self.feed_str(text);
         }
+        self.pending.extend_from_slice(rest);
+        true
     }
 
     /// Scan `reader` to the end in fixed-size chunks. Returns false when the
@@ -1313,8 +1272,8 @@ fn file_admitted_streamed(
     scanner.scan(&mut file)
 }
 
-/// The question answerer with an explicit read cap (tests force a small one to prove
-/// the pre-filter and the cap boundary; `answer()` uses `MAX_BYTES_READ`).
+/// The question answerer with an explicit read cap (tests force a small one to prove the pre-filter and the cap boundary; `answer()` uses `MAX_BYTES_READ`).
+/// @param cg: the open project; @param words: the question's words; @param limit: how many answers to give; @param max_bytes: how many bytes of source may be read.
 pub fn answer_capped(
     cg: &CodeGraph,
     words: &[String],
@@ -1381,9 +1340,7 @@ pub fn answer_capped(
         // below). What is gone is stemming the path — and cloning its stem
         // list — per definition; the counts clone itself remains.
         let mut path_totals = [0usize; 4];
-        for counts in &mut path_tf {
-            *counts = [0; 4];
-        }
+        path_tf.fill([0; 4]);
         counter.count_text(
             file.path.rsplit_once('.').map_or(file.path.as_str(), |(p, _)| p),
             1,
@@ -2344,9 +2301,7 @@ mod tests {
         let mut path_tf = vec![[0usize; 4]; query.len()];
         for path in ["src/movie/quantum.rs", "plain.rs", "movie/movie.rs"] {
             let mut path_totals = [0usize; 4];
-            for counts in &mut path_tf {
-                *counts = [0; 4];
-            }
+            path_tf.fill([0; 4]);
             counter.count_text(path, 1, &query_index, &mut path_totals, &mut path_tf);
             let (total, tf) = reference_field(path, &query);
             assert_eq!(path_totals[1], total, "path total disagrees for {path:?}");
@@ -2379,7 +2334,7 @@ mod tests {
             let expected = stems(text).iter().any(|s| query_set.contains(s));
             assert_eq!(counter.any_match(text, &query_set), expected, "any_match: {text:?}");
             // A stopped scan must leave the counter clean for the next text.
-            assert_eq!(counter.any_match("plain", &query_set), false);
+            assert!(!counter.any_match("plain", &query_set));
         }
         // Stopping on a camel-split flush: the matching piece ends at the
         // upper-case letter that starts the next piece, so the scan stops

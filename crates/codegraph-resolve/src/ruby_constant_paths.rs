@@ -406,6 +406,7 @@ fn accessor_class_of(name: &str, owner: &str, r: &UnresolvedRef, ctx: &Ctx) -> O
 }
 
 /// The method's first line, its body with comments blanked, and that body's last statement.
+/// @param method: the method; @param ctx: the resolver's context.
 fn last_statement(method: &Node, ctx: &Ctx) -> Option<LastStatement> {
     let lines = ctx.get_file_lines(&method.file_path)?;
     if method.end_line.saturating_sub(method.start_line) < 2 {
@@ -418,7 +419,7 @@ fn last_statement(method: &Node, ctx: &Ctx) -> Option<LastStatement> {
     }
     let end = end.min(lines.len());
     let body = strip_comments_for_regex(&lines[start..end].join("\n"), "ruby");
-    let text = body.split('\n').map(str::trim).filter(|l| !l.is_empty()).next_back()?.to_string();
+    let text = body.split('\n').map(str::trim).rfind(|l| !l.is_empty())?.to_string();
     let head = lines.get(method.start_line.saturating_sub(1) as usize).cloned().unwrap_or_default();
     Some(LastStatement { head, body, text })
 }

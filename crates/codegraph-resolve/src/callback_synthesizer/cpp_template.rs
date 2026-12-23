@@ -609,6 +609,9 @@ impl<V: Clone> Held<V> {
     }
 }
 
+/// gtest's typed fixtures by their last name: the file and the offset that give each its list of types, and the list.
+type SuitesByName = HashMap<String, Vec<(String, usize, String)>>;
+
 struct TemplateInstantiations<'a> {
     ctx: &'a Ctx,
     includes: Rc<Includes>,
@@ -623,7 +626,7 @@ struct TemplateInstantiations<'a> {
     files_naming: HashMap<String, Vec<String>>,
     /// The files that use gtest's typed tests.
     typed_files: Vec<String>,
-    suites: RefCell<Option<Rc<HashMap<String, Vec<(String, usize, String)>>>>>,
+    suites: RefCell<Option<Rc<SuitesByName>>>,
     blanked: RefCell<Option<(String, usize, String)>>,
     deduced_shapes: RefCell<HashMap<String, Rc<Option<Re>>>>,
 }
@@ -1229,11 +1232,11 @@ impl<'a> TemplateInstantiations<'a> {
     }
 
     /// gtest's typed fixtures, by their last name, with where each is given its list of types.
-    fn typed_suites(&self) -> Rc<HashMap<String, Vec<(String, usize, String)>>> {
+    fn typed_suites(&self) -> Rc<SuitesByName> {
         if let Some(hit) = self.suites.borrow().as_ref() {
             return Rc::clone(hit);
         }
-        let mut suites: HashMap<String, Vec<(String, usize, String)>> = HashMap::new();
+        let mut suites: SuitesByName = HashMap::new();
         for file in &self.typed_files {
             let Some(source) = self.source(file) else { continue };
             for m in re!(
@@ -1522,6 +1525,7 @@ impl<'a> TemplateInstantiations<'a> {
     }
 
     /// The project class an argument names, or `None`.
+    /// @param text: the argument as written; @param place: where it is written.
     fn class_written(&self, text: &str, place: &Place) -> Option<NodeRef> {
         let plain = strip_cpp_template_arguments(text);
         if re!(r"[&*()\[\]]").is_match(&plain) || is_cpp_pointer_type(text) || re!(r"\bdecltype\b").is_match(&plain) {
@@ -1533,14 +1537,14 @@ impl<'a> TemplateInstantiations<'a> {
                 // A class local to the function that writes it, which the index names after the
                 // function alone.
                 let decls = self.declarations_in(&place.file);
-                let local = decls.iter().filter(|n| {
+                let mut local = decls.iter().filter(|n| {
                     is_class_kind(n.kind)
                         && n.name == segments[0]
                         && n.start_line >= fn_.start_line
                         && n.end_line <= fn_.end_line.max(fn_.start_line)
                         && n.start_line as usize <= place.line
                 });
-                if let Some(last) = local.last() {
+                if let Some(last) = local.next_back() {
                     return Some(last.clone());
                 }
             }

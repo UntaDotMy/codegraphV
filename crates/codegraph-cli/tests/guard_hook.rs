@@ -459,7 +459,7 @@ fn a_path_in_a_variable_set_once_to_a_literal_is_that_path() {
         ("Bash", bash(&format!("A=Q; Q={out}; read $A <<< src; grep -n parseToken $Q/auth.ts"))),
         ("Bash", bash(&format!("A=Q; Q={out}; printf -v \"$A\" src; grep -n parseToken $Q/auth.ts"))),
         ("Bash", bash(&format!("A='x, Q'; Q={out}; (( $A = 1 )); grep -n parseToken $Q/auth.ts"))),
-        ("Bash", bash(&format!("Q=Q; declare $Q=src; grep -n parseToken $Q/auth.ts"))),
+        ("Bash", bash("Q=Q; declare $Q=src; grep -n parseToken $Q/auth.ts")),
     ]);
     // A lookup through `--path $Q` is recorded for the project `$Q` names: a search whose
     // pattern is unknown (`-f`) then passes there.

@@ -3,7 +3,7 @@
 //! through the class's own bases and across imports.
 
 use super::exact::prefer_call_site_file;
-use super::infer::{imported_type_source as _imported_type_source, ts_imported_type_file};
+use super::infer::ts_imported_type_file;
 use super::members::{declared_supertypes, ts_class_head};
 use super::method::resolve_method_on_type;
 use super::object_literal::{resolve_object_literal_member, this_scope_caller};
@@ -470,7 +470,8 @@ fn ts_head_supertypes(cls: &Node, ctx: &Ctx) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// The class/interface a written type names, from `from`'s file: imported, local, or `Outside` the repo.
+/// The class/interface a written type names in a file: imported, local, or `Outside` the repo. @param written: the type; @param from_file: the file; @param from_language: its language.
+/// @param from_id: the node whose scope it is read in; @param at: the reference it is read for; @param ctx: the resolver's context.
 fn ts_named_type(written: &str, from_file: &str, from_language: Language, from_id: &str, at: &UnresolvedRef, ctx: &Ctx) -> TsNamed {
     let first = written.split('.').next().unwrap_or("");
     let mappings = ctx.get_import_mappings(from_file, from_language);
@@ -483,8 +484,7 @@ fn ts_named_type(written: &str, from_file: &str, from_language: Language, from_i
     let mut r = at.clone();
     r.file_path = from_file.to_string();
     r.language = from_language;
-    let found = if let Some(m) = mapping.filter(|m| ctx.is_out_of_repo_import(&m.source, from_file, from_language)) {
-        let _ = m;
+    let found = if mapping.is_some_and(|m| ctx.is_out_of_repo_import(&m.source, from_file, from_language)) {
         match ts_outside_type_declaration(written, last, &r, ctx) {
             Tri::Null => TsNamed::Outside,
             Tri::Undefined => TsNamed::None,
@@ -563,9 +563,8 @@ fn ts_method_up_chain(cls: &NodeRef, name: &str, at: &UnresolvedRef, ctx: &Ctx, 
     UpChain { method: None, complete }
 }
 
-/// The one type a TS or Flow alias's value names, as written: `Bridge` of
-/// `Bridge<A, B>`, `Bridge | null`, or Flow's `?Bridge`. Nothing for a union of
-/// two types, a function type, or an array.
+/// The one type a TS or Flow alias's value names, as written: `Bridge` of `Bridge<A, B>`, `Bridge | null`, or Flow's `?Bridge`. Nothing for a union of two types, a function type, or an array.
+/// @param alias: the type alias; @param ctx: the resolver's context.
 fn ts_alias_value_name(alias: &Node, ctx: &Ctx) -> Option<String> {
     let lines = lines_of(ctx, &alias.file_path);
     let start = (alias.start_line as usize).saturating_sub(1);
@@ -573,7 +572,7 @@ fn ts_alias_value_name(alias: &Node, ctx: &Ctx) -> Option<String> {
     if start >= end {
         return None;
     }
-    let mut slice: Vec<String> = lines[start..end].iter().cloned().collect();
+    let mut slice: Vec<String> = lines[start..end].to_vec();
     let last = slice.len() - 1;
     slice[last] = before_col(&slice[last], alias.end_column).to_string();
     let joined = slice.join("\n");
@@ -895,6 +894,7 @@ fn ts_type_visible_in(ty: &str, r: &UnresolvedRef, ctx: &Ctx) -> bool {
 }
 
 /// Resolve `method_name` on the type a field is declared with.
+/// @param decl: the field's declaration; @param declaring: the class that declares it; @param method_name: the method's name; @param r: the reference; @param ctx: the resolver's context.
 fn ts_field_call(decl: &TsFieldDecl, declaring: Option<&NodeRef>, method_name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     if decl.value_type {
         let holder_name = decl.ty.rsplit('.').next().unwrap_or("");
@@ -913,7 +913,7 @@ fn ts_field_call(decl: &TsFieldDecl, declaring: Option<&NodeRef>, method_name: &
     if !re!(r"^[A-Z]").is_match(&type_name) {
         return None;
     }
-    let same = declaring.map_or(true, |d| d.file_path == r.file_path);
+    let same = declaring.is_none_or(|d| d.file_path == r.file_path);
     let at: UnresolvedRef = if same {
         r.clone()
     } else {
@@ -959,11 +959,5 @@ fn ts_field_call(decl: &TsFieldDecl, declaring: Option<&NodeRef>, method_name: &
         sorted.sort_by(|a, b| shared(&b.file_path).cmp(&shared(&a.file_path)).then_with(|| a.file_path.encode_utf16().cmp(b.file_path.encode_utf16())));
         return Some(ResolvedRef::new(r, sorted[0].id.clone(), 0.85, ResolvedBy::InstanceMethod));
     }
-    resolve_method_on_type(&type_name, method_name, r, ctx, 0.85, ResolvedBy::InstanceMethod, imported.as_deref(), 0)
-}
-
-#[allow(dead_code)]
-fn unused() -> Option<String> {
-    let _ = _imported_type_source;
-    None
+    resolve_method_on_type(&type_name, method_name, r, ctx, (0.85, ResolvedBy::InstanceMethod), imported.as_deref(), 0)
 }

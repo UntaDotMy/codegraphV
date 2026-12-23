@@ -34,13 +34,12 @@ fn index() -> (tempfile::TempDir, CodeGraph) {
     (dir, cg)
 }
 
+/// @param cg: the open project; @param file: the file it is in; @param name: the function's name.
 fn calls(cg: &CodeGraph, file: &str, name: &str) -> Vec<String> {
     let from = cg
         .get_nodes_by_file(file)
         .unwrap()
-        .into_iter()
-        .filter(|n| n.name == name && matches!(n.kind.as_str(), "function" | "method"))
-        .next()
+        .into_iter().find(|n| n.name == name && matches!(n.kind.as_str(), "function" | "method"))
         .unwrap_or_else(|| panic!("{name} in {file}"));
     let mut out: Vec<String> = cg
         .get_outgoing_edges(&from.id)

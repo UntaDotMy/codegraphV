@@ -1,6 +1,7 @@
 //! All-target uninstall may remove the installed binary; selected targets retain it.
 //! The binary is a copy placed in a throwaway install dir; agent config lives in a
 //! throwaway home, so nothing on the machine is touched.
+#[path = "common/spawn.rs"]
 mod common;
 
 use std::{
