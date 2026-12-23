@@ -26,6 +26,9 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `CONTRIBUTORS.md`, linked from the README, names everyone whose pull request
+  was merged or whose issue proved right, and the contributors of the original
+  CodeGraph.
 - `codegraphV install` sets up seven more agents: Devin (`devin`), Zed (`zed`),
   the Cline CLI (`cline`), Kilo Code (`kilo`), Amp (`amp`), goose (`goose`) and
   Crush (`crush`), 27 in all. Each entry goes where that agent's documentation

@@ -16,9 +16,10 @@ Review date: 22 December 2026
   the original project, kept for provenance.
 - [`../release-notes/`](../release-notes/) — one file per codegraphV
   release, v0.0.1 through v0.0.16.
-- [`../CONTRIBUTING.md`](../CONTRIBUTING.md) and
-  [`../SECURITY.md`](../SECURITY.md) — contribution process, supported
-  versions and vulnerability reporting.
+- [`../CONTRIBUTING.md`](../CONTRIBUTING.md),
+  [`../CONTRIBUTORS.md`](../CONTRIBUTORS.md) and
+  [`../SECURITY.md`](../SECURITY.md) — contribution process, who contributed,
+  supported versions and vulnerability reporting.
 - [`code-comment-standard.md`](code-comment-standard.md) — code comment,
   `@param` and documentation standard enforced on pull-request diffs.
 - [`registry.toml`](registry.toml) — registry of every Markdown file

@@ -26,8 +26,8 @@ Windows · macOS · Linux · MIT
 
 > **Credit where it is due.** The original CodeGraph project
 > ([colbymchenry/codegraph](https://github.com/colbymchenry/codegraph), MIT) supplied the ideas, the
-> graph model, the MCP tools, the language extractors and the framework resolvers are all his
-> work. This project ports that TypeScript engine to Rust line by line and checks the result
+> graph model, the MCP tools, the language extractors and the framework resolvers: all of it is
+> the work of its author and contributors. This project ports that TypeScript engine to Rust line by line and checks the result
 > against it: on the parity repos checked, the Rust engine builds the **same graph** (same files,
 > nodes and edges) as the TypeScript engine it was ported from (v1.6.2). That parity result is
 > not a claim of perfect retrieval accuracy on every repository; see
@@ -644,6 +644,10 @@ Release history lives in three places, all in this repository:
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Security reporting and supported versions are in
 [SECURITY.md](SECURITY.md). Code comments follow the [code comment, `@param` and documentation standard](docs/code-comment-standard.md): comment blocks of at most two lines, no summary `//` comments, `@param` for every named parameter, independent review, and documentation in the same change.
+
+### Contributors
+
+[UntaDotMy](https://github.com/UntaDotMy) and [Qwertyysl](https://github.com/Qwertyysl), on the work of [colbymchenry](https://github.com/colbymchenry) and the 47 others who built the original CodeGraph. [CONTRIBUTORS.md](CONTRIBUTORS.md) names everyone. An issue that proves right counts as much as a merged pull request.
 
 ## License
 
