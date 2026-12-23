@@ -667,7 +667,7 @@ mod call_result_locals {
     }
 
     #[test]
-    fn leaves_a_local_whose_factory_says_nothing_readable_to_the_strategies_that_guessed_before() {
+    fn a_local_whose_factory_hands_out_what_another_package_gave_reaches_nothing_here() {
         let p = index(&[(
             "w.py",
             &lines(&[
@@ -689,7 +689,7 @@ mod call_result_locals {
                 "",
             ]),
         )]);
-        assert_eq!(method_callees(&p, "use"), strs(&["Widget::render"]));
+        assert_eq!(method_callees(&p, "use"), Vec::<String>::new());
     }
 
     const STORE: &str = "class Stager:\n    def add(self, rows):\n        return rows\n\n    def push(self, rows):\n        return rows\n\nclass Decoy:\n    def push(self, rows):\n        return rows\n\nclass Store:\n    def stage(self) -> Stager:\n        return Stager()\n";
@@ -998,10 +998,16 @@ def local_named_cli():
     }
 
     #[test]
-    fn a_dict_no_annotation_a_union_of_two_classes_and_a_rebound_parameter_are_guessed_for_as_before() {
-        for f in ["loop_dict", "loop_untyped", "loop_union", "loop_rebound"] {
+    fn a_list_without_an_annotation_and_a_rebound_parameter_are_guessed_for() {
+        for f in ["loop_untyped", "loop_rebound"] {
             assert_eq!(calls("src/more.py", f), strs(&["Widget::describe"]), "{f}");
         }
+    }
+
+    #[test]
+    fn a_union_of_two_classes_reaches_both_and_the_keys_of_a_dict_none() {
+        assert_eq!(calls("src/more.py", "loop_union"), strs(&["Parameter::describe", "Widget::describe"]));
+        assert_eq!(calls("src/more.py", "loop_dict"), Vec::<String>::new());
     }
 
     #[test]
@@ -1017,9 +1023,9 @@ def local_named_cli():
     }
 
     #[test]
-    fn a_receiver_that_names_a_def_is_no_class_named_like_it() {
-        assert_eq!(calls("src/more.py", "defs_nothing_types"), Vec::<String>::new());
-        assert_eq!(calls("src/more.py", "nested_factory"), Vec::<String>::new());
+    fn a_receiver_that_names_a_def_is_what_its_decorator_makes_of_it_and_no_class_named_like_it() {
+        assert_eq!(calls("src/more.py", "defs_nothing_types"), strs(&["Command::invoke"]));
+        assert_eq!(calls("src/more.py", "nested_factory"), strs(&["Command::invoke"]));
     }
 
     #[test]
@@ -1580,9 +1586,14 @@ def loop_pairs():
     }
 
     #[test]
-    fn an_iterable_that_is_a_call_a_list_the_def_adds_to_or_rebinds_and_a_tuple_target_are_decided_as_before() {
-        for f in ["loop_unknown_iterable", "loop_appended", "loop_rebound", "loop_pairs"] {
-            assert_eq!(calls("src/unknown.py", f), strs(&["Capture::start"]), "{f}");
+    fn an_iterable_that_is_an_unknown_call_is_guessed_for() {
+        assert_eq!(calls("src/unknown.py", "loop_unknown_iterable"), strs(&["Capture::start"]));
+    }
+
+    #[test]
+    fn the_threads_of_a_list_that_the_def_adds_to_counts_or_may_replace_reach_nothing_here() {
+        for f in ["loop_appended", "loop_pairs", "loop_rebound"] {
+            assert_eq!(calls("src/unknown.py", f), none(), "{f}");
         }
     }
 }

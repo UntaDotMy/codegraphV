@@ -1,0 +1,162 @@
+-- again.py --
+import contextlib
+import functools
+
+from nowhere import guard
+
+
+class Conn:
+    def send(self): pass
+
+    def copy(self):
+        copied = self.__class__()
+        copied.send()  #> again.py/Conn::send
+        return copied
+
+    def pool(cls, size):
+        return [cls() for _ in range(size)]
+
+    pool = classmethod(pool)
+
+    def check(text):
+        return bool(text)
+
+    check = staticmethod(check)
+
+
+class Handler:
+    def __init__(self, func): self.func = func
+
+    def stop(self): pass
+
+
+class Lazy:
+    def __init__(self, on_class, on_object):
+        self.on_class = on_class
+        self.on_object = on_object
+
+    def __get__(self, instance, owner):
+        if instance is None:
+            return functools.partial(self.on_class, owner)
+        return functools.partial(self.on_object, instance)
+
+
+def wrapped(func) -> Handler:
+    return Handler(func)  #> Handler
+
+
+def first():
+    return Conn()  #> again.py/Conn
+
+
+first = wrapped(first)  #> wrapped
+
+
+def second():
+    return Conn()  #> again.py/Conn
+
+
+second = guard(second)
+
+
+@contextlib.contextmanager
+def guarded():
+    with guard() as inner:
+        yield inner
+
+
+class Model:
+    def lookups(self):
+        return Conn()  #> again.py/Conn
+
+    lookups = Lazy(lookups, lookups)  #> Lazy
+
+    def run(self):
+        self.lookups()  #> Model::lookups
+
+
+def use():
+    Conn.pool(2)  #> Conn::pool
+    Conn.check("a")  #> Conn::check
+    Conn().check("b")  #> Conn::check again.py/Conn
+    Conn().copy().send()  #> Conn::copy again.py/Conn again.py/Conn::send
+    first.stop()  #> Handler::stop
+    second()  #> second
+    with guarded() as inner:  #> guarded
+        inner.close()
+    guarded()  #> guarded
+-- app.py --
+import contextlib
+import functools
+
+
+class Conn:
+    def send(self): pass
+
+
+@contextlib.contextmanager
+def connect():
+    yield Conn()  #> app.py/Conn
+
+
+def logged(func):
+    @functools.wraps(func)
+    def inner(*args, **kwargs):
+        return func(*args, **kwargs)
+    return inner
+
+
+@logged
+def dial() -> Conn:
+    return Conn()  #> app.py/Conn
+
+
+@functools.lru_cache(maxsize=None)
+def shared() -> Conn:
+    return Conn()  #> app.py/Conn
+
+
+class Client:
+    @functools.cached_property
+    def conn(self) -> Conn:
+        return Conn()  #> app.py/Conn
+
+    @property
+    def other(self):
+        return shared()  #> shared
+
+    @other.setter
+    def other(self, value): pass
+
+    @logged
+    def call(self): pass
+
+    async def fetch(self) -> Conn:
+        return Conn()  #> app.py/Conn
+
+    async def stream(self):
+        yield Conn()  #> app.py/Conn
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *rest): pass
+
+
+with connect() as conn:  #> connect
+    conn.send()  #> app.py/Conn::send
+dial()  #> dial
+shared().send()  #> app.py/Conn::send shared
+client = Client()  #> Client
+client.conn.send()  #> app.py/Conn::send
+client.other.send()  #> app.py/Conn::send
+client.call()  #> Client::call
+
+
+async def main():
+    (await client.fetch()).send()  #> Client::fetch app.py/Conn::send
+    async for each in client.stream():  #> Client::stream
+        each.send()  #> app.py/Conn::send
+    async with Client() as inside:  #> Client
+        inside.call()  #> Client::call
+    client.fetch().send()  #> Client::fetch

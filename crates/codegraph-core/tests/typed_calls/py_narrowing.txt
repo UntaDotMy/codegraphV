@@ -1,0 +1,67 @@
+-- app.py --
+from typing import Optional, Union
+
+
+class Cat:
+    kind = "cat"
+
+    def speak(self): pass
+
+
+class Dog:
+    kind = "dog"
+
+    def speak(self): pass
+
+    def fetch(self) -> "Dog": return self
+
+
+Pet = Union[Cat, Dog]
+
+
+def by_class(pet: Pet):
+    pet.speak()  #> Cat::speak Dog::speak
+    if isinstance(pet, Cat):
+        pet.speak()  #> Cat::speak
+    else:
+        pet.speak()  #> Dog::speak
+    if not isinstance(pet, Dog):
+        return
+    pet.fetch().speak()  #> Dog::fetch Dog::speak
+
+
+def by_none(pet: Optional[Dog], other: "Cat | None" = None):
+    if pet is None:
+        pet = Dog()  #> Dog
+    pet.fetch()  #> Dog::fetch
+    if other:
+        other.speak()  #> Cat::speak
+    (pet and pet.fetch()).speak()  #> Dog::fetch Dog::speak
+    (other or pet).speak()  #> Cat::speak Dog::speak
+
+
+def by_walrus(pets: "list[Pet]"):
+    if isinstance(first := pets[0], Dog):
+        first.fetch()  #> Dog::fetch
+    assert isinstance(pets[1], Cat) or True
+    while (pet := pets.pop()) is not None:
+        pet.speak()  #> Cat::speak Dog::speak
+
+
+def by_case(pet: Pet):
+    match pet:
+        case Cat():
+            pet.speak()  #> Cat::speak
+        case Dog() as dog:
+            dog.fetch()  #> Dog::fetch
+    kind = Cat if pet.kind == "cat" else Dog
+    kind().speak()  #> Cat Cat::speak Dog Dog::speak
+
+
+def assigned(pet):
+    pet = Cat()  #> Cat
+    pet.speak()  #> Cat::speak
+    pet = Dog()  #> Dog
+    pet.speak()  #> Dog::speak
+    for pet in [Cat(), Cat()]:  #> Cat
+        pet.speak()  #> Cat::speak

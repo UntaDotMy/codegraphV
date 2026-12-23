@@ -1,0 +1,19 @@
+from typing import *
+
+_T = TypeVar("_T")
+_K = TypeVar("_K")
+_V = TypeVar("_V")
+
+class ref(Generic[_T]):
+    # @param o: the value; @param callback: what is told.
+    def __new__(cls, o: _T, callback: Any = None, /) -> Self: ...
+    def __call__(self) -> _T | None: ...
+
+ReferenceType = ref
+
+# @param object: the object; @param callback: what is told.
+def proxy(object: _T, callback: Any = None, /) -> _T: ...
+
+class WeakKeyDictionary(MutableMapping[_K, _V]): ...
+class WeakValueDictionary(MutableMapping[_K, _V]): ...
+class WeakSet(MutableSet[_T]): ...

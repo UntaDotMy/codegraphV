@@ -6,7 +6,8 @@ pub mod names;
 pub mod ty;
 
 use crate::ctx::Ctx;
-use crate::types::{AlsoTarget, NodeRef, ResolvedBy, ResolvedRef, UnresolvedRef};
+use crate::type_answers::{is_unnamed, Answer};
+use crate::types::{NodeRef, UnresolvedRef};
 use check::{grammar_of, Checker, Look, Place};
 use codegraph_extract::shape;
 use codegraph_extract::tsast::{Ast, Field, Id, K, NIL};
@@ -14,56 +15,6 @@ use codegraph_types::{EdgeKind, Language, NodeKind};
 use std::collections::HashSet;
 use names::{declaration_of, is_class, is_function, At, Decl};
 use ty::Ty;
-
-/// What the types say about a call.
-#[derive(Debug)]
-pub enum Answer {
-    /// The declarations it reaches: functions, methods or classes of the project.
-    Declared(Vec<NodeRef>),
-    /// What it calls is declared in the project but holds a value: a property, a variable, a parameter.
-    Held(Vec<NodeRef>),
-    /// It reaches nothing the project declares.
-    Outside,
-    Unknown,
-}
-
-/// How many declarations one call may be linked to: a call on a union reaches one in each of its members.
-const TARGET_LIMIT: usize = 8;
-
-/// Settle a call by its types, or leave it to the other strategies. @param r: the reference; @param ctx: the resolver's view.
-/// @param is_framework: whether a framework may give the call a meaning of its own; @param others: what the other strategies say.
-pub fn settle(r: &UnresolvedRef, ctx: &Ctx, is_framework: impl FnOnce() -> bool, others: impl FnOnce() -> Option<ResolvedRef>) -> Option<ResolvedRef> {
-    if !is_read(r) {
-        return others();
-    }
-    let answer = ctx.with_view(false, false, || answer(r, ctx));
-    if matches!(answer, Answer::Unknown) {
-        return others();
-    }
-    let is_open = matches!(answer, Answer::Held(_)) || is_framework();
-    let other = if is_open { others() } else { None };
-    if other.as_ref().is_some_and(|o| o.resolved_by == ResolvedBy::Framework) {
-        return other;
-    }
-    match answer {
-        Answer::Declared(nodes) => {
-            let first = nodes.first()?;
-            let by = match r.reference_name.contains('.') {
-                true => ResolvedBy::InstanceMethod,
-                false if first.file_path == r.file_path => ResolvedBy::ExactMatch,
-                false => ResolvedBy::Import,
-            };
-            let mut found = ResolvedRef::new(r, first.id.clone(), 0.95, by);
-            if nodes.len() > 1 {
-                found.also_targets = Some(nodes[1..].iter().take(TARGET_LIMIT - 1).map(|n| AlsoTarget { target_node_id: n.id.clone(), metadata: None }).collect());
-            }
-            Some(found)
-        }
-        Answer::Held(nodes) => other.filter(|o| nodes.iter().any(|n| n.id == o.target_node_id) || o.confidence >= 0.85),
-        Answer::Outside => None,
-        Answer::Unknown => other,
-    }
-}
 
 /// The languages whose calls are settled by types.
 pub const LANGUAGES: [Language; 4] = [Language::TypeScript, Language::Tsx, Language::JavaScript, Language::Jsx];
@@ -92,7 +43,7 @@ impl<'a> Declarations<'a> {
 }
 
 /// Whether a reference is one the types can settle: a call or a construction in a file of a language they are read from. @param r: the reference.
-fn is_read(r: &UnresolvedRef) -> bool {
+pub fn is_read(r: &UnresolvedRef) -> bool {
     LANGUAGES.contains(&r.language)
         && (r.is_kind(EdgeKind::Calls) || r.is_kind(EdgeKind::Instantiates))
         && grammar_of(&r.file_path).is_some()
@@ -105,11 +56,6 @@ pub fn answer(r: &UnresolvedRef, ctx: &Ctx) -> Answer {
     let Some(file) = checker.file(id).filter(|file| file.ast.is_whole) else { return Answer::Unknown };
     let Some(call) = call_of(&file.ast, r) else { return Answer::Unknown };
     checker.ask(|| reached(&checker, At { file: id, node: call }))
-}
-
-/// Whether a call is of a method on an expression that no name stands for: `().method`, written where the method's name is. @param name: the reference's name.
-pub fn is_unnamed(name: &str) -> bool {
-    name.starts_with("().")
 }
 
 /// The call or `new` expression a reference was written as. @param ast: the file's tree; @param r: the reference.

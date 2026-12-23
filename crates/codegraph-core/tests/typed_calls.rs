@@ -1,5 +1,5 @@
-//! What the types of TypeScript and JavaScript say a call reaches, asked of whole small projects: `typed_calls/*.txt` holds one each, its files under `-- name --` lines.
-//! `//>` at the end of a line names all that the calls of that line reach in the project, `file/name` where the name alone is not enough; a line without it reaches nothing. TypeScript's own checker gave the answers.
+//! What the types of TypeScript, JavaScript and Python say a call reaches, asked of whole small projects: `typed_calls/*.txt` holds one each, its files under `-- name --` lines.
+//! `//>`, or `#>` in Python, at the end of a line names all that the calls of that line reach in the project, `file/name` where the name alone is not enough; a line without it reaches nothing. The marks were compared with the answers of TypeScript's own checker and of Pyright.
 use codegraph_core::CodeGraph;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -26,7 +26,7 @@ fn wanted(files: &[(&str, String)]) -> Calls {
     let mut calls = Calls::new();
     for (name, body) in files {
         for (line, number) in body.lines().zip(1..) {
-            let mut targets: Vec<String> = line.split_once("//>").map_or(Vec::new(), |(_, marks)| marks.split_whitespace().map(str::to_string).collect());
+            let mut targets: Vec<String> = line.split_once("//>").or_else(|| line.split_once("#>")).map_or(Vec::new(), |(_, marks)| marks.split_whitespace().map(str::to_string).collect());
             targets.sort();
             if !targets.is_empty() {
                 calls.insert(((*name).to_string(), number), targets);
@@ -76,7 +76,9 @@ fn a_call_reaches_what_its_types_say() {
         let files = files(&text);
         let root = tempfile::tempdir().unwrap();
         for (name, body) in &files {
-            fs::write(root.path().join(name), body).unwrap();
+            let path = root.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
         }
         let marks = wanted(&files);
         assert!(!marks.is_empty(), "{project:?} has no marks");

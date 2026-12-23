@@ -1,0 +1,67 @@
+-- app.py --
+from __future__ import annotations
+
+from typing import Callable, Generic, Iterable, Iterator, TypeVar
+
+T = TypeVar("T")
+K = TypeVar("K")
+
+
+class Item:
+    def open(self) -> Item: return self
+
+    def name(self) -> str: return ""
+
+
+class Box(Generic[T]):
+    def __init__(self, held: T) -> None:
+        self.held = held
+
+    def get(self) -> T:
+        return self.held
+
+    def map(self, by: Callable[[T], K]) -> Box[K]:
+        return Box(by(self.held))  #> Box
+
+    def __getitem__(self, at: int) -> T:
+        return self.held
+
+
+class Items(Box[Item]):
+    def all(self) -> list[Item]:
+        return [self.get().open()]  #> Box::get Item::open
+
+
+def first(of: Iterable[T]) -> T:
+    return next(iter(of))
+
+
+def twice(what: T) -> tuple[T, T]:
+    return what, what
+
+
+def walk() -> Iterator[Item]:
+    yield Item()  #> Item
+
+
+Box(Item()).get().open()  #> Box Box::get Item Item::open
+Box(Item()).held.name()  #> Box Item Item::name
+Box(1).map(lambda n: Item()).get().open()  #> Box Box::get Box::map Item Item::open
+Box(Item()).map(lambda item: item.open()).get()  #> Box Box::get Box::map Item Item::open
+Box(Item())[0].open()  #> Box Item Item::open
+Items(Item()).get().open()  #> Box::get Item Item::open Items
+Items(Item()).all()[0].open()  #> Item Item::open Items Items::all
+first(Items(Item()).all()).open()  #> Item Item::open Items Items::all first
+left, right = twice(Item())  #> Item twice
+left.open()  #> Item::open
+right.open()  #> Item::open
+first(walk()).open()  #> Item::open first walk
+{"a": Item()}["a"].open()  #> Item Item::open
+for key, value in {"a": Item()}.items():  #> Item
+    value.open()  #> Item::open
+    key.open()
+for at, item in enumerate(walk()):  #> walk
+    item.open()  #> Item::open
+sorted(walk(), key=lambda it: it.name())[0].open()  #> Item::name Item::open walk
+max(walk(), key=Item.name).open()  #> Item::open walk
+next(filter(None, [Item()])).open()  #> Item Item::open

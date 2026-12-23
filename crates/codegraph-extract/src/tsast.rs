@@ -4,13 +4,20 @@
 use crate::preparse::jsx_reserved::rename_reserved_jsx_names;
 use crate::ts;
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap};
 
 /// A node's place in its file's table.
 pub type Id = u32;
 
 /// No node.
 pub const NIL: Id = u32::MAX;
+
+/// What the rows of a table say a node is: a list of the names one grammar gives.
+pub trait Kind: Copy + Eq {
+    /// Any name that is not in the list.
+    const OTHER: Self;
+    /// The value for a grammar's name. @param text: the grammar's name.
+    fn of(text: &str) -> Self;
+}
 
 /// @param $doc: what the type is; @param $ty: its name; @param $other: what stands for any other text; @param $var: a kind; @param $text: how the grammar names it.
 macro_rules! names {
@@ -19,14 +26,15 @@ macro_rules! names {
         #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
         #[repr(u8)]
         pub enum $ty { $other, $($var),* }
-        impl $ty {
-            /// The value for a grammar's name. @param text: the grammar's name.
+        impl crate::tsast::Kind for $ty {
+            const OTHER: Self = $ty::$other;
             fn of(text: &str) -> $ty {
                 match text { $($text => $ty::$var,)* _ => $ty::$other }
             }
         }
     };
 }
+pub(crate) use names;
 
 names! {
     /// What a node is.
@@ -83,10 +91,12 @@ names! {
     Property "property", Index "index", Left "left", Right "right", Operator "operator", Kind "kind", Condition "condition", Consequence "consequence",
     Alternative "alternative", Constructor "constructor", Source "source", Alias "alias", Declaration "declaration", Key "key",
     Module "module", Constraint "constraint", Argument "argument", Initializer "initializer",
+    Attribute "attribute", Superclasses "superclasses", Definition "definition", ModuleName "module_name", Subscript "subscript",
+    Subject "subject", Guard "guard", Cause "cause", Operators "operators", Expression "expression",
 }
 
-struct Row {
-    kind: K,
+struct Row<N> {
+    kind: N,
     field: Field,
     start: u32,
     end: u32,
@@ -96,9 +106,9 @@ struct Row {
 }
 
 /// A file's text and its nodes, the root first.
-pub struct Ast {
+pub struct Ast<N = K> {
     pub source: Box<str>,
-    rows: Vec<Row>,
+    rows: Vec<Row<N>>,
     lines: Vec<u32>,
     /// Where the characters stand that take more than one byte.
     wide: Vec<u32>,
@@ -137,41 +147,6 @@ pub(crate) fn script_of(tree: &ts::Tree, language: &str, source: &str) -> Option
     Some(if matches!(language, "javascript" | "jsx") { crate::jsdoc::typed(&ast).unwrap_or(ast) } else { ast })
 }
 
-/// The scripts that extraction has read, kept for the resolution that asks them next, so that neither parses a file again.
-/// Of more than there is room for the smallest go: the largest take the longest to parse, with everyone else waiting for them.
-#[derive(Default)]
-pub struct Scripts {
-    kept: HashMap<String, Ast>,
-    by_weight: BTreeSet<(usize, String)>,
-    weight: usize,
-}
-
-impl Scripts {
-    /// The memory they may take, in bytes.
-    const LIMIT: usize = 64 << 20;
-
-    /// Keep a file's table. @param path: the file; @param ast: its table.
-    pub fn keep(&mut self, path: &str, ast: Ast) {
-        let weight = ast.weight();
-        if let Some(older) = self.kept.insert(path.to_string(), ast) {
-            self.by_weight.remove(&(older.weight(), path.to_string()));
-            self.weight -= older.weight();
-        }
-        self.by_weight.insert((weight, path.to_string()));
-        self.weight += weight;
-        while self.weight > Self::LIMIT {
-            let Some((lightest, path)) = self.by_weight.pop_first() else { break };
-            self.kept.remove(&path);
-            self.weight -= lightest;
-        }
-    }
-
-    /// The tables by file.
-    pub fn into_tables(self) -> HashMap<String, Ast> {
-        self.kept
-    }
-}
-
 /// Like `read`, but none when the parser had to skip anything. @param language: the grammar; @param source: the text.
 pub(crate) fn read_whole(language: &str, source: &str) -> Option<Ast> {
     let grammar = crate::langs::grammar_for(language)?;
@@ -181,19 +156,28 @@ pub(crate) fn read_whole(language: &str, source: &str) -> Option<Ast> {
 
 /// Copy a tree into a table; none when it has no nodes. @param tree: the parser's tree; @param source: the text it was read from.
 pub fn table(tree: &ts::Tree, source: &str) -> Option<Ast> {
-    let mut rows: Vec<Row> = Vec::with_capacity(source.len() / 6 + 8);
-    let mut open: Vec<(usize, Id, Id)> = Vec::new();
     let mut docs = Vec::new();
+    let ast = table_of(tree, source, |kind, named, field, start, end| {
+        let keep = if named { kind != "comment" && kind != "html_comment" } else { KEPT_WORDS.contains(&kind) || matches!(field, Field::Operator | Field::Kind) };
+        if kind == "comment" && source.get(start..end).is_some_and(|text| text.starts_with("/**") && text.contains('@')) {
+            docs.push((start as u32, end as u32));
+        }
+        keep
+    })?;
+    Some(Ast { docs, ..ast })
+}
+
+/// Copy the nodes of a tree that are asked for into a table; none when it has no nodes. @param tree: the parser's tree; @param source: the text it was read from;
+/// @param is_kept: whether a node is, by its name, whether the grammar names it, the field it fills, and its byte range.
+pub(crate) fn table_of<N: Kind>(tree: &ts::Tree, source: &str, mut is_kept: impl FnMut(&str, bool, Field, usize, usize) -> bool) -> Option<Ast<N>> {
+    let mut rows: Vec<Row<N>> = Vec::with_capacity(source.len() / 6 + 8);
+    let mut open: Vec<(usize, Id, Id)> = Vec::new();
     tree.visit(&mut |depth, kind, named, field, start, end| {
         while open.last().is_some_and(|(d, _, _)| *d >= depth) {
             open.pop();
         }
         let field = field.map_or(Field::None, Field::of);
-        let keep = if named { kind != "comment" && kind != "html_comment" } else { KEPT_WORDS.contains(&kind) || matches!(field, Field::Operator | Field::Kind) };
-        if !keep {
-            if kind == "comment" && source.get(start..end).is_some_and(|text| text.starts_with("/**") && text.contains('@')) {
-                docs.push((start as u32, end as u32));
-            }
+        if !is_kept(kind, named, field, start, end) {
             return false;
         }
         let id = rows.len() as Id;
@@ -209,7 +193,7 @@ pub fn table(tree: &ts::Tree, source: &str) -> Option<Ast> {
             }
             None => NIL,
         };
-        rows.push(Row { kind: K::of(kind), field, start: start as u32, end: end as u32, parent, first: NIL, next: NIL });
+        rows.push(Row { kind: N::of(kind), field, start: start as u32, end: end as u32, parent, first: NIL, next: NIL });
         open.push((depth, id, NIL));
         true
     });
@@ -220,12 +204,12 @@ pub fn table(tree: &ts::Tree, source: &str) -> Option<Ast> {
     let mut lines = vec![0];
     lines.extend(source.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| i as u32 + 1));
     let wide = source.char_indices().filter(|(_, c)| !c.is_ascii()).map(|(i, _)| i as u32).collect();
-    Some(Ast { source: source.into(), rows, lines, wide, docs, added: Vec::new(), is_whole: !tree.root_node().has_error() })
+    Some(Ast { source: source.into(), rows, lines, wide, docs: Vec::new(), added: Vec::new(), is_whole: !tree.root_node().has_error() })
 }
 
-impl Ast {
+impl<N: Kind> Ast<N> {
     /// The same table of a text that has parts which the file itself does not have. @param added: their ranges, in order.
-    pub(crate) fn with_added(self, added: Vec<(u32, u32)>) -> Ast {
+    pub(crate) fn with_added(self, added: Vec<(u32, u32)>) -> Self {
         Ast { added, ..self }
     }
     /// The ranges of the comments that may write types.
@@ -242,12 +226,12 @@ impl Ast {
     }
     /// The memory the tree holds, in bytes.
     pub fn weight(&self) -> usize {
-        self.source.len() + self.rows.len() * std::mem::size_of::<Row>() + (self.lines.len() + self.wide.len()) * 4
+        self.source.len() + self.rows.len() * std::mem::size_of::<Row<N>>() + (self.lines.len() + self.wide.len()) * 4
     }
     /// @param id: a node.
     #[inline]
-    pub fn kind(&self, id: Id) -> K {
-        self.rows.get(id as usize).map_or(K::Other, |r| r.kind)
+    pub fn kind(&self, id: Id) -> N {
+        self.rows.get(id as usize).map_or(N::OTHER, |r| r.kind)
     }
     /// The field a node fills in its parent. @param id: a node.
     #[inline]
@@ -270,7 +254,7 @@ impl Ast {
         self.source.get(start..end).unwrap_or("")
     }
     /// A node's children in source order. @param id: a node.
-    pub fn children(&self, id: Id) -> Children<'_> {
+    pub fn children(&self, id: Id) -> Children<'_, N> {
         Children { ast: self, at: self.rows.get(id as usize).map_or(NIL, |r| r.first) }
     }
     /// The first child that fills `field`. @param id: a node; @param field: the field.
@@ -278,11 +262,11 @@ impl Ast {
         self.children(id).find(|c| self.field_of(*c) == field)
     }
     /// The first child of a kind. @param id: a node; @param kind: the kind.
-    pub fn child_of(&self, id: Id, kind: K) -> Option<Id> {
+    pub fn child_of(&self, id: Id, kind: N) -> Option<Id> {
         self.children(id).find(|c| self.kind(*c) == kind)
     }
     /// Whether a node has a child of a kind. @param id: a node; @param kind: the kind.
-    pub fn has(&self, id: Id, kind: K) -> bool {
+    pub fn has(&self, id: Id, kind: N) -> bool {
         self.child_of(id, kind).is_some()
     }
     /// The place after a node and all below it: nodes stand before their children. @param id: a node.
@@ -353,12 +337,12 @@ impl Ast {
 }
 
 /// A node's children, one after the other.
-pub struct Children<'a> {
-    ast: &'a Ast,
+pub struct Children<'a, N = K> {
+    ast: &'a Ast<N>,
     at: Id,
 }
 
-impl Iterator for Children<'_> {
+impl<N> Iterator for Children<'_, N> {
     type Item = Id;
     fn next(&mut self) -> Option<Id> {
         let id = self.at;
@@ -413,20 +397,6 @@ mod tests {
         let calls = (0..ast.len() as Id).filter(|id| ast.kind(*id) == K::Call).map(|id| ast.text(id)).collect::<Vec<_>>();
         assert_eq!(calls, ["m.get('k').h()", "m.get('k')"]);
         assert_eq!(read_script("javascript", source).unwrap().source, ast.source);
-    }
-
-    #[test]
-    fn of_too_many_scripts_the_smallest_go() {
-        // @param bytes: how long its first line is.
-        let script = |bytes: usize| read("javascript", &format!("// {}\nf();", "x".repeat(bytes))).unwrap();
-        let mut scripts = Scripts::default();
-        for (path, megabytes) in [("small", 1), ("large", 30), ("middle", 20), ("other", 10), ("large", 31), ("last", 5)] {
-            scripts.keep(path, script(megabytes << 20));
-        }
-        assert!(scripts.weight <= Scripts::LIMIT);
-        let mut kept: Vec<String> = scripts.into_tables().into_keys().collect();
-        kept.sort();
-        assert_eq!(kept, ["large", "middle", "other"]);
     }
 
     #[test]

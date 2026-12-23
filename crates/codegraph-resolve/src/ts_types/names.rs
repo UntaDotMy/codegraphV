@@ -3,17 +3,8 @@
 
 use codegraph_extract::tsast::{self, Ast, Field, Id, K, NIL};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-/// A file, by its place in the reader's table.
-pub type FileId = u32;
-
-/// A node of a file.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct At {
-    pub file: FileId,
-    pub node: Id,
-}
+pub use crate::source_files::{At, FileId};
 
 /// What a file (or a namespace) gives out under a name.
 #[derive(Clone, Debug)]
@@ -92,37 +83,6 @@ pub struct Made {
     pub behind: Vec<Id>,
     /// The classes it extends: `inherits(F, B)`.
     pub parents: Vec<Id>,
-}
-
-/// The files read in a run, so that each is parsed once however many threads ask for it. Whoever asked keeps the file; this only knows where it is.
-#[derive(Default)]
-pub struct Parsed {
-    files: Mutex<HashMap<String, Arc<Mutex<Weak<SourceFile>>>>>,
-    /// The tables extraction made, each until its file is first asked for.
-    handed_on: Mutex<HashMap<String, Ast>>,
-}
-
-impl Parsed {
-    /// Take the tables that extraction made. @param tables: the tables by file.
-    pub fn hand_on(&self, tables: HashMap<String, Ast>) {
-        *self.handed_on.lock().unwrap_or_else(PoisonError::into_inner) = tables;
-    }
-
-    /// A file that a thread still holds, or that is read now. @param path: the file; @param read: reads it.
-    pub fn get(&self, path: &str, read: impl FnOnce() -> Option<SourceFile>) -> Option<Arc<SourceFile>> {
-        let slot = Arc::clone(self.files.lock().unwrap_or_else(PoisonError::into_inner).entry(path.to_string()).or_default());
-        let mut place = slot.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(file) = place.upgrade() {
-            return Some(file);
-        }
-        let handed_on = self.handed_on.lock().unwrap_or_else(PoisonError::into_inner).remove(path);
-        let file = Arc::new(match handed_on {
-            Some(ast) => SourceFile::of(path, ast),
-            None => read()?,
-        });
-        *place = Arc::downgrade(&file);
-        Some(file)
-    }
 }
 
 /// Whether a node is a function of any form that has a body or a signature. @param kind: the node's kind.
@@ -232,6 +192,19 @@ pub fn declares_in(decl: Decl, space: Space) -> bool {
         Decl::Interface(_) | Decl::Alias(_) | Decl::TypeParameter(_) => space == Space::Type,
         Decl::Untyped => space != Space::Holder,
         _ => space == Space::Value,
+    }
+}
+
+impl crate::source_files::Source for SourceFile {
+    type Tree = Ast;
+
+    /// See `SourceFile::of`. @param path: the file's path; @param tree: its tree.
+    fn of(path: &str, tree: Ast) -> SourceFile {
+        SourceFile::of(path, tree)
+    }
+
+    fn weight(&self) -> usize {
+        self.ast.weight()
     }
 }
 

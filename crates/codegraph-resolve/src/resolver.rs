@@ -17,7 +17,7 @@ use crate::pascal_scope::{
     gate_pascal_call, is_pascal_inherited_call, is_pascal_parenless_ref, is_pascal_system_call, match_pascal_helper_call, match_pascal_inherited_call, match_pascal_nested_call, match_pascal_parenless_ref,
     match_pascal_system_call,
 };
-use crate::ctx::{is_supertype_bearing_kind, Ctx, RESOLUTION_READ_EDGE_KINDS};
+use crate::ctx::{is_supertype_bearing_kind, Ctx, ParsedFiles, RESOLUTION_READ_EDGE_KINDS};
 use crate::dart_local_scope::gate_dart_local;
 use crate::frameworks::{detect_frameworks, get_resolving_frameworks, FrameworkRef};
 use crate::import_resolver::{
@@ -32,7 +32,7 @@ use crate::name_matcher::new_receiver::{is_new_receiver_shape, match_new_receive
 use crate::name_matcher::java::is_guessed_record_accessor;
 use crate::shopify_themes::match_shopify_theme_file;
 use crate::swift_type_visibility::gate_swift_type_target;
-use crate::ts_types::names::Parsed;
+use crate::type_answers::Answer;
 use crate::type_parameters::gate_type_parameter;
 use crate::types::{
     is_cpp_define_signature, is_importable_kind, is_inheritance_ref, is_supertype_target, CrossFileNodes, NodeRef,
@@ -393,12 +393,12 @@ struct Worker {
 
 impl Worker {
     /// Detached: once its jobs channel closes the thread frees its caches and connection on its own, while indexing goes on.
-    /// @param n: its number; @param project_root: the project's folder; @param db_path: the index; @param parsed: the scripts parsed so far, shared by all; @param replies: where its answers go.
+    /// @param n: its number; @param project_root: the project's folder; @param db_path: the index; @param parsed: the files parsed so far, shared by all; @param replies: where its answers go.
     fn spawn(
         n: usize,
         db_path: &std::path::Path,
         project_root: &str,
-        parsed: std::sync::Arc<Parsed>,
+        parsed: std::sync::Arc<ParsedFiles>,
         replies: std::sync::mpsc::Sender<ChunkReply>,
     ) -> Option<Worker> {
         let (jobs, job_rx) = std::sync::mpsc::channel::<std::sync::Arc<BatchJob>>();
@@ -769,16 +769,28 @@ impl ReferenceResolver {
         // indexed: a class expression's name is bound inside it alone (#2499).
         let class_free = crate::js_class_expressions::is_class_expression_ref_language(r.language)
             && self.ctx.class_expressions().is_some_and(|index| crate::js_class_expressions::wants_class_expression_free_view(r, &index));
-        let named = !crate::ts_types::is_unnamed(&r.reference_name);
+        let named = !crate::type_answers::is_unnamed(&r.reference_name);
         let is_framework = || named && self.ctx.with_view(mockless, class_free, || self.is_of_framework(r));
-        crate::ts_types::settle(r, &self.ctx, is_framework, || {
+        crate::type_answers::settle(r, self.typed_answer(r), is_framework, || {
             named.then(|| self.ctx.with_view(mockless, class_free, || self.resolve_one_in(r))).flatten()
         })
     }
 
-    /// Whether a framework of the project has a meaning of its own for a reference. @param r: the reference.
+    /// What the types of the code say about a reference, in the languages they are read from. @param r: the reference.
+    fn typed_answer(&self, r: &UnresolvedRef) -> Answer {
+        let ctx = &self.ctx;
+        if crate::ts_types::is_read(r) {
+            ctx.with_view(false, false, || crate::ts_types::answer(r, ctx))
+        } else if crate::py_types::is_read(r) {
+            ctx.with_view(false, false, || crate::py_types::answer(r, ctx))
+        } else {
+            Answer::Unknown
+        }
+    }
+
+    /// Whether a framework of the project has a meaning of its own for a reference. Those of Python only guess by what a class's name ends with, so there the types come first. @param r: the reference.
     fn is_of_framework(&self, r: &UnresolvedRef) -> bool {
-        self.frameworks_for(r.language).iter().any(|f| f.owns_reference(r, &self.ctx) || f.resolve(r, &self.ctx).is_some())
+        !crate::py_types::is_read(r) && self.frameworks_for(r.language).iter().any(|f| f.owns_reference(r, &self.ctx) || f.resolve(r, &self.ctx).is_some())
     }
 
     /// A Rust function passed through its path (`map(Graph::counts)`, upstream b2862791, their

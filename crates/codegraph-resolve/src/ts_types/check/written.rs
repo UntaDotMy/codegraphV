@@ -1,7 +1,7 @@
 //! Types that are written in the source, read into [`Ty`].
 
 use super::syntax::member_name;
-use super::{is_javascript, Ask, Checker, Fits, Look, Open, Place};
+use super::{is_javascript, Ask, Checker, Fits, Look, Place};
 use crate::ts_types::names::{declaration_of, is_class, name_text, At, Decl, Space};
 use crate::ts_types::ty::{intersection, is_open, named, union, value_of, Env, Sig, Ty};
 use codegraph_extract::tsast::{Field, Id, K};
@@ -187,15 +187,8 @@ impl Checker<'_> {
                 Decl::Alias(node) => {
                     let Some(value) = file.ast.child(node, Field::Value) else { return Ty::Unknown };
                     let ask = Ask::Alias(here(node));
-                    let depth = self.state.open.borrow().len();
-                    if depth > 120 || self.state.open.borrow().iter().filter(|o| o.ask == ask).count() > 1 {
-                        return Ty::Later(at, Rc::clone(env));
-                    }
-                    let values = self.bind(here(node), args);
-                    self.state.open.borrow_mut().push(Open { ask, passing: Vec::new() });
-                    let ty = self.eval(here(value), &values);
-                    self.close(depth);
-                    return ty;
+                    let ty = self.state.questions.again(ask, || self.eval(here(value), &self.bind(here(node), args)));
+                    return ty.unwrap_or_else(|| Ty::Later(at, Rc::clone(env)));
                 }
                 Decl::Enum(node) => return Ty::Enum(here(node)),
                 Decl::TypeParameter(node) => return value_of(env, here(node)).cloned().unwrap_or(Ty::Param(here(node))),

@@ -2,7 +2,7 @@
 //! A script takes the type of a name only from the modules it imports, so there the names are followed only through files that import, over any number of others, one that the sync touched.
 
 use crate::ctx::Ctx;
-use crate::ts_types;
+use crate::{py_types, ts_types};
 use codegraph_extract::declared::{is_script, mentions, Declared, Names};
 use codegraph_extract::shape::hash_of;
 use codegraph_types::Language;
@@ -33,7 +33,7 @@ struct Reader {
     declared: Declared,
     /// Whether the names whose types follow from those that moved count in it.
     is_reached: bool,
-    /// The lines of the statements that name one, for a script.
+    /// The lines of the statements that name one, for a script and a Python file.
     statements: Option<Vec<(u32, u32)>>,
 }
 
@@ -53,7 +53,7 @@ impl Readers {
         let mut readers = Readers { files: HashMap::new(), moved: moved.clone(), names: moved.clone() };
         readers.moved.remove(&hash_of(DEFAULT));
         let mut fresh = moved.clone();
-        let types = ts_types::Declarations::new(ctx);
+        let (scripts, python) = (ts_types::Declarations::new(ctx), py_types::Declarations::new(ctx));
         let mut is_first = true;
         while !fresh.is_empty() {
             let named = naming(Path::new(ctx.project_root()), &waiting, &fresh, reach);
@@ -72,7 +72,7 @@ impl Readers {
             waiting = rest;
             let mut next = Names::new();
             for (path, reader) in readers.files.iter().filter(|(_, reader)| reader.is_reached) {
-                if !types.dependents(path, &fresh, &mut next) {
+                if !scripts.dependents(path, &fresh, &mut next) && !python.dependents(path, &fresh, &mut next) {
                     reader.declared.moved(&fresh, &mut next);
                 }
             }
@@ -82,7 +82,8 @@ impl Readers {
             is_first = false;
         }
         for (path, reader) in &mut readers.files {
-            reader.statements = types.statements_naming(path, if reader.is_reached { &readers.names } else { &readers.moved });
+            let names = if reader.is_reached { &readers.names } else { &readers.moved };
+            reader.statements = scripts.statements_naming(path, names).or_else(|| python.statements_naming(path, names));
         }
         readers
     }

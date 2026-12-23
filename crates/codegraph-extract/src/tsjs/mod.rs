@@ -354,7 +354,7 @@ pub fn extract_with_text(file_path: &str, source: &str, as_written: &str, langua
     let duration_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let meta = build_meta(&w.tables, w.arena.len(), NONE_STR, duration_ms);
     Ok(EmitOut {
-        script,
+        table: script.map(crate::table::Table::Script),
         meta,
         nodes: w.tables.nodes,
         edges: w.tables.edges,

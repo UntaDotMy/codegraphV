@@ -52,13 +52,13 @@ fn the_issue_s_repro_an_attribute_set_from_a_parameter_is_not_another_file_s_fun
 }
 
 #[test]
-fn nor_is_an_attribute_holding_an_instance_a_function_or_a_variable_of_that_name_elsewhere() {
+fn an_attribute_holding_an_instance_runs_its_call_method_and_nothing_of_that_name_elsewhere() {
     let (_dir, cg) = index(&[
         ("other/features.py", "def out(x):\n    return x\n"),
         ("scripts/export.py", "games = []\nout = (games.copy())\n"),
         ("lab/model.py", "class Layer:\n    def __call__(self, x):\n        return x\n\nclass MLP:\n    def __init__(self):\n        self.out = Layer()\n    def forward(self, x):\n        return self.out(x)\n"),
     ]);
-    assert_eq!(callees(&cg, "forward"), [] as [&str; 0]);
+    assert_eq!(callees(&cg, "forward"), ["Layer::__call__@lab/model.py"] as [&str; 1]);
 }
 
 #[test]
@@ -99,12 +99,12 @@ fn keeps_the_class_s_own_and_inherited_methods() {
 }
 
 #[test]
-fn keeps_a_subclass_s_override_even_when_the_class_binds_a_fallback_for_it() {
+fn reaches_a_subclass_s_override_and_the_fallback_that_the_class_binds() {
     let (_dir, cg) = index(&[
         ("mixin.py", "class ListMixin:\n    def __init__(self):\n        if not hasattr(self, \"_set_single\"):\n            self._set_single = self._set_single_rebuild\n\n    def _set_single_rebuild(self, i, v):\n        return None\n\n    def __setitem__(self, i, v):\n        self._set_single(i, v)\n"),
         ("line.py", "from mixin import ListMixin\n\n\nclass LineString(ListMixin):\n    def _set_single(self, i, v):\n        return None\n"),
     ]);
-    assert_eq!(callees(&cg, "__setitem__"), ["LineString::_set_single@line.py"] as [&str; 1]);
+    assert_eq!(callees(&cg, "__setitem__"), ["LineString::_set_single@line.py", "ListMixin::_set_single_rebuild@mixin.py"] as [&str; 2]);
 }
 
 #[test]

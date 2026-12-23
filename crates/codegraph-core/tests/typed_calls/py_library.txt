@@ -1,0 +1,127 @@
+-- app.py --
+import collections
+import functools
+import os
+import re
+from collections import defaultdict
+from dataclasses import dataclass, field
+from enum import Enum
+from pathlib import Path
+
+
+def join(*parts): pass
+
+
+def split(text): pass
+
+
+def search(text): pass
+
+
+def get(key): pass
+
+
+def append(item): pass
+
+
+class Color(Enum):
+    RED = "red"
+    BLUE = "blue"
+
+    def paint(self): pass
+
+    @classmethod
+    def pick(cls) -> "Color":
+        for one in cls:
+            one.paint()  #> Color::paint
+        return cls.RED
+
+
+@dataclass
+class Job:
+    name: str
+    color: Color = Color.RED
+    steps: "list[Step]" = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Step:
+    job: Job
+
+    def run(self): pass
+
+
+os.path.join("a", "b")
+"a b".split()
+re.compile("a").search("b")
+{}.get("a")
+[].append(1)
+Path("a").open()
+Color.RED.paint()  #> Color::paint
+Color("red").paint()  #> Color Color::paint
+Color["RED"].paint()  #> Color::paint
+Color.pick().paint()  #> Color::paint Color::pick
+job = Job("a")  #> Job
+job.color.paint()  #> Color::paint
+job.steps[0].run()  #> Step::run
+job.steps[0].job.steps.append(Step(job))  #> Step
+found = defaultdict(list)
+found["a"].append(1)
+by_name = collections.OrderedDict()
+by_name["a"] = Step(job)  #> Step
+by_name["a"].run()  #> Step::run
+make = functools.partial(Step, job)
+make().run()  #> Step::run make
+functools.reduce(lambda a, b: a, [Step(job)]).run()  #> Step Step::run
+join("a")  #> join
+split("a")  #> split
+-- testing.py --
+import unittest
+from unittest import TestCase
+
+import pytest
+from pytest import raises
+
+
+class Refused(Exception):
+    def reason(self) -> str:
+        return "no"
+
+
+class Late(Exception):
+    def reason(self) -> str:
+        return "late"
+
+
+def refuse():
+    raise Refused()  #> Refused
+
+
+def test_value():
+    with pytest.raises(Refused) as caught:
+        refuse()  #> refuse
+    caught.value.reason()  #> Refused::reason
+    with raises((Refused, Late), match="no") as either:
+        refuse()  #> refuse
+    either.value.reason()  #> Late::reason Refused::reason
+    pytest.raises(Late, refuse).value.reason()  #> Late::reason
+
+
+class RefusedTest(TestCase):
+    def test_context(self):
+        with self.assertRaises(Refused) as caught:
+            refuse()  #> refuse
+        caught.exception.reason()  #> Refused::reason
+        with self.assertRaisesRegex(Late, "x") as caught:
+            refuse()  #> refuse
+        caught.exception.reason()  #> Late::reason
+        self.assertEqual(caught.exception, 1)
+
+
+class Other(unittest.TestCase):
+    def fail(self, message=None):
+        return message
+
+    def test_fail(self):
+        self.fail("no")  #> Other::fail
+        self.assertTrue(1)

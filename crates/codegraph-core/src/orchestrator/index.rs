@@ -10,13 +10,13 @@
 use super::git_state::is_mpeg_ts_bytes;
 use super::{ExtractionOrchestrator, FileStat, FrameworkGate, IndexPhase, IndexProgress, IndexResult, ProgressFn, UnsupportedExtension, WINDOW_PER_WORKER};
 use crate::errors::{CodeGraphError, Result};
-use crate::extract::{extract_from_source, extract_with_script, has_grammar_load_failure};
+use crate::extract::{extract_from_source, extract_with_table, has_grammar_load_failure};
 use crate::file_limits::{max_source_file_bytes, oversize_stamp, read_bounded_source};
 use crate::utils::{is_missing_path_error, validate_path_within_root, ValidateOptions};
 use codegraph_extract::languages::{detect_language, is_file_level_only_language, is_language_supported};
 use codegraph_extract::scan::config::load_extension_overrides;
 use codegraph_extract::scan::{scan_directory, ScanSkipStats};
-use codegraph_extract::tsast::Ast;
+use codegraph_extract::table::Table;
 use codegraph_resolve::frameworks::all_framework_resolvers;
 use codegraph_types::jscompat::js_trim_start;
 use codegraph_types::log::{log_debug, log_warn};
@@ -58,7 +58,7 @@ enum Prepared {
     ReadError(String),
     /// Over the size limit: stored as skipped, its bytes never read (#1910). `content` is the stamp.
     Oversize { content: String, stat: FileStat, language: Language },
-    Parsed { content: String, stat: FileStat, language: Language, result: ExtractionResult, script: Option<Box<Ast>> },
+    Parsed { content: String, stat: FileStat, language: Language, result: ExtractionResult, table: Option<Box<Table>> },
 }
 
 /// Source bytes the parse window may hold at once: files being parsed plus files parsed and
@@ -136,8 +136,8 @@ fn prepare_file(shared: &Shared<'_>, resolvers: &[codegraph_resolve::frameworks:
     drop(bytes);
     let language = detect_language(file_path, Some(&content), Some(shared.overrides), Some(Path::new(shared.root_dir)));
     let names = shared.gate.for_file(file_path, shared.framework_names);
-    let (result, script) = extract_with_script(file_path, &content, language, &names, resolvers);
-    Prepared::Parsed { content, stat, language, result, script: script.map(Box::new) }
+    let (result, table) = extract_with_table(file_path, &content, language, &names, resolvers);
+    Prepared::Parsed { content, stat, language, result, table: table.map(Box::new) }
 }
 
 fn worker_loop(shared: &Shared<'_>, tx: mpsc::Sender<(usize, Prepared, u64)>) {
@@ -543,10 +543,10 @@ impl ExtractionOrchestrator {
                 let result = size_exceeded(file_path, stat.size);
                 self.store_result(tally, file_path, &content, language, stat, result, total, emit)?;
             }
-            Prepared::Parsed { content, stat, language, result, script } => {
+            Prepared::Parsed { content, stat, language, result, table } => {
                 self.store_result(tally, file_path, &content, language, stat, result, total, emit)?;
-                if let Some(script) = script {
-                    self.scripts.borrow_mut().keep(file_path, *script);
+                if let Some(table) = table {
+                    self.tables.borrow_mut().keep(file_path, *table);
                 }
             }
         }

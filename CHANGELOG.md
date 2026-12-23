@@ -193,6 +193,22 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
   How it works and what it does not say is in
   `docs/design/typescript-types.md`. Re-index to pick this up.
+- Calls in Python go by types as well: annotations, what functions return, what
+  attributes are given, `isinstance` and the other tests, generics, protocols,
+  decorators, context managers, metaclasses, fixtures of pytest, and Python's own
+  library as far as values pass through it. No Python and no installed packages
+  are needed. Against Pyright's answers, for Linux and Windows (FastAPI: Linux):
+
+  | Published sources | Calls into the project | Found, v0.0.16 | Found now | Wrong, v0.0.16 | Wrong now |
+  |---|---:|---:|---:|---:|---:|
+  | Click, Flask, HTTPX, Requests, Rich | 9,591 | 93.3 % | 99.9 % | 74 | 1 |
+  | FastAPI | 7,897 | 66.0 % | 100 % | 5 | 0 |
+  | Django | 71,622 | 93.9 % | 99.999 % | 1,319 | 49 |
+
+  FastAPI and Django were measured after the reader was written. Of Django's 49,
+  42 are the classes in a table of serializers from which one is taken by name;
+  Pyright goes by the type written there. See `docs/design/python-types.md`.
+  Re-index to pick this up.
 - Indexing is faster. References are resolved by one worker for every 2,000 of
   them, up to one per physical core; below 100,000 references one worker did it
   all. Each file's assignments, brace depths and factory modules are read once

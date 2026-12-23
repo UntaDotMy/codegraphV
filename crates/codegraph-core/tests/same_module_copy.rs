@@ -120,10 +120,10 @@ fn a_match_of_the_caller_itself_stays_at_the_proximity_score() {
     // of which copy was meant.
     let dir = python_fixture();
     for module in ["rc2", "rcpro2"] {
-        write(dir.path(), &format!("{ROOT}/{module}/walk.py"), &["def walk(n):", "    return walk(n - 1)"]);
+        write(dir.path(), &format!("{ROOT}/{module}/Walk.kt"), &["package walks", "", "fun walk(n: Int): Int = walk(n - 1)"]);
     }
     let cg = index(&dir);
-    let walk = node(&cg, NodeKind::Function, "walk", &format!("{ROOT}/rcpro2/walk.py"));
+    let walk = node(&cg, NodeKind::Function, "walk", &format!("{ROOT}/rcpro2/Walk.kt"));
     assert_eq!(edges(&cg, &walk, EdgeKind::Calls), vec![(walk.id.clone(), 0.7)]);
 }
 
