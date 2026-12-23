@@ -1,0 +1,30 @@
+-- a.js --
+class Stack { push() { return this } }
+class Other { push() { return this } }
+/** @typedef {{ stack: Stack, others: Other[], make: () => Stack }} Holder */
+/**
+ * @param {Holder} holder what holds them
+ * @param {Map<string, Other>} byName the others by name
+ * @param {Stack | null} [maybe] one or none
+ */
+export function use(holder, byName, maybe) {
+  holder.stack.push() //> Stack::push
+  holder.others[0].push() //> Other::push
+  holder.make().push() //> Stack::push
+  byName.get("a").push() //> Other::push
+  for (const other of byName.values()) other.push() //> Other::push
+  if (maybe) maybe.push() //> Stack::push
+}
+/** @returns {Promise<Other[]>} all */
+async function all() { return [] }
+/** @type {Stack} */
+let held
+export async function wait() {
+  (await all()).map(one => one.push()) //> all Other::push
+  held.push() //> Stack::push
+  const cast = /** @type {Other} */ (globalThis.anything)
+  cast.push() //> Other::push
+}
+/** @template T @param {T} x @returns {T} */
+const same = x => x
+same(new Other()).push() //> same Other Other::push

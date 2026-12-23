@@ -2,7 +2,9 @@
 //! as the orchestrator calls it: the language's extractor, then the detected frameworks'
 //! extraction hooks (routes, middleware, …).
 
-use codegraph_extract::{extract_source, has_native_walker};
+use codegraph_extract::declared::Declared;
+use codegraph_extract::tsast::Ast;
+use codegraph_extract::{extract_source_with_script, has_native_walker};
 use codegraph_resolve::frameworks::{get_applicable_frameworks, FrameworkRef};
 use codegraph_resolve::resolver::to_db_reference;
 use codegraph_types::{ExtractionError, ExtractionResult, Language, Severity};
@@ -33,31 +35,37 @@ fn error_result(file_path: &str, message: String, code: &str) -> ExtractionResul
     }
 }
 
-/// The language's own extractor. A language without a walker is the TypeScript engine's "no
-/// parser for this language" case (`parser_error`), which every caller reads as "never parsed,
-/// store nothing".
-fn extract_language(file_path: &str, source: &str, language: Language) -> ExtractionResult {
+/// The language's own extractor. A language without a walker gives a `parser_error`, which every caller reads as "never parsed, store nothing".
+/// @param file_path: the file; @param source: its text; @param language: its language.
+fn extract_language(file_path: &str, source: &str, language: Language) -> (ExtractionResult, Option<Ast>) {
     let handled_without_walker = matches!(
         language,
         Language::Svelte | Language::Astro | Language::Vue | Language::Liquid | Language::Razor | Language::Xml | Language::Yaml | Language::Twig | Language::Properties
     ) || (language == Language::Pascal && matches!(codegraph_types::nodepath::extname(file_path).to_lowercase().as_str(), ".dfm" | ".fmx"));
     if !handled_without_walker && !has_native_walker(language) {
-        return error_result(file_path, format!("Failed to get parser for language: {}", language.as_str()), "parser_error");
+        return (error_result(file_path, format!("Failed to get parser for language: {}", language.as_str()), "parser_error"), None);
     }
-    let outcome = catch_unwind(AssertUnwindSafe(|| extract_source(file_path, source, language)));
+    let outcome = catch_unwind(AssertUnwindSafe(|| extract_source_with_script(file_path, source, language)));
     match outcome {
         Ok(Ok(result)) => result,
-        Ok(Err(message)) => error_result(file_path, message, "parse_error"),
-        Err(payload) => error_result(file_path, format!("Worker exited unexpectedly: {}", panic_message(payload.as_ref())), "parse_error"),
+        Ok(Err(message)) => (error_result(file_path, message, "parse_error"), None),
+        Err(payload) => (error_result(file_path, format!("Worker exited unexpectedly: {}", panic_message(payload.as_ref())), "parse_error"), None),
     }
 }
 
-/// Extract `source` (the content of `file_path`, project-relative) as `language`, then run the
-/// extraction hook of every applicable framework named in `framework_names`.
-/// `resolvers` is the registry (`all_framework_resolvers()`), built once per thread by the caller.
+/// Extracts a file, then runs the extraction hook of every applicable framework named. @param file_path: the file; @param source: its text; @param language: its language; @param framework_names: the frameworks the project uses; @param resolvers: `all_framework_resolvers()`, built once per thread by the caller.
 pub fn extract_from_source(file_path: &str, source: &str, language: Language, framework_names: &[String], resolvers: &[FrameworkRef]) -> ExtractionResult {
+    extract_with_script(file_path, source, language, framework_names, resolvers).0
+}
+
+/// [`extract_from_source`], with the table of a script the type checker reads the same way. @param file_path: the file; @param source: its text; @param language: its language;
+/// @param framework_names: the frameworks to run; @param resolvers: the registry.
+pub fn extract_with_script(file_path: &str, source: &str, language: Language, framework_names: &[String], resolvers: &[FrameworkRef]) -> (ExtractionResult, Option<Ast>) {
     let started = std::time::Instant::now();
-    let mut result = extract_language(file_path, source, language);
+    let (mut result, script) = extract_language(file_path, source, language);
+    if result.shape.is_empty() {
+        result.shape = Declared::new(result.nodes.iter(), source, language).rows();
+    }
 
     if !framework_names.is_empty() {
         let named: Vec<FrameworkRef> = resolvers.iter().filter(|r| framework_names.iter().any(|n| n == r.name())).cloned().collect();
@@ -82,7 +90,7 @@ pub fn extract_from_source(file_path: &str, source: &str, language: Language, fr
     if result.duration_ms == 0.0 {
         result.duration_ms = started.elapsed().as_secs_f64() * 1000.0;
     }
-    result
+    (result, script.filter(|_| codegraph_resolve::ts_types::check::reads_as(file_path, language)))
 }
 
 /// Did this extraction fail because the language's parser could not be loaded (#2335)? Such a file

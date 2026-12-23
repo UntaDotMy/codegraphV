@@ -1,0 +1,5 @@
+-- a.ts --
+class Kept { go() {} }
+const kept = new Kept() //> Kept
+kept.go() //> Kept::go
+function open( {

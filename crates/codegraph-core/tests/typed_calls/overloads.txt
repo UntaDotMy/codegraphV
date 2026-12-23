@@ -1,0 +1,24 @@
+-- a.ts --
+class Text { cut() {} }
+class List { cut() {} }
+export function read(x: string): Text
+export function read(x: string[]): List
+export function read(x: any): any { return x }
+read("a").cut() //> read Text::cut
+read(["a"]).cut() //> read List::cut
+interface Noted<Self> { note(x: {}): Self }
+export interface Klass<E extends ReadonlyArray<any>, R extends ReadonlyArray<any>> extends Noted<Klass<E, R>> { note(x: {}): Klass<E, R> }
+export interface Tuple<E extends ReadonlyArray<any>> extends Klass<E, []> { note(x: {}): Tuple<E> }
+export function Tuple<const E extends ReadonlyArray<any>, R extends ReadonlyArray<any>>(e: E, ...r: R): Klass<E, R>
+export function Tuple<E extends ReadonlyArray<any>>(...e: E): Tuple<E>
+export function Tuple(...args: ReadonlyArray<any>): any { return args }
+export function spread(xs: Array<string>) {
+  const to = Tuple(...xs) //> Tuple
+  return to.note({}) //> Tuple::note
+}
+class Shelf {
+  put(x: string): this
+  put(x: number): Text
+  put(x: any): any { return x }
+}
+new Shelf().put("a").put(1).cut() //> Shelf Shelf::put Text::cut

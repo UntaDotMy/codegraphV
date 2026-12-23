@@ -82,6 +82,27 @@ impl Tree {
     pub fn root_node(&self) -> Node<'_> {
         Node { inner: self.inner.root_node(), off: &self.offsets }
     }
+
+    /// Walk every node before its children: its depth, kind, whether it is named, its field, and its
+    /// source bytes. @param visit: called for each node; false leaves the node's children out.
+    pub fn visit(&self, visit: &mut dyn FnMut(usize, &'static str, bool, Option<&'static str>, usize, usize) -> bool) {
+        let mut cursor = self.inner.walk();
+        let mut depth = 0;
+        loop {
+            let node = cursor.node();
+            let (start, end) = (self.offsets.byte(node.start_byte()), self.offsets.byte(node.end_byte()));
+            if visit(depth, node.kind(), node.is_named(), cursor.field_name(), start, end) && cursor.goto_first_child() {
+                depth += 1;
+                continue;
+            }
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    return;
+                }
+                depth -= 1;
+            }
+        }
+    }
 }
 
 /// Parse `source` the way the wasm engine would see it. An erroring tree is refused

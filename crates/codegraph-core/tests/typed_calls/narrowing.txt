@@ -1,0 +1,75 @@
+-- a.ts --
+import * as Ops from "./ops"
+interface Left { readonly _tag: Ops.LEFT; run(x: number): string }
+interface Right { readonly _tag: Ops.RIGHT; run(x: number): string }
+interface Both { readonly _tag: Ops.BOTH; run(x: number): string }
+type State = Left | Right | Both
+const lift = (f: () => string) => f()
+export function parts(state: State) {
+  switch (state._tag) {
+    case Ops.LEFT: {
+      return lift(() => //> lift
+        state.run(1)) //> Left::run
+    }
+    case Ops.RIGHT:
+      return state.run(2) //> Right::run
+    default:
+      return state.run(3) //> Both::run
+  }
+}
+export function shared(state: State) {
+  switch (state._tag) {
+    case "Left":
+    case "Right":
+      return state.run(4) //> Left::run Right::run
+    case "Both":
+      return state.run(5) //> Both::run
+  }
+}
+export function falls(state: State) {
+  let out = ""
+  switch (state._tag) {
+    case "Left":
+      out += state.run(6) //> Left::run
+    case "Right":
+      out += state.run(7) //> Left::run Right::run
+      break
+    default:
+      out += state.run(8) //> Both::run
+  }
+  return out
+}
+class A { go() {} }
+class B { go() {} }
+export function truly(x: A | B, y: A | string) {
+  switch (true) {
+    case x instanceof A:
+      x.go() //> A::go
+      break
+    default:
+      x.go() //> B::go
+  }
+  switch (typeof y) {
+    case "string": return y.trim() //>
+    default: return y.go() //> A::go
+  }
+}
+export function tests(x: A | B | undefined, y: { kind: "a"; it: A } | { kind: "b"; it: B }) {
+  if (x instanceof A) x.go() //> A::go
+  else x?.go() //> B::go
+  if (y.kind === "a") return y.it.go() //> A::go
+  y.it.go() //> B::go
+}
+type Op = { _op: "sync"; run(): void } & Named | { _op: "async"; run(): void } & Other
+interface Named { name(): void }
+interface Other { name(): void }
+export function both(op: Op & { _op: "async" }) {
+  op.name() //> Other::name
+}
+-- ops.ts --
+export const LEFT = "Left" as const
+export type LEFT = typeof LEFT
+export const RIGHT = "Right" as const
+export type RIGHT = typeof RIGHT
+export const BOTH = "Both" as const
+export type BOTH = typeof BOTH

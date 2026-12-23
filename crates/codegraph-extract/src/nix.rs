@@ -32,6 +32,7 @@ struct Walker<'t> {
     stack: Vec<Scope>,
 }
 
+/// The tables of one file. @param file_path: the file; @param source: its text.
 pub fn extract(file_path: &str, source: &str) -> Result<EmitOut, String> {
     let grammar = crate::langs::grammar_for("nix").ok_or("no nix grammar")?;
     let t0 = std::time::Instant::now();
@@ -78,7 +79,7 @@ pub fn extract(file_path: &str, source: &str) -> Result<EmitOut, String> {
 
     let duration_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let meta = build_meta(&w.tables, w.arena.len(), NONE_STR, duration_ms);
-    Ok(EmitOut { meta, nodes: w.tables.nodes, edges: w.tables.edges, refs: w.tables.refs, arena: w.arena.into_vec() })
+    Ok(EmitOut { script: None, meta, nodes: w.tables.nodes, edges: w.tables.edges, refs: w.tables.refs, arena: w.arena.into_vec() })
 }
 
 fn named_children<'t>(node: Node<'t>) -> Vec<Node<'t>> {

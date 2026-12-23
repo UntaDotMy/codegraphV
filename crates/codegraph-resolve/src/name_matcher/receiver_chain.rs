@@ -40,8 +40,9 @@ use crate::types::{NodeRef, ResolvedBy, ResolvedRef, Tri, UnresolvedRef};
 use codegraph_jsre::{escape_regex, named_re, re, NamedRe, Re, NAME, WORD};
 use codegraph_types::{Language, Node, NodeKind};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 /// A binding given a value, by any assignment or update.
 static JS_REBOUND: LazyLock<NamedRe> = LazyLock::new(|| NamedRe::new(&format!(r"(?<![\w$.]){WORD}\b{JS_GAP}{JS_ASSIGN_OP}"), ""));
@@ -1158,13 +1159,119 @@ fn brace_depths(path: &str, lines: &[String], ctx: &Ctx) -> Rc<Vec<i32>> {
     let mut depth = 0i32;
     depths.push(depth);
     for line in lines {
-        depth += line.bytes().filter(|&b| b == b'{').count() as i32;
-        depth -= line.bytes().filter(|&b| b == b'}').count() as i32;
+        depth += line.bytes().map(brace).sum::<i32>();
         depths.push(depth);
     }
     let depths = Rc::new(depths);
     *memo.0.borrow_mut() = Some((path.to_string(), Rc::clone(&depths)));
     depths
+}
+
+/// The patterns that say in one line what a name is set to or bound by.
+struct Bindings {
+    /// `a = m.make(`: whether it is awaited, the receiver and the function called.
+    from_call: Arc<Re>,
+    /// Any other binding of the name (`a = other()`, `a = betaThing`, `a += x`): the nearest binding wins, so an untyped reassignment invalidates an older typed one.
+    rebound: Arc<Re>,
+    /// `for (const a of list)`, `for (const a of this.items)` and `for (const a of m.values())`.
+    for_of: Arc<Re>,
+    /// `list.map(a =>`, `list.forEach((a) =>` and `this.items.filter(a =>`.
+    callback: Arc<Re>,
+}
+
+impl Bindings {
+    /// @param name: the name.
+    fn of(name: &str) -> Bindings {
+        Bindings {
+            from_call: named_re!(
+                name,
+                format!(
+                    r"(?<![\w$.]){WORD}\b\s*=\s*(await\s+)?((?:[A-Za-z_$][\w$]*(?:\.[A-Za-z_$#][\w$]*)*\.)?)([A-Za-z_$][\w$]*)\s*(?:<[^;=(){{}}]*>)?\s*\("
+                )
+            ),
+            rebound: JS_REBOUND.with(name),
+            for_of: named_re!(
+                name,
+                format!(
+                    r"\bfor\s*\(\s*(?:const|let|var)\s+{WORD}\b[^)]*?\bof\s+([A-Za-z_$][\w$]*(?:\.[A-Za-z_$#][\w$]*)*)(\s*\(\s*\))?"
+                )
+            ),
+            callback: named_re!(
+                name,
+                format!(
+                    r"([A-Za-z_$][\w$]*(?:\.[A-Za-z_$#][\w$]*)*)\s*\.\s*(?:map|forEach|filter|find|findIndex|some|every|flatMap)\s*\(\s*\(?\s*{WORD}\b"
+                )
+            ),
+        }
+    }
+
+    /// Whether a line binds the name. @param line: the line.
+    fn is_in(&self, line: &str) -> bool {
+        self.rebound.is_match(line) || self.callback.is_match(line) || self.for_of.is_match(line) || self.from_call.is_match(line)
+    }
+}
+
+/// A file, and the lines that bind each name asked about in it.
+type FileBindings = (String, HashMap<String, Rc<Vec<usize>>>);
+
+/// Per context, the lines that bind each name asked about in the file asked about last: references come file by file, and most of a file's calls go to a few names.
+#[derive(Default)]
+struct BindingLines(RefCell<Option<FileBindings>>);
+
+/// The lines of a file that bind a name, in order. @param name: the name; @param bindings: its patterns; @param path: the file; @param lines: the file's lines; @param ctx: graph context.
+fn binding_lines(name: &str, bindings: &Bindings, path: &str, lines: &[String], ctx: &Ctx) -> Rc<Vec<usize>> {
+    let memo = ctx.memo::<BindingLines>();
+    if let Some(known) = memo.0.borrow().as_ref().filter(|(read, _)| read == path).and_then(|(_, names)| names.get(name)) {
+        return Rc::clone(known);
+    }
+    // @param line: a line of the file.
+    let binds = |line: &String| {
+        let trimmed = line.trim_start();
+        let is_comment = trimmed.starts_with("//") || trimmed.starts_with('*');
+        line.len() <= 10_000 && line.contains(name) && !is_comment && bindings.is_in(line)
+    };
+    let found: Rc<Vec<usize>> = Rc::new((0..lines.len()).filter(|&at| binds(&lines[at])).collect());
+    let mut slot = memo.0.borrow_mut();
+    if slot.as_ref().is_none_or(|(read, _)| read != path) {
+        *slot = Some((path.to_string(), HashMap::new()));
+    }
+    if let Some((_, names)) = slot.as_mut() {
+        names.insert(name.to_string(), Rc::clone(&found));
+    }
+    found
+}
+
+/// Lines longer than this are generated: what is asked of one at every call in it is read once.
+const LONG_LINE: usize = 1_000;
+
+/// A line of a file, and by byte offset how much deeper the text behind each brace is than the line's start.
+type BracedLine = (String, usize, Vec<(usize, i32)>);
+
+/// Per context, the braces of the long line asked about last.
+#[derive(Default)]
+struct LineBraces(RefCell<Option<BracedLine>>);
+
+/// How much deeper in braces a place in a line is than the line's start. @param path: file path; @param at: the line's index; @param line: the line; @param pos: a byte offset on a character boundary; @param ctx: graph context.
+fn depth_in_line(path: &str, at: usize, line: &str, pos: usize, ctx: &Ctx) -> i32 {
+    if line.len() <= LONG_LINE {
+        return line[..pos].bytes().map(brace).sum();
+    }
+    let memo = ctx.memo::<LineBraces>();
+    let mut slot = memo.0.borrow_mut();
+    if slot.as_ref().is_none_or(|(file, read, _)| *read != at || file != path) {
+        let mut depth = 0;
+        let braces = line.bytes().enumerate().filter(|(_, b)| brace(*b) != 0).map(|(i, b)| {
+            depth += brace(b);
+            (i, depth)
+        });
+        *slot = Some((path.to_string(), at, braces.collect()));
+    }
+    slot.as_ref().and_then(|(_, _, braces)| braces[..braces.partition_point(|(i, _)| *i < pos)].last()).map_or(0, |(_, depth)| *depth)
+}
+
+/// What a byte adds to the depth in braces. @param byte: the byte.
+fn brace(byte: u8) -> i32 {
+    i32::from(byte == b'{') - i32::from(byte == b'}')
 }
 
 /// The type of a TS/JS local set from a call result (`const a = m.make()`), a for-of element (`for (const a of list)`) or an array-callback element (`list.map(a => a.run())`), read from the nearest declaration above the call in its scope; proven outside values abstain.
@@ -1208,116 +1315,77 @@ fn ts_local_propagated_type(name: &str, r: &UnresolvedRef, ctx: &Ctx) -> Tri<Typ
         while pos > 0 && !line.is_char_boundary(pos) {
             pos -= 1;
         }
-        let upto = &line[..pos];
-        depths[idx] - start_depth + upto.matches('{').count() as i32 - upto.matches('}').count() as i32
+        depths[idx] - start_depth + depth_in_line(&r.file_path, idx, line, pos, ctx)
     };
     let call_depth = depth_at_pos(call_idx, r.column as usize);
-    let from_call = named_re!(
-        name,
-        format!(
-            r"(?<![\w$.]){WORD}\b\s*=\s*(await\s+)?((?:[A-Za-z_$][\w$]*(?:\.[A-Za-z_$#][\w$]*)*\.)?)([A-Za-z_$][\w$]*)\s*(?:<[^;=(){{}}]*>)?\s*\("
-        )
-    );
-    // Any other binding of the name (`a = other()`, `a = betaThing`,
-    // `a += x`, a parameter or destructuring): the nearest binding
-    // wins, so an untyped reassignment invalidates an older typed one.
-    let rebind = JS_REBOUND.with(name);
-    // `for (const a of list)` / `for (const a of this.items)` /
-    // `for (const a of m.values())`
-    let for_of = named_re!(
-        name,
-        format!(
-            r"\bfor\s*\(\s*(?:const|let|var)\s+{WORD}\b[^)]*?\bof\s+([A-Za-z_$][\w$]*(?:\.[A-Za-z_$#][\w$]*)*)(\s*\(\s*\))?"
-        )
-    );
-    // `list.map(a =>` / `list.forEach((a) =>` / `this.items.filter(a =>`
-    let callback = named_re!(
-        name,
-        format!(
-            r"([A-Za-z_$][\w$]*(?:\.[A-Za-z_$#][\w$]*)*)\s*\.\s*(?:map|forEach|filter|find|findIndex|some|every|flatMap)\s*\(\s*\(?\s*{WORD}\b"
-        )
-    );
-    let mut i = call_idx as i64;
-    while i >= start_idx as i64 {
-        let idx = i as usize;
+    let bindings = Bindings::of(name);
+    let bound = binding_lines(name, &bindings, &r.file_path, &lines, ctx);
+    for &idx in bound.iter().rev().filter(|&&idx| idx <= call_idx).take_while(|&&idx| idx >= start_idx) {
         let line = &lines[idx];
-        let trimmed = line.trim_start();
-        let comment = trimmed.starts_with("//") || trimmed.starts_with('*');
-        if line.len() <= 10_000 && line.contains(name) && !comment {
-            let decl_depth = depths[idx] - start_depth;
-            // A for-of / callback binding only reaches calls in its
-            // body: same line, or a deeper block. After the loop or
-            // callback it must not leak to an outer namesake.
-            let body_reaches = idx == call_idx || decl_depth < call_depth;
-            if let Some(m) = for_of.captures(line) {
-                if body_reaches {
-                    let iterable = m.text(1).unwrap_or("");
-                    if m.text(2).is_some() {
-                        // `m.values()` / `m.keys()`: the call result is
-                        // the element sequence itself.
-                        let (recv, inner) = match iterable.rfind('.') {
-                            Some(dot) => (&iterable[..dot], &iterable[dot + 1..]),
-                            None => ("", iterable),
-                        };
-                        if let Some(t) = call_result_type(recv, inner, r, ctx) {
-                            return Tri::Value(element_typed(&t).unwrap_or(t));
-                        }
-                    } else if let Some(t) = expr_type(iterable, r, ctx) {
-                        if let Some(elem) = element_typed(&t) {
-                            return Tri::Value(elem);
-                        }
+        let decl_depth = depths[idx] - start_depth;
+        let body_reaches = idx == call_idx || decl_depth < call_depth;
+        if let Some(m) = bindings.for_of.captures(line) {
+            if body_reaches {
+                let iterable = m.text(1).unwrap_or("");
+                if m.text(2).is_some() {
+                    let (recv, inner) = match iterable.rfind('.') {
+                        Some(dot) => (&iterable[..dot], &iterable[dot + 1..]),
+                        None => ("", iterable),
+                    };
+                    if let Some(t) = call_result_type(recv, inner, r, ctx) {
+                        return Tri::Value(element_typed(&t).unwrap_or(t));
+                    }
+                } else if let Some(t) = expr_type(iterable, r, ctx) {
+                    if let Some(elem) = element_typed(&t) {
+                        return Tri::Value(elem);
                     }
                 }
-            }
-            if let Some(m) = callback.captures(line) {
-                if body_reaches {
-                    if let Some(t) = expr_type(m.text(1).unwrap_or(""), r, ctx) {
-                        if let Some(elem) = element_typed(&t) {
-                            return Tri::Value(elem);
-                        }
-                    }
-                }
-            }
-            if let Some(m) = from_call.captures(line) {
-                let match_depth = depth_at_pos(idx, m.get(0).map(|g| g.start()).unwrap_or(0));
-                if match_depth <= call_depth {
-                    let awaited = m.text(1).is_some();
-                    let recv = m.text(2).unwrap_or("").trim_end_matches('.');
-                    let inner = m.text(3).unwrap_or("");
-                    if inner != "new" {
-                        if let Some(t) = call_result_type(recv, inner, r, ctx) {
-                            // `const a = await getAlpha()` unwraps
-                            // Promise<Alpha>; a bare Promise value does
-                            // not hand out its element.
-                            if awaited {
-                                if let Some(elem) = promise_element(&t) {
-                                    return Tri::Value(elem);
-                                }
-                            }
-                            return Tri::Value(t);
-                        }
-                    }
-                    let binding_before_call = idx != call_idx
-                        || m.get(0).map(|g| g.start()).unwrap_or(usize::MAX)
-                            < r.column as usize;
-                    if binding_before_call {
-                        if outside_call(recv, inner, line, r, ctx) {
-                            return Tri::Null;
-                        }
-                        return Tri::Undefined;
-                    }
-                }
-            } else if decl_depth <= call_depth && idx != call_idx && rebind.is_match(line) {
-                if let Some(m) = named_re!(name, format!(r"(?<![\w$.]){WORD}\b\s*=\s*([A-Za-z_$][\w$]*)\s*\.?\s*$")).captures(line.trim()) {
-                    let head = m.text(1).unwrap_or("");
-                    if outside_call(head, "", line, r, ctx) {
-                        return Tri::Null;
-                    }
-                }
-                return Tri::Undefined;
             }
         }
-        i -= 1;
+        if let Some(m) = bindings.callback.captures(line) {
+            if body_reaches {
+                if let Some(t) = expr_type(m.text(1).unwrap_or(""), r, ctx) {
+                    if let Some(elem) = element_typed(&t) {
+                        return Tri::Value(elem);
+                    }
+                }
+            }
+        }
+        if let Some(m) = bindings.from_call.captures(line) {
+            let match_depth = depth_at_pos(idx, m.get(0).map(|g| g.start()).unwrap_or(0));
+            if match_depth <= call_depth {
+                let awaited = m.text(1).is_some();
+                let recv = m.text(2).unwrap_or("").trim_end_matches('.');
+                let inner = m.text(3).unwrap_or("");
+                if inner != "new" {
+                    if let Some(t) = call_result_type(recv, inner, r, ctx) {
+                        if awaited {
+                            if let Some(elem) = promise_element(&t) {
+                                return Tri::Value(elem);
+                            }
+                        }
+                        return Tri::Value(t);
+                    }
+                }
+                let binding_before_call = idx != call_idx
+                    || m.get(0).map(|g| g.start()).unwrap_or(usize::MAX)
+                        < r.column as usize;
+                if binding_before_call {
+                    if outside_call(recv, inner, line, r, ctx) {
+                        return Tri::Null;
+                    }
+                    return Tri::Undefined;
+                }
+            }
+        } else if decl_depth <= call_depth && idx != call_idx && bindings.rebound.is_match(line) {
+            if let Some(m) = named_re!(name, format!(r"(?<![\w$.]){WORD}\b\s*=\s*([A-Za-z_$][\w$]*)\s*\.?\s*$")).captures(line.trim()) {
+                let head = m.text(1).unwrap_or("");
+                if outside_call(head, "", line, r, ctx) {
+                    return Tri::Null;
+                }
+            }
+            return Tri::Undefined;
+        }
     }
     Tri::Undefined
 }

@@ -187,7 +187,7 @@ export const multiline: OnScene =
 }
 
 #[test]
-fn ambiguous_any_unknown_shadowed_parameters_abstain() {
+fn a_parameter_is_what_its_function_type_says_and_any_says_nothing() {
     let fx = index(&[
         ("package.json", "{\"name\":\"app\",\"dependencies\":{\"some-ui\":\"^1.0.0\"}}"),
         ("src/scene.ts", SCENE),
@@ -288,20 +288,18 @@ export const missing: OnScene = (x) => {
         ),
     ]);
     let mut c = Checks::default();
+    c.is("either", fx.callees("either"), &["App::mutateElement", "Scene::mutateElement"]);
+    for case in ["nested", "named", "rest", "afterRest", "callable"] {
+        c.is(case, fx.callees(case), &["Scene::mutateElement"]);
+    }
     for case in [
-        "either",
         "anyFn",
         "unknownFn",
         "many",
         "generic",
         "parameter",
         "parameterProperty",
-        "nested",
-        "named",
-        "rest",
-        "afterRest",
         "two",
-        "callable",
         "beyond",
         "outside",
         "untyped",
@@ -309,7 +307,7 @@ export const missing: OnScene = (x) => {
     ] {
         c.is(case, fx.callees(case), &[]);
     }
-    c.is("reassigned", fx.callees("reassigned"), &["other"]);
+    c.is("a parameter keeps its type when any is put in it", fx.callees("reassigned"), &["Scene::mutateElement", "other"]);
     c.is("shadowed", fx.callees("shadowed"), &["other"]);
     c.finish();
 }
@@ -372,10 +370,12 @@ fn tsx_by_name_fallback_sees_ts_methods() {
         ),
     ]);
     assert_eq!(fx.callees("named"), vec!["Scene::mutateElement"]);
-    for name in ["unnamed", "either"] {
-        assert_eq!(fx.callees(name), Vec::<String>::new(), "{name}");
-    }
-    for name in ["reassigned", "shadowed"] {
-        assert_eq!(fx.callees(name), vec!["other"], "{name}");
+    for (name, reached) in [
+        ("unnamed", &[][..]),
+        ("either", &["App::mutateElement", "Scene::mutateElement"]),
+        ("reassigned", &["Scene::mutateElement", "other"]),
+        ("shadowed", &["other"]),
+    ] {
+        assert_eq!(fx.callees(name), reached, "{name}");
     }
 }

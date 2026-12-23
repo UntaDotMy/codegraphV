@@ -13,13 +13,14 @@ use crate::import_resolver::{
 use crate::module_importers::MovedDefault;
 use crate::name_matcher::python_attr_ref_resolves;
 use crate::resurrect_ref::resurrect_ref_from_dropped_edge;
-use crate::types::UnresolvedRef;
+use crate::types::{ResolvedRef, UnresolvedRef};
 use crate::workspace_packages::{load_workspace_packages, workspace_fingerprint, workspace_package_dir_of};
+use codegraph_db::parameter_flow_queries::{is_flow_edge, is_flow_row};
 use codegraph_db::sync_queries::ResolutionEdge;
 use codegraph_db::Result as DbResult;
 use codegraph_jsre::re;
 use codegraph_text::strip_comments_for_regex;
-use codegraph_types::{Edge, EdgeKind, Language, Node, NodeKind, UnresolvedReference};
+use codegraph_types::{Edge, EdgeKind, Language, Node, NodeKind, ReferenceKind, UnresolvedReference};
 use indexmap::{IndexMap, IndexSet};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -34,6 +35,28 @@ struct DefaultReader {
     edge_id: i64,
     source_file_path: String,
     source_language: Language,
+}
+
+/// How many files' references are asked about at once.
+const ASKED_FILES: usize = 500;
+
+/// What tells one reference from another: where it is written, its name and its kind.
+type Asked = (String, String, ReferenceKind, u32, u32);
+
+/// @param r: the reference.
+fn asked(r: &UnresolvedRef) -> Asked {
+    (r.from_node_id.clone(), r.reference_name.clone(), r.reference_kind, r.line, r.column)
+}
+
+/// The references a sync has to resolve again (see [`ReferenceResolver::references_answered_anew`]).
+#[derive(Default)]
+pub struct Moved {
+    /// The edges of those that were bound.
+    pub edges: Vec<ResolutionEdge>,
+    /// The rows of those that had failed.
+    pub failed: Vec<i64>,
+    /// How many references were asked about.
+    pub asked: usize,
 }
 
 /// `fromNodeId\0referenceName`: one answer per (calling symbol, name).
@@ -144,7 +167,6 @@ impl ReferenceResolver {
             }
         }
 
-        // file → attr → callee names
         let mut callees: HashMap<String, HashMap<String, HashSet<String>>> = HashMap::new();
         let mut assigned_callees = |file: &str, attr: &str| -> HashSet<String> {
             let by_attr = callees.entry(file.to_string()).or_insert_with(|| {
@@ -182,6 +204,75 @@ impl ReferenceResolver {
             }
         }
         Ok(if distinct(&kept) <= ceiling { Some(resolvable(load(&kept)?)) } else { None })
+    }
+
+    /// The references whose answer moved with the names a sync changed: their edges and the rows of the failed ones. Each that could read one of the names is asked again, and nothing is written; what the parameter-flow pass settled stays, for that pass runs last and decides it anew.
+    /// @param moved: hashes of the names; @param touched: the files the sync touched and those that imported one of them, or nothing if any file can see their names.
+    pub fn references_answered_anew(&self, moved: &HashSet<u64>, touched: Option<Vec<String>>) -> DbResult<Moved> {
+        let reach = touched.map(|touched| self.importing(touched)).transpose()?;
+        let readers = crate::moved::Readers::new(&self.ctx, self.store.get_file_languages()?, moved, &reach);
+        let mut found = Moved::default();
+        for files in readers.files().chunks(ASKED_FILES) {
+            // @param kind: what a reference stands for.
+            let is_asked = |kind: EdgeKind| !matches!(kind, EdgeKind::Imports | EdgeKind::Exports | EdgeKind::Extends | EdgeKind::Implements);
+            let mut bound: IndexMap<Asked, Vec<ResolutionEdge>> = IndexMap::new();
+            for edge in self.store.get_resolution_edges_from_files(None, files)? {
+                if !is_asked(edge.edge.kind) || is_flow_edge(edge.edge.metadata.as_ref()) || !readers.reads(&edge.source_file_path, edge.edge.line.unwrap_or(0)) {
+                    continue;
+                }
+                if let Some(r) = resurrect_ref_from_dropped_edge(&edge.edge, &edge.source_file_path, edge.source_language) {
+                    bound.entry(asked(&r)).or_default().push(edge);
+                }
+            }
+            let mut refs: Vec<UnresolvedReference> = bound
+                .values()
+                .filter_map(|edges| edges.first())
+                .filter_map(|e| resurrect_ref_from_dropped_edge(&e.edge, &e.source_file_path, e.source_language))
+                .map(|r| to_db_reference(&r))
+                .collect();
+            refs.extend(self.store.get_failed_references_by_files(files)?.into_iter().filter(|r| !is_flow_row(r.candidates.as_deref())).filter(|r| {
+                let ReferenceKind::Edge(kind) = r.reference_kind else { return true };
+                is_asked(kind) && r.file_path.as_ref().is_some_and(|path| readers.reads(path, r.line))
+            }));
+            refs.sort_by(|a, b| (&a.file_path, a.line, a.column).cmp(&(&b.file_path, b.line, b.column)));
+            found.asked += refs.len();
+            for hit in self.answers(refs)? {
+                let edges = self.create_edges(std::slice::from_ref(&hit));
+                let Some(before) = bound.get_mut(&asked(&hit.original)) else {
+                    found.failed.extend(hit.original.row_id);
+                    continue;
+                };
+                // @param a: an edge; @param b: another.
+                let is_same = |a: &Edge, b: &Edge| (&a.target, a.kind, &a.metadata) == (&b.target, b.kind, &b.metadata);
+                if edges.len() == before.len() && edges.iter().all(|edge| before.iter().any(|b| is_same(edge, &b.edge))) {
+                    before.clear();
+                }
+            }
+            found.edges.extend(bound.into_values().flatten());
+        }
+        Ok(found)
+    }
+
+    /// Some files, and those that import one of them over any number of others. @param files: the files.
+    fn importing(&self, files: Vec<String>) -> DbResult<HashSet<String>> {
+        let mut found: HashSet<String> = files.iter().cloned().collect();
+        let mut fresh = files;
+        while !fresh.is_empty() {
+            fresh = self.store.get_importing_files(&fresh)?.into_iter().filter(|path| found.insert(path.clone())).collect();
+        }
+        Ok(found)
+    }
+
+    /// What some references resolve to now, the deferred ones included. @param refs: the references, by file.
+    fn answers(&self, refs: Vec<UnresolvedReference>) -> DbResult<Vec<ResolvedRef>> {
+        let result = self.resolve_on_pool(refs)?;
+        let chained = std::mem::take(&mut *self.deferred_chain_refs.borrow_mut());
+        let members = std::mem::take(&mut *self.deferred_this_member_refs.borrow_mut());
+        self.deferred_row_ids.borrow_mut().clear();
+        let mut resolved = result.resolved;
+        resolved.extend(self.chained_answers(&chained));
+        resolved.extend(self.inherited_member_answers(&members));
+        Ok(resolved)
     }
 
     /// Replace synthesis only after every base-resolution pass has finished: drop what the

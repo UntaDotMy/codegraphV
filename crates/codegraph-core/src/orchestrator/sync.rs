@@ -13,6 +13,7 @@ use crate::extract::has_grammar_load_failure;
 use codegraph_extract::languages::is_source_file;
 use codegraph_extract::scan::config::load_extension_overrides;
 use codegraph_extract::scan::scan_directory;
+use codegraph_extract::shape;
 use codegraph_resolve::module_importers::{reopen_references_through_removed_files, ChangedFile, ImportReader};
 use codegraph_resolve::resurrect_ref::resurrect_ref_from_dropped_edge;
 use codegraph_resolve::resolver::to_db_reference;
@@ -32,11 +33,14 @@ struct Reconcile {
     pairs_before: IndexSet<String>,
     removed_file_paths: Vec<String>,
     files_removed: usize,
+    /// What types were read from in the removed and edited files, before.
+    shapes_before: Vec<(String, Vec<u8>)>,
+    importers_before: Vec<String>,
 }
 
 impl ExtractionOrchestrator {
-    /// Delete a tracked file the sync found gone, first resurrecting the references other files
-    /// made INTO it.
+    /// Delete a tracked file the sync found gone, first resurrecting the references other files made INTO it.
+    /// @param tracked: the file; @param state: what the sync found so far; @param on_file_change: told of the file.
     fn remove_tracked(&self, tracked: &FileRecord, state: &mut Reconcile, on_file_change: &mut Option<FileChangeFn<'_>>) -> Result<()> {
         // Before the cascade deletes them, resurrect incoming cross-file resolution edges as their
         // original refs (#1240 removal case): the callers live in files this sync will NOT revisit,
@@ -54,29 +58,21 @@ impl ExtractionOrchestrator {
                 .map(|r| to_db_reference(&r))
                 .collect();
             if !resurrected.is_empty() {
-                self.store.insert_unresolved_refs_batch(&resurrected)?;
+                self.store.insert_reopened_refs(&resurrected)?;
             }
         }
         if let Some(cb) = on_file_change.as_deref_mut() {
             cb(&tracked.path, None);
         }
+        state.shapes_before.push((tracked.path.clone(), self.store.get_file_shape(&tracked.path)?));
+        state.importers_before.extend(self.store.get_importing_files(std::slice::from_ref(&tracked.path))?);
         self.store.delete_file(&tracked.path)?;
         state.removed_file_paths.push(tracked.path.clone());
         state.files_removed += 1;
         Ok(())
     }
 
-    /// Sync the index with the current file state.
-    ///
-    /// `scoped_paths` is the watcher fast path: the exact project-relative paths the OS reported as
-    /// changed. When provided, reconciliation runs over ONLY these paths — per-path logic identical
-    /// to the full walk (stat pre-filter, hash confirm, the #1240 removal/resurrection flow) —
-    /// skipping the O(repo) scan and tracked-load. Callers must pass `None` whenever the change set
-    /// is not exactly known (directory removals, event overflow): the full scan-diff remains the
-    /// ground truth those cases need (#1285).
-    ///
-    /// `backpressure` is the writer-side WAL pressure valve (#1539), called after every changed
-    /// file is stored, when no extraction transaction is open.
+    /// Brings the index to the state of the files. @param on_progress: told of the progress; @param scoped_paths: exactly the files that changed, which are then the only ones looked at, or `None` to compare the whole project whenever that is not known (a removed folder, an event overflow); @param backpressure: called after each stored file, when no transaction is open; @param on_file_change: told of each changed file.
     pub fn sync(&self, mut on_progress: Option<ProgressFn<'_>>, scoped_paths: Option<&[String]>, backpressure: Option<&dyn Fn()>, mut on_file_change: Option<FileChangeFn<'_>>) -> Result<SyncResult> {
         let start = Instant::now();
         let root = Path::new(&self.root_dir);
@@ -273,6 +269,10 @@ impl ExtractionOrchestrator {
         // so this is the last point the pre-edit definition set is readable (CG-33).
         if !files_to_index.is_empty() {
             state.pairs_before.extend(self.store.get_node_name_pairs_by_files(&files_to_index)?);
+            for file_path in &files_to_index {
+                state.shapes_before.push((file_path.clone(), self.store.get_file_shape(file_path)?));
+            }
+            state.importers_before.extend(self.store.get_importing_files(&files_to_index)?);
         }
 
         // The frameworks every file below is extracted with, current (#2516).
@@ -348,8 +348,19 @@ impl ExtractionOrchestrator {
             }
         }
 
+        let mut moved_names = HashSet::new();
+        let mut moved_globals = false;
+        for (file_path, before) in &state.shapes_before {
+            let after = self.store.get_file_shape(file_path)?;
+            moved_names.extend(shape::changed(before, &after));
+            moved_globals |= shape::is_global(before) || shape::is_global(&after);
+        }
+
         let non_empty = |v: Vec<String>| if v.is_empty() { None } else { Some(v) };
         Ok(SyncResult {
+            moved_names,
+            importers_before: state.importers_before,
+            moved_globals,
             re_exports_changed_file_paths: non_empty(re_exports_changed),
             files_checked,
             files_added,

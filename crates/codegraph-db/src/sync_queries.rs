@@ -12,7 +12,7 @@ use crate::rows::{edge_from_row, ref_from_row, REF_COLS};
 use crate::store::{Store, SQLITE_PARAM_CHUNK_SIZE};
 use codegraph_types::{Edge, IndexMap, Language, NodeKind, UnresolvedReference};
 use rusqlite::types::Value;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 /// How an import names a folder only through where it is written: `.`, or a folder up to
 /// twelve levels above (`..`, `../..`, with or without the trailing `/`).
@@ -202,6 +202,80 @@ impl Store {
             stmt.execute(rusqlite::params_from_iter(chunk.iter()))?;
         }
         Ok(())
+    }
+
+
+    /// Keep what types are read from in a file. @param file_path: an indexed file; @param shape: its rows (`codegraph_extract::shape`).
+    pub fn set_file_shape(&self, file_path: &str, shape: &[u8]) -> Result<()> {
+        let mut stmt = self.conn().prepare_cached("INSERT OR REPLACE INTO file_shapes(file_path, shape) VALUES (?, ?)")?;
+        stmt.execute(rusqlite::params![file_path, shape])?;
+        Ok(())
+    }
+
+    /// What [`Store::set_file_shape`] kept for a file; empty when it kept nothing. @param file_path: the file.
+    pub fn get_file_shape(&self, file_path: &str) -> Result<Vec<u8>> {
+        use rusqlite::OptionalExtension;
+        let mut stmt = self.conn().prepare_cached("SELECT shape FROM file_shapes WHERE file_path = ?")?;
+        Ok(stmt.query_row([file_path], |r| r.get(0)).optional()?.unwrap_or_default())
+    }
+
+    /// What [`Store::set_file_shape`] kept for each file of some languages, by path. @param languages: the languages.
+    pub fn get_file_shapes(&self, languages: &[Language]) -> Result<Vec<(String, Vec<u8>)>> {
+        let mut stmt = self.conn().prepare(&format!(
+            "SELECT s.file_path, s.shape FROM file_shapes s JOIN files f ON f.path = s.file_path WHERE f.language IN ({}) ORDER BY s.file_path",
+            placeholders(languages.len())
+        ))?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(languages.iter().map(|l| l.as_str())), |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// The failed references written in some files, in row order. @param file_paths: the files.
+    pub fn get_failed_references_by_files(&self, file_paths: &[String]) -> Result<Vec<UnresolvedReference>> {
+        let mut out = Vec::new();
+        for chunk in file_paths.chunks(SQLITE_PARAM_CHUNK_SIZE) {
+            out.extend(self.query_references(
+                &format!("SELECT {REF_COLS} FROM unresolved_refs WHERE status = 'failed' AND file_path IN ({})", placeholders(chunk.len())),
+                chunk.iter().map(|s| text(s)).collect(),
+            )?);
+        }
+        out.sort_by_key(|r| r.row_id);
+        Ok(out)
+    }
+
+    /// The files that import something of some files, each once. @param file_paths: the files.
+    pub fn get_importing_files(&self, file_paths: &[String]) -> Result<Vec<String>> {
+        let mut found = BTreeSet::new();
+        for chunk in file_paths.chunks(SQLITE_PARAM_CHUNK_SIZE) {
+            let mut stmt = self.conn().prepare(&format!(
+                "SELECT DISTINCT src.file_path FROM nodes tgt JOIN edges e ON e.target = tgt.id AND e.kind = 'imports'
+                   JOIN nodes src ON src.id = e.source WHERE tgt.file_path IN ({})",
+                placeholders(chunk.len())
+            ))?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(chunk), |r| r.get::<_, String>(0))?;
+            for path in rows {
+                found.insert(path?);
+            }
+        }
+        Ok(found.into_iter().collect())
+    }
+
+    /// Every indexed file with its language.
+    pub fn get_file_languages(&self) -> Result<Vec<(String, Language)>> {
+        let mut stmt = self.conn().prepare("SELECT path, language FROM files ORDER BY path")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows.into_iter().filter_map(|(path, language)| Language::parse(&language).map(|language| (path, language))).collect())
+    }
+
+    /// Put failed references back to pending. @param row_ids: their rows.
+    pub fn requeue_failed_references(&self, row_ids: &[i64]) -> Result<usize> {
+        let mut changed = 0;
+        for chunk in row_ids.chunks(SQLITE_PARAM_CHUNK_SIZE) {
+            changed += self.conn().execute(
+                &format!("UPDATE unresolved_refs SET status = 'pending' WHERE status = 'failed' AND id IN ({})", placeholders(chunk.len())),
+                rusqlite::params_from_iter(chunk.iter()),
+            )?;
+        }
+        Ok(changed)
     }
 
     // -- Failed references ---------------------------------------------------------------------
@@ -741,11 +815,11 @@ impl Store {
         )
     }
 
-    /// Full rows for resolution edges by id, loaded edge-first.
-    fn load_resolution_edges(&self, language: Language, ids: &[i64]) -> Result<Vec<ResolutionEdge>> {
+    /// Full rows for resolution edges by id, loaded edge-first. @param language: the language of the node they leave, or any; @param ids: the edges.
+    fn load_resolution_edges(&self, language: Option<Language>, ids: &[i64]) -> Result<Vec<ResolutionEdge>> {
         let mut out = Vec::new();
         for chunk in ids.chunks(SQLITE_PARAM_CHUNK_SIZE) {
-            let params: Vec<Value> = chunk.iter().map(|i| Value::Integer(*i)).chain(std::iter::once(text(language.as_str()))).collect();
+            let params: Vec<Value> = chunk.iter().map(|i| Value::Integer(*i)).chain(std::iter::once(language.map_or(Value::Null, |l| text(l.as_str())))).collect();
             out.extend(self.query_resolution_edges(
                 &format!(
                     "SELECT {RES_EDGE_COLS}
@@ -753,7 +827,7 @@ impl Store {
              CROSS JOIN nodes src ON src.id = e.source
              CROSS JOIN nodes tgt ON tgt.id = e.target
             WHERE e.id IN ({})
-              AND src.language = ?
+              AND src.language = IFNULL(?, src.language)
               AND e.kind != 'contains'
               AND (e.provenance IS NULL OR e.provenance != 'heuristic')",
                     placeholders(chunk.len())
@@ -765,8 +839,8 @@ impl Store {
         Ok(out)
     }
 
-    /// Resolution edges leaving a `language` node whose TARGET is in one of `target_files`, or
-    /// whose SOURCE is under one of `source_dirs`.
+    /// Resolution edges leaving a `language` node whose TARGET is in one of `target_files`, or whose SOURCE is under one of `source_dirs`.
+    /// @param language: the language; @param target_files: files; @param source_dirs: folders; @param import_node_segments: names of modules, by which an import counts that could not be placed and is bound to its own node.
     pub fn get_resolution_edges_touching_files(
         &self,
         language: Language,
@@ -818,11 +892,11 @@ impl Store {
             ids_where("target", &ids, &mut candidates)?;
         }
         let ids: Vec<i64> = candidates.into_keys().collect();
-        self.load_resolution_edges(language, &ids)
+        self.load_resolution_edges(Some(language), &ids)
     }
 
-    /// Resolution edges leaving any node of `files`.
-    pub fn get_resolution_edges_from_files(&self, language: Language, files: &[String]) -> Result<Vec<ResolutionEdge>> {
+    /// Resolution edges leaving any node of `files`, of one language or of every one. @param language: the language, or every one; @param files: the files.
+    pub fn get_resolution_edges_from_files(&self, language: Option<Language>, files: &[String]) -> Result<Vec<ResolutionEdge>> {
         let mut ids: Vec<i64> = Vec::new();
         for chunk in files.chunks(SQLITE_PARAM_CHUNK_SIZE) {
             let mut stmt = self.conn().prepare(&format!(
@@ -940,9 +1014,9 @@ impl Store {
     }
 
     /// The module edges (`imports` edges into a file node) into any file under the folder `dir`
-    /// (project-relative, no trailing slash): where an import of a package by its name can land.
+    /// (project-relative, no trailing slash): where an import of a package by its name can land. @param dir: the folder, `""` for the project's.
     pub fn get_module_imports_under(&self, dir: &str) -> Result<Vec<ResolutionEdge>> {
-        // `dir/` up to `dir0` ('0' is the byte after '/').
+        let (from, to) = if dir.is_empty() { (String::new(), "\u{10ffff}".to_string()) } else { (format!("{dir}/"), format!("{dir}0")) };
         self.query_resolution_edges(
             &format!(
                 "SELECT {RES_EDGE_COLS}, tgt.file_path
@@ -951,7 +1025,7 @@ impl Store {
            JOIN nodes src ON src.id = e.source
           WHERE tgt.kind = 'file' AND tgt.file_path >= ? AND tgt.file_path < ?"
             ),
-            vec![text(&format!("{dir}/")), text(&format!("{dir}0"))],
+            vec![text(&from), text(&to)],
             Some(10),
         )
     }
@@ -1030,11 +1104,11 @@ impl Store {
         })
     }
 
-    /// Replace resolution edges with their original unresolved references as one transaction.
+    /// Replace resolution edges with their original unresolved references as one transaction. @param edge_ids: the edges; @param refs: the references they were made from.
     pub fn replace_resolution_edges_with_unresolved_refs(&self, edge_ids: &[i64], refs: &[UnresolvedReference]) -> Result<usize> {
         self.transaction(|| {
             let changed = self.delete_edges_by_ids(edge_ids)?;
-            self.insert_unresolved_refs_batch(refs)?;
+            self.insert_reopened_refs(refs)?;
             Ok(changed)
         })
     }
@@ -1148,29 +1222,28 @@ impl Store {
         Ok(names.into_keys().collect())
     }
 
-    /// Distinct `file\0name` pairs defined by the given files, in first-seen order — the shape
-    /// sync's definition delta needs (CG-33). NUL-joined: a path or a symbol name can contain a
-    /// space, never a NUL. Keyed by file so a name that moves between two changed files is one
-    /// removal plus one addition instead of cancelling out. A Python name a file defines more
-    /// than once (`typing.overload` stubs and the def below them) also counts its defs, behind a
-    /// `\u{1}` in the file's half: adding or removing the implementation moves every call to the
-    /// name (upstream #2963) while the set of names stays the same.
+    /// Distinct `file\0name` pairs defined by the given files, in first-seen order: keyed by file, so that a name which moves between two changed files is one removal plus one addition; joined by NUL, which no path or name contains.
+    /// A Python name defined more than once also counts its definitions, behind a `\u{1}` in the file's half, since adding or removing the one below the `typing.overload` stubs moves every call to it; whether others may see the name stands behind a `\u{2}`. @param file_paths: the files.
     pub fn get_node_name_pairs_by_files(&self, file_paths: &[String]) -> Result<Vec<String>> {
         let mut pairs: IndexMap<String, ()> = IndexMap::new();
         for chunk in file_paths.chunks(SQLITE_PARAM_CHUNK_SIZE) {
             let mut stmt = self
                 .conn()
                 .prepare(&format!(
-                    "SELECT file_path, name, SUM(language = 'python' AND kind IN ('function', 'method')) AS python_defs \
+                    "SELECT file_path, name, SUM(language = 'python' AND kind IN ('function', 'method')) AS python_defs, \
+                     MAX(is_exported) AS exported \
                      FROM nodes WHERE file_path IN ({}) GROUP BY file_path, name",
                     placeholders(chunk.len())
                 ))?;
             let rows = stmt
                 .query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, Option<bool>>(3)?))
                 })?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
-            for (file_path, name, python_defs) in rows {
+            for (mut file_path, name, python_defs, is_exported) in rows {
+                if is_exported == Some(true) {
+                    file_path.push('\u{2}');
+                }
                 if python_defs > 1 {
                     pairs.insert(format!("{file_path}\u{1}{python_defs}\0{name}"), ());
                 } else {

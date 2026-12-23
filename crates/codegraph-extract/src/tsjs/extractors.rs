@@ -26,6 +26,7 @@ pub(super) struct ConstructorMember {
 impl<'t> Walker<'t> {
     // --- extractFunction --------------------------------------------------------
 
+    /// Extracts a function and walks its body. @param node: the function; @param name_override: the name it is known by, if not its own.
     pub(super) fn extract_function(&mut self, node: Node<'t>, name_override: Option<String>) {
         // `Ctor.prototype.m = function () {…}` / `Ctor.m = function () {…}`: a method of the
         // constructor (or class) the scope declares (#2966).
@@ -64,6 +65,9 @@ impl<'t> Walker<'t> {
                 }
             }
         }
+        if name == "<anonymous>" && self.variant.is_chain() && node.parent().is_some_and(|p| is_default_export(p, node)) {
+            name = "default".to_string();
+        }
         if name == "<anonymous>" {
             // Still walk the body: module wrappers hold named inner functions
             // and calls that would otherwise be lost (#528).
@@ -93,12 +97,51 @@ impl<'t> Walker<'t> {
         self.extract_decorators_for(node, row);
 
         self.stack.push(Scope { row, kind: "function", name });
+        self.visit_owned_body(node);
+        self.stack.pop();
+    }
+
+    /// Walks the parameters' defaults and the body of a function that has a node. @param node: the function.
+    fn visit_owned_body(&mut self, node: Node<'t>) {
+        let around = self.body_of_fn.replace(node.id());
         let body = body_of(node);
         self.visit_parameter_defaults(node, body);
         if let Some(body) = body {
             self.visit_function_body(body);
         }
-        self.stack.pop();
+        self.body_of_fn = around;
+    }
+
+    /// Whether an object literal is what the function being walked returns: `=> ({…})` or `return {…}`, with a function among its members. @param object: the literal.
+    pub(super) fn returned_by_walked_function(&self, object: Node<'t>) -> bool {
+        let Some(function) = self.body_of_fn.filter(|_| self.owned_object_value(Some(object)).is_some()) else { return false };
+        let mut below = object;
+        let mut is_returned = false;
+        while let Some(node) = below.parent() {
+            match node.kind() {
+                "parenthesized_expression" | "as_expression" | "satisfies_expression" if !is_returned => {}
+                "return_statement" => is_returned = true,
+                kind if super::is_function_type(kind) || kind == "method_definition" => {
+                    let is_body = node.child_by_field_name("body").is_some_and(|b| b.id() == below.id());
+                    return node.id() == function && is_body && (is_returned || kind == "arrow_function");
+                }
+                _ if !is_returned || super::is_class_node(self.variant, node) => return false,
+                _ => {}
+            }
+            below = node;
+        }
+        false
+    }
+
+    /// Gives the functions of an object their nodes, under what is on the stack, and walks its other members. @param object: the literal.
+    pub(super) fn extract_returned_members(&mut self, object: Node<'t>) {
+        for i in 0..object.named_child_count() {
+            let Some(member) = object.named_child(i) else { continue };
+            match self.owned_member_function(member) {
+                Some((function, name)) => self.extract_function(function, Some(name)),
+                None => self.visit_function_body(member),
+            }
+        }
     }
 
     /// A parameter's default value is code the function runs, each time a
@@ -249,11 +292,8 @@ impl<'t> Walker<'t> {
         valid.then(|| name.to_string())
     }
 
-    /// The constructor (or class) a function assigned to `Ctor.prototype.m` or `Ctor.m` is a
-    /// method of, when `Ctor` is a function or class declared in the scope the assignment is
-    /// written in (upstream bb0f254e, their #2966). None for anything else: another target, a
-    /// constructor declared elsewhere or later, a generated or minified bundle. The function must
-    /// be the assignment's whole right-hand side. Mirrors TreeSitterExtractor.constructorMember.
+    /// The function or class that a function assigned to `Ctor.prototype.m` or `Ctor.m` is a method of, when that is declared before it in the scope the assignment is written in; none for a constructor declared elsewhere, or in a generated or minified file.
+    /// @param assignment: the assignment; @param value: its right-hand side.
     pub(super) fn constructor_member(&self, assignment: Node<'t>, value: Node<'t>) -> Option<ConstructorMember> {
         if !self.owns_object_literals() {
             return None;
@@ -274,28 +314,47 @@ impl<'t> Walker<'t> {
         if name == "prototype" {
             return None;
         }
-        let mut object = left.child_by_field_name("object")?;
-        let mut is_static = true;
-        if object.kind() == "member_expression" {
-            let link = object.child_by_field_name("property")?;
-            if link.kind() != "property_identifier" || self.text(link) != "prototype" {
-                return None;
-            }
-            object = object.child_by_field_name("object")?;
-            is_static = false;
-        }
-        if object.kind() != "identifier" {
-            return None;
-        }
-        let owner = self.text(object).to_string();
-        let &(row, kind) = self.scope_declarations.get(&(self.top_row(), owner.clone()))?;
+        let object = left.child_by_field_name("object")?;
+        let is_static = object.kind() != "member_expression";
+        let (row, kind, owner) = if is_static { self.declared_owner(object) } else { self.prototype_owner(object) }?;
         Some(ConstructorMember { row, kind, owner, name: name.to_string(), is_static })
     }
 
-    /// Extract a function assigned to `Ctor.prototype.m` / `Ctor.m` as method `m` of `Ctor`:
-    /// contained by it and qualified under it (`Ctor::m`), as a class's method is, static for
-    /// `Ctor.m`. Its body is walked under the method. Mirrors
-    /// TreeSitterExtractor.extractConstructorMember.
+    /// The function or class that a name stands for in the scope being walked: its row, kind and name. @param name: the name's node.
+    fn declared_owner(&self, name: Node<'t>) -> Option<(u32, &'static str, String)> {
+        if name.kind() != "identifier" {
+            return None;
+        }
+        let owner = self.text(name).to_string();
+        let &(row, kind) = self.scope_declarations.get(&(self.top_row(), owner.clone()))?;
+        Some((row, kind, owner))
+    }
+
+    /// The constructor whose prototype `Ctor.prototype` is. @param target: what is written or assigned to.
+    fn prototype_owner(&self, target: Node<'t>) -> Option<(u32, &'static str, String)> {
+        let link = target.child_by_field_name("property")?;
+        if target.kind() != "member_expression" || link.kind() != "property_identifier" || self.text(link) != "prototype" {
+            return None;
+        }
+        self.declared_owner(target.child_by_field_name("object")?)
+    }
+
+    /// The functions of an object put in the place of a constructor's prototype, `Ctor.prototype = { run() {…} }`, are its methods as one hung on it by name is.
+    /// @param obj: the object; @param row: the constructor's row; @param kind: its kind; @param owner: its name.
+    fn extract_prototype_members(&mut self, obj: Node<'t>, row: u32, kind: &'static str, owner: &str) {
+        self.maybe_capture_fn_refs(obj);
+        for i in 0..obj.named_child_count() {
+            let Some(member) = obj.named_child(i) else { continue };
+            if let Some((function, name)) = self.owned_member_function(member) {
+                self.extract_constructor_member(function, member, ConstructorMember { row, kind, owner: owner.to_string(), name, is_static: false });
+            } else {
+                self.visit_function_body(member);
+            }
+        }
+    }
+
+    /// Extracts a function assigned to `Ctor.prototype.m` or `Ctor.m` as method `m` of `Ctor`, contained by it and qualified under it as the method of a class is, and static for `Ctor.m`. Its body is walked under the method.
+    /// @param node: the function; @param assignment: the assignment or the member it stands in; @param member: what it is a method of.
     fn extract_constructor_member(&mut self, node: Node<'t>, assignment: Node<'t>, member: ConstructorMember) {
         let statement = assignment.parent().filter(|p| p.kind() == "expression_statement").unwrap_or(assignment);
         let extra = Extra {
@@ -554,6 +613,9 @@ impl<'t> Walker<'t> {
         self.extract_decorators_for(node, row);
 
         self.stack.push(Scope { row, kind: "class", name });
+        if self.variant.is_chain() {
+            self.visit_heritage(node);
+        }
         let body = resolved_body.unwrap_or(node);
         for i in 0..body.named_child_count() {
             if let Some(c) = body.named_child(i) {
@@ -561,6 +623,22 @@ impl<'t> Walker<'t> {
             }
         }
         self.stack.pop();
+    }
+
+    /// Walks a superclass that is worked out where it is written: `class A extends mixin(make(1), B)` calls both. @param class: the class.
+    fn visit_heritage(&mut self, class: Node<'t>) {
+        let mut heritage: Vec<Node<'t>> = (0..class.named_child_count()).filter_map(|i| class.named_child(i)).filter(|c| c.kind() == "class_heritage").collect();
+        while let Some(node) = heritage.pop() {
+            for i in 0..node.named_child_count() {
+                match node.named_child(i) {
+                    Some(clause) if clause.kind() == "extends_clause" => heritage.push(clause),
+                    Some(value) if matches!(value.kind(), "call_expression" | "instantiation_expression" | "parenthesized_expression" | "new_expression" | "class" | "ternary_expression" | "binary_expression") => {
+                        self.visit_function_body(value);
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 
     /// Whether an assignment uses plain `=`, read between its sides with comments stripped.
@@ -692,6 +770,7 @@ impl<'t> Walker<'t> {
 
     // --- extractMethod -------------------------------------------------------------
 
+    /// Extracts a method and walks its body. @param node: the method.
     pub(super) fn extract_method(&mut self, node: Node<'t>) {
         if !self.inside_class_like() {
             // Object-literal methods are ephemeral: walk the body only.
@@ -726,10 +805,10 @@ impl<'t> Walker<'t> {
         self.extract_decorators_for(node, row);
 
         self.stack.push(Scope { row, kind: "method", name });
-        let body = body_of(node);
-        self.visit_parameter_defaults(node, body);
-        if let Some(body) = body {
-            self.visit_function_body(body);
+        if let Some(wrapped) = node.child_by_field_name("value").filter(|v| self.variant.is_chain() && v.kind() == "call_expression") {
+            self.visit_function_body(wrapped);
+        } else {
+            self.visit_owned_body(node);
         }
         self.stack.pop();
     }
@@ -776,6 +855,11 @@ impl<'t> Walker<'t> {
         self.extract_inheritance(node, row);
         self.extract_type_parameter_refs(node, row);
         self.stack.push(Scope { row, kind: "interface", name });
+        for clause in (0..node.named_child_count()).filter_map(|i| node.named_child(i)).filter(|c| c.kind() == "extends_type_clause") {
+            for member in object_types_in(clause).iter().flat_map(|o| (0..o.named_child_count()).filter_map(|i| o.named_child(i))) {
+                self.visit_node(member);
+            }
+        }
         let body = body_of(node).unwrap_or(node);
         for i in 0..body.named_child_count() {
             if let Some(c) = body.named_child(i) {
@@ -1053,29 +1137,23 @@ impl<'t> Walker<'t> {
                 }
             }
 
-            // Walk the initializer for calls, ATTRIBUTED to the declared symbol
-            // (#693) — except the object/store shapes whose members are
-            // extracted method-by-method below (walking those too would
-            // double-count each member arrow's calls). Before this the walk ran
-            // with only the FILE on the stack (`const cfg = load()` recorded the
-            // file as load's caller) and object literals were skipped outright.
-            let members_extracted_separately = extract_object_methods
-                || rtk_endpoints.is_some()
-                || pinia_setup.is_some()
-                || !store_collections.is_empty();
+            for object in object_of_fns.iter().filter(|_| extract_object_methods).chain(&store_collections) {
+                let members: Vec<usize> = self.literal_functions(*object).iter().map(|(function, _)| function.id()).collect();
+                self.apart.extend(members);
+            }
+            self.apart.extend(rtk_endpoints.iter().chain(&pinia_setup).map(Node::id));
             if let Some(v) = value {
-                if !members_extracted_separately {
-                    match var_row {
-                        Some(row) => {
-                            self.stack.push(Scope { row, kind, name: name.clone() });
-                            self.visit_function_body(v);
-                            self.stack.pop();
-                            walked.get_or_insert_with(HashSet::new).insert(v.id());
-                        }
-                        None => self.visit_function_body(v),
+                match var_row {
+                    Some(row) => {
+                        self.stack.push(Scope { row, kind, name: name.clone() });
+                        self.visit_function_body(v);
+                        self.stack.pop();
+                        walked.get_or_insert_with(HashSet::new).insert(v.id());
                     }
+                    None => self.visit_function_body(v),
                 }
             }
+            self.apart.clear();
 
             if extract_object_methods {
                 if let Some(obj) = object_of_fns {
@@ -1347,6 +1425,10 @@ impl<'t> Walker<'t> {
             }
         }
         let Some(obj) = self.owned_object_value(node.child_by_field_name("right")) else { return false };
+        if let Some((row, kind, owner)) = node.child_by_field_name("left").and_then(|left| self.prototype_owner(left)) {
+            self.extract_prototype_members(obj, row, kind, &owner);
+            return true;
+        }
         let Some(path) = self.object_owner_path(node.child_by_field_name("left")) else { return false };
         let qualified_name = (path.len() > 1).then(|| path.join("."));
         let global = path.len() > 1 && is_host_global_root(&path[0]);
@@ -1551,7 +1633,16 @@ impl<'t> Walker<'t> {
 
     // --- object-literal / store helpers -------------------------------------------------
 
+    /// Extracts the functions that an object literal holds. @param obj: the object.
     pub(super) fn extract_object_literal_functions(&mut self, obj: Node<'t>) {
+        for (function, name) in self.literal_functions(obj) {
+            self.extract_function(function, Some(name));
+        }
+    }
+
+    /// The functions among an object literal's members, with the names their keys give them. @param obj: the literal.
+    fn literal_functions(&self, obj: Node<'t>) -> Vec<(Node<'t>, String)> {
+        let mut functions = Vec::new();
         for i in 0..obj.named_child_count() {
             let Some(member) = obj.named_child(i) else { continue };
             if member.kind() == "pair" {
@@ -1560,7 +1651,7 @@ impl<'t> Walker<'t> {
                 if let (Some(k), Some(v)) = (key, value) {
                     if matches!(v.kind(), "arrow_function" | "function_expression") {
                         let name = util::object_key_name(self.text(k));
-                        self.extract_function(v, Some(name));
+                        functions.push((v, name));
                     } else if v.kind() == "call_expression" {
                         // `key: Effect.fn("…")(function* () {…})` — see
                         // curried_wrapper_bound_name.
@@ -1569,7 +1660,7 @@ impl<'t> Walker<'t> {
                             .and_then(|a| a.named_child(0));
                         if let Some(f) = fun {
                             if let Some(bound) = self.curried_wrapper_bound_name(f) {
-                                self.extract_function(f, Some(bound));
+                                functions.push((f, bound));
                             }
                         }
                     }
@@ -1577,10 +1668,11 @@ impl<'t> Walker<'t> {
             } else if member.kind() == "method_definition" {
                 if let Some(k) = member.child_by_field_name("name") {
                     let name = util::object_key_name(self.text(k));
-                    self.extract_function(member, Some(name));
+                    functions.push((member, name));
                 }
             }
         }
+        functions
     }
 
     fn find_initializer_returned_object(&self, call: Node<'t>, depth: u32) -> Option<Node<'t>> {
@@ -1965,21 +2057,9 @@ impl<'t> Walker<'t> {
         false
     }
 
+    /// Extracts the members of the object types that an alias is made of. @param value: the type; @param alias_row: the row of the alias; @param alias_name: its name.
     fn extract_ts_type_alias_members(&mut self, value: Node<'t>, alias_row: u32, alias_name: &str) {
-        let mut object_types: Vec<Node> = Vec::new();
-        if value.kind() == "object_type" {
-            object_types.push(value);
-        } else if value.kind() == "intersection_type" {
-            for i in 0..value.named_child_count() {
-                if let Some(op) = value.named_child(i) {
-                    if op.kind() == "object_type" {
-                        object_types.push(op);
-                    }
-                }
-            }
-        } else {
-            return;
-        }
+        let object_types = object_types_in(value);
 
         self.stack.push(Scope { row: alias_row, kind: "type_alias", name: alias_name.to_string() });
         for obj_type in object_types {
@@ -2198,6 +2278,7 @@ impl<'t> Walker<'t> {
         cur.kind() == "identifier" && self.text(cur) != "window"
     }
 
+    /// Records what a call names. @param node: the call.
     pub(super) fn extract_call(&mut self, node: Node<'t>) {
         if self.variant.is_cf() {
             return self.extract_cf_call(node);
@@ -2258,7 +2339,7 @@ impl<'t> Walker<'t> {
                         // Retain the call site for effects without guessing a
                         // project method. Mirrors the TS extraction path.
                         let chain = self.text(func).replace("?.", ".");
-                        let Some(chain) = Self::plain_member_name_with_subscripts(&chain) else { return };
+                        let Some(chain) = Self::plain_member_name_with_subscripts(&chain) else { return self.push_typed_call(property) };
                         callee_name = chain;
                     } else if let Some(field) = receiver.and_then(|r| self.this_field_of(r)) {
                         // `this.<field>.<method>()` — keep the field so the
@@ -2276,7 +2357,7 @@ impl<'t> Walker<'t> {
                         // callee as `<inner>().<method>`, or emit nothing when it
                         // is not a plain name / member chain. Mirrors
                         // TreeSitterExtractor.extractCall.
-                        let Some(inner) = self.plain_inner_callee(r) else { return };
+                        let Some(inner) = self.plain_inner_callee(r) else { return self.push_typed_call(property) };
                         callee_name = format!("{inner}().{method_name}");
                     } else if let Some(r) = receiver.filter(|r| r.kind() == "new_expression") {
                         // Constructor receiver — `new Runner().run()`: keep the
@@ -2288,7 +2369,7 @@ impl<'t> Walker<'t> {
                             .child_by_field_name("constructor")
                             .and_then(|c| Self::plain_member_name(self.text(c)))
                         else {
-                            return;
+                            return self.push_typed_call(property);
                         };
                         // `new this.constructor().copy(this)`, a static
                         // `new this().init()`: an instance of the enclosing
@@ -2300,11 +2381,7 @@ impl<'t> Walker<'t> {
                             format!("new {ctor}().{method_name}")
                         };
                     } else if receiver.is_some_and(|r| !keeps_bare_receiver(r, self.src)) {
-                        // An expression receiver with no static type
-                        // (`(a ?? b).map()`, `f().list.map()`): emit nothing
-                        // rather than the bare method name. Mirrors
-                        // TreeSitterExtractor.extractCall.
-                        return;
+                        return self.push_typed_call(property);
                     } else {
                         callee_name = method_name.to_string();
                     }
@@ -2331,6 +2408,16 @@ impl<'t> Walker<'t> {
 
         if !callee_name.is_empty() {
             self.push_call_ref(&callee_name.clone(), at);
+        }
+    }
+
+    /// Refers to a method called on an expression that no name stands for, as `().method` where the method's name is: only the receiver's type can say what it reaches.
+    /// @param property: the method's name.
+    fn push_typed_call(&mut self, property: Node<'t>) {
+        let extension = self.file_path.rsplit('.').next().unwrap_or_default();
+        if ["ts", "mts", "cts", "tsx", "js", "mjs", "cjs", "jsx"].iter().any(|e| extension.eq_ignore_ascii_case(e)) {
+            let name = format!("().{}", self.text(property));
+            self.push_call_ref(&name, property);
         }
     }
 
@@ -3252,5 +3339,22 @@ fn keeps_bare_receiver(node: Node<'_>, src: &str) -> bool {
         "this" | "super" => true,
         "identifier" => &src[cur.byte_range()] == "window",
         _ => false,
+    }
+}
+
+/// Whether a statement is `export default` of a value. @param statement: the statement; @param value: the value.
+fn is_default_export(statement: Node, value: Node) -> bool {
+    statement.kind() == "export_statement" && ["value", "declaration"].iter().any(|field| statement.child_by_field_name(field).is_some_and(|v| v.id() == value.id())) && (0..statement.child_count()).any(|i| statement.child(i).is_some_and(|c| c.kind() == "default"))
+}
+
+/// The object types that make up a type, whose members are members of it: in `A & { a(): void }`, `{ kind: "a" } | { kind: "b" }`, `Readonly<{ a: 1 }>`. @param node: the type, or a clause of types.
+fn object_types_in(node: Node) -> Vec<Node> {
+    stack_guard!();
+    match node.kind() {
+        "object_type" => vec![node],
+        "intersection_type" | "union_type" | "parenthesized_type" | "readonly_type" | "generic_type" | "type_arguments" | "extends_type_clause" => {
+            (0..node.named_child_count()).filter_map(|i| node.named_child(i)).flat_map(object_types_in).collect()
+        }
+        _ => Vec::new(),
     }
 }

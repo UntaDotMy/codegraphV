@@ -1,0 +1,32 @@
+-- a.ts --
+export class Mine { toString() { return "mine" } valueOf() { return 1 } hasOwnProperty(x: string) { return false } }
+interface Shape { side: number }
+interface Named { toString(): string }
+export function every<A>(free: A, shape: Shape, named: Named, mine: Mine, one: { a: 1 }) {
+  shape.toString() //>
+  named.toString() //> Named::toString
+  mine.toString() //> Mine::toString
+  one.valueOf() //>
+  one.hasOwnProperty("a") //>
+  if (typeof free === "bigint") free.toString(10) //>
+}
+class Failure extends Error {
+  show() { return this.toString() } //>
+}
+class Outside extends globalThis.Error {
+  show() { return globalThis.String(1).trim() } //>
+}
+export const made = new Outside().show() //> Outside Outside::show
+export const text = new Failure().show() //> Failure Failure::show
+class Box<T> {
+  constructor(readonly value: T) {}
+  map<U>(f: (value: T) => U): Box<U> { return new Box(f(this.value)) } //> Box
+  get(): T { return this.value }
+}
+class Deep { inner = new Box(new Mine()); start() { return this } } //> Box Mine
+export const reached = new Box("x").map(() => new Deep()).get().start() //> Box Box::map Deep Box::get Deep::start
+reached.inner.get().toString() //> Box::get Mine::toString
+const { inner } = reached
+inner.map(m => m.valueOf()) //> Box::map Mine::valueOf
+const pairs = Object.entries({ a: new Mine() }) //> Mine
+for (const [, value] of pairs) value.toString() //> Mine::toString

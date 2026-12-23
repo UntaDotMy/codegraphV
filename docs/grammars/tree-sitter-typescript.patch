@@ -80,7 +80,7 @@
  
        [$._call_signature, $.function_type],
        [$._call_signature, $.constructor_type],
-@@ -111,6 +107,9 @@
+@@ -111,10 +107,12 @@
        [$.array_pattern, $.tuple_type],
  
        [$.template_literal_type, $.template_string],
@@ -88,8 +88,22 @@
 +      [$.member_expression, $._type_query_member_expression_in_type_annotation],
 +      [$.call_expression, $._type_query_call_expression_in_type_annotation],
      ]).concat(
-       dialect === 'typescript' ? [
-         [$.primary_type, $.type_parameter],
+-      dialect === 'typescript' ? [
+-        [$.primary_type, $.type_parameter],
+-      ] : [
++      [[$.primary_type, $.type_parameter]],
++      dialect === 'typescript' ? [] : [
+         [$.jsx_opening_element, $.type_parameter],
+         [$.jsx_namespace_name, $.primary_type],
+       ],
+@@ -128,6 +126,7 @@
+       .concat([
+         $._type_identifier,
+         $._jsx_start_opening_element,
++        $._type_query_name,
+       ]),
+ 
+     rules: {
 @@ -138,10 +137,9 @@
            seq($.accessibility_modifier, optional('declare')),
          )),
@@ -326,7 +340,63 @@
          )),
          field('type_arguments', $.type_arguments),
        )),
-@@ -963,7 +1010,7 @@
+@@ -842,9 +889,18 @@
+       ),
+ 
+       // Type query expressions are more restrictive than regular expressions
++      // A word that TypeScript does not reserve is a name here too: `(typeof global)[K]`
++      _type_query_name: $ => choice(
++        $.identifier,
++        alias(choice(
++          'declare', 'namespace', 'type', 'override', 'readonly', 'module', 'any', 'number', 'boolean', 'string', 'symbol',
++          'object', 'abstract', 'accessor', 'global', 'get', 'set', 'async', 'static',
++        ), $.identifier),
++      ),
++
+       _type_query_member_expression: $ => seq(
+         field('object', choice(
+-          $.identifier,
++          $._type_query_name,
+           $.this,
+           alias($._type_query_subscript_expression, $.subscript_expression),
+           alias($._type_query_member_expression, $.member_expression),
+@@ -858,7 +914,7 @@
+       ),
+       _type_query_subscript_expression: $ => seq(
+         field('object', choice(
+-          $.identifier,
++          $._type_query_name,
+           $.this,
+           alias($._type_query_subscript_expression, $.subscript_expression),
+           alias($._type_query_member_expression, $.member_expression),
+@@ -870,7 +926,7 @@
+       _type_query_call_expression: $ => seq(
+         field('function', choice(
+           $.import,
+-          $.identifier,
++          $._type_query_name,
+           alias($._type_query_member_expression, $.member_expression),
+           alias($._type_query_subscript_expression, $.subscript_expression),
+         )),
+@@ -879,7 +935,7 @@
+       _type_query_instantiation_expression: $ => seq(
+         field('function', choice(
+           $.import,
+-          $.identifier,
++          $._type_query_name,
+           alias($._type_query_member_expression, $.member_expression),
+           alias($._type_query_subscript_expression, $.subscript_expression),
+         )),
+@@ -892,7 +948,7 @@
+           alias($._type_query_member_expression, $.member_expression),
+           alias($._type_query_call_expression, $.call_expression),
+           alias($._type_query_instantiation_expression, $.instantiation_expression),
+-          $.identifier,
++          $._type_query_name,
+           $.this,
+         ),
+       )),
+@@ -963,7 +1019,7 @@
          optional(seq(
            optional(choice(',', ';')),
            sepBy1(
@@ -335,7 +405,7 @@
              choice(
                $.export_statement,
                $.property_signature,
-@@ -973,7 +1020,7 @@
+@@ -973,7 +1029,7 @@
                $.method_signature,
              ),
            ),
@@ -344,7 +414,7 @@
          )),
          choice('}', '|}'),
        ),
-@@ -1003,8 +1050,8 @@
+@@ -1003,8 +1059,8 @@
        ),
  
        type_parameter: $ => seq(
@@ -355,7 +425,7 @@
          field('constraint', optional($.constraint)),
          field('value', optional($.default_type)),
        ),
-@@ -1028,6 +1075,7 @@
+@@ -1028,6 +1084,7 @@
        ),
  
        index_signature: $ => seq(
@@ -363,7 +433,7 @@
          optional(
            seq(
              field('sign', optional(choice('-', '+'))),
-@@ -1091,7 +1139,11 @@
+@@ -1091,7 +1148,11 @@
          'export',
          'object',
          'new',

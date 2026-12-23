@@ -335,9 +335,9 @@ export function callbackLeak(list: Alpha[], a: any) {
     let mut c = Checks::default();
     c.is("block shadow does not leak", fx.callees("shadow"), &["Maker::make"]);
     c.is(
-        "untyped reassignment invalidates",
+        "a variable keeps its type when any is put in it",
         fx.callees("reassign"),
-        &["Maker::make", "other"],
+        &["Alpha::run", "Maker::make", "other"],
     );
     c.is("values() is a sequence, not an element", fx.callees("valuesNeg"), &[]);
     c.is("keys() is a sequence, not an element", fx.callees("keysNeg"), &[]);
@@ -504,11 +504,11 @@ fn ts_function_typed_property_alias_and_outside_locals() {
     ]);
     let mut c = Checks::default();
     for (case, expected) in [
-        ("overloaded", &["Loose::over"][..]),
-        ("generic", &["Loose::generic"][..]),
-        ("either", &["Loose::either"][..]),
+        ("overloaded", &["Loose::over", "Shape::area"][..]),
+        ("generic", &["Loose::generic", "Shape::area"][..]),
+        ("either", &["Circle2::area", "Loose::either", "Shape::area"][..]),
         ("many", &["Loose::many"][..]),
-        ("parameter", &["Loose::parameter"][..]),
+        ("parameter", &["Loose::parameter", "Shape::area"][..]),
         ("accessor", &["Loose::accessor"][..]),
         ("selfCall", &["Loose::self"][..]),
         ("fixed", &["Loose::fixed"][..]),

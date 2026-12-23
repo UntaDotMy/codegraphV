@@ -274,6 +274,8 @@ impl Tables {
 
 /// One file's encoded tables, ready to hand across the JS boundary.
 pub struct EmitOut {
+    /// The table of a script, of the text that is stored.
+    pub script: Option<crate::tsast::Ast>,
     pub meta: Vec<u8>,
     pub nodes: Vec<u8>,
     pub edges: Vec<u8>,

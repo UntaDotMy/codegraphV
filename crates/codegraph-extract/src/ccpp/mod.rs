@@ -413,6 +413,7 @@ pub struct Walker<'t> {
     visibility_by_parent: RefCell<HashMap<usize, Option<u8>>>,
 }
 
+/// The tables of one file. @param file_path: the file; @param source: its text; @param language: its language.
 pub fn extract(file_path: &str, source: &str, language: &str) -> Result<EmitOut, String> {
     let variant = match language {
         "c" => Variant::C,
@@ -495,6 +496,7 @@ pub fn extract(file_path: &str, source: &str, language: &str) -> Result<EmitOut,
     let duration_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let meta = build_meta(&w.tables, w.arena.len(), NONE_STR, duration_ms);
     Ok(EmitOut {
+        script: None,
         meta,
         nodes: w.tables.nodes,
         edges: w.tables.edges,

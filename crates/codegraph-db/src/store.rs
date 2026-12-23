@@ -1093,6 +1093,24 @@ impl Store {
         })
     }
 
+    /// Insert references made again from their edges, each once: one that had several targets was an edge to each of them. @param refs: the references.
+    pub fn insert_reopened_refs(&self, refs: &[UnresolvedReference]) -> Result<()> {
+        if refs.is_empty() {
+            return Ok(());
+        }
+        self.transaction(|| {
+            let mut is_there = self.conn.prepare_cached(
+                "SELECT 1 FROM unresolved_refs WHERE from_node_id = ? AND reference_name = ? AND reference_kind = ? AND line = ? AND col = ?",
+            )?;
+            for r in refs {
+                if !is_there.exists(params![r.from_node_id, r.reference_name, r.reference_kind.as_str(), r.line, r.column])? {
+                    self.insert_unresolved_ref(r)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
     pub fn delete_unresolved_by_node(&self, node_id: &str) -> Result<()> {
         self.conn.prepare_cached("DELETE FROM unresolved_refs WHERE from_node_id = ?")?.execute([node_id])?;
         Ok(())

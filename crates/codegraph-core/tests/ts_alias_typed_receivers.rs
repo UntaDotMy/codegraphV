@@ -124,7 +124,7 @@ fn the_alias_file_picks_the_class() {
 }
 
 #[test]
-fn a_union_a_function_and_an_array_name_nothing() {
+fn a_union_names_each_member_and_a_function_and_an_array_nothing() {
     let types = r#"export class One { run() {} }
 export class Two { run() {} }
 export type Either = One | Two;
@@ -137,8 +137,8 @@ export function b(x: Fn) { x.run(); }
 export function c(x: Many) { x.run(); }
 "#;
     let (_root, cg) = index(&[("types.ts", types), ("use.ts", use_ts)]);
-    for name in ["a", "b", "c"] {
-        assert_eq!(callees(&cg, name), Vec::<String>::new(), "{name}");
+    for (name, reached) in [("a", &["One::run", "Two::run"][..]), ("b", &[]), ("c", &[])] {
+        assert_eq!(callees(&cg, name), reached, "{name}");
     }
     cg.close();
 }

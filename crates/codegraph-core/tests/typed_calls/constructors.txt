@@ -1,0 +1,17 @@
+-- a.js --
+const inherits = require("util").inherits
+function Base(name) { this.name = name; this.part = new Part() } //> Part
+Base.prototype.show = function () { return this.part.size() } //> Part::size
+Base.prototype.other = function () { return this.show() } //> Base::show
+function Part() {}
+Part.prototype = { size: function () { return 1 }, grow: function () { return this.size() } } //> Part::size
+function Child() { Base.call(this, "x") } //> Base
+inherits(Child, Base)
+Child.prototype.own = function () { return this.show() } //> Base::show
+const child = new Child() //> Child
+child.own() //> Child::own
+child.other() //> Base::other
+child.part.grow() //> Part::grow
+let late = new Part() //> Part
+late = new Child() //> Child
+late.own() //> Child::own

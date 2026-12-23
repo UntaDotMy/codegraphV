@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 
 /// The extraction version this engine stamps into an index it builds (`extraction-version.ts`).
 /// Bump when a release changes extraction output enough that existing indexes should be rebuilt.
-pub const EXTRACTION_VERSION: u32 = 29;
+pub const EXTRACTION_VERSION: u32 = 30;
 
 /// The package version stamped as `indexed_with_version`.
 pub const PACKAGE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -584,6 +584,7 @@ impl CodeGraph {
             self.store.begin_bulk_parse_load()?;
         }
         let indexed = self.orchestrator.index_all(reborrow(on_progress), signal, options.verbose);
+        let scripts = self.orchestrator.scripts.take();
         if fresh_db {
             let t = Instant::now();
             self.store.end_bulk_parse_load()?;
@@ -606,6 +607,7 @@ impl CodeGraph {
             // Cross-file finalization (e.g. NestJS RouterModule prefixes). Runs before resolution
             // so updated names show up in subsequent reads.
             self.resolver().run_post_extract();
+            self.resolver().context().parsed().hand_on(scripts.into_tables());
             if timings() {
                 eprintln!("[phase-timing] resolver-reinit: {}ms", t.elapsed().as_millis());
             }
@@ -1268,11 +1270,37 @@ impl CodeGraph {
             }
         }
 
-        if files_changed || orphan_count > 0 {
-            // Second pass: chained calls whose method lives on a supertype the receiver conforms to
-            // (#750), and `this.<member>` callback registrations whose member is inherited (#808).
-            self.resolver().resolve_chained_calls_via_conformance()?;
-            self.resolver().resolve_deferred_this_member_refs()?;
+        self.resolver().resolve_chained_calls_via_conformance()?;
+        self.resolver().resolve_deferred_this_member_refs()?;
+
+        let mut calls_moved = ruby_changed || orphan_count > 0;
+        if !result.moved_names.is_empty() && !env_flag("CODEGRAPHV_NO_REBIND") {
+            let t = Instant::now();
+            self.resolver().clear_caches();
+            let touched = (!result.moved_globals)
+                .then(|| result.importers_before.iter().chain(result.changed_file_paths.iter().flatten()).cloned().collect());
+            let moved = self.resolver().references_answered_anew(&result.moved_names, touched)?;
+            let files = self.orchestrator.reopen_moved(&moved)?;
+            calls_moved |= !files.is_empty();
+            if !files.is_empty() {
+                self.resolver().resolve_and_persist(&store.get_unresolved_references_by_files(&files)?)?;
+                self.resolver().resolve_chained_calls_via_conformance()?;
+                self.resolver().resolve_deferred_this_member_refs()?;
+                if !refresh_synthesis && files.iter().any(|f| store.has_synthesized_edges_touching_file(f).unwrap_or(false) || store.was_synthesis_input(f).unwrap_or(false)) {
+                    refresh_synthesis = true;
+                    store.set_metadata("synthesis_pending", "1")?;
+                }
+            }
+            if timings() {
+                eprintln!(
+                    "[phase-timing] sync-moved-names: {}ms ({} names, {} refs asked again, {} edges and {} failed refs moved)",
+                    t.elapsed().as_millis(),
+                    result.moved_names.len(),
+                    moved.asked,
+                    moved.edges.len(),
+                    moved.failed.len()
+                );
+            }
         }
 
         // The synthesis passes read the whole graph whatever this sync changed, so on a large repo
@@ -1297,7 +1325,7 @@ impl CodeGraph {
         }
 
         // Last, as in a full index.
-        if ruby_changed || orphan_count > 0 {
+        if calls_moved {
             self.resolver().resolve_parameter_flows();
         }
 

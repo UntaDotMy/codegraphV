@@ -40,12 +40,17 @@ fn calls_from(cg: &CodeGraph, file: &str) -> Vec<String> {
 }
 
 #[test]
-fn call_result_members_are_no_calls_of_the_factory() {
+fn call_result_members_are_calls_of_what_the_factory_returns() {
     let (_dir, cg) = index(&[
         ("app.js", "'use strict'\nfunction app (opts) {\n  const instance = { get () {}, listen () {} }\n  return instance\n}\nmodule.exports = app\n"),
         ("test/a.test.js", "'use strict'\nconst App = require('../app')\nfunction one () { const server = require('../app')(); server.get('/'); server.listen() }\nfunction two () { const server = App(); server.get('/') }\n"),
     ]);
-    assert_eq!(calls_from(&cg, "test/a.test.js"), ["two -> app.js:app"]);
+    assert_eq!(calls_from(&cg, "test/a.test.js"), [
+        "one -> app.js:app::instance::get",
+        "one -> app.js:app::instance::listen",
+        "two -> app.js:app",
+        "two -> app.js:app::instance::get",
+    ]);
 }
 
 #[test]
@@ -69,13 +74,13 @@ fn default_export_factory_types_its_call_result() {
 }
 
 #[test]
-fn member_call_result_is_not_the_module_member() {
+fn member_call_result_is_typed_by_the_member() {
     let (_dir, cg) = index(&[
         ("factory.js", "class Server {\n  listen () { return 1 }\n}\nfunction create () { return new Server() }\nmodule.exports = { create }\n"),
         ("use.js", "const srv = require('./factory').create()\nfunction run () { return srv.listen() }\nmodule.exports = run\n"),
         ("other.js", "class Decoy {\n  listen () { return 2 }\n}\nmodule.exports = Decoy\n"),
     ]);
-    assert_eq!(calls_from(&cg, "use.js"), Vec::<String>::new());
+    assert_eq!(calls_from(&cg, "use.js"), ["run -> factory.js:Server::listen", "srv -> factory.js:create"]);
 }
 
 #[test]
@@ -86,6 +91,13 @@ fn package_call_result_stays_bound_to_the_package() {
         ("mine.js", "function debug (m) { return m }\nmodule.exports = debug\n"),
     ]);
     assert_eq!(calls_from(&cg, "log.js"), Vec::<String>::new());
+}
+
+/// Checks the calls of many files and names every file that differs. @param cg: graph; @param silent: files without a call that can be known; @param known: files and their calls.
+fn answers(cg: &CodeGraph, silent: &[&str], known: &[(&str, &[&str])]) {
+    let all = silent.iter().map(|file| (*file, &[][..])).chain(known.iter().copied());
+    let wrong: Vec<String> = all.map(|(file, want)| (file, calls_from(cg, file), want)).filter(|(_, got, want)| got != want).map(|(file, got, want)| format!("{file}: {got:?}, not {want:?}")).collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 const SERVER: &str = "class Server {\n  listen () { return 1 }\n}\n";
@@ -215,44 +227,22 @@ fn false_typing_cases_abstain() {
         ("use-chain-named-bracket.js", "const create = require('./member')['create'].x\nfunction run () { return create() }\nmodule.exports = run\n"),
         ("use-chain-named-dot.js", "const create = require('./member').create.x\nfunction run () { return create() }\nmodule.exports = run\n"),
     ]);
-    for file in [
+    answers(&cg, &[
         "use-nested.js",
-        "use-conditional.js",
         "use-string.js",
         "use-comment.js",
         "use-overwritten.js",
-        "use-reassign.js",
         "use-asi-template.js",
-        "use-whole-or.js",
-        "use-conditional-decl.js",
-        "use-factory-reassigned.js",
         "use-async.js",
-        "use-member-optional.js",
-        "use-member-comment.js",
-        "use-destructured-optional.js",
-        "use-receiver-destructure.js",
         "use-receiver-array-destructure.js",
-        "use-receiver-forof-destructure.js",
-        "use-factory-destructure.js",
-        "use-factory-forof.js",
         "use-param-shadow.js",
-        "use-local-shadow.js",
-        "use-class-reassigned.js",
         "use-comment-eq-unknown.js",
         "use-head-over32-unknown.js",
         "use-as.ts",
         "use-package-comment-eq.js",
         "use-package-optional.js",
         "use-package-comment.js",
-        "use-receiver-rest-object.js",
         "use-receiver-rest-array.js",
-        "use-receiver-rest-forof.js",
-        "use-receiver-rest-nested.js",
-        "use-factory-rest-object.js",
-        "use-factory-rest-array.js",
-        "use-factory-rest-forof.js",
-        "use-class-rest-object.js",
-        "use-class-rest-array.js",
         "use-receiver-rest-param.js",
         "use-receiver-rest-arrow.js",
         "use-class-rest-param.js",
@@ -270,18 +260,6 @@ fn false_typing_cases_abstain() {
         "use-receiver-rest-arrow-comment.js",
         "use-receiver-rest-line-comment.js",
         "use-receiver-rest-ts-comment.ts",
-        "use-pow-assign.js",
-        "use-pow-assign-closure.js",
-        "use-pow-assign-comment.js",
-        "use-factory-pow.js",
-        "use-class-pow.js",
-        "use-unsigned-shift-assign.js",
-        "use-shift-right-assign.js",
-        "use-shift-left-assign.js",
-        "use-logical-and-assign.js",
-        "use-logical-or-assign.js",
-        "use-nullish-assign.js",
-        "use-multiply-assign.js",
         "use-class-rest-param-comment.js",
         "use-package-concat.js",
         "use-package-concat-plain.js",
@@ -299,9 +277,42 @@ fn false_typing_cases_abstain() {
         "use-concat-empty-first-unknown.js",
         "use-concat-paren-unknown.js",
         "use-concat-head-over32-unknown.js",
-    ] {
-        assert_eq!(calls_from(&cg, file), Vec::<String>::new(), "{file}");
-    }
+    ], &[
+        ("use-conditional.js", &["run -> conditional.js:Server::listen"]),
+        ("use-reassign.js", &["run -> factory.js:Server::listen"]),
+        ("use-whole-or.js", &["run -> factory.js:Server::listen"]),
+        ("use-conditional-decl.js", &["run -> factory.js:Server::listen"]),
+        ("use-factory-reassigned.js", &["run -> factory-reassigned.js:Server::listen"]),
+        ("use-member-optional.js", &["run -> member.js:Server::listen", "srv -> member.js:create"]),
+        ("use-member-comment.js", &["run -> member.js:Server::listen", "srv -> member.js:create"]),
+        ("use-destructured-optional.js", &["run -> factory.js:Server::listen"]),
+        ("use-receiver-destructure.js", &["run -> factory.js:Server::listen"]),
+        ("use-receiver-forof-destructure.js", &["run -> factory.js:Server::listen"]),
+        ("use-factory-destructure.js", &["run -> factory-destructure.js:Server::listen"]),
+        ("use-factory-forof.js", &["run -> factory-forof.js:Server::listen"]),
+        ("use-local-shadow.js", &["run -> local-shadow.js:Other::listen"]),
+        ("use-class-reassigned.js", &["run -> class-reassigned.js:Server::listen"]),
+        ("use-receiver-rest-object.js", &["run -> factory.js:Server::listen"]),
+        ("use-receiver-rest-forof.js", &["run -> factory.js:Server::listen"]),
+        ("use-receiver-rest-nested.js", &["run -> factory.js:Server::listen"]),
+        ("use-factory-rest-object.js", &["run -> factory-rest-object.js:Server::listen"]),
+        ("use-factory-rest-array.js", &["run -> factory-rest-array.js:Server::listen"]),
+        ("use-factory-rest-forof.js", &["run -> factory-rest-forof.js:Server::listen"]),
+        ("use-class-rest-object.js", &["run -> class-rest-object.js:Server::listen"]),
+        ("use-class-rest-array.js", &["run -> class-rest-array.js:Server::listen"]),
+        ("use-pow-assign.js", &["run -> factory.js:Server::listen"]),
+        ("use-pow-assign-closure.js", &["run -> factory.js:Server::listen"]),
+        ("use-pow-assign-comment.js", &["run -> factory.js:Server::listen"]),
+        ("use-factory-pow.js", &["run -> factory-pow.js:Server::listen"]),
+        ("use-class-pow.js", &["run -> class-pow.js:Server::listen"]),
+        ("use-unsigned-shift-assign.js", &["run -> factory.js:Server::listen"]),
+        ("use-shift-right-assign.js", &["run -> factory.js:Server::listen"]),
+        ("use-shift-left-assign.js", &["run -> factory.js:Server::listen"]),
+        ("use-logical-and-assign.js", &["run -> factory.js:Server::listen"]),
+        ("use-logical-or-assign.js", &["run -> factory.js:Server::listen"]),
+        ("use-nullish-assign.js", &["run -> factory.js:Server::listen"]),
+        ("use-multiply-assign.js", &["run -> factory.js:Server::listen"]),
+    ]);
     for (file, target) in [
         ("use-chain-bracket.js", "use-chain-bracket.js:x"),
         ("use-chain-dot.js", "use-chain-dot.js:x"),
@@ -345,7 +356,7 @@ fn called_require_variants_type_from_the_factory() {
         ("use-comment-annotation.ts", &format!("const srv /*c*/: object /*c*/ = require('./factory')()\n{USE}")),
         ("use-template.js", &format!("const srv = require(`./factory`)()\n{USE}")),
         ("use-template-plain.js", "const create = require(`./factory`)\nfunction run () { return create() }\nmodule.exports = run\n"),
-        ("use-template-destructured.js", "const { create } = require(`./factory`)\nfunction run () { return create() }\nmodule.exports = run\n"),
+        ("use-template-destructured.js", "const { create } = require(`./member`)\nfunction run () { return create() }\nmodule.exports = run\n"),
         ("use-non-null.ts", &format!("const srv = require('./factory')()!\n{USE}")),
         ("member.js", &format!("{SERVER}function create () {{ return new Server() }}\nmodule.exports = {{ create }}\n")),
         ("use-member-bracket.js", "const create = require('./member')['create']\nfunction run () { return create() }\nmodule.exports = run\n"),
@@ -354,7 +365,7 @@ fn called_require_variants_type_from_the_factory() {
         ("use-member-bracket-template-member.js", "const create = require('./member')[`create`]\nfunction run () { return create() }\nmodule.exports = run\n"),
         ("use-member-bracket-optional.js", "const create = require('./member')?.['create']\nfunction run () { return create() }\nmodule.exports = run\n"),
         ("use-concat-plain.js", "const create = require('./fact' + 'ory')\nfunction run () { return create() }\nmodule.exports = run\n"),
-        ("use-concat-destructured.js", "const { create } = require('./fact' + 'ory')\nfunction run () { return create() }\nmodule.exports = run\n"),
+        ("use-concat-destructured.js", "const { create } = require('./mem' + 'ber')\nfunction run () { return create() }\nmodule.exports = run\n"),
         ("use-concat-bracket.js", "const create = require('./mem' + 'ber')['create']\nfunction run () { return create() }\nmodule.exports = run\n"),
         ("use-concat-template.js", "const create = require(`./fact` + 'ory')\nfunction run () { return create() }\nmodule.exports = run\n"),
         ("use-rest-other-comment.js", "const srv = require('./factory')()\nfunction run (... /*c*/ other) { return srv.listen() }\nmodule.exports = run\n"),
@@ -388,7 +399,7 @@ fn called_require_variants_type_from_the_factory() {
         ("use-comment-annotation.ts", "factory.js:Server::listen"),
         ("use-template.js", "factory.js:Server::listen"),
         ("use-template-plain.js", "factory.js:create"),
-        ("use-template-destructured.js", "factory.js:create"),
+        ("use-template-destructured.js", "member.js:create"),
         ("use-non-null.ts", "factory.js:Server::listen"),
         ("use-member-bracket.js", "member.js:create"),
         ("use-member-bracket-template.js", "member.js:create"),
@@ -396,7 +407,7 @@ fn called_require_variants_type_from_the_factory() {
         ("use-member-bracket-template-member.js", "member.js:create"),
         ("use-member-bracket-optional.js", "member.js:create"),
         ("use-concat-plain.js", "factory.js:create"),
-        ("use-concat-destructured.js", "factory.js:create"),
+        ("use-concat-destructured.js", "member.js:create"),
         ("use-concat-bracket.js", "member.js:create"),
         ("use-concat-template.js", "factory.js:create"),
         ("use-rest-other-comment.js", "factory.js:Server::listen"),
@@ -430,7 +441,7 @@ fn concatenated_or_computed_call_result_abstains_without_a_decoy() {
         ("use-concat-paren.js", &format!("const srv = require(('./fact') + ('ory'))()\n{USE}")),
         ("use-variable.js", &format!("const srv = require(name)()\n{USE}")),
     ]);
-    for file in [
+    answers(&cg, &[
         "use-concat.js",
         "use-concat-optional.js",
         "use-concat-comment.js",
@@ -443,9 +454,7 @@ fn concatenated_or_computed_call_result_abstains_without_a_decoy() {
         "use-concat-empty-first.js",
         "use-concat-paren.js",
         "use-variable.js",
-    ] {
-        assert_eq!(calls_from(&cg, file), Vec::<String>::new(), "{file}");
-    }
+    ], &[]);
 }
 
 #[test]
@@ -540,7 +549,7 @@ fn non_whole_shadow_and_assignment_abstain_with_a_unique_decoy() {
         ("use-forof-assign-destructured.js", "let srv\nfunction run () { for ({ srv } of [{ srv: require('./factory')() }]) {} return srv.listen() }\nmodule.exports = run\n"),
         ("use-forin-decl.js", "function run () { for (const srv in require('./factory')()) { return srv.listen() } }\nmodule.exports = run\n"),
     ]);
-    for file in [
+    answers(&cg, &[
         "use-ternary.js",
         "use-ternary-concat.js",
         "use-ternary-else-concat.js",
@@ -559,7 +568,6 @@ fn non_whole_shadow_and_assignment_abstain_with_a_unique_decoy() {
         "use-not.js",
         "use-typeof.js",
         "use-await-ternary.js",
-        "use-member-ternary.js",
         "use-tagged-ternary.js",
         "use-new-ternary.js",
         "use-second-ternary.js",
@@ -622,9 +630,9 @@ fn non_whole_shadow_and_assignment_abstain_with_a_unique_decoy() {
         "use-forof-assign-concat.js",
         "use-forof-assign-destructured.js",
         "use-forin-decl.js",
-    ] {
-        assert_eq!(calls_from(&cg, file), Vec::<String>::new(), "{file}");
-    }
+    ], &[
+        ("use-member-ternary.js", &["srv -> member.js:create"]),
+    ]);
     assert_eq!(calls_from(&cg, "use-nested-decl.js"), ["run -> use-nested-decl.js:run::inner"]);
     assert_eq!(calls_from(&cg, "use-shadow-nested.js"), ["outer -> use-shadow-nested.js:outer::run"]);
 }
@@ -671,27 +679,20 @@ fn non_whole_shadow_and_assignment_abstain_without_a_decoy() {
         ("use-typed-template-shadow.ts", &format!("{SERVER}const srv = `${{require('./factory')()}}`\nfunction run (srv: Server) {{ return srv.listen() }}\nmodule.exports = run\n")),
         ("use-object-global-shadow.js", "srv = require('./factory')()\nfunction run () { const srv = { listen () { return 1 } }; return srv.listen() }\nmodule.exports = run\n"),
     ]);
-    for file in [
-        "use-ternary.js",
+    answers(&cg, &[
         "use-ternary-concat.js",
         "use-and.js",
-        "use-or-prefix.js",
         "use-comma.js",
         "use-void.js",
-        "use-paren-ternary.js",
-        "use-assign-expr.js",
         "use-shadow-param.js",
         "use-shadow-param-concat.js",
         "use-shadow-local.js",
-        "use-param-default.js",
-        "use-assign.js",
         "use-assign-concat.js",
         "use-assign-function.js",
         "use-template-decl.js",
         "use-template-assign.js",
         "use-template-shadow.js",
         "use-template-tagged-arg.js",
-        "use-paren-ternary.js",
         "use-paren-assign.js",
         "use-paren-shadow.js",
         "use-new-paren-ternary.js",
@@ -700,12 +701,17 @@ fn non_whole_shadow_and_assignment_abstain_without_a_decoy() {
         "use-global.js",
         "use-global-concat.js",
         "use-global-destructured.js",
-        "use-forof-decl.js",
-        "use-forawait-decl.js",
         "use-forof-assign.js",
-    ] {
-        assert_eq!(calls_from(&cg, file), Vec::<String>::new(), "{file}");
-    }
+    ], &[
+        ("use-ternary.js", &["run -> factory.js:Server::listen"]),
+        ("use-or-prefix.js", &["run -> factory.js:Server::listen"]),
+        ("use-paren-ternary.js", &["run -> factory.js:Server::listen"]),
+        ("use-assign-expr.js", &["run -> factory.js:Server::listen"]),
+        ("use-param-default.js", &["run -> factory.js:Server::listen"]),
+        ("use-assign.js", &["run -> factory.js:Server::listen"]),
+        ("use-forof-decl.js", &["run -> factory.js:Server::listen"]),
+        ("use-forawait-decl.js", &["run -> factory.js:Server::listen"]),
+    ]);
     assert_eq!(calls_from(&cg, "use-shadow-nested.js"), ["outer -> use-shadow-nested.js:outer::run"]);
     for file in ["use-typed-shadow.ts", "use-new-shadow.js", "use-typed-template-shadow.ts"] {
         assert_eq!(calls_from(&cg, file), [format!("run -> {file}:Server::listen")], "{file}");
@@ -757,7 +763,7 @@ fn faked_backtick_inside_template_still_abstains_and_own_for_of_object_links() {
         ("factory.js", &factory),
         ("use.js", "function run () { for (const srv of [{ listen () { return 1 } }, { listen () { return 2 } }]) { return srv.listen() } }\n"),
     ]);
-    assert_eq!(calls_from(&cg, "use.js"), ["run -> use.js:run::srv::listen"], "own-object-forof-multi");
+    assert_eq!(calls_from(&cg, "use.js"), ["run -> use.js:run::srv::listen"; 2], "own-object-forof-multi");
     let (_dir, cg) = index(&[
         ("factory.js", &factory),
         ("use.js", "const srv = class { listen () { return 1 } }\nfunction run () { return srv.listen() }\n"),
@@ -856,11 +862,9 @@ fn own_object_and_class_expression_binding_sites_link_only_their_own_members() {
         ("use-shadow-return-asi-class.js", &format!("{x}function outer () {{ return\nclass srv {{ static listen () {{ return 1 }} }}\nfunction run (srv) {{ return srv.listen() }}\n}}\n")),
         ("use-shadow-asi-object.js", &format!("{x}const srv = {own}\nfoo()\nfunction run (srv) {{ return srv.listen() }}\n")),
     ]);
-    for file in [
-        "use-class-reassigned.js",
+    answers(&cg, &[
         "use-object-reassigned.js",
         "use-param-reassigned.js",
-        "use-array-reassigned.js",
         "use-object-missing.js",
         "use-param-missing.js",
         "use-array-missing.js",
@@ -868,7 +872,6 @@ fn own_object_and_class_expression_binding_sites_link_only_their_own_members() {
         "use-forof-missing.js",
         "use-spread.js",
         "use-computed.js",
-        "use-quoted.js",
         "use-hole-leading.js",
         "use-hole-middle.js",
         "use-array-default-unused.js",
@@ -893,9 +896,11 @@ fn own_object_and_class_expression_binding_sites_link_only_their_own_members() {
         "use-shadow-duplicate-whole.js",
         "use-shadow-return-asi-class.js",
         "use-shadow-asi-object.js",
-    ] {
-        assert_eq!(calls_from(&cg, file), Vec::<String>::new(), "{file}");
-    }
+    ], &[
+        ("use-class-reassigned.js", &["run -> use-class-reassigned.js:srv::listen"]),
+        ("use-array-reassigned.js", &["run -> use-array-reassigned.js:srv::listen"]),
+        ("use-quoted.js", &["run -> use-quoted.js:srv::listen"]),
+    ]);
     for (label, use_src) in [
         ("named-class", "const x = require('./factory')()\nconst srv = class Inner { static listen () { return 1 } }\nfunction run () { return srv.listen() }\n"),
         ("object-destructure", "const x = require('./factory')()\nconst { srv } = { srv: { listen () { return 1 } } }\nfunction run () { return srv.listen() }\n"),
@@ -909,7 +914,7 @@ fn own_object_and_class_expression_binding_sites_link_only_their_own_members() {
         ("other.js", DECOY),
         ("use.js", "function run () { let srv; srv = { listen () { return 1 } }; srv = makeThing(); return srv.listen() }\n"),
     ]);
-    assert_eq!(calls_from(&cg, "use.js"), ["run -> use.js:run::srv::listen"], "no-require-residual");
+    assert_eq!(calls_from(&cg, "use.js"), Vec::<String>::new(), "what is assigned last");
     for (label, use_src) in [
         ("lone-param", "const x = require('./factory')()\nfunction run (srv) { return srv.listen() }\n"),
         ("sibling-local", "const x = require('./factory')()\nfunction make () { let srv; srv = { listen () { return 1 } }; return srv }\nfunction run (srv) { return srv.listen() }\n"),
@@ -1034,12 +1039,19 @@ fn unknown_outer_default_does_not_supply_a_shadowing_formal() {
 #[test]
 fn a_comment_before_a_declared_value_does_not_change_how_its_calls_resolve() {
     let (_dir, cg) = index(&[
-        ("use.js", "function plain () { const u = makeIt(); u.only() }\nfunction block () { const u = /* why */ makeIt(); u.only() }\nfunction line () {\n  const u = // why\n    makeIt()\n  u.only()\n}\nmodule.exports = { plain, block, line }\n"),
+        ("use.js", "function makeIt (kind) { return kind }\nfunction plain () { const u = makeIt(); u.only() }\nfunction block () { const u = /* why */ makeIt(); u.only() }\nfunction line () {\n  const u = // why\n    makeIt()\n  u.only()\n}\nmodule.exports = { plain, block, line }\n"),
         ("only.js", "class Only {\n  only () { return 1 }\n}\nmodule.exports = Only\n"),
     ]);
     assert_eq!(
         calls_from(&cg, "use.js"),
-        ["block -> only.js:Only::only", "line -> only.js:Only::only", "plain -> only.js:Only::only"]
+        [
+            "block -> only.js:Only::only",
+            "block -> use.js:makeIt",
+            "line -> only.js:Only::only",
+            "line -> use.js:makeIt",
+            "plain -> only.js:Only::only",
+            "plain -> use.js:makeIt",
+        ]
     );
 }
 

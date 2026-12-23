@@ -10,12 +10,13 @@
 use super::git_state::is_mpeg_ts_bytes;
 use super::{ExtractionOrchestrator, FileStat, FrameworkGate, IndexPhase, IndexProgress, IndexResult, ProgressFn, UnsupportedExtension, WINDOW_PER_WORKER};
 use crate::errors::{CodeGraphError, Result};
-use crate::extract::{extract_from_source, has_grammar_load_failure};
+use crate::extract::{extract_from_source, extract_with_script, has_grammar_load_failure};
 use crate::file_limits::{max_source_file_bytes, oversize_stamp, read_bounded_source};
 use crate::utils::{is_missing_path_error, validate_path_within_root, ValidateOptions};
 use codegraph_extract::languages::{detect_language, is_file_level_only_language, is_language_supported};
 use codegraph_extract::scan::config::load_extension_overrides;
 use codegraph_extract::scan::{scan_directory, ScanSkipStats};
+use codegraph_extract::tsast::Ast;
 use codegraph_resolve::frameworks::all_framework_resolvers;
 use codegraph_types::jscompat::js_trim_start;
 use codegraph_types::log::{log_debug, log_warn};
@@ -57,7 +58,7 @@ enum Prepared {
     ReadError(String),
     /// Over the size limit: stored as skipped, its bytes never read (#1910). `content` is the stamp.
     Oversize { content: String, stat: FileStat, language: Language },
-    Parsed { content: String, stat: FileStat, language: Language, result: ExtractionResult },
+    Parsed { content: String, stat: FileStat, language: Language, result: ExtractionResult, script: Option<Box<Ast>> },
 }
 
 /// Source bytes the parse window may hold at once: files being parsed plus files parsed and
@@ -101,6 +102,7 @@ struct Shared<'a> {
     window: usize,
 }
 
+/// Reads and extracts one file. @param shared: what all workers see; @param resolvers: the frameworks; @param file_path: the file.
 fn prepare_file(shared: &Shared<'_>, resolvers: &[codegraph_resolve::frameworks::FrameworkRef], file_path: &str) -> Prepared {
     // Indexing read: follow in-root symlinks the directory walk already descended into (the `../`
     // guard still applies) so files reached via an in-root symlink-to-outside still index (#935).
@@ -134,8 +136,8 @@ fn prepare_file(shared: &Shared<'_>, resolvers: &[codegraph_resolve::frameworks:
     drop(bytes);
     let language = detect_language(file_path, Some(&content), Some(shared.overrides), Some(Path::new(shared.root_dir)));
     let names = shared.gate.for_file(file_path, shared.framework_names);
-    let result = extract_from_source(file_path, &content, language, &names, resolvers);
-    Prepared::Parsed { content, stat, language, result }
+    let (result, script) = extract_with_script(file_path, &content, language, &names, resolvers);
+    Prepared::Parsed { content, stat, language, result, script: script.map(Box::new) }
 }
 
 fn worker_loop(shared: &Shared<'_>, tx: mpsc::Sender<(usize, Prepared, u64)>) {
@@ -511,7 +513,7 @@ impl ExtractionOrchestrator {
         Some(String::from_utf8_lossy(&read.bytes?).into_owned())
     }
 
-    /// Store one prepared file and count it — `storeResult` in the TypeScript.
+    /// Stores one prepared file and counts it. @param tally: the counts so far; @param file_path: the file; @param item: what was read from it; @param total: how many files there are; @param emit: told of the progress.
     fn commit_prepared(&self, tally: &mut Tally, file_path: &str, item: Prepared, total: usize, emit: &mut dyn FnMut(IndexProgress)) -> Result<()> {
         match item {
             Prepared::Skipped => {
@@ -541,8 +543,11 @@ impl ExtractionOrchestrator {
                 let result = size_exceeded(file_path, stat.size);
                 self.store_result(tally, file_path, &content, language, stat, result, total, emit)?;
             }
-            Prepared::Parsed { content, stat, language, result } => {
+            Prepared::Parsed { content, stat, language, result, script } => {
                 self.store_result(tally, file_path, &content, language, stat, result, total, emit)?;
+                if let Some(script) = script {
+                    self.scripts.borrow_mut().keep(file_path, *script);
+                }
             }
         }
         Ok(())

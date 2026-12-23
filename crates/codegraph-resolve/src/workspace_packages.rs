@@ -82,8 +82,8 @@ fn read_text(path: &str) -> Option<String> {
     std::fs::read(path).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
-/// Load workspace packages for `project_root`; `None` when the project declares no workspaces
-/// and no package depends on another by path.
+/// Load workspace packages for `project_root`; `None` when the project declares no workspaces and no package depends on another by path.
+/// @param project_root: the project's folder.
 pub fn load_workspace_packages(project_root: &str) -> Option<WorkspacePackages> {
     let mut ws = WorkspacePackages::default();
 
@@ -109,7 +109,7 @@ pub fn load_workspace_packages(project_root: &str) -> Option<WorkspacePackages> 
     }
 
     // HarmonyOS/OpenHarmony (ArkTS) modular projects, and npm path dependencies (#2456).
-    let PathDeps { ohpm, mut npm, workspace_roots } = collect_path_deps(project_root);
+    let PathDeps { ohpm, mut npm, workspace_roots, itself } = collect_path_deps(project_root);
     for (name, dir) in ohpm {
         if ws.by_name.contains_key(&name) {
             continue;
@@ -126,6 +126,12 @@ pub fn load_workspace_packages(project_root: &str) -> Option<WorkspacePackages> 
                 ws.insert(name, dir);
             }
         }
+    }
+
+    for (name, dir) in itself.into_iter().filter(|(name, dir)| ws.by_name.get(name) != Some(dir)) {
+        let names = npm.entry(dir.clone()).or_default();
+        names.retain(|(other, _)| *other != name);
+        names.push((name, dir));
     }
 
     // A member of the root's own workspace is installed with it, whatever its manifest declares.
@@ -294,17 +300,18 @@ struct PathDeps {
     npm: HashMap<String, Vec<(String, String)>>,
     /// Directories below the root whose manifest declares workspaces of its own.
     workspace_roots: Vec<String>,
+    /// The packages whose own files may import them by name, since their package.json has `exports`: (name, directory).
+    itself: Vec<(String, String)>,
 }
 
-/// Scan for `oh-package.json5` manifests and collect their `file:` dependencies; a name
-/// declared with different target directories in different manifests is ambiguous and dropped.
-/// The same walk reads every package.json's path dependencies (#2456): only a directory of the
-/// project counts, other than the root and nothing under `node_modules`.
+/// The `file:` dependencies that `oh-package.json5` manifests declare, without a name declared with different folders, and from the same walk every package.json's path dependencies: folders of the project other than its root, none under `node_modules`.
+/// @param project_root: the project's folder.
 fn collect_path_deps(project_root: &str) -> PathDeps {
     let mut ohpm: Vec<(String, String)> = Vec::new();
     let mut ambiguous: HashSet<String> = HashSet::new();
     let mut npm: HashMap<String, Vec<(String, String)>> = HashMap::new();
     let mut workspace_roots: Vec<String> = Vec::new();
+    let mut itself: Vec<(String, String)> = Vec::new();
 
     let mut queue: VecDeque<(String, usize)> = VecDeque::new();
     queue.push_back((String::new(), 0));
@@ -351,6 +358,7 @@ fn collect_path_deps(project_root: &str) -> PathDeps {
                 if !deps.is_empty() {
                     npm.insert(rel.clone(), deps);
                 }
+                itself.extend(read_self_import_name(&abs).map(|own| (own, rel.clone())));
                 continue;
             }
             if name != OHPM_MANIFEST {
@@ -378,7 +386,7 @@ fn collect_path_deps(project_root: &str) -> PathDeps {
             }
         }
     }
-    PathDeps { ohpm, npm, workspace_roots }
+    PathDeps { ohpm, npm, workspace_roots, itself }
 }
 
 /// A package.json's dependencies on a path (`file:`, `link:`, `portal:`), from every dependency
@@ -416,8 +424,8 @@ fn read_ohpm_file_deps(manifest_abs: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Rewrite a bare workspace import to a project-relative path WITHOUT an extension; `from_file`
-/// sees the path dependencies the manifests above it declare. `None` when no package matches.
+/// Rewrite a bare workspace import to a project-relative path WITHOUT an extension; `from_file` sees the path dependencies the manifests above it declare. `None` when no package matches.
+/// @param import_path: what is imported; @param ws: the packages; @param from_file: the importing file.
 pub fn resolve_workspace_import(import_path: &str, ws: &WorkspacePackages, from_file: Option<&str>) -> Option<String> {
     let (name, dir) = match_package(import_path, ws, from_file)?;
     let subpath = &import_path[name.len()..];
@@ -426,15 +434,21 @@ pub fn resolve_workspace_import(import_path: &str, ws: &WorkspacePackages, from_
             return Some(entry.clone());
         }
     }
-    Some(re!(r"/{2,}", "g").replace_all_str(&format!("{dir}{subpath}"), "/"))
+    Some(in_package_dir(dir, subpath))
 }
 
-/// Where an import of a package of the project lands: what its manifest declares for the
-/// import, and the directory form. `None` when no package name matches.
+/// An import's path in the project. @param dir: the package's directory, `""` for the project's; @param subpath: what follows the package's name.
+fn in_package_dir(dir: &str, subpath: &str) -> String {
+    let path = re!(r"/{2,}", "g").replace_all_str(&format!("{dir}{subpath}"), "/");
+    if dir.is_empty() { path.trim_start_matches('/').to_string() } else { path }
+}
+
+/// Where an import of a package of the project lands: what its manifest declares for the import, and the directory form. `None` when no package name matches.
+/// @param import_path: what is imported; @param ws: the packages; @param from_file: the importing file.
 pub fn workspace_import_targets(import_path: &str, ws: &WorkspacePackages, from_file: Option<&str>) -> Option<WorkspaceImportTargets> {
     let (name, dir) = match_package(import_path, ws, from_file)?;
     let subpath = &import_path[name.len()..];
-    let directory = re!(r"/{2,}", "g").replace_all_str(&format!("{dir}{subpath}"), "/");
+    let directory = in_package_dir(dir, subpath);
     let entries = ws.entries_by_dir.get(dir);
     let ohpm = if subpath.is_empty() { ws.entry_by_name.get(name) } else { None };
     let declared = match ohpm {
@@ -593,18 +607,18 @@ pub fn workspace_fingerprint(ws: Option<&WorkspacePackages>) -> String {
     Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The folder of the package `file` is in — a workspace member, or a path dependency's target —
-/// the outermost when packages nest, or `None` (workspacePackageDirOf).
+/// The folder of the package `file` is in — a workspace member, or a path dependency's target — the outermost when packages nest, or `None` (workspacePackageDirOf).
+/// @param ws: the packages; @param file: the file.
 pub fn workspace_package_dir_of(ws: &WorkspacePackages, file: &str) -> Option<String> {
     let mut dirs: Vec<&String> = ws.by_name.values().collect();
     for names in ws.scoped_by_name.values() {
         dirs.extend(names.iter().map(|(_, d)| d));
     }
     let mut seen = HashSet::new();
-    let mut dirs: Vec<&String> = dirs.into_iter().filter(|d| !d.is_empty() && seen.insert(*d)).collect();
+    let mut dirs: Vec<&String> = dirs.into_iter().filter(|d| seen.insert(*d)).collect();
     // A stable sort by length: of two nested folders the outer one is found first.
     dirs.sort_by_key(|d| utf16(d));
-    dirs.into_iter().find(|dir| file.starts_with(dir.as_str()) && file[dir.len()..].starts_with('/')).cloned()
+    dirs.into_iter().find(|dir| dir.is_empty() || (file.starts_with(dir.as_str()) && file[dir.len()..].starts_with('/'))).cloned()
 }
 
 /// A workspace pattern naming a folder outside the project (`../sibling`, `/abs`, `C:/x`): its
@@ -794,6 +808,15 @@ fn glob_closure(glob: &[GlobSegment], mut states: HashSet<usize>) -> HashSet<usi
     states
 }
 
+/// The name a package's own files may import it by; none without `exports`. @param dir_abs: the package's directory.
+fn read_self_import_name(dir_abs: &str) -> Option<String> {
+    let text = read_text(&nodepath::join(&[dir_abs, "package.json"]))?;
+    let pkg: Value = serde_json::from_str(&text).ok()?;
+    pkg.get("exports").filter(|exports| !exports.is_null())?;
+    pkg.get("name")?.as_str().filter(|n| !n.is_empty()).map(String::from)
+}
+
+/// @param dir_abs: the package's directory.
 fn read_package_name(dir_abs: &str) -> Option<String> {
     let text = read_text(&nodepath::join(&[dir_abs, "package.json"]))?;
     let pkg: Value = serde_json::from_str(&text).ok()?;

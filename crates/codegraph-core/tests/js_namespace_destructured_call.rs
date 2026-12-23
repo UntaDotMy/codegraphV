@@ -100,7 +100,7 @@ fn abstains_on_ambiguous_star_and_default_star() {
 }
 
 #[test]
-fn abstains_on_unproven_shadowed_and_mutable_bindings() {
+fn a_destructured_object_names_its_own_member_and_a_changeable_or_shadowed_name_nothing() {
     let (_dir, cg) = index(&[
         ("a.ts", "export function helperA(): number { return 1; }\n"),
         ("barrel.ts", "export { helperA } from './a';\n"),
@@ -118,8 +118,6 @@ fn abstains_on_unproven_shadowed_and_mutable_bindings() {
              export function runShadow(helperA: () => number): number { return helperA(); }\n",
         ),
     ]);
-    assert_eq!(calls_from(&cg, "runUnproven"), Vec::<String>::new());
-    assert_eq!(calls_from(&cg, "runMutable"), Vec::<String>::new());
-    assert_eq!(calls_from(&cg, "runDefaulted"), Vec::<String>::new());
-    assert_eq!(calls_from(&cg, "runShadow"), Vec::<String>::new());
+    let calls: Vec<Vec<String>> = ["runUnproven", "runMutable", "runDefaulted", "runShadow"].iter().map(|run| calls_from(&cg, run)).collect();
+    assert_eq!(calls, [vec!["function source::helperA (main.ts:3)"], vec![], vec![], vec![]]);
 }

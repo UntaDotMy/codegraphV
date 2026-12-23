@@ -17,6 +17,7 @@ use crate::compare_index::{self, DiffRow};
 use crate::corpus::{self, Source};
 use crate::measure::{measure, measure_main_with, TIMEOUT};
 use crate::verify_identical::{parse_target, source_for};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -40,9 +41,11 @@ const SHOW: usize = 5;
 /// Lines of declared or undeclared rows a repository writes to the step summary; the log has all.
 const SUMMARY_NOTES: usize = 200;
 
-/// Where a change declares the graph differences it intends, relative to the repository root: one
-/// row per line, `<repo> <table> <-|+> <row as the report prints it>`. Blank lines and `#` lines
-/// are skipped.
+/// Undeclared rows of one table and sign that are listed; more of them go by a digest of them all.
+const LISTED: usize = 200;
+
+/// Where a change declares the graph differences it intends, relative to the repository root, blank and `#` lines aside:
+/// `<repo> <table> <-|+> <row as the report prints it>`, or `<repo> <table> <-|+> <count> rows sha256:<digest>` for all the others of that table and sign.
 pub const EXPECTED_FILE: &str = "scripts/bench/sync-equivalence-expected.txt";
 
 /// One declared difference: repository, table, sign and row.
@@ -63,7 +66,7 @@ pub struct Options {
 }
 
 /// The rows of an [`EXPECTED_FILE`] text. A line that is not a row of a known repository and
-/// table is an error.
+/// table is an error. @param text: the file's text.
 pub fn parse_expected(text: &str) -> Result<Vec<Declared>, String> {
     let tables: Vec<&str> =
         compare_index::TABLES.iter().map(|(t, _)| *t).chain(["synthesis_inputs"]).collect();
@@ -91,12 +94,28 @@ pub fn parse_expected(text: &str) -> Result<Vec<Declared>, String> {
             _ => return Err(bad("the sign is - or +")),
         };
         let row = row.trim();
-        if !(row.starts_with('(') && row.ends_with(')')) {
-            return Err(bad("a row is written as the report prints it, in parentheses"));
+        if !(row.starts_with('(') && row.ends_with(')') || is_digest(row)) {
+            return Err(bad("a row is written as the report prints it, in parentheses, or as `<count> rows sha256:<digest>`"));
         }
         out.push((repo.to_string(), table.to_string(), sign, row.to_string()));
     }
     Ok(out)
+}
+
+/// Whether a declared row stands for many: `<count> rows sha256:<digest>`. @param row: the row.
+fn is_digest(row: &str) -> bool {
+    let Some((count, digest)) = row.split_once(" rows sha256:") else { return false };
+    count.parse::<usize>().is_ok() && digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// What stands for all of `rows`, which are in order. @param rows: the rows, each with how often it is there.
+fn digest(rows: &[(&str, usize)]) -> String {
+    let mut hash = Sha256::new();
+    for (row, count) in rows {
+        hash.update(format!("{count} {row}\n"));
+    }
+    let sum: String = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("{} rows sha256:{sum}", rows.iter().map(|(_, count)| count).sum::<usize>())
 }
 
 /// The differences the change declares: the head's `expected` when it differs from the base's
@@ -119,28 +138,35 @@ pub fn expectations(expected: &Path, base: Option<&Path>) -> Result<Vec<Declared
     parse_expected(&text)
 }
 
-/// `repo`'s `diff` against the rows `declared` for it, counted: the rows it holds beyond what is
-/// declared, as declaration lines ready to paste, and the declared rows it lacks. Both empty: the
-/// difference is exactly the declared one.
+/// `repo`'s `diff` against the rows `declared` for it, counted: the rows it holds beyond what is declared, as declaration lines ready to paste, and the declared rows it lacks. Both empty: the difference is exactly the declared one.
+/// @param repo: the repository; @param diff: the differences of its graphs; @param declared: every declared row.
 pub fn judge(repo: &str, diff: &[DiffRow], declared: &[Declared]) -> (Vec<String>, Vec<String>) {
-    type Key = (String, char, String);
-    let mut want: BTreeMap<Key, usize> = BTreeMap::new();
-    for (r, table, sign, row) in declared {
-        if r == repo {
-            *want.entry((table.clone(), *sign, row.clone())).or_default() += 1;
-        }
-    }
-    let mut have: BTreeMap<Key, usize> = BTreeMap::new();
+    type Rows<'a> = BTreeMap<&'a str, usize>;
+    let mut groups: BTreeMap<(&str, char), (Rows, Rows)> = BTreeMap::new();
     for d in diff {
-        *have.entry((d.table.clone(), d.sign, d.row.clone())).or_default() += d.count;
+        *groups.entry((&d.table, d.sign)).or_default().0.entry(&d.row).or_default() += d.count;
     }
-    let line = |(table, sign, row): &Key| format!("{repo} {table} {sign} {row}");
-    let beyond = |a: &BTreeMap<Key, usize>, b: &BTreeMap<Key, usize>| -> Vec<String> {
-        a.iter()
-            .flat_map(|(key, n)| std::iter::repeat_n(line(key), n.saturating_sub(b.get(key).copied().unwrap_or(0))))
-            .collect()
-    };
-    (beyond(&have, &want), beyond(&want, &have))
+    for (_, table, sign, row) in declared.iter().filter(|d| d.0 == repo) {
+        *groups.entry((table, *sign)).or_default().1.entry(row).or_default() += 1;
+    }
+    let (mut undeclared, mut absent) = (Vec::new(), Vec::new());
+    for ((table, sign), (have, mut want)) in groups {
+        // @param from: rows; @param less: the rows to take away from them.
+        let beyond = |from: &Rows<'_>, less: &Rows<'_>| from.iter().map(|(row, n)| ((*row).to_string(), n.saturating_sub(less.get(row).copied().unwrap_or(0)))).filter(|(_, n)| *n > 0).collect::<Vec<_>>();
+        let mut left = beyond(&have, &want);
+        let sum = digest(&left.iter().map(|(row, n)| (row.as_str(), *n)).collect::<Vec<_>>());
+        if want.remove(sum.as_str()).is_some() {
+            left.clear();
+        }
+        if left.iter().map(|(_, n)| n).sum::<usize>() > LISTED {
+            left = vec![(sum, 1)];
+        }
+        // @param rows: rows and how often each is there.
+        let lines = |rows: Vec<(String, usize)>| rows.into_iter().flat_map(|(row, n)| std::iter::repeat_n(format!("{repo} {table} {sign} {row}"), n)).collect::<Vec<_>>();
+        undeclared.extend(lines(left));
+        absent.extend(lines(beyond(&want, &have)));
+    }
+    (undeclared, absent)
 }
 
 /// Every row the two databases do not share, in the compared tables and the synthesis inputs.
@@ -352,6 +378,7 @@ fn row(name: &str, arm: &str, syncs: &[SyncRun], by: &BTreeMap<String, i64>) -> 
 }
 
 /// Runs every repository on both builds; the exit code (1 when any failed or differs).
+/// @param options: the builds, the repositories, the rounds and the declared rows.
 pub fn run(options: &Options) -> Result<i32, String> {
     for bin in [&options.base, &options.head] {
         if !bin.is_file() {
@@ -437,18 +464,18 @@ pub fn run(options: &Options) -> Result<i32, String> {
                 let mut notes = Vec::new();
                 if !undeclared.is_empty() {
                     notes.push(format!(
-                        "Undeclared differences ({} rows; to accept them, add these lines to {EXPECTED_FILE}):",
+                        "Undeclared differences ({} lines; to accept them, add these to {EXPECTED_FILE}):",
                         undeclared.len()
                     ));
                     notes.extend(undeclared.iter().cloned());
                 }
                 if !absent.is_empty() {
-                    notes.push(format!("Declared in {EXPECTED_FILE} but not in the diff ({} rows):", absent.len()));
+                    notes.push(format!("Declared in {EXPECTED_FILE} but not in the diff ({} lines):", absent.len()));
                     notes.extend(absent.iter().cloned());
                 }
                 let pass = notes.is_empty();
                 if pass {
-                    notes.push(format!("Every difference is declared in {EXPECTED_FILE} ({} rows):", declared_here.len()));
+                    notes.push(format!("Every difference is declared in {EXPECTED_FILE} ({} lines):", declared_here.len()));
                     notes.extend(declared_here.iter().cloned());
                 }
                 (pass, if pass { "EXPECTED" } else { "DIFFERENT" }, notes)
@@ -617,6 +644,25 @@ mod tests {
         assert_eq!(judge("tokio", &[], &declared(lines)).1.len(), 2);
     }
 
+    /// One row more or less is another difference, and rows listed beside a digest are not part of it.
+    #[test]
+    fn many_rows_go_by_a_digest_of_them_all() {
+        // @param n: how many rows.
+        let rows = |n: usize| (0..n).map(|i| diff_row("edges", '+', &format!("('a', {i})"), 1)).collect::<Vec<_>>();
+        let (undeclared, absent) = judge("tokio", &rows(LISTED + 1), &[]);
+        assert!(undeclared.len() == 1 && undeclared[0].starts_with("tokio edges + 201 rows sha256:") && absent.is_empty(), "{undeclared:?}");
+        let lines = undeclared[0].clone();
+        assert_eq!(judge("tokio", &rows(LISTED + 1), &declared(&lines)), (vec![], vec![]));
+        for other in [LISTED, LISTED + 2] {
+            let (undeclared, absent) = judge("tokio", &rows(other), &declared(&lines));
+            assert!(!undeclared.is_empty());
+            assert_eq!(absent, std::slice::from_ref(&lines));
+        }
+        let more: Vec<DiffRow> = rows(LISTED + 1).into_iter().chain([diff_row("edges", '+', "('b')", 1)]).collect();
+        assert_eq!(judge("tokio", &more, &declared(&format!("tokio edges + ('b')\n{lines}"))), (vec![], vec![]));
+        assert_eq!(judge("tokio", &more, &declared(&lines)).1, [lines]);
+    }
+
     #[test]
     fn rows_are_counted_and_kept_to_their_repository() {
         let diff = [diff_row("edges", '+', "('a', 'c')", 2)];
@@ -647,6 +693,8 @@ mod tests {
             "tokio edges * ('a')",
             "tokio edges + a",
             "tokio edges +",
+            "tokio edges + 3 rows sha256:12",
+            "tokio edges + rows sha256:0000000000000000000000000000000000000000000000000000000000000000",
         ] {
             let error = parse_expected(line).unwrap_err();
             assert!(error.starts_with(&format!("{EXPECTED_FILE}:1: ")), "{line}: {error}");

@@ -159,6 +159,7 @@ pub struct Walker<'t> {
     dirname_shadowed: Option<bool>,
 }
 
+/// The tables of one file. @param file_path: the file; @param source: its text.
 pub fn extract(file_path: &str, source: &str) -> Result<EmitOut, String> {
     let grammar = crate::langs::grammar_for("php").ok_or("no php grammar")?;
     let t0 = std::time::Instant::now();
@@ -254,6 +255,7 @@ pub fn extract(file_path: &str, source: &str) -> Result<EmitOut, String> {
     let duration_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let meta = build_meta(&w.tables, w.arena.len(), NONE_STR, duration_ms);
     Ok(EmitOut {
+        script: None,
         meta,
         nodes: w.tables.nodes,
         edges: w.tables.edges,

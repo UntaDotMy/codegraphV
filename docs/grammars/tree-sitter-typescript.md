@@ -8,10 +8,10 @@ tree-sitter-javascript **0.23.1**, the release 0.23.2 itself was generated from.
 
 | file | sha256 as vendored |
 |---|---|
-| `typescript/parser.c` | `ff23d706e1348ea44f04760a8ecd7eb1ed9ad2d774340098cb96385dee1ad63d` |
+| `typescript/parser.c` | `195e6c0780a3429995e6f92b19804e60b4823e8f9d687f53e7dc6c884c797d16` |
 | `typescript/scanner.h` (`common/scanner.h`, patched) | `31a9c7b644848144242ad2a23ba3fc051c165630c6d5a792fbc8b409f9ea8ed3` |
 | `typescript/scanner.c` (its include path changed) | `3f7e0e14141d91dc5aa4e9b45836daa1fe031594347d9713501d83c9a16de4a9` |
-| `tsx/parser.c` | `922a1d7117bb6740d98a6639b1f0b2889d3ea0ac498c4ad4773366b7e0e56da8` |
+| `tsx/parser.c` | `671d7e2379cc304f5a9e1e8d3baa717a5cd7a971d18be320c83e8154fdcebc63` |
 | `tsx/scanner.c` (its include path changed) | `695599d660462e3e6c29e2208a77d708d02f7eaa60fa49fa9163d37c4b777880` |
 
 sha256 of the files with LF line endings, as git stores them. The TypeScript reference's `.wasm`
@@ -54,6 +54,7 @@ agrees on the 257,463 calls of the same packages.
 - Import attributes on `export … from`, `export type *` (5.0), `import defer * as` (5.9), and
   reserved words as export names.
 - `import('x').Y` wherever a type can stand: with type arguments, `[]`, `['key']`, in parentheses.
+- A word that TypeScript does not reserve after `typeof` in parentheses: `(typeof global)[K]`.
 - A destructured parameter in a function type (`({ a: b }?: X) => void`). Object types end a
   member with a token of their own, given only at a line break, so the closing brace no longer
   decides early that `{ a }` is a type.

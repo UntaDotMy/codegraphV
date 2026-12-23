@@ -56,10 +56,9 @@ pub fn is_bare_module_specifier(source: &str, language: Language) -> bool {
     is_esm_import_language(language) && !source.starts_with('.') && !source.starts_with('/')
 }
 
-/// Whether `specifier`, resolving to `file`, names a module of a package this repository holds.
-/// A `declare module` of that name only describes the module. A declaration file is not one:
-/// the checker still takes the declared module first.
-fn is_repository_module(specifier: &str, file: Option<&str>, from_file: &str, ctx: &Ctx) -> bool {
+/// Whether `specifier`, resolving to `file`, names a module of a package this repository holds, which a `declare module` of that name only describes. A declaration file is not one: the checker takes the declared module first.
+/// @param specifier: the module's name; @param file: what it resolves to; @param from_file: the file that names it; @param ctx: resolution context.
+pub(crate) fn is_repository_module(specifier: &str, file: Option<&str>, from_file: &str, ctx: &Ctx) -> bool {
     if file.is_none_or(is_declaration_file) {
         return false;
     }
