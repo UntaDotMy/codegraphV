@@ -89,13 +89,10 @@ if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
   echo "Checksum mismatch for $name.tar.gz; nothing was installed." >&2
   exit 1
 fi
-if [ "${CODEGRAPHV_SKIP_ATTESTATION:-}" = "1" ]; then
-  echo "Warning: CODEGRAPHV_SKIP_ATTESTATION=1 set; provenance NOT verified for $name.tar.gz (checksum only)." >&2
-else
+if [ "${CODEGRAPHV_VERIFY_ATTESTATION:-}" = "1" ]; then
   gh=${CODEGRAPHV_GH:-gh}
   if ! command -v "$gh" >/dev/null 2>&1; then
-    echo "GitHub CLI (gh) is required to verify the release attestation; nothing was installed." >&2
-    echo "Install gh (https://cli.github.com), or set CODEGRAPHV_SKIP_ATTESTATION=1 to skip provenance verification explicitly." >&2
+    echo "CODEGRAPHV_VERIFY_ATTESTATION=1 needs the GitHub CLI (https://cli.github.com); nothing was installed." >&2
     exit 1
   fi
   if ! "$gh" attestation verify "$tmp/$name.tar.gz" -R "$repo" \
