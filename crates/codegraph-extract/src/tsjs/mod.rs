@@ -257,6 +257,10 @@ pub struct Walker<'t> {
     /// The function of a `module.exports = {…}` member being extracted: the module exports it
     /// (#2966). Mirrors TreeSitterExtractor.exportedMemberFn.
     exported_member_fn: Option<usize>,
+    /// The function whose body is being walked, where it has a node: the members of an object it returns are its own.
+    body_of_fn: Option<usize>,
+    /// Functions and objects that have been given their nodes: a walk of the code around them leaves them out.
+    apart: HashSet<usize>,
     /// Type-position references already emitted, by (from row, name, line, column).
     type_refs_seen: HashSet<(u32, String, u32, u32)>,
 }
@@ -304,6 +308,8 @@ pub fn extract_with_text(file_path: &str, source: &str, as_written: &str, langua
         owns_objects: variant.is_chain() && !util::is_generated_file(file_path) && !util::is_minified_content(file_path, source),
         scope_declarations: HashMap::new(),
         exported_member_fn: None,
+        body_of_fn: None,
+        apart: HashSet::new(),
         type_refs_seen: HashSet::new(),
     };
 
@@ -344,9 +350,11 @@ pub fn extract_with_text(file_path: &str, source: &str, as_written: &str, langua
     w.flush_value_refs(tree.root_node());
     w.stack.pop();
 
+    let script = if matches!(language, "javascript" | "jsx" | "typescript" | "tsx") { crate::tsast::script_of(&tree, language, source) } else { None };
     let duration_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let meta = build_meta(&w.tables, w.arena.len(), NONE_STR, duration_ms);
     Ok(EmitOut {
+        script,
         meta,
         nodes: w.tables.nodes,
         edges: w.tables.edges,
@@ -412,16 +420,15 @@ impl<'t> Walker<'t> {
         self.push_ref(self.top_row(), name, edge_kind_index("calls").unwrap(), node);
     }
 
-    // --- createNode -----------------------------------------------------------
-
-    /// createNode (tree-sitter.ts): id, qualified name from the scope stack,
-    /// contains edge from the parent scope, value-ref bookkeeping.
+    /// Adds a node: its id, its qualified name from the scopes around it, the edge from the scope that contains it, and what value references need.
+    /// @param kind: its kind; @param name: its name; @param node: its place in the tree; @param extra: what else is known of it.
     fn create_node(&mut self, kind: &'static str, name: &str, node: Node<'t>, extra: Extra) -> Option<u32> {
         if name.is_empty() {
             return None;
         }
-        let start_line = self.line_of(node);
-        let column = self.col_of(node);
+        let start = annotated_declarator(kind, node).unwrap_or(node);
+        let start_line = self.line_of(start);
+        let column = self.col_of(start);
         let id = self.node_id_allocator.generate(self.file_path, kind, name, start_line, column);
         let value_target = !extra.not_value_target;
 
@@ -491,7 +498,7 @@ impl<'t> Walker<'t> {
             flags,
             start_line,
             end_line,
-            start_column: self.col_of(node),
+            start_column: column,
             end_column: self.end_col_of(node),
             name: name_ref,
             qualified_name: qn_ref,
@@ -863,8 +870,16 @@ impl<'t> Walker<'t> {
         if self.variant.is_cf() {
             return self.visit_body_cf(node);
         }
+        if !self.apart.is_empty() && self.apart.contains(&node.id()) {
+            return;
+        }
         let kind = node.kind();
         self.maybe_capture_fn_refs(node);
+
+        if kind == "object" && self.returned_by_walked_function(node) {
+            self.extract_returned_members(node);
+            return;
+        }
 
         // A named object literal in a body (an IIFE's `const App = {…}`) owns
         // its function members as one at module scope does, and so does
@@ -1239,6 +1254,13 @@ fn classify_ts_class_member(node: Node) -> Member {
         }
     }
     Member::Property
+}
+
+/// Where a function held by a variable with a type of its own begins: at the variable, so that the overloads in that type are part of the function.
+/// @param kind: the node's kind. @param node: the function's expression.
+fn annotated_declarator<'t>(kind: &str, node: Node<'t>) -> Option<Node<'t>> {
+    let holder = node.parent().filter(|p| kind == "function" && p.kind() == "variable_declarator")?;
+    holder.child_by_field_name("type").map(|_| holder)
 }
 
 /// typescriptExtractor.resolveBody / javascriptExtractor.resolveBody: the body

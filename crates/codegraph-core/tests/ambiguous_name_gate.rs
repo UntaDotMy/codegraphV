@@ -62,10 +62,22 @@ fn an_equidistant_typescript_namesake_stays_unresolved() {
 fn an_exported_flag_alone_does_not_break_a_far_tie() {
     let (_dir, cg) = index(&[
         ("a/helper.ts", "export function helper(): number { return 1; }\n"),
-        ("b/helper.ts", "function helper(): number { return 2; }\n"),
+        ("b/helper.ts", "function helper(): number { return 2; }\nexport {};\n"),
         ("c/use.ts", "export function use(): number { return helper(); }\n"),
     ]);
     assert_eq!(call_targets(&cg, &node(&cg, "use", "c/use.ts")), Vec::<String>::new());
+    cg.close();
+}
+
+/// A file without `import` and `export` is a script: what it declares is seen everywhere.
+#[test]
+fn a_scripts_function_is_global() {
+    let (_dir, cg) = index(&[
+        ("a/helper.ts", "export function helper(): number { return 1; }\n"),
+        ("b/helper.ts", "function helper(): number { return 2; }\n"),
+        ("c/use.ts", "export function use(): number { return helper(); }\n"),
+    ]);
+    assert_eq!(call_targets(&cg, &node(&cg, "use", "c/use.ts")), ["b/helper.ts"]);
     cg.close();
 }
 

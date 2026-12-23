@@ -555,7 +555,7 @@ come with character pages and a source hash that detects edits between pages.
 | `CODEGRAPHV_DAEMON_ROOT_GRACE_MS` | how long (ms) the project must stay gone before its daemon exits (default 30000, capped at a day) |
 | `CODEGRAPHV_PPID_POLL_MS` | how often (ms) a server checks that its agent is still there (default 5000, `0` = never) |
 | `CODEGRAPHV_DIR` | the per-project folder name (default `.codegraphV`) |
-| `CODEGRAPHV_PARSE_WORKERS` / `CODEGRAPHV_RESOLVE_WORKERS` | thread counts for indexing (default: parsing uses every hardware thread, resolving one per physical core) |
+| `CODEGRAPHV_PARSE_WORKERS` / `CODEGRAPHV_RESOLVE_WORKERS` | thread counts for indexing (default: parsing uses every hardware thread; resolving takes one for every 2,000 references, up to one per physical core) |
 | `CODEGRAPHV_MAX_FILE_MB` | largest source file indexed, in MB (default 10, `0` = no limit) |
 | `CODEGRAPHV_PARSE_TIMEOUT_MS` | how long one file may parse before it is recorded as a parse error, in ms (default 10000, plus as much again per MiB of source; `0` = no limit) |
 | `CODEGRAPHV_RESOLVER_CACHE_MB` | file text each resolve worker may cache, in MB (default 8) |

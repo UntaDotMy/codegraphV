@@ -68,10 +68,60 @@ fn is_scala_type_kind(k: NodeKind) -> bool {
 
 type TypeParams = Rc<HashMap<String, Option<String>>>;
 
+/// The declarations of a file by the line they start on.
+struct Declarations(Vec<Declaration>);
+
+struct Declaration {
+    node: NodeRef,
+    /// Its place among the file's nodes.
+    place: usize,
+    /// The nearest one before it that ends no earlier than this one starts; all others that do are reached from there.
+    before: Option<usize>,
+}
+
+impl Declarations {
+    /// @param nodes: the file's nodes.
+    fn of(nodes: &[NodeRef]) -> Declarations {
+        let mut rows: Vec<Declaration> = nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| is_declaration_kind(node.kind))
+            .map(|(place, node)| Declaration { node: node.clone(), place, before: None })
+            .collect();
+        rows.sort_by_key(|row| row.node.start_line);
+        let mut open: Vec<usize> = Vec::new();
+        for at in 0..rows.len() {
+            while open.last().is_some_and(|last| rows[*last].node.end_line < rows[at].node.start_line) {
+                open.pop();
+            }
+            rows[at].before = open.last().copied();
+            open.push(at);
+        }
+        Declarations(rows)
+    }
+
+    /// The declarations that a line is part of, in the order of the file's nodes. @param line: the line.
+    fn around(&self, line: u32) -> Vec<NodeRef> {
+        let mut found = Vec::new();
+        let mut next = self.0.partition_point(|row| row.node.start_line <= line).checked_sub(1);
+        while let Some(at) = next {
+            let row = &self.0[at];
+            if row.node.end_line >= line {
+                found.push(row);
+            }
+            next = row.before;
+        }
+        found.sort_by_key(|row| row.place);
+        found.into_iter().map(|row| row.node.clone()).collect()
+    }
+}
+
 #[derive(Default)]
 struct Memos {
     types: RefCell<HashMap<String, TypeParams>>,
     values: RefCell<HashMap<String, Rc<HashSet<String>>>>,
+    /// By file.
+    declarations: RefCell<HashMap<String, Rc<Declarations>>>,
 }
 
 pub fn gate_type_parameter(resolved: Option<ResolvedRef>, r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
@@ -204,12 +254,16 @@ fn scala_member_in_scope(result: &ResolvedRef, r: &UnresolvedRef, ctx: &Ctx) -> 
     Re::cached(&pat, "").is_match(&text)
 }
 
+/// The declarations that a line is part of, in the order of the file's nodes. @param file_path: the file; @param line: the line; @param ctx: graph context.
 fn enclosing_declarations(file_path: &str, line: u32, ctx: &Ctx) -> Vec<NodeRef> {
-    ctx.get_nodes_in_file(file_path)
-        .iter()
-        .filter(|n| is_declaration_kind(n.kind) && n.start_line <= line && n.end_line >= line)
-        .cloned()
-        .collect()
+    let memos = ctx.memo::<Memos>();
+    if let Some(known) = memos.declarations.borrow().get(file_path) {
+        return known.around(line);
+    }
+    let read = Rc::new(Declarations::of(&ctx.get_nodes_in_file(file_path)));
+    let found = read.around(line);
+    memos.declarations.borrow_mut().insert(file_path.to_string(), read);
+    found
 }
 
 /// The type parameters in scope at a declaration: its own and those of the declarations around

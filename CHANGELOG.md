@@ -178,6 +178,29 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Calls in TypeScript and JavaScript go by types, read as TypeScript's checker
+  reads them: imports of every kind, generics and what is inferred for them,
+  overloads, callbacks that get their parameters' types from where they are
+  passed, narrowing by checks, and in JavaScript JSDoc, CommonJS and
+  prototypes. No compiler and no `node_modules` are needed. A call that the types
+  lead out of the project gets no edge, whatever has the same name. Against the
+  checker's own answers:
+
+  | Published sources | Calls into the project | Found, v0.0.16 | Found now | Wrong, v0.0.16 | Wrong now |
+  |---|---:|---:|---:|---:|---:|
+  | Effect, Redux Toolkit, RxJS, TanStack Query, Zod | 25,092 | 73.1 % | 99.9 % | 869 | 5 |
+  | Express, Fastify, Koa, Mocha, webpack | 66,214 | 92.0 % | 99.8 % | 1,334 | 22 |
+
+  How it works and what it does not say is in
+  `docs/design/typescript-types.md`. Re-index to pick this up.
+- Indexing is faster. References are resolved by one worker for every 2,000 of
+  them, up to one per physical core; below 100,000 references one worker did it
+  all. Each file's assignments, brace depths and factory modules are read once
+  and not once per reference, and one pattern serves all names. Best of three
+  on 4 cores, v0.0.16 and now: Koa 0.33 s and 0.27 s, Express 0.43 s and 0.39 s,
+  Rich 0.72 s and 0.50 s, Redux Toolkit 0.70 s and 0.47 s, Zod 2.96 s and
+  2.18 s, Caddy 3.98 s and 2.30 s, webpack 68 s and 57 s. Several workers take more
+  memory than one: Caddy 311 MB and 424 MB, webpack 2,225 MB and 2,102 MB.
 - An answer is meant to be enough, so that an agent need not ask again for what
   was cut, or for all of it because the answer did not fit its client:
   - `explore` finishes the bodies it cut with the room the answer has left. A
@@ -207,12 +230,6 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   leave an MCP server's tools out until the model searches for them, so an agent
   could miss that codegraphV was there. Run `codegraphV install` again to change
   an entry that is already in place.
-- Indexing JavaScript and TypeScript reads each file's assignments, brace
-  depths and factory modules once instead of once per reference, and compiles
-  one pattern for all names instead of one per name. Median of nine full
-  indexes on Linux x64, before and after: express-generator 0.196 s and 0.161 s, koa
-  0.552 s and 0.489 s, mocha 1.686 s and 1.411 s, express 0.768 s and 0.759 s,
-  fastify 4.49 s and 4.62 s.
 - Native macOS tests on pull requests are temporarily deferred while hosted
   runner capacity is limited. macOS release checks, archives, installation
   and upgrades are unchanged.
@@ -299,6 +316,15 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A sync leaves the index as indexing from scratch would. It asks again for every
+  reference whose answer may be another one now, because a name, an export or a
+  type that it went by came, went or moved (`docs/design/type-aware-sync.md`). In
+  v0.0.16 a call kept its edge to a function that no longer had `export`, and in
+  Rust a call on a field kept its edge to the method of a type that had been
+  renamed.
+- A folder that is deleted and made again at once, as a build or a checkout does
+  it, is still watched. On Linux, later changes in it did not sync until the
+  server started anew.
 - Every TypeScript file reads whole. The grammar's newest release does not know
   variance (`in`, `out`), `using`, `static accessor`, import attributes on
   re-exports, a list of overloads that each open with `<`, and more, and one such

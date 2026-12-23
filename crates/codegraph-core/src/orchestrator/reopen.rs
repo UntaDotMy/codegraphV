@@ -7,7 +7,7 @@
 use super::ExtractionOrchestrator;
 use crate::errors::Result;
 use codegraph_db::sync_queries::ResolutionEdge;
-use codegraph_resolve::resolver::to_db_reference;
+use codegraph_resolve::resolver::{to_db_reference, Moved};
 use codegraph_resolve::resurrect_ref::resurrect_ref_from_dropped_edge;
 use codegraph_types::{Language, UnresolvedReference};
 use indexmap::{IndexMap, IndexSet};
@@ -136,19 +136,14 @@ impl ExtractionOrchestrator {
         Ok(ordered.into_iter().collect())
     }
 
-    /// Re-open what importers bound from a Python package whose `__init__.py` was edited: in each
-    /// importing file, the edges and parked failures whose reference starts with a name bound from
-    /// that package (`N`, `N.run`, `pkg.N`). A def or re-export added, removed or repointed there
-    /// moves exactly those answers — `from pkg import N` prefers what `__init__.py` binds over a
-    /// submodule `pkg/N` — and nothing in the importer's other references. A name whose import edge
-    /// already lands where the package binds it now is left alone, so an edit that moves nothing
-    /// re-resolves nothing. Returns the files whose references were re-opened.
+    /// Reopens what importers bound from a Python package whose `__init__.py` was edited: the edges and failures whose reference starts with such a name (`N`, `N.run`, `pkg.N`), unless its import edge lands where the package binds it now. Returns the files of the reopened references.
+    /// @param bindings: for each importing file the names it bound from the package, and what each is bound to now.
     pub fn resurrect_python_package_importers(&self, bindings: &IndexMap<String, IndexMap<String, Option<String>>>) -> Result<Vec<String>> {
         if bindings.is_empty() {
             return Ok(Vec::new());
         }
         let files: Vec<String> = bindings.keys().cloned().collect();
-        let edges = self.store.get_resolution_edges_from_files(Language::Python, &files)?;
+        let edges = self.store.get_resolution_edges_from_files(Some(Language::Python), &files)?;
         let ref_name = |e: &ResolutionEdge| e.edge.metadata.as_ref().and_then(|m| m.get("refName")).and_then(|v| v.as_str()).map(str::to_string);
         // Where each bound name's own import edge lands today.
         let mut binds_now: HashMap<String, String> = HashMap::new();
@@ -189,13 +184,29 @@ impl ExtractionOrchestrator {
         Ok(moved.keys().cloned().collect())
     }
 
+    /// Put references back to pending, bound or failed; the files they are in. @param moved: the references.
+    pub fn reopen_moved(&self, moved: &Moved) -> Result<Vec<String>> {
+        self.reopen_edges(&moved.edges)?;
+        self.store.requeue_failed_references(&moved.failed)?;
+        let mut files: Vec<String> = moved.edges.iter().map(|e| e.source_file_path.clone()).collect();
+        files.extend(self.store.get_unresolved_references_by_ids(&moved.failed)?.into_iter().filter_map(|r| r.file_path));
+        files.sort_unstable();
+        files.dedup();
+        Ok(files)
+    }
+
+    /// Puts the references that edges were made from back to pending, and takes the edges out; how many. A call on a union has an edge to each of its targets and is one reference.
+    /// @param edges: the edges.
     fn reopen_edges(&self, edges: &[ResolutionEdge]) -> Result<usize> {
         let mut edge_ids: Vec<i64> = Vec::new();
         let mut refs: Vec<UnresolvedReference> = Vec::new();
+        let mut seen: HashSet<(String, String, String, u32, u32)> = HashSet::new();
         for e in edges {
             let Some(r) = resurrect(e) else { continue };
             edge_ids.push(e.edge_id);
-            refs.push(r);
+            if seen.insert((r.from_node_id.clone(), r.reference_name.clone(), format!("{:?}", r.reference_kind), r.line, r.column)) {
+                refs.push(r);
+            }
         }
         if !refs.is_empty() {
             self.store.replace_resolution_edges_with_unresolved_refs(&edge_ids, &refs)?;

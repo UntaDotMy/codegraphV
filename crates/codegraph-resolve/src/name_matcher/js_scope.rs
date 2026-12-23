@@ -5,6 +5,8 @@
 use super::calls::bare_call_receiver;
 use super::util::*;
 use crate::ctx::Ctx;
+use crate::ts_types::check::Checker;
+use crate::ts_types::names::SourceFile;
 use crate::types::{NodeRef, ResolvedRef, UnresolvedRef};
 use codegraph_extract::strip_comments::{blank_string_contents, strip_comments_for_regex};
 use codegraph_jsre::{named_re, re, NamedRe, Re, NAME};
@@ -430,12 +432,12 @@ pub fn is_import_shadowed_by_js_binding(result: &ResolvedRef, r: &UnresolvedRef,
     js_binding_around_reference(name, r, ctx, Some(&*target))
 }
 
-/// Whether a binding of `name` holds at a JS/TS reference in the function it is made in or in
-/// any function around that one (#2949: `skipValue`'s call of the `skipString` its enclosing
-/// function declares), read innermost first, each through `js_binding_encloses_reference`. A
-/// function holding `target`, the declaration the import resolved to, ends the walk: what it
-/// binds is that.
+/// Whether a binding of `name` holds at a JS/TS reference in the function it is made in or in any function around that one, read innermost first, each through `js_binding_encloses_reference`. A function holding `target`, the declaration the import resolved to, ends the walk: what it binds is that.
+/// @param name: the name; @param r: the reference; @param ctx: resolution context; @param target: the declaration.
 pub(crate) fn js_binding_around_reference(name: &str, r: &UnresolvedRef, ctx: &Ctx, target: Option<&Node>) -> bool {
+    if let Some(file) = names_of(&r.file_path, ctx) {
+        return file.hides(name, (r.line, r.column), target.filter(|t| t.file_path == r.file_path).map(|t| t.start_line), is_module_value);
+    }
     let nodes = ctx.get_nodes_in_file(&r.file_path);
     let mut scopes: Vec<&NodeRef> = nodes
         .iter()
@@ -787,8 +789,22 @@ fn binds_anywhere(source: &str, name: &str) -> bool {
     patterns.fn_.is_match(source) || patterns.param.is_match(source) || named_re!(name, format!(r"(?:^|[^\w$.]){NAME}\s*=>")).is_match(source)
 }
 
-/// Does the file declare `name` locally anywhere (a `const`, a function, a parameter)?
+/// The names of a script that is parsed without an error. @param file_path: the script; @param ctx: resolution context.
+fn names_of(file_path: &str, ctx: &Ctx) -> Option<Arc<SourceFile>> {
+    let checker = Checker::new(ctx);
+    checker.file(checker.file_id(file_path)).filter(|file| file.ast.is_whole)
+}
+
+/// Whether a declared value, as written, is a module. @param value: the value.
+fn is_module_value(value: &str) -> bool {
+    js_import_binding_value(value, false)
+}
+
+/// Does the file declare `name` locally anywhere (a `const`, a function, a parameter)? @param name: the name; @param file_path: the file; @param ctx: resolution context.
 pub fn is_locally_bound_js_name(name: &str, file_path: &str, ctx: &Ctx) -> bool {
+    if let Some(file) = names_of(file_path, ctx) {
+        return file.declares(name, is_module_value);
+    }
     memoized::<LocalBindingMemo>(ctx, format!("{file_path}\0{name}"), || {
         let source = ctx.read_file(file_path).map(|s| s.to_string()).unwrap_or_default();
         let simple = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');

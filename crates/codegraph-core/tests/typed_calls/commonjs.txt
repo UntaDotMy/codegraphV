@@ -1,0 +1,34 @@
+-- alone.js --
+class Alone { stop() {} }
+module.exports = { early: Alone }
+module.exports = function alone() { return new Alone() } //> Alone
+-- app.js --
+const { Router, make: create } = require("./lib")
+const lib = require('./lib')
+const alone = require("./alone")
+const helper = require(`./helper`)
+const router = new Router() //> Router
+router.use().use() //> Router::use
+lib.make().use() //> make Router::use
+create().use() //> make Router::use
+alone().stop() //> alone Alone::stop
+helper.first() //> module.exports::first
+helper.second() //> module.exports::second
+const again = lib
+again.make() //> make
+const { Inner } = lib.parts, other = lib.make() //> make
+new Inner().use(); other.use() //> Inner Inner::use Router::use
+create.call(null).use() //> make Router::use
+create.apply(null, []).use() //> make Router::use
+-- helper.js --
+module.exports = {
+  first() {},
+  second: () => {},
+}
+-- lib.js --
+class Router { use() { return this } }
+function make() { return new Router() } //> Router
+class Inner { use() {} }
+exports.Router = Router
+exports.make = make
+exports.parts = { Inner }

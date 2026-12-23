@@ -32,6 +32,7 @@ use crate::name_matcher::new_receiver::{is_new_receiver_shape, match_new_receive
 use crate::name_matcher::java::is_guessed_record_accessor;
 use crate::shopify_themes::match_shopify_theme_file;
 use crate::swift_type_visibility::gate_swift_type_target;
+use crate::ts_types::names::Parsed;
 use crate::type_parameters::gate_type_parameter;
 use crate::types::{
     is_cpp_define_signature, is_importable_kind, is_inheritance_ref, is_supertype_target, CrossFileNodes, NodeRef,
@@ -50,6 +51,7 @@ use std::rc::Rc;
 use std::sync::LazyLock;
 
 mod sync;
+pub use sync::Moved;
 
 macro_rules! name_set {
     ($name:ident, [$($n:expr),* $(,)?]) => {
@@ -284,8 +286,6 @@ struct PersistOutcome {
     removed: usize,
 }
 
-/// Below this many pending references a run stays on one thread: a worker's own connection and
-/// cold caches cost more than it saves.
 /// A CFML call on a construction, `a.b.Batch().init` (#2652); CFML names may hold `$` (`$init`).
 const CFML_CONSTRUCTED_CALL: &str = r"^([A-Za-z_$][\w$.-]*)\(\)\.([A-Za-z_$][\w$]*)$";
 
@@ -296,7 +296,8 @@ fn is_cfml_template_path(name: &str) -> bool {
         && (name.contains('/') || name.contains('\\') || re!(r"\.(?:cfml?|cfc|cfs)$", "i").is_match(codegraph_types::jscompat::js_trim(name)))
 }
 
-const PARALLEL_MIN_REFS: usize = 100_000;
+/// A run takes one thread for every so many references: with fewer, a worker's own connection and cold caches cost more than it saves.
+const REFS_PER_WORKER: usize = 2_000;
 /// Address space for a worker's stack, as for the parse workers: the matchers recurse.
 const RESOLVE_STACK_BYTES: usize = 256 * 1024 * 1024;
 /// References per work item, at least. A batch is cut into chunks that idle workers take in
@@ -309,24 +310,19 @@ const RESOLVE_CHUNK: usize = 128;
 /// every worker's caches, and larger ones, which leave one worker finishing a batch alone.)
 const RESOLVE_CHUNK_MAX: usize = 256;
 
-/// `CODEGRAPHV_RESOLVE_WORKERS` sets the count (1 = single-threaded); unset, a big run takes one
-/// worker per physical core. A second hardware thread on a core adds no resolve throughput (the
-/// workers contend for the same caches and memory bandwidth), only CPU time and per-worker memory:
-/// on a 6-core/12-thread machine 12 workers took 25% more CPU-seconds and 40% more memory than 6
-/// for the same wall time.
+/// `CODEGRAPHV_RESOLVE_WORKERS` sets the count (1 = single-threaded); unset, a run takes one worker for every [`REFS_PER_WORKER`] references, up to one per physical core. @param total: how many references there are.
+/// A second hardware thread on a core adds no throughput: on a 6-core/12-thread machine 12 workers took 25% more CPU time and 40% more memory than 6 for the same wall time.
 fn resolve_worker_count(total: usize) -> usize {
     let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     worker_count_for(std::env::var("CODEGRAPHV_RESOLVE_WORKERS").ok().as_deref(), total, cpus.min(num_cpus::get_physical()))
 }
 
+/// How many workers a run takes. @param env: what `CODEGRAPHV_RESOLVE_WORKERS` says; @param total: how many references there are; @param cores: how many physical cores there are.
 fn worker_count_for(env: Option<&str>, total: usize, cores: usize) -> usize {
     if let Some(n) = env.and_then(|v| v.trim().parse::<usize>().ok()) {
         return n.max(1);
     }
-    if total < PARALLEL_MIN_REFS {
-        return 1;
-    }
-    cores.max(1)
+    (total / REFS_PER_WORKER).clamp(1, cores.max(1))
 }
 
 /// One batch for the pool: workers take chunk indexes from `next` until none are left.
@@ -396,12 +392,13 @@ struct Worker {
 }
 
 impl Worker {
-    /// Detached: once its jobs channel closes the thread frees its caches and connection on its
-    /// own, while indexing goes on.
+    /// Detached: once its jobs channel closes the thread frees its caches and connection on its own, while indexing goes on.
+    /// @param n: its number; @param project_root: the project's folder; @param db_path: the index; @param parsed: the scripts parsed so far, shared by all; @param replies: where its answers go.
     fn spawn(
         n: usize,
         db_path: &std::path::Path,
         project_root: &str,
+        parsed: std::sync::Arc<Parsed>,
         replies: std::sync::mpsc::Sender<ChunkReply>,
     ) -> Option<Worker> {
         let (jobs, job_rx) = std::sync::mpsc::channel::<std::sync::Arc<BatchJob>>();
@@ -417,6 +414,7 @@ impl Worker {
             };
             let store = Rc::new(store);
             let resolver = ReferenceResolver::create(&root, store.clone());
+            resolver.ctx.share_parsed(parsed);
             let mut last_batch = None;
             for job in job_rx {
                 loop {
@@ -567,7 +565,7 @@ impl ReferenceResolver {
         updated
     }
 
-    /// Make the stored nodes of `result.kind` that this pass owns equal the nodes it now names.
+    /// Make the stored nodes of `result.kind` that this pass owns equal the nodes it now names. @param result: the nodes, and their kind.
     fn reconcile_cross_file_nodes(&self, result: CrossFileNodes) -> codegraph_db::Result<usize> {
         let mut wanted: IndexMap<String, Node> = IndexMap::new();
         for node in &result.nodes {
@@ -595,7 +593,7 @@ impl ReferenceResolver {
                 .map(|r| to_db_reference(&r))
                 .collect();
             if !refs.is_empty() {
-                self.store.insert_unresolved_refs_batch(&refs)?;
+                self.store.insert_reopened_refs(&refs)?;
             }
             self.store.delete_node(id)?;
             changed += 1;
@@ -763,17 +761,24 @@ impl ReferenceResolver {
             .any(|imp| imp.local_name == r.reference_name || r.reference_name.starts_with(&format!("{}.", imp.local_name)))
     }
 
-    /// Resolve one reference through the strategy chain and the gates. Production code is
-    /// resolved as if the project's Jest/Vitest manual mocks were not indexed: a mock
-    /// re-declares its module's names by design and stands in for it only while a test runs
-    /// (#2455). Test code, a mock included, keeps the whole graph.
+    /// Resolves one reference through the strategies and the gates. For production code the project's Jest/Vitest manual mocks count as not indexed, since a mock declares its module's names again only for a test; test code keeps the whole graph.
+    /// @param r: the reference.
     pub fn resolve_one(&self, r: &UnresolvedRef) -> Option<ResolvedRef> {
         let mockless = !is_test_path(&r.file_path) && self.ctx.manual_mock_names().is_some();
         // Code outside the named class expressions resolves as if their classes were not
         // indexed: a class expression's name is bound inside it alone (#2499).
         let class_free = crate::js_class_expressions::is_class_expression_ref_language(r.language)
             && self.ctx.class_expressions().is_some_and(|index| crate::js_class_expressions::wants_class_expression_free_view(r, &index));
-        self.ctx.with_view(mockless, class_free, || self.resolve_one_in(r))
+        let named = !crate::ts_types::is_unnamed(&r.reference_name);
+        let is_framework = || named && self.ctx.with_view(mockless, class_free, || self.is_of_framework(r));
+        crate::ts_types::settle(r, &self.ctx, is_framework, || {
+            named.then(|| self.ctx.with_view(mockless, class_free, || self.resolve_one_in(r))).flatten()
+        })
+    }
+
+    /// Whether a framework of the project has a meaning of its own for a reference. @param r: the reference.
+    fn is_of_framework(&self, r: &UnresolvedRef) -> bool {
+        self.frameworks_for(r.language).iter().any(|f| f.owns_reference(r, &self.ctx) || f.resolve(r, &self.ctx).is_some())
     }
 
     /// A Rust function passed through its path (`map(Graph::counts)`, upstream b2862791, their
@@ -1571,9 +1576,15 @@ impl ReferenceResolver {
             return Ok(0);
         }
         self.clear_caches();
+        let resolved = self.chained_answers(&deferred);
+        self.persist_deferred_references(&deferred, resolved)
+    }
+
+    /// What chained calls reach by the conformance edges written so far. @param deferred: the calls.
+    fn chained_answers(&self, deferred: &[UnresolvedRef]) -> Vec<ResolvedRef> {
         let ctx = &*self.ctx;
         let mut resolved: Vec<ResolvedRef> = Vec::new();
-        for r in &deferred {
+        for r in deferred {
             let chain_match = if r.language == Language::Php && re!(r"^this->\w+\.\w+$").is_match(&r.reference_name) {
                 match_method_call(r, ctx)
             } else if is_new_receiver_shape(r) {
@@ -1587,7 +1598,7 @@ impl ReferenceResolver {
                 resolved.push(m);
             }
         }
-        self.persist_deferred_references(&deferred, resolved)
+        resolved
     }
 
     /// `this.x` function references whose method is inherited: walk the supertypes.
@@ -1597,12 +1608,18 @@ impl ReferenceResolver {
             return Ok(0);
         }
         self.clear_caches();
+        let resolved = self.inherited_member_answers(&deferred);
+        self.persist_deferred_references(&deferred, resolved)
+    }
+
+    /// The members `this.x` references name in a supertype of the class around them. @param deferred: the references.
+    fn inherited_member_answers(&self, deferred: &[UnresolvedRef]) -> Vec<ResolvedRef> {
         let ctx = &*self.ctx;
         let mut resolved: Vec<ResolvedRef> = Vec::new();
         let mut supertype_edges: HashMap<String, Rc<Vec<Edge>>> = HashMap::new();
         let mut callable_members: HashMap<String, Rc<IndexMap<String, Vec<NodeRef>>>> = HashMap::new();
 
-        for r in &deferred {
+        for r in deferred {
             let member = &r.reference_name["this.".len()..];
             let Some(written) = self.node_by_id(&r.from_node_id) else { continue };
             if member.is_empty() {
@@ -1694,7 +1711,7 @@ impl ReferenceResolver {
                 resolved.push(ResolvedRef::new(r, target.id.clone(), 0.85, ResolvedBy::FunctionRef));
             }
         }
-        self.persist_deferred_references(&deferred, resolved)
+        resolved
     }
 
     /// Move each call on a parameter whose class its call sites settle to that class's method,
@@ -1773,7 +1790,7 @@ impl ReferenceResolver {
         let mut aggregate = {
             let (reply_tx, replies) = std::sync::mpsc::channel::<ChunkReply>();
             let pool: Vec<Worker> = if parallel {
-                (0..workers).filter_map(|n| Worker::spawn(n, &db_path, self.ctx.project_root(), reply_tx.clone())).collect()
+                (0..workers).filter_map(|n| Worker::spawn(n, &db_path, self.ctx.project_root(), self.ctx.parsed(), reply_tx.clone())).collect()
             } else {
                 Vec::new()
             };
@@ -1791,6 +1808,24 @@ impl ReferenceResolver {
             aggregate.by_method.insert("callback-synthesis".to_string(), count);
         }
         Ok(aggregate)
+    }
+
+    /// Resolve references without storing the outcome, on worker threads when there are many. @param refs: the references, grouped by file.
+    fn resolve_on_pool(&self, refs: Vec<UnresolvedReference>) -> codegraph_db::Result<ResolutionResult> {
+        let workers = resolve_worker_count(refs.len());
+        let db_path = self.store.path().to_path_buf();
+        if workers < 2 || !db_path.is_file() || self.store.in_transaction() {
+            let opened = !self.store.in_transaction() && self.store.begin_batch().is_ok();
+            let result = self.resolve_batch(&refs);
+            if opened {
+                self.store.commit_batch()?;
+            }
+            return Ok(result);
+        }
+        let (reply_tx, replies) = std::sync::mpsc::channel::<ChunkReply>();
+        let pool: Vec<Worker> = (0..workers).filter_map(|n| Worker::spawn(n, &db_path, self.ctx.project_root(), self.ctx.parsed(), reply_tx.clone())).collect();
+        drop(reply_tx);
+        Ok(self.resolve_batch_on(&pool, &replies, refs, 0))
     }
 
     fn run_batches(
@@ -2915,7 +2950,7 @@ fn is_go_project_package(r: &UnresolvedRef, qualifier: &str, ctx: &Ctx) -> bool 
 
 #[cfg(test)]
 mod worker_count_tests {
-    use super::{chunk_starts, worker_count_for, PARALLEL_MIN_REFS};
+    use super::{chunk_starts, worker_count_for, REFS_PER_WORKER};
 
     #[test]
     fn chunks_end_at_file_boundaries() {
@@ -2942,10 +2977,11 @@ mod worker_count_tests {
 
     #[test]
     fn a_big_run_uses_a_worker_per_core_and_the_variable_overrides() {
-        assert_eq!(worker_count_for(None, PARALLEL_MIN_REFS, 6), 6);
-        assert_eq!(worker_count_for(None, PARALLEL_MIN_REFS, 64), 64);
-        assert_eq!(worker_count_for(None, PARALLEL_MIN_REFS - 1, 12), 1, "a small run stays on one thread");
+        assert_eq!(worker_count_for(None, 1_000_000, 6), 6);
+        assert_eq!(worker_count_for(None, 1_000_000, 64), 64);
+        assert_eq!(worker_count_for(None, 3 * REFS_PER_WORKER, 12), 3);
+        assert_eq!(worker_count_for(None, 2 * REFS_PER_WORKER - 1, 12), 1, "a small run stays on one thread");
         assert_eq!(worker_count_for(Some("24"), 10, 12), 24);
-        assert_eq!(worker_count_for(Some("0"), PARALLEL_MIN_REFS, 12), 1);
+        assert_eq!(worker_count_for(Some("0"), 1_000_000, 12), 1);
     }
 }

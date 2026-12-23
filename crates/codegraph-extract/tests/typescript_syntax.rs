@@ -28,6 +28,8 @@ fn typescript_of_every_release_up_to_5_9_is_read() {
         ("5.0 to 5.9: what is imported and exported", "export { a as await, b as let, c as if, d as default, e as 'any name' }"),
         ("Types written as `import(…)`", "let a: import('x').Y<string>[]; type B = import('x').Y['z']; let c: (import('x').Y | undefined)[]; type D = keyof import('x').Y"),
         ("Types written as `import(…)`", "type E = () => (import('x').Y); let f: typeof import('x'); let g: import('x')"),
+        ("Any name after `typeof` in parentheses", "let a: (typeof global)[K]; let b = <N extends 'A',>(n: N): (typeof global)[N] | R<string, never> => global[n]"),
+        ("Any name after `typeof` in parentheses", "class A implements B<(typeof get)[K]> {} let c: (typeof module.x) | (typeof async)[]; let d = (async) => 1"),
         ("A destructured parameter in a function type", "declare const f: ({ a, b: { c } }?: X, [d]?: Y) => void; type G = ({ a: b, ...rest }: X) => void"),
         ("The rest", "class A { static [key: string]: number; declare readonly x: string }"),
         ("The rest", "type M = `a \\`b\\` ${string & {}} \\u0041`"),

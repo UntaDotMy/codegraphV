@@ -11,7 +11,7 @@ use codegraph_types::{
     paths::{is_codegraph_data_dir, is_within_dir, real_path_preserving_spelling},
 };
 use indexmap::IndexMap;
-use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{event::ModifyKind, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::{
     collections::HashSet,
     io,
@@ -135,6 +135,7 @@ impl FileWatcher {
     {
         Self::with_factories(root, Box::new(move || Box::new(sync)), None, options)
     }
+    /// Starts a watcher whose sync is made on its own thread. @param root: the project's folder; @param options: how to watch; @param factory: makes the sync, on the thread of the watcher; @param guard_factory: makes the check that lets a changed path go unread, there too.
     pub fn with_factories(
         root: &str,
         factory: SyncFactory,
@@ -226,6 +227,7 @@ impl FileWatcher {
                     backend: None,
                     watched: IndexMap::new(),
                     known: IndexMap::new(),
+                    replaced: HashSet::new(),
                     scope: None,
                     refresh_at: None,
                     limit_warned: false,
@@ -427,6 +429,7 @@ struct Driver {
     backend: Option<RecommendedWatcher>,
     watched: IndexMap<String, String>,
     known: IndexMap<String, String>,
+    replaced: HashSet<String>,
     scope: Option<ScopeIgnore>,
     refresh_at: Option<i64>,
     limit_warned: bool,
@@ -482,6 +485,7 @@ impl Driver {
         self.backend = None;
         self.watched.clear();
         self.known.clear();
+        self.replaced.clear();
         self.refresh_at = None;
         self.limit_warned = false;
         self.cap_warned = false;
@@ -529,6 +533,7 @@ impl Driver {
             WatchFailure::Other(message) => log_warn("File watcher error", &[("error", message)]),
         }
     }
+    /// Acts on a message; whether to go on. @param message: the message.
     fn handle(&mut self, message: Message) -> bool {
         match message {
             Message::Start(reply) => {
@@ -603,15 +608,17 @@ impl Driver {
                 }
                 match result {
                     Ok(event) => {
-                        if matches!(event.kind, notify::EventKind::Access(_)) {
+                        if matches!(event.kind, EventKind::Access(_)) {
                             return true;
                         }
                         if event.need_rescan() || event.paths.is_empty() {
+                            self.replaced.insert(self.root.clone());
                             self.schedule_refresh();
                             self.shared.lock().request_full(now_ms());
                         }
+                        let is_gone = matches!(event.kind, EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_)));
                         for path in event.paths {
-                            self.native_path(&path);
+                            self.native_path(&path, is_gone);
                         }
                     }
                     Err(error) => self.failure(classify(error)),
@@ -717,7 +724,18 @@ impl Driver {
         self.schedule_refresh();
         self.shared.lock().request_full(now_ms());
     }
-    fn native_path(&mut self, path: &Path) {
+    /// Whether the watch on a directory may belong to one that stood there before: a watch follows the directory it was made for, not the name.
+    /// @param dir: a watched directory.
+    fn is_replaced(&self, dir: &str) -> bool {
+        !self.replaced.is_empty()
+            && Path::new(dir)
+                .ancestors()
+                .any(|above| self.replaced.contains(above.to_string_lossy().as_ref()))
+            && !(recursive() && dir == self.root)
+    }
+    /// Takes in one path of a notification.
+    /// @param path: it. @param is_gone: whether what stood there was removed or renamed.
+    fn native_path(&mut self, path: &Path, is_gone: bool) {
         let raw = path.to_string_lossy();
         let mut full = raw.to_string();
         if !is_within_dir(&full, &self.root) {
@@ -736,6 +754,11 @@ impl Driver {
             return;
         }
         if rel != ".git/info/exclude" && self.ignores_dir(&nodepath::dirname(&full)) {
+            return;
+        }
+        if is_gone && self.known.contains_key(&full) {
+            self.replaced.insert(full);
+            self.schedule_refresh();
             return;
         }
         if Path::new(&full).is_dir() {
@@ -842,7 +865,7 @@ impl Driver {
         let stale: Vec<_> = self
             .watched
             .iter()
-            .filter(|(p, t)| desired.get(*p) != Some(*t))
+            .filter(|(p, t)| desired.get(*p) != Some(*t) || self.is_replaced(p))
             .map(|(p, _)| p.clone())
             .collect();
         for p in stale {
@@ -851,6 +874,7 @@ impl Driver {
             }
             self.watched.shift_remove(&p);
         }
+        self.replaced.clear();
         for (dir, target) in desired {
             self.watch_directory(dir, target, recursive());
         }

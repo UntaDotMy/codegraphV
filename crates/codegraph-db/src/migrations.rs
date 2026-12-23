@@ -11,7 +11,7 @@ use crate::reference_tail::{reference_name_tail, MEMBER_TAIL_SQL, MODULE_PARKED_
 use rusqlite::Connection;
 
 /// Current schema version.
-pub const CURRENT_SCHEMA_VERSION: u32 = 16;
+pub const CURRENT_SCHEMA_VERSION: u32 = 17;
 
 pub struct Migration {
     pub version: u32,
@@ -306,7 +306,23 @@ fn migrations() -> Vec<Migration> {
                 Ok(())
             },
         },
+        Migration {
+            version: 17,
+            description: "Keep what types are read from in each file, so a sync finds the calls an edit moves",
+            up: keep_file_shapes,
+        },
     ]
+}
+
+/// The table of what types are read from in each file. @param db: the index.
+fn keep_file_shapes(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS file_shapes (
+          file_path TEXT PRIMARY KEY REFERENCES files(path) ON DELETE CASCADE,
+          shape BLOB NOT NULL
+        );",
+    )?;
+    Ok(())
 }
 
 /// The current schema version recorded in the database; 0 when the table

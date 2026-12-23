@@ -17,6 +17,7 @@ use crate::import_resolver::{
 use crate::name_matcher::same_language_family;
 use crate::path_aliases::{load_project_aliases, AliasMap};
 use crate::swift_type_visibility::swift_extended_conformances;
+use crate::ts_types::names::Parsed;
 use crate::types::{ImportMapping, NodeList, NodeRef, ReExport};
 use crate::workspace_packages::{load_workspace_packages, WorkspacePackages};
 use codegraph_db::resolver_queries::CppIncludeNode;
@@ -31,6 +32,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// A Jest or Vitest manual mock: a file under a `__mocks__/` directory (isManualMockPath).
 pub fn is_manual_mock_path(file_path: &str) -> bool {
@@ -365,6 +367,8 @@ pub struct Ctx {
     /// The memos of the views other than the whole graph, by view (`view_bits`): a TypeScript
     /// WeakMap keyed by the view's context object.
     view_memos: RefCell<HashMap<(u8, TypeId), Rc<dyn Any>>>,
+    /// The scripts parsed for their types; the threads of a run have the same.
+    parsed: RefCell<Arc<Parsed>>,
 }
 
 impl Ctx {
@@ -379,6 +383,7 @@ impl Ctx {
         Self::with_cache_limit(project_root, store, limit, 0)
     }
 
+    /// A view whose caches keep a given number of entries. @param project_root: the project's folder; @param store: its index; @param limit: how many entries a cache keeps; @param id_floor: how many nodes are kept by id at least.
     fn with_cache_limit(project_root: impl Into<String>, store: Rc<Store>, limit: usize, id_floor: usize) -> Rc<Ctx> {
         let content_limit = std::cmp::max(64, limit / 5);
         let content_bytes = content_byte_limit();
@@ -426,6 +431,7 @@ impl Ctx {
             class_only_names: RefCell::new(None),
             class_free_by_kind: RefCell::new(HashMap::new()),
             view_memos: RefCell::new(HashMap::new()),
+            parsed: RefCell::default(),
         })
     }
 
@@ -663,6 +669,17 @@ impl Ctx {
         *self.class_only_names.borrow_mut() = None;
         self.class_free_by_kind.borrow_mut().clear();
         self.view_memos.borrow_mut().clear();
+        *self.parsed.borrow_mut() = Arc::default();
+    }
+
+    /// The scripts parsed so far.
+    pub fn parsed(&self) -> Arc<Parsed> {
+        Arc::clone(&self.parsed.borrow())
+    }
+
+    /// Parse no script that another thread of the run has. @param parsed: the other thread's.
+    pub fn share_parsed(&self, parsed: Arc<Parsed>) {
+        *self.parsed.borrow_mut() = parsed;
     }
 
     /// Pre-build the lightweight caches for resolution: the known file paths and symbol names.

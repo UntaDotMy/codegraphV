@@ -10,6 +10,7 @@ use crate::errors::Result;
 use crate::extract::has_grammar_load_failure;
 use codegraph_db::{FileBundle, NodeIdentity, Store};
 use codegraph_extract::scan::config::PROJECT_CONFIG_FILENAME;
+use codegraph_extract::tsast::Scripts;
 use codegraph_extract::scan::{build_default_ignore, build_scope_ignore, ScopeIgnore};
 use codegraph_resolve::ctx::Ctx;
 use codegraph_resolve::detection_inputs::{disk_inputs_changed, disk_signature, recorded_path, DetectionInputs};
@@ -130,6 +131,15 @@ pub struct SyncResult {
     /// Symbol names whose set of definitions this sync CHANGED (CG-33).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub definition_delta: Option<Vec<String>>,
+    /// Hashes of the names this sync found declared another way (`codegraph_extract::declared`).
+    #[serde(skip)]
+    pub moved_names: HashSet<u64>,
+    /// The files that imported one of those this sync touched, from before it.
+    #[serde(skip)]
+    pub importers_before: Vec<String>,
+    /// Whether a file this sync touched declares names that are seen without an import.
+    #[serde(skip)]
+    pub moved_globals: bool,
     /// Tracked files this sync found gone and deleted from the index.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub removed_file_paths: Option<Vec<String>>,
@@ -364,9 +374,12 @@ pub struct ExtractionOrchestrator {
     /// Scope matcher for SCOPED syncs, memoized on the mtimes of the files it is derived from.
     scoped_matcher: RefCell<Option<(String, Rc<ScopeIgnore>)>>,
     scratch: RefCell<Option<Rc<Store>>>,
+    /// The scripts parsed since they were last handed on.
+    pub(crate) scripts: RefCell<Scripts>,
 }
 
 impl ExtractionOrchestrator {
+    /// An orchestrator of one project. @param root_dir: the project's folder; @param store: its index.
     pub fn new(root_dir: &str, store: Rc<Store>) -> Self {
         ExtractionOrchestrator {
             root_dir: root_dir.to_string(),
@@ -379,6 +392,7 @@ impl ExtractionOrchestrator {
             detection_file_list_changed: Cell::new(false),
             scoped_matcher: RefCell::new(None),
             scratch: RefCell::new(None),
+            scripts: RefCell::default(),
         }
     }
 
@@ -548,7 +562,7 @@ impl ExtractionOrchestrator {
         Ok(())
     }
 
-    /// Store extraction result in database.
+    /// Stores what was read from a file. @param file_path: the file; @param content: its text; @param language: its language; @param stats: its size and time; @param result: what was read from it.
     pub(crate) fn store_extraction_result(&self, file_path: &str, content: &str, language: Language, stats: FileStat, result: ExtractionResult) -> Result<()> {
         // The file was never parsed: its grammar failed to load (#2335). Storing this would
         // replace the file's symbols with an empty row under the new content hash, which no
@@ -592,6 +606,7 @@ impl ExtractionOrchestrator {
         // violations when edges reference nodes that would be silently skipped (issue #42).
         let node_count = result.nodes.len();
         let errors = result.errors;
+        let shape = result.shape;
         let valid_nodes: Vec<Node> = result.nodes.into_iter().filter(|n| !n.id.is_empty() && !n.name.is_empty() && !n.file_path.is_empty()).collect();
         let inserted_ids: HashSet<&str> = valid_nodes.iter().map(|n| n.id.as_str()).collect();
         let valid_edges: Vec<Edge> = result.edges.into_iter().filter(|e| inserted_ids.contains(e.source.as_str()) && inserted_ids.contains(e.target.as_str())).collect();
@@ -632,6 +647,9 @@ impl ExtractionOrchestrator {
                 self.store.delete_file(file_path)?;
             }
             self.store.store_file_bundle(&FileBundle { nodes: &valid_nodes, edges: &valid_edges, refs: &valid_refs, file: &record })?;
+            if !shape.is_empty() {
+                self.store.set_file_shape(file_path, &shape)?;
+            }
             if !cross_file_incoming.is_empty() {
                 self.reattach_cross_file_edges(&cross_file_incoming, &prior_nodes, &valid_nodes)?;
             }
@@ -640,11 +658,8 @@ impl ExtractionOrchestrator {
         Ok(())
     }
 
-    /// Re-attach cross-file incoming edges snapshotted before a re-index delete (#899): move each
-    /// edge's target to the re-indexed node that replaces it ([`pair_reindexed_nodes`]). Targets
-    /// that vanished, or that can't be told apart from a same-named sibling (#2276), are
-    /// resurrected as their original unresolved ref (#1240's removal-side counterpart) when the
-    /// edge carries its refName stamp, so resolution picks the target afresh.
+    /// Moves the edges other files made into a file onto the node that replaces each target ([`pair_reindexed_nodes`]). One whose target is gone, or cannot be told from another of the same name, becomes the reference it was made from again.
+    /// @param incoming: the edges into the file from before; @param prior_nodes: the nodes it had; @param valid_nodes: those it has.
     fn reattach_cross_file_edges(&self, incoming: &[codegraph_db::resolver_queries::IncomingEdge], prior_nodes: &[NodeIdentity], valid_nodes: &[Node]) -> codegraph_db::Result<()> {
         let next: Vec<NodeIdentity> = valid_nodes.iter().map(identity_of).collect();
         let replacement_of = pair_reindexed_nodes(prior_nodes, &next);
@@ -669,7 +684,7 @@ impl ExtractionOrchestrator {
             self.store.insert_edges(&reinserted)?;
         }
         if !resurrected.is_empty() {
-            self.store.insert_unresolved_refs_batch(&resurrected)?;
+            self.store.insert_reopened_refs(&resurrected)?;
         }
         Ok(())
     }

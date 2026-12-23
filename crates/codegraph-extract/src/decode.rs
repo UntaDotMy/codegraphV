@@ -53,7 +53,7 @@ fn opt_u32(row: &[u8], at: usize) -> Option<u32> {
     (v != NONE).then_some(v)
 }
 
-/// Decode one file's tables.
+/// Decode one file's tables. @param out: the tables; @param file_path: the file; @param language: its language.
 pub fn decode_tables(out: &EmitOut, file_path: &str, language: Language) -> Result<ExtractionResult, String> {
     let meta = &out.meta;
     if meta.len() < META_SIZE {
@@ -190,7 +190,7 @@ pub fn decode_tables(out: &EmitOut, file_path: &str, language: Language) -> Resu
         serde_json::from_slice(bytes).map_err(|e| format!("bad errors JSON: {e}"))?
     };
 
-    Ok(ExtractionResult { nodes, edges, unresolved_references: refs, errors, duration_ms: 0.0 })
+    Ok(ExtractionResult { nodes, edges, unresolved_references: refs, errors, duration_ms: 0.0, shape: Vec::new() })
 }
 
 pub(crate) fn codegraph_now_ms() -> i64 {

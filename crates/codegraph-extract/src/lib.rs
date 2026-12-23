@@ -52,10 +52,15 @@ mod stack;
 mod source;
 pub mod templates;
 pub mod ts;
+pub mod declared;
+pub mod shape;
+pub mod jsdoc;
+pub mod tsast;
 mod swift;
 mod textutil;
 pub use textutil::mask_js_noncode;
 mod tsjs;
+use tsast::Ast;
 mod wasm_grammars;
 mod erlang;
 mod terraform;
@@ -68,7 +73,7 @@ pub use pascal::is_system_name as is_pascal_system_name;
 pub use preparse::rust_source_for_walk;
 pub use preparse::jsx_reserved::{rename_reserved_jsx_names, JSX_RESERVED_WORDS};
 pub use langs::{grammar_for, LANGUAGES as NATIVE_LANGUAGES};
-pub use stack::with_error_tolerance;
+pub use stack::{exhausted, with_error_tolerance};
 
 use codegraph_types::{ExtractionError, ExtractionResult, Language, NodeKind, Severity};
 
@@ -77,17 +82,12 @@ pub fn has_native_walker(language: Language) -> bool {
     langs::LANGUAGES.contains(&language.as_str())
 }
 
-/// Extract one file with its native walker.
-///
-/// `source` must already have the language's offset-preserving `preParse`
-/// blanking applied where one exists (C/C++ macros, C# `#if`, Metal, CUDA).
-/// Errs with a `defer:` message only when error-tolerance is off and the tree
-/// contains parse errors, or when the file nests deeper than the walker's stack
-/// budget allows.
+/// Extracts one file with its native walker. Errs with a `defer:` message only when error-tolerance is off and the tree has parse errors, or when the file nests deeper than the walker's stack allows.
+/// @param file_path: the file; @param source: its text, already blanked by its language's `preParse` where there is one; @param language: its language.
 pub fn extract_file(file_path: &str, source: &str, language: Language) -> Result<ExtractionResult, String> {
     let pre = pre_parse(file_path, source, language);
     let walk_source = walk_source_for(&pre, language);
-    extract_file_with(file_path, &walk_source, source, language)
+    extract_file_with(file_path, &walk_source, source, language).map(|(result, _)| result)
 }
 
 /// The text a language's walker parses, given its `preParse` output. Rust's walker gets the
@@ -102,10 +102,9 @@ fn walk_source_for(pre: &str, language: Language) -> String {
     }
 }
 
-/// [`extract_file`] with the file as written beside its pre-parsed `source`: Pascal
-/// signatures read the source as written (`signatureAsWritten`), and so does everything the
-/// JavaScript walker stores (`readAsWritten`).
-fn extract_file_with(file_path: &str, source: &str, as_written: &str, language: Language) -> Result<ExtractionResult, String> {
+/// [`extract_file`] with the file as written beside its pre-parsed `source`, for what is read as written: Pascal signatures and everything the JavaScript walker stores. With a script comes its tree, if that is of the file as written.
+/// @param file_path: the file; @param source: its text to parse; @param as_written: its text; @param language: its language.
+fn extract_file_with(file_path: &str, source: &str, as_written: &str, language: Language) -> Result<(ExtractionResult, Option<Ast>), String> {
     let lang = language.as_str();
     let started = std::time::Instant::now();
     let out = stack::run_guarded(|| match lang {
@@ -136,9 +135,11 @@ fn extract_file_with(file_path: &str, source: &str, as_written: &str, language: 
         other => Err(format!("no native walker for language {other}")),
     })?;
     let mut result = decode::decode_tables(&out, file_path, language)?;
+    result.shape = out.script.as_ref().map(shape::rows).unwrap_or_default();
     result.duration_ms = started.elapsed().as_secs_f64() * 1000.0;
     warn_if_parse_left_nothing(&mut result, file_path);
-    Ok(result)
+    let is_as_written = matches!(language, Language::JavaScript | Language::Jsx) || source == as_written;
+    Ok((result, out.script.filter(|_| is_as_written)))
 }
 
 /// `hasError` is routine for several grammars; warn only when no symbols
@@ -161,22 +162,26 @@ fn warn_if_parse_left_nothing(result: &mut ExtractionResult, file_path: &str) {
     }
 }
 
-/// Extract one source file the way `extractFromSource` does for the languages
-/// with a native walker: the language's offset-preserving `preParse` blanking,
-/// the walker, then the references read beside the tables (a CommonJS `require`).
+/// Extracts one source file for a language with a native walker: its offset-preserving `preParse` blanking, the walker, then the references read beside the tables (a CommonJS `require`).
+/// @param file_path: the file; @param source: its text; @param language: its language.
 pub fn extract_source(file_path: &str, source: &str, language: Language) -> Result<ExtractionResult, String> {
+    extract_source_with_script(file_path, source, language).map(|(result, _)| result)
+}
+
+/// [`extract_source`], with the table of a script. @param file_path: the file; @param source: its text; @param language: its language.
+pub fn extract_source_with_script(file_path: &str, source: &str, language: Language) -> Result<(ExtractionResult, Option<Ast>), String> {
     if matches!(language, Language::Svelte | Language::Astro | Language::Vue) {
-        return Ok(sfc::extract_component(file_path, source, language));
+        return Ok((sfc::extract_component(file_path, source, language), None));
     }
     match language {
-        Language::Liquid => return Ok(templates::extract_liquid(file_path, source)),
-        Language::Razor => return Ok(templates::extract_razor(file_path, source)),
-        Language::Xml => return Ok(templates::extract_mybatis(file_path, source)),
-        Language::Yaml | Language::Twig | Language::Properties => return Ok(ExtractionResult::default()),
-        Language::Pascal if matches!(codegraph_types::nodepath::extname(file_path).to_lowercase().as_str(), ".dfm" | ".fmx") => return Ok(templates::extract_dfm(file_path, source)),
+        Language::Liquid => return Ok((templates::extract_liquid(file_path, source), None)),
+        Language::Razor => return Ok((templates::extract_razor(file_path, source), None)),
+        Language::Xml => return Ok((templates::extract_mybatis(file_path, source), None)),
+        Language::Yaml | Language::Twig | Language::Properties => return Ok((ExtractionResult::default(), None)),
+        Language::Pascal if matches!(codegraph_types::nodepath::extname(file_path).to_lowercase().as_str(), ".dfm" | ".fmx") => return Ok((templates::extract_dfm(file_path, source), None)),
         // CFML dialect-switches between the tag grammar and bare cfscript (CfmlExtractor); a
         // `.cfs` goes the same way so its unnamed component takes the file's name.
-        Language::Cfml | Language::CfScript => return cfml::extract(file_path, source, language),
+        Language::Cfml | Language::CfScript => return cfml::extract(file_path, source, language).map(|result| (result, None)),
         _ => {}
     }
     // An Objective-C++ file's C++ is read with the C++ grammar and the rest with
@@ -184,17 +189,18 @@ pub fn extract_source(file_path: &str, source: &str, language: Language) -> Resu
     // language is read; none when it has no C++ in it, and it is read as
     // Objective-C alone, like a `.m` file.
     if language == Language::ObjC && codegraph_types::nodepath::extname(file_path).eq_ignore_ascii_case(".mm") {
+        // @param text: the text; @param language: its language.
         let run = |text: &str, language: Language| {
             let pre = pre_parse(file_path, text, language);
-            extract_file_with(file_path, &walk_source_for(&pre, language), text, language)
+            extract_file_with(file_path, &walk_source_for(&pre, language), text, language).map(|(result, _)| result)
         };
         if let Some(result) = ccpp::extract_objcpp(file_path, source, run) {
-            return Ok(result);
+            return Ok((result, None));
         }
     }
     let pre = pre_parse(file_path, source, language);
     let walk_source = walk_source_for(&pre, language);
-    let mut result = extract_file_with(file_path, &walk_source, source, language)?;
+    let (mut result, script) = extract_file_with(file_path, &walk_source, source, language)?;
     if matches!(language, Language::TypeScript | Language::Tsx | Language::ArkTs) && pre != source && preparse::blanks_export_type_star(source) {
         restore_re_export_signatures(&mut result, source);
     }
@@ -204,7 +210,7 @@ pub fn extract_source(file_path: &str, source: &str, language: Language) -> Resu
     if language.as_str() == "cpp" {
         ccpp::append_cpp_macro_methods(&mut result, file_path, source, &pre);
     }
-    Ok(result)
+    Ok((result, script))
 }
 
 /// Each re-export import node's signature, read from `source` (the file as written) by the node's

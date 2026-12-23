@@ -5,10 +5,20 @@
 use crate::error::Result;
 use crate::reference_tail::reference_name_tail;
 use crate::store::Store;
-use codegraph_types::{Edge, Language, NodeKind, UnresolvedReference};
+use codegraph_types::{Edge, Language, Metadata, NodeKind, UnresolvedReference};
 
 /// How a failed row says a parameter flow ruled its guess out.
 pub const FLOW_MARK: &str = r#"["parameter-flow"]"#;
+/// Whether the parameter-flow pass wrote a call's edge, over what the first pass had answered. @param metadata: the edge's.
+pub fn is_flow_edge(metadata: Option<&Metadata>) -> bool {
+    metadata.is_some_and(|m| m.contains_key("parameterFlow"))
+}
+
+/// Whether a failed row is a guess the parameter-flow pass ruled out. @param candidates: the row's.
+pub fn is_flow_row(candidates: Option<&[String]>) -> bool {
+    matches!(candidates, Some([only]) if only == "parameter-flow")
+}
+
 /// Set once a pass has written to the index.
 const FLOW_MARK_KEY: &str = "parameter_flows";
 

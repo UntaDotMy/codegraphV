@@ -224,6 +224,11 @@ CREATE TABLE IF NOT EXISTS synthesis_inputs (
     file_path TEXT PRIMARY KEY REFERENCES files(path) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS file_shapes (
+    file_path TEXT PRIMARY KEY REFERENCES files(path) ON DELETE CASCADE,
+    shape BLOB NOT NULL
+);
+
 -- Project metadata for version/provenance tracking
 CREATE TABLE IF NOT EXISTS project_metadata (
     key TEXT PRIMARY KEY,

@@ -180,20 +180,22 @@ fn takes_every_function_shape_and_a_constructor_in_a_wrapper_or_factory_scope() 
 }
 
 #[test]
-fn leaves_other_assignment_targets_as_they_were() {
+fn hangs_a_method_only_on_a_constructor_declared_before_it() {
     let (_dir, cg) = index(&[
         ("lib/app.js", "const EventEmitter = require('events')\nvar app = exports = module.exports = {}\napp.use = function use (fn) { return fn }\nexports.handle = function (req) { return req }\nEventEmitter.prototype.patched = function () { return 1 }\nLater.prototype.early = function () { return 1 }\nfunction Later () {}\nLater.prototype['computed'] = function () { return 1 }\nLater.prototype = { literal () { return 1 } }\n"),
     ]);
     let mut misses: Vec<String> = Vec::new();
-    // An object's member, a CommonJS export and an imported constructor keep the shape they had: a
-    // function named by its expression or export.
     for qn in ["use", "handle"] {
         let found = named(&cg, |n| n.qualified_name == qn);
         if found.len() != 1 || found[0].kind != NodeKind::Function {
             misses.push(format!("{qn}: {:?}", found.iter().map(|n| n.kind).collect::<Vec<_>>()));
         }
     }
-    for name in ["patched", "early", "computed", "literal"] {
+    let literal: Vec<_> = named(&cg, |n| n.name == "literal").into_iter().map(|n| (n.kind, n.qualified_name)).collect();
+    if literal != [(NodeKind::Method, "Later::literal".to_string())] {
+        misses.push(format!("a member of the object that replaces the prototype: {literal:?}"));
+    }
+    for name in ["patched", "early", "computed"] {
         let found = named(&cg, |n| n.name == name);
         if !found.is_empty() {
             misses.push(format!("{name}: {:?}", found.iter().map(|n| (n.kind, &n.qualified_name)).collect::<Vec<_>>()));

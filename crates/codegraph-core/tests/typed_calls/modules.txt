@@ -1,0 +1,27 @@
+-- index.ts --
+export * from "./one"
+export * from "./two"
+export { twice as renamed } from "./two"
+export * as named from "./one"
+-- one.ts --
+export function twice() {}
+export class One { go() {} }
+-- two.ts --
+export function twice() {}
+export default class Two { go() {} }
+export type Alias = Two
+-- use.ts --
+import * as all from "./index"
+import { One, renamed, named } from "./index"
+import Two, { type Alias } from "./two"
+declare const alias: Alias
+declare function outside(x: any): any
+new One().go() //> One One::go
+renamed() //> two.ts/twice
+named.twice() //> one.ts/twice
+new all.One().go() //> One One::go
+new Two().go() //> Two Two::go
+alias.go() //> Two::go
+const wrapped = outside(One) //> outside
+wrapped.go() //>
+new wrapped().go() //> wrapped

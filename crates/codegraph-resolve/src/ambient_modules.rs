@@ -927,6 +927,11 @@ pub struct AmbientWant<'a> {
     pub member_name: Option<&'a str>,
 }
 
+/// Whether a `declare module` of `specifier` counts in a file. @param specifier: the module's name; @param from_file: the file; @param ctx: resolution context.
+pub fn is_declared_module(specifier: &str, from_file: &str, ctx: &Ctx) -> bool {
+    !declarations_for(specifier, from_file, ctx).is_empty()
+}
+
 /// The node an ambient module declaring `specifier` exports under `want`.
 pub fn find_ambient_module_export(specifier: &str, want: &AmbientWant, r: &UnresolvedRef, ctx: &Ctx) -> Option<NodeRef> {
     if want.is_namespace && want.member_name.is_none_or(|m| m.is_empty() || m.contains('.')) {

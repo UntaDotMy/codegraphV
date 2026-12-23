@@ -69,7 +69,7 @@ fn calls_from(cg: &CodeGraph, file: &str, name: &str) -> Vec<String> {
 #[test]
 fn a_tsx_file_calling_the_one_typescript_function_is_a_same_family_match() {
     let (_dir, cg) = fixture();
-    assert_eq!(calls_from(&cg, "web/ui/Row.tsx", "Row"), vec!["web/lib/fmt.ts:formatDate@0.9"]);
+    assert_eq!(calls_from(&cg, "web/ui/Row.tsx", "Row"), vec!["web/lib/fmt.ts:formatDate@0.95"]);
     cg.close();
 }
 

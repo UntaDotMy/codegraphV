@@ -238,6 +238,9 @@ pub struct ExtractionResult {
     pub errors: Vec<ExtractionError>,
     /// Extraction duration in milliseconds.
     pub duration_ms: f64,
+    /// What other files can read a type from in this one, for the languages a sync asks that of.
+    #[serde(skip)]
+    pub shape: Vec<u8>,
 }
 
 // =============================================================================

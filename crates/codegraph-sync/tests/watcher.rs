@@ -185,6 +185,73 @@ fn native_events_cover_edits_new_directories_and_deletion() {
     assert_eq!(w.snapshot().watched_directories, 0);
 }
 
+/// A watch follows the directory it was made for: one of the same name made in its place, as `git stash pop` and code generators do, needs its own.
+#[test]
+fn a_directory_put_in_the_place_of_another_is_watched() {
+    type Change = fn(&std::path::Path);
+    // @param d: the project's folder.
+    let again: Change = |d| {
+        fs::remove_dir_all(d.join("gen")).unwrap();
+        fs::create_dir_all(d.join("gen/deep")).unwrap();
+    };
+    // @param d: the project's folder.
+    let later: Change = |d| {
+        fs::remove_dir_all(d.join("gen")).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        fs::create_dir_all(d.join("gen/deep")).unwrap();
+    };
+    // @param d: the project's folder.
+    let exchanged: Change = |d| {
+        fs::create_dir_all(d.join("other/deep")).unwrap();
+        fs::rename(d.join("gen"), d.join("before")).unwrap();
+        fs::rename(d.join("other"), d.join("gen")).unwrap();
+    };
+    // @param d: the project's folder.
+    let twice: Change = |d| {
+        for _ in 0..2 {
+            fs::remove_dir_all(d.join("gen")).unwrap();
+            fs::create_dir_all(d.join("gen/deep")).unwrap();
+        }
+    };
+    let ways = [("removed and made again", again), ("removed, and made again later", later), ("exchanged for another", exchanged), ("removed and made again twice", twice)];
+    for (way, change) in ways {
+        let d = fixture();
+        fs::create_dir_all(d.path().join("gen/deep")).unwrap();
+        fs::write(d.path().join("gen/deep/b.ts"), "export const b=1;").unwrap();
+        let batches = Arc::new(Mutex::new(Vec::new()));
+        let record = batches.clone();
+        let w = FileWatcher::new(
+            d.path().to_str().unwrap(),
+            move |batch| {
+                record.lock().unwrap().push(batch);
+                Ok(WatchSyncResult::default())
+            },
+            WatchOptions {
+                debounce_ms: 100,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(w.start());
+        change(d.path());
+        wait(|| !batches.lock().unwrap().is_empty());
+        loop {
+            batches.lock().unwrap().clear();
+            std::thread::sleep(Duration::from_millis(700));
+            if batches.lock().unwrap().is_empty() {
+                break;
+            }
+        }
+        fs::write(d.path().join("gen/deep/c.ts"), "export const c=1;").unwrap();
+        let start = std::time::Instant::now();
+        while batches.lock().unwrap().is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(8), "{way}: a new file went unseen");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        w.stop();
+    }
+}
+
 fn wait(mut f: impl FnMut() -> bool) {
     let start = std::time::Instant::now();
     while !f() {
