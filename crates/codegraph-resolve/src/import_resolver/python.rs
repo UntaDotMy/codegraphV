@@ -80,7 +80,8 @@ const PYTHON_STDLIB_MODULES: &[&str] = &[
     "winreg", "winsound", "wsgiref", "xml", "xmlrpc", "zipapp", "zipfile", "zipimport", "zlib", "zoneinfo",
 ];
 
-fn python_stdlib_module(specifier: &str) -> bool {
+/// Whether a module is one of Python's own. @param specifier: its dotted name.
+pub(crate) fn python_stdlib_module(specifier: &str) -> bool {
     let head = specifier.split('.').next().unwrap_or("");
     PYTHON_STDLIB_MODULES.contains(&head)
 }

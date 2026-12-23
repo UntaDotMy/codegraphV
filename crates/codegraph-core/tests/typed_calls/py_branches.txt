@@ -1,0 +1,53 @@
+-- app.py --
+import sys
+
+if sys.version_info >= (3, 0):
+    def text(): pass
+else:
+    def text(): pass
+
+try:
+    from missing import parse
+except ImportError:
+    def parse(): pass
+
+flag = len(sys.argv) > 1
+if flag:
+    class Tool:
+        def use(self): pass
+else:
+    class Tool:
+        def use(self): pass
+
+
+def outer():
+    text()  #> text
+    parse()  #> parse
+    Tool().use()  #> Tool Tool::use
+
+    def text2(): pass
+    text2()  #> outer::text2
+
+
+def shadow(text):
+    text()
+
+
+def rebound():
+    global current
+    current = Tool()  #> Tool
+    current.use()  #> Tool::use
+
+
+current = None
+
+
+class Holder:
+    def text(self): pass
+
+    def call(self):
+        text()  #> text
+        self.text()  #> Holder::text
+
+
+del parse

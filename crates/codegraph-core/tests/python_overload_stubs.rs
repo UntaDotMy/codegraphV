@@ -118,9 +118,9 @@ fn keeps_the_stub_when_no_implementation_follows_it_as_in_a_protocol() {
 }
 
 #[test]
-fn leaves_another_library_s_overload_alone_its_bodies_all_run() {
+fn a_later_definition_takes_the_name_from_another_library_s_overloads() {
     let (_dir, cg) = graph(&[("lib.py", "from plum import overload\n\n\n@overload\ndef go(x: int):\n    return x\n\n\n@overload\ndef go(x: str):\n    return x\n\n\ndef go(x):\n    return x\n"), ("use.py", "from lib import go\n\n\ndef main():\n    return go(1)\n")]);
-    assert_eq!(calls_into(&cg, "go"), ["calls main -> 5"]);
+    assert_eq!(calls_into(&cg, "go"), ["calls main -> 14"]);
 }
 
 const STUBS: &str = "from typing import overload\n\n\n@overload\ndef go(x: int) -> int: ...\n\n\n@overload\ndef go(x: str) -> str: ...\n";

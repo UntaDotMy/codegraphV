@@ -3,8 +3,8 @@
 //! extraction hooks (routes, middleware, …).
 
 use codegraph_extract::declared::Declared;
-use codegraph_extract::tsast::Ast;
-use codegraph_extract::{extract_source_with_script, has_native_walker};
+use codegraph_extract::table::Table;
+use codegraph_extract::{extract_source_with_table, has_native_walker};
 use codegraph_resolve::frameworks::{get_applicable_frameworks, FrameworkRef};
 use codegraph_resolve::resolver::to_db_reference;
 use codegraph_types::{ExtractionError, ExtractionResult, Language, Severity};
@@ -37,7 +37,7 @@ fn error_result(file_path: &str, message: String, code: &str) -> ExtractionResul
 
 /// The language's own extractor. A language without a walker gives a `parser_error`, which every caller reads as "never parsed, store nothing".
 /// @param file_path: the file; @param source: its text; @param language: its language.
-fn extract_language(file_path: &str, source: &str, language: Language) -> (ExtractionResult, Option<Ast>) {
+fn extract_language(file_path: &str, source: &str, language: Language) -> (ExtractionResult, Option<Table>) {
     let handled_without_walker = matches!(
         language,
         Language::Svelte | Language::Astro | Language::Vue | Language::Liquid | Language::Razor | Language::Xml | Language::Yaml | Language::Twig | Language::Properties
@@ -45,7 +45,7 @@ fn extract_language(file_path: &str, source: &str, language: Language) -> (Extra
     if !handled_without_walker && !has_native_walker(language) {
         return (error_result(file_path, format!("Failed to get parser for language: {}", language.as_str()), "parser_error"), None);
     }
-    let outcome = catch_unwind(AssertUnwindSafe(|| extract_source_with_script(file_path, source, language)));
+    let outcome = catch_unwind(AssertUnwindSafe(|| extract_source_with_table(file_path, source, language)));
     match outcome {
         Ok(Ok(result)) => result,
         Ok(Err(message)) => (error_result(file_path, message, "parse_error"), None),
@@ -55,14 +55,14 @@ fn extract_language(file_path: &str, source: &str, language: Language) -> (Extra
 
 /// Extracts a file, then runs the extraction hook of every applicable framework named. @param file_path: the file; @param source: its text; @param language: its language; @param framework_names: the frameworks the project uses; @param resolvers: `all_framework_resolvers()`, built once per thread by the caller.
 pub fn extract_from_source(file_path: &str, source: &str, language: Language, framework_names: &[String], resolvers: &[FrameworkRef]) -> ExtractionResult {
-    extract_with_script(file_path, source, language, framework_names, resolvers).0
+    extract_with_table(file_path, source, language, framework_names, resolvers).0
 }
 
-/// [`extract_from_source`], with the table of a script the type checker reads the same way. @param file_path: the file; @param source: its text; @param language: its language;
+/// [`extract_from_source`], with the table of a file the type readers read the same way. @param file_path: the file; @param source: its text; @param language: its language;
 /// @param framework_names: the frameworks to run; @param resolvers: the registry.
-pub fn extract_with_script(file_path: &str, source: &str, language: Language, framework_names: &[String], resolvers: &[FrameworkRef]) -> (ExtractionResult, Option<Ast>) {
+pub fn extract_with_table(file_path: &str, source: &str, language: Language, framework_names: &[String], resolvers: &[FrameworkRef]) -> (ExtractionResult, Option<Table>) {
     let started = std::time::Instant::now();
-    let (mut result, script) = extract_language(file_path, source, language);
+    let (mut result, table) = extract_language(file_path, source, language);
     if result.shape.is_empty() {
         result.shape = Declared::new(result.nodes.iter(), source, language).rows();
     }
@@ -90,7 +90,7 @@ pub fn extract_with_script(file_path: &str, source: &str, language: Language, fr
     if result.duration_ms == 0.0 {
         result.duration_ms = started.elapsed().as_secs_f64() * 1000.0;
     }
-    (result, script.filter(|_| codegraph_resolve::ts_types::check::reads_as(file_path, language)))
+    (result, table.filter(|table| matches!(table, Table::Python(_)) || codegraph_resolve::ts_types::check::reads_as(file_path, language)))
 }
 
 /// Did this extraction fail because the language's parser could not be loaded (#2335)? Such a file

@@ -13,7 +13,7 @@ pub fn hash_of(text: &str) -> u64 {
 }
 
 /// The hashes a name goes by: its own, and the one with a small first letter, for a value is often named after its class. @param name: the name.
-fn spellings(name: &str) -> impl Iterator<Item = u64> {
+pub(crate) fn spellings(name: &str) -> impl Iterator<Item = u64> {
     let mut rest = name.chars();
     let small = rest.next().filter(|c| c.is_uppercase()).map(|c| hash_of(&c.to_lowercase().chain(rest).collect::<String>()));
     std::iter::once(hash_of(name)).chain(small)
@@ -35,7 +35,12 @@ const GLOBAL: &str = "a global scope";
 
 /// Whether the names of a file are seen without an import, by its rows. @param rows: the rows.
 pub fn is_global(rows: &[u8]) -> bool {
-    let name = hash_of(GLOBAL).to_le_bytes();
+    declares(rows, hash_of(GLOBAL))
+}
+
+/// Whether a file declares a name, by its rows. @param rows: the rows; @param name: the name's hash.
+pub(crate) fn declares(rows: &[u8], name: u64) -> bool {
+    let name = name.to_le_bytes();
     rows.as_chunks::<16>().0.iter().any(|row| row.starts_with(&name))
 }
 

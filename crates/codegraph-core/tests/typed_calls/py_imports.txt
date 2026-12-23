@@ -1,0 +1,112 @@
+-- main.py --
+import json
+import pkg
+import pkg.inner.deep
+import pkg.tools as kit
+from other import make
+from pkg import *
+
+pkg.build().run()  #> Core::run pkg/core.py/make
+pkg.Core().tool().use().run()  #> Core Core::run Core::tool Tool::use
+pkg.tools.Tool().use()  #> Tool Tool::use
+pkg.inner.deep.dive()  #> dive
+kit.dive_twice()  #> dive_twice
+make()  #> other/__init__.py/make
+Core().run()  #> Core Core::run
+build().tool()  #> Core::tool pkg/core.py/make
+below.dive()  #> dive
+json.dumps({})
+json.loads("1").run()
+try:
+    import fast as engine
+except ImportError:
+    import other as engine
+engine.make()  #> other/__init__.py/make
+from pkg.geo import kinds, Kind
+from pkg.models import Model
+kinds.Point().show()  #> Point Point::show
+Kind().show()  #> Kind Kind::show
+Model().ask().go()  #> Model Model::ask Query::go
+-- other/__init__.py --
+def make(): pass
+-- pkg/__init__.py --
+from .core import *
+from .core import make as build
+from . import tools
+from .inner import deep as below
+
+__all__ = ["Core", "build", "tools", "below"]
+-- pkg/core.py --
+from __future__ import annotations
+
+import typing as t
+
+if t.TYPE_CHECKING:
+    from .tools import Tool
+
+__all__ = ["Core", "make"]
+
+
+class Core:
+    def tool(self) -> Tool:
+        from .tools import Tool as Made
+        return Made()  #> Tool
+
+    def run(self): pass
+
+
+def make() -> Core:
+    return Core()  #> Core
+
+
+def hidden(): pass
+-- pkg/tools.py --
+from .core import Core
+from .inner.deep import dive
+
+
+class Tool:
+    def use(self) -> Core:
+        dive()  #> dive
+        return Core()  #> Core
+
+
+def dive_twice():
+    dive()  #> dive
+    dive()  #> dive
+-- pkg/geo/__init__.py --
+from pkg.models import *
+-- pkg/geo/kinds.py --
+class Point:
+    def show(self): pass
+-- pkg/inner/__init__.py --
+-- pkg/inner/deep.py --
+def dive(): pass
+
+
+def json(): pass
+-- pkg/models/__init__.py --
+from pkg.models.kinds import *
+from pkg.models.base import Model
+-- pkg/models/base.py --
+from pkg.models import query
+
+
+class Model:
+    def ask(self):
+        query.Query().go()  #> Query::go pkg/models/query/__init__.py/Query
+        return query.Query()  #> pkg/models/query/__init__.py/Query
+-- pkg/models/kinds/__init__.py --
+__all__ = ["Kind"]
+
+
+class Kind:
+    def show(self): pass
+-- pkg/models/kinds/text.py --
+def upper(): pass
+-- pkg/models/query/__init__.py --
+class Query:
+    def go(self): pass
+-- pkg/query/__init__.py --
+class Query:
+    def other(self): pass

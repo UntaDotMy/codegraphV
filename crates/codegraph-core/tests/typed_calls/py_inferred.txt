@@ -1,0 +1,71 @@
+-- app.py --
+class Engine:
+    def start(self): return self
+
+    def stop(self) -> None: pass
+
+
+class Bike:
+    def ride(self): pass
+
+
+class Car:
+    wheels = None
+    maker = Engine
+
+    def __init__(self, engine=None, name="car"):
+        self.engine = engine or Engine()  #> Engine
+        self.name = name
+        self.spare = None
+        self.parts = [Engine()]  #> Engine
+
+    def fit(self):
+        self.spare = Engine()  #> Engine
+        self.name.start()
+
+    def go(self):
+        self.engine.start().stop()  #> Engine::start Engine::stop
+        self.spare.stop()  #> Engine::stop
+        self.parts[0].stop()  #> Engine::stop
+        self.maker().stop()  #> Engine Engine::stop
+
+
+def make(fast):
+    if fast:
+        return Engine()  #> Engine
+    return make(True)  #> make
+
+
+def either(flag):
+    return Engine() if flag else Bike()  #> Bike Engine
+
+
+def nothing():
+    raise ValueError
+
+
+def ring(n):
+    return gnir(n) if n else Engine()  #> Engine gnir
+
+
+def gnir(n):
+    return ring(n - 1)  #> ring
+
+
+def takes(bike=Bike()):  #> Bike
+    bike.ride()  #> Bike::ride
+
+
+make(False).start().stop()  #> Engine::start Engine::stop make
+either(1).ride()  #> Bike::ride either
+nothing().stop()  #> nothing
+gnir(3).stop()  #> Engine::stop gnir
+car = Car()  #> Car
+car.go()  #> Car::go
+car.engine.stop()  #> Engine::stop
+car.wheels.stop()
+car.name.stop()
+handlers = {"start": make, "ride": either}
+handlers["start"](1).stop()  #> Engine::stop
+start = car.engine.start
+start().stop()  #> Engine::start Engine::stop

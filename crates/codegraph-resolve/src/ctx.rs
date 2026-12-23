@@ -17,7 +17,7 @@ use crate::import_resolver::{
 use crate::name_matcher::same_language_family;
 use crate::path_aliases::{load_project_aliases, AliasMap};
 use crate::swift_type_visibility::swift_extended_conformances;
-use crate::ts_types::names::Parsed;
+use crate::source_files::Parsed;
 use crate::types::{ImportMapping, NodeList, NodeRef, ReExport};
 use crate::workspace_packages::{load_workspace_packages, WorkspacePackages};
 use codegraph_db::resolver_queries::CppIncludeNode;
@@ -305,6 +305,13 @@ type MethodsByOwner = HashMap<String, Vec<NodeRef>>;
 /// What was found, and the supertype generation it holds for.
 type AtGeneration<T> = (u64, T);
 
+/// The files parsed for their types, by the reader they are for.
+#[derive(Default)]
+pub struct ParsedFiles {
+    pub scripts: Parsed<crate::ts_types::names::SourceFile>,
+    pub python: Parsed<crate::py_types::names::PyFile>,
+}
+
 pub struct Ctx {
     store: Rc<Store>,
     project_root: String,
@@ -367,8 +374,8 @@ pub struct Ctx {
     /// The memos of the views other than the whole graph, by view (`view_bits`): a TypeScript
     /// WeakMap keyed by the view's context object.
     view_memos: RefCell<HashMap<(u8, TypeId), Rc<dyn Any>>>,
-    /// The scripts parsed for their types; the threads of a run have the same.
-    parsed: RefCell<Arc<Parsed>>,
+    /// The files parsed for their types; the threads of a run have the same.
+    parsed: RefCell<Arc<ParsedFiles>>,
 }
 
 impl Ctx {
@@ -672,13 +679,13 @@ impl Ctx {
         *self.parsed.borrow_mut() = Arc::default();
     }
 
-    /// The scripts parsed so far.
-    pub fn parsed(&self) -> Arc<Parsed> {
+    /// The files parsed so far.
+    pub fn parsed(&self) -> Arc<ParsedFiles> {
         Arc::clone(&self.parsed.borrow())
     }
 
-    /// Parse no script that another thread of the run has. @param parsed: the other thread's.
-    pub fn share_parsed(&self, parsed: Arc<Parsed>) {
+    /// Parse no file that another thread of the run has. @param parsed: the other thread's.
+    pub fn share_parsed(&self, parsed: Arc<ParsedFiles>) {
         *self.parsed.borrow_mut() = parsed;
     }
 

@@ -217,7 +217,7 @@ pub fn extract(file_path: &str, source: &str) -> Result<EmitOut, String> {
     let duration_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let meta = build_meta(&w.tables, w.arena.len(), NONE_STR, duration_ms);
     Ok(EmitOut {
-        script: None,
+        table: crate::pyast::file_of(&tree, source).map(crate::table::Table::Python),
         meta,
         nodes: w.tables.nodes,
         edges: w.tables.edges,
@@ -482,6 +482,7 @@ impl<'t> Walker<'t> {
 
     // --- extractors --------------------------------------------------------------
 
+    /// Adds a function, its decorators and its body. @param node: the definition.
     fn extract_function(&mut self, node: Node<'t>) {
         stack_guard!();
         let name = self.extract_name(node);
@@ -501,12 +502,24 @@ impl<'t> Walker<'t> {
         // (python is not a TYPE_ANNOTATION language — no type refs)
         self.extract_decorators_for(node, row);
         self.stack.push(Scope { row, kind: "function", name });
+        self.visit_defaults(node);
         if let Some(body) = node.child_by_field_name("body") {
             self.visit_function_body(body);
         }
         self.stack.pop();
     }
 
+    /// The calls in the default values and the annotations of a function's parameters: `def load(db=Depends(session)):`. @param node: the function.
+    fn visit_defaults(&mut self, node: Node<'t>) {
+        if let Some(parameters) = node.child_by_field_name("parameters") {
+            self.visit_function_body(parameters);
+        }
+        if let Some(result) = node.child_by_field_name("return_type") {
+            self.visit_function_body(result);
+        }
+    }
+
+    /// Adds a function of a class. @param node: the definition.
     fn extract_method(&mut self, node: Node<'t>) {
         stack_guard!();
         let name = self.extract_name(node);
@@ -519,12 +532,14 @@ impl<'t> Walker<'t> {
         let Some(row) = self.create_node("method", &name, node, extra) else { return };
         self.extract_decorators_for(node, row);
         self.stack.push(Scope { row, kind: "method", name });
+        self.visit_defaults(node);
         if let Some(body) = node.child_by_field_name("body") {
             self.visit_function_body(body);
         }
         self.stack.pop();
     }
 
+    /// Adds a class, its bases and its body; `class Meta(with_metaclass(Base)):` also calls what it names. @param node: the class.
     fn extract_class(&mut self, node: Node<'t>) {
         stack_guard!();
         let name = self.extract_name(node);
@@ -557,6 +572,13 @@ impl<'t> Walker<'t> {
         self.extract_decorators_for(node, row);
 
         self.stack.push(Scope { row, kind: "class", name });
+        let bases = node.child_by_field_name("superclasses");
+        for base in bases.iter().flat_map(|b| (0..b.named_child_count()).filter_map(|i| b.named_child(i))) {
+            let value = base.child_by_field_name("value").filter(|_| base.kind() == "keyword_argument").unwrap_or(base);
+            if value.kind() == "call" {
+                self.visit_function_body(value);
+            }
+        }
         let body = node.child_by_field_name("body").unwrap_or(node);
         for i in 0..body.named_child_count() {
             if let Some(c) = body.named_child(i) {
@@ -693,7 +715,7 @@ impl<'t> Walker<'t> {
         }
     }
 
-    /// extractCall — python `call` through the generic tail (attribute callees).
+    /// extractCall — python `call` through the generic tail (attribute callees). Of `Text("a").join(b).split()` no name stands for the object, so only the types can say whose method it is. @param node: the call.
     fn extract_call(&mut self, node: Node<'t>) {
         if self.stack.is_empty() {
             return;
@@ -738,7 +760,11 @@ impl<'t> Walker<'t> {
                         // `<inner>().<method>`, or nothing when the inner callee
                         // is not a plain name / attribute chain. Mirrors
                         // TreeSitterExtractor.extractCall.
-                        let Some(inner) = self.plain_inner_callee(r) else { return };
+                        let Some(inner) = self.plain_inner_callee(r) else {
+                            let name = format!("().{method_name}");
+                            self.push_ref_at(self.top_row(), &name, edge_kind_index("calls").unwrap(), property);
+                            return;
+                        };
                         callee_name = format!("{inner}().{method_name}");
                     } else if let Some(r) = receiver {
                         // Any receiver shape the arms above do not claim — attribute

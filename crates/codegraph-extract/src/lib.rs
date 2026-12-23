@@ -55,12 +55,15 @@ pub mod ts;
 pub mod declared;
 pub mod shape;
 pub mod jsdoc;
+pub mod pyast;
+pub mod pyshape;
+pub mod table;
 pub mod tsast;
 mod swift;
 mod textutil;
 pub use textutil::mask_js_noncode;
 mod tsjs;
-use tsast::Ast;
+use table::Table;
 mod wasm_grammars;
 mod erlang;
 mod terraform;
@@ -102,9 +105,9 @@ fn walk_source_for(pre: &str, language: Language) -> String {
     }
 }
 
-/// [`extract_file`] with the file as written beside its pre-parsed `source`, for what is read as written: Pascal signatures and everything the JavaScript walker stores. With a script comes its tree, if that is of the file as written.
+/// [`extract_file`] with the file as written beside its pre-parsed `source`, for what is read as written: Pascal signatures and everything the JavaScript walker stores. With a script or a Python file comes its table, if that is of the file as written.
 /// @param file_path: the file; @param source: its text to parse; @param as_written: its text; @param language: its language.
-fn extract_file_with(file_path: &str, source: &str, as_written: &str, language: Language) -> Result<(ExtractionResult, Option<Ast>), String> {
+fn extract_file_with(file_path: &str, source: &str, as_written: &str, language: Language) -> Result<(ExtractionResult, Option<Table>), String> {
     let lang = language.as_str();
     let started = std::time::Instant::now();
     let out = stack::run_guarded(|| match lang {
@@ -135,11 +138,11 @@ fn extract_file_with(file_path: &str, source: &str, as_written: &str, language: 
         other => Err(format!("no native walker for language {other}")),
     })?;
     let mut result = decode::decode_tables(&out, file_path, language)?;
-    result.shape = out.script.as_ref().map(shape::rows).unwrap_or_default();
+    result.shape = out.table.as_ref().map(Table::shape).unwrap_or_default();
     result.duration_ms = started.elapsed().as_secs_f64() * 1000.0;
     warn_if_parse_left_nothing(&mut result, file_path);
     let is_as_written = matches!(language, Language::JavaScript | Language::Jsx) || source == as_written;
-    Ok((result, out.script.filter(|_| is_as_written)))
+    Ok((result, out.table.filter(|_| is_as_written)))
 }
 
 /// `hasError` is routine for several grammars; warn only when no symbols
@@ -165,11 +168,11 @@ fn warn_if_parse_left_nothing(result: &mut ExtractionResult, file_path: &str) {
 /// Extracts one source file for a language with a native walker: its offset-preserving `preParse` blanking, the walker, then the references read beside the tables (a CommonJS `require`).
 /// @param file_path: the file; @param source: its text; @param language: its language.
 pub fn extract_source(file_path: &str, source: &str, language: Language) -> Result<ExtractionResult, String> {
-    extract_source_with_script(file_path, source, language).map(|(result, _)| result)
+    extract_source_with_table(file_path, source, language).map(|(result, _)| result)
 }
 
-/// [`extract_source`], with the table of a script. @param file_path: the file; @param source: its text; @param language: its language.
-pub fn extract_source_with_script(file_path: &str, source: &str, language: Language) -> Result<(ExtractionResult, Option<Ast>), String> {
+/// [`extract_source`], with the table of a script or a Python file. @param file_path: the file; @param source: its text; @param language: its language.
+pub fn extract_source_with_table(file_path: &str, source: &str, language: Language) -> Result<(ExtractionResult, Option<Table>), String> {
     if matches!(language, Language::Svelte | Language::Astro | Language::Vue) {
         return Ok((sfc::extract_component(file_path, source, language), None));
     }

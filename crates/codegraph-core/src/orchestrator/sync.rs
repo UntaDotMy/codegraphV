@@ -13,7 +13,7 @@ use crate::extract::has_grammar_load_failure;
 use codegraph_extract::languages::is_source_file;
 use codegraph_extract::scan::config::load_extension_overrides;
 use codegraph_extract::scan::scan_directory;
-use codegraph_extract::shape;
+use codegraph_extract::{pyshape, shape};
 use codegraph_resolve::module_importers::{reopen_references_through_removed_files, ChangedFile, ImportReader};
 use codegraph_resolve::resurrect_ref::resurrect_ref_from_dropped_edge;
 use codegraph_resolve::resolver::to_db_reference;
@@ -36,9 +36,21 @@ struct Reconcile {
     /// What types were read from in the removed and edited files, before.
     shapes_before: Vec<(String, Vec<u8>)>,
     importers_before: Vec<String>,
+    /// The files whose names one of those handed on whole, before.
+    handed_on_before: Vec<String>,
 }
 
 impl ExtractionOrchestrator {
+    /// Note what types were read from in a file that is about to be stored anew or deleted. @param file_path: the file; @param state: what the sync found so far.
+    fn note_shape(&self, file_path: &str, state: &mut Reconcile) -> Result<()> {
+        let shape = self.store.get_file_shape(file_path)?;
+        if pyshape::hands_on(&shape) {
+            state.handed_on_before.extend(self.store.get_dependency_file_paths(file_path)?);
+        }
+        state.shapes_before.push((file_path.to_string(), shape));
+        Ok(())
+    }
+
     /// Delete a tracked file the sync found gone, first resurrecting the references other files made INTO it.
     /// @param tracked: the file; @param state: what the sync found so far; @param on_file_change: told of the file.
     fn remove_tracked(&self, tracked: &FileRecord, state: &mut Reconcile, on_file_change: &mut Option<FileChangeFn<'_>>) -> Result<()> {
@@ -64,7 +76,7 @@ impl ExtractionOrchestrator {
         if let Some(cb) = on_file_change.as_deref_mut() {
             cb(&tracked.path, None);
         }
-        state.shapes_before.push((tracked.path.clone(), self.store.get_file_shape(&tracked.path)?));
+        self.note_shape(&tracked.path, state)?;
         state.importers_before.extend(self.store.get_importing_files(std::slice::from_ref(&tracked.path))?);
         self.store.delete_file(&tracked.path)?;
         state.removed_file_paths.push(tracked.path.clone());
@@ -270,7 +282,7 @@ impl ExtractionOrchestrator {
         if !files_to_index.is_empty() {
             state.pairs_before.extend(self.store.get_node_name_pairs_by_files(&files_to_index)?);
             for file_path in &files_to_index {
-                state.shapes_before.push((file_path.clone(), self.store.get_file_shape(file_path)?));
+                self.note_shape(file_path, &mut state)?;
             }
             state.importers_before.extend(self.store.get_importing_files(&files_to_index)?);
         }
@@ -360,6 +372,7 @@ impl ExtractionOrchestrator {
         Ok(SyncResult {
             moved_names,
             importers_before: state.importers_before,
+            handed_on_before: state.handed_on_before,
             moved_globals,
             re_exports_changed_file_paths: non_empty(re_exports_changed),
             files_checked,

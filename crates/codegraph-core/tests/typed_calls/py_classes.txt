@@ -1,0 +1,165 @@
+-- app.py --
+import shapes
+from shapes import Dot, Label, Point as P
+
+dot = Dot()  #> Dot
+dot.move(1)  #> Dot::move
+dot.label.show()  #> Label::show
+dot.twin.move(3)  #> Point::move
+Dot.zero().move(4)  #> Point::move Point::zero
+P.parse("abc").move(1).label.show()  #> Label::show Point::move Point::parse
+shapes.Point.unit.move(5)  #> Point::move
+with P() as label:  #> Point
+    label.show()  #> Label::show
+(P() + dot).show()  #> Label::show Point
+for each in P():  #> Point
+    each.show()  #> Label::show
+P.move(dot, 1)  #> Point::move
+Label(of=dot).of.move(6)  #> Label Point::move
+[one.show() for one in P()]  #> Label::show Point
+-- made.py --
+import typing
+from typing import List, Type
+from unittest import TestCase
+
+
+class Base:
+    default = None
+
+    def __init__(self, value=None):
+        self.value = value
+
+    def go(self): pass
+
+    @classmethod
+    def create(cls): return cls()  #> Base
+
+
+class Again(Base):
+    def turn(self):
+        if isinstance(self.value, Part):
+            self.value = self.value.turned()  #> Part::turned
+
+
+class Part:
+    def turned(self): return Part()  #> Part
+
+
+class Layers:
+    def __getitem__(self, index):
+        if index > 3:
+            raise IndexError(index)
+        return Part()  #> Part
+
+
+class Meta(type):
+    def __new__(cls, name, bases, attrs):
+        made = super().__new__(cls, name, bases, attrs)
+        made.prepare()  #> Meta::prepare
+        return made
+
+    def prepare(cls): pass
+
+    def driver(cls): return Part()  #> Part
+
+
+class BrowserTest(TestCase, metaclass=Meta):
+    @classmethod
+    def setUpClass(cls):
+        cls.browser = cls.driver()  #> Meta::driver
+        cls.browser.turned()  #> Part::turned
+        super().setUpClass()
+
+
+class Model:
+    objects = None
+
+
+def pick(kind: Type[Base], kinds: typing.List[typing.Type[Base]], many: List[Base]):
+    kind.create()  #> Base::create
+    kind().go()  #> Base Base::go
+    kinds[0].create()  #> Base::create
+    many[0].go()  #> Base::go
+
+
+def names():
+    Sub = type("Sub", (Base,), {"default": 1})
+    Sub().go()  #> Base Base::go
+    Sub.create()  #> Base::create
+
+
+def layers():
+    for layer in Layers():  #> Layers
+        layer.turned()  #> Part::turned
+    first = Layers()[0]  #> Layers
+    first.turned()  #> Part::turned
+
+
+def outer():
+    Model.extra = Base()  #> Base
+    Model.extra.go()  #> Base::go
+
+
+def fields(found):
+    found.__dict__.items()
+
+
+class Items:
+    def items(self): pass
+-- shapes.py --
+class Point:
+    unit: "Point"
+
+    def __init__(self, x: int = 0) -> None:
+        self.x = x
+        self.label = Label(self)  #> Label
+
+    def move(self, by: int) -> "Point":
+        return Point(self.x + by)  #> Point
+
+    @property
+    def twin(self) -> "Point":
+        return self
+
+    @classmethod
+    def zero(cls) -> "Point":
+        made = cls()  #> Point
+        made.move(1)  #> Point::move
+        return made
+
+    @staticmethod
+    def parse(text: str):
+        return Point(len(text))  #> Point
+
+    def __enter__(self):
+        return self.label
+
+    def __exit__(self, *rest):
+        return None
+
+    def __add__(self, other: "Point") -> "Label":
+        return Label(other)  #> Label
+
+    def __iter__(self):
+        yield self.label
+
+
+class Label:
+    def __init__(self, of: Point):
+        self.of = of
+
+    def show(self) -> str:
+        return self.of.move(2).twin.label.show()  #> Label::show Point::move
+
+
+class Dot(Point):
+    def move(self, by):
+        super().move(by)  #> Point::move
+        return super().zero().move(by)  #> Point::move Point::zero
+
+    def show(self):
+        self.move(1).move(2)  #> Dot::move Point::move
+        self.label.show()  #> Label::show
+
+
+Point.unit = Point.zero()  #> Point::zero

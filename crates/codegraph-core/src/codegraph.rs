@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 
 /// The extraction version this engine stamps into an index it builds (`extraction-version.ts`).
 /// Bump when a release changes extraction output enough that existing indexes should be rebuilt.
-pub const EXTRACTION_VERSION: u32 = 30;
+pub const EXTRACTION_VERSION: u32 = 31;
 
 /// The package version stamped as `indexed_with_version`.
 pub const PACKAGE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -584,7 +584,7 @@ impl CodeGraph {
             self.store.begin_bulk_parse_load()?;
         }
         let indexed = self.orchestrator.index_all(reborrow(on_progress), signal, options.verbose);
-        let scripts = self.orchestrator.scripts.take();
+        let tables = self.orchestrator.tables.take();
         if fresh_db {
             let t = Instant::now();
             self.store.end_bulk_parse_load()?;
@@ -607,7 +607,10 @@ impl CodeGraph {
             // Cross-file finalization (e.g. NestJS RouterModule prefixes). Runs before resolution
             // so updated names show up in subsequent reads.
             self.resolver().run_post_extract();
-            self.resolver().context().parsed().hand_on(scripts.into_tables());
+            let (scripts, python) = tables.into_parts();
+            let parsed = self.resolver().context().parsed();
+            parsed.scripts.hand_on(scripts);
+            parsed.python.hand_on(python);
             if timings() {
                 eprintln!("[phase-timing] resolver-reinit: {}ms", t.elapsed().as_millis());
             }
@@ -1279,6 +1282,8 @@ impl CodeGraph {
             self.resolver().clear_caches();
             let touched = (!result.moved_globals)
                 .then(|| result.importers_before.iter().chain(result.changed_file_paths.iter().flatten()).cloned().collect());
+            let changed: Vec<String> = result.changed_file_paths.iter().flatten().cloned().collect();
+            self.orchestrator.add_names_handed_on(&mut result.moved_names, &result.handed_on_before, &changed)?;
             let moved = self.resolver().references_answered_anew(&result.moved_names, touched)?;
             let files = self.orchestrator.reopen_moved(&moved)?;
             calls_moved |= !files.is_empty();

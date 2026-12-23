@@ -10,7 +10,7 @@ use crate::errors::Result;
 use crate::extract::has_grammar_load_failure;
 use codegraph_db::{FileBundle, NodeIdentity, Store};
 use codegraph_extract::scan::config::PROJECT_CONFIG_FILENAME;
-use codegraph_extract::tsast::Scripts;
+use codegraph_extract::table::KeptTables;
 use codegraph_extract::scan::{build_default_ignore, build_scope_ignore, ScopeIgnore};
 use codegraph_resolve::ctx::Ctx;
 use codegraph_resolve::detection_inputs::{disk_inputs_changed, disk_signature, recorded_path, DetectionInputs};
@@ -137,6 +137,9 @@ pub struct SyncResult {
     /// The files that imported one of those this sync touched, from before it.
     #[serde(skip)]
     pub importers_before: Vec<String>,
+    /// The files whose names a Python file this sync touched handed on with `from … import *`, from before it.
+    #[serde(skip)]
+    pub handed_on_before: Vec<String>,
     /// Whether a file this sync touched declares names that are seen without an import.
     #[serde(skip)]
     pub moved_globals: bool,
@@ -374,8 +377,8 @@ pub struct ExtractionOrchestrator {
     /// Scope matcher for SCOPED syncs, memoized on the mtimes of the files it is derived from.
     scoped_matcher: RefCell<Option<(String, Rc<ScopeIgnore>)>>,
     scratch: RefCell<Option<Rc<Store>>>,
-    /// The scripts parsed since they were last handed on.
-    pub(crate) scripts: RefCell<Scripts>,
+    /// The files parsed since they were last handed on.
+    pub(crate) tables: RefCell<KeptTables>,
 }
 
 impl ExtractionOrchestrator {
@@ -392,7 +395,7 @@ impl ExtractionOrchestrator {
             detection_file_list_changed: Cell::new(false),
             scoped_matcher: RefCell::new(None),
             scratch: RefCell::new(None),
-            scripts: RefCell::default(),
+            tables: RefCell::default(),
         }
     }
 

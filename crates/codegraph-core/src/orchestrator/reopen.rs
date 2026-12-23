@@ -7,6 +7,7 @@
 use super::ExtractionOrchestrator;
 use crate::errors::Result;
 use codegraph_db::sync_queries::ResolutionEdge;
+use codegraph_extract::{pyshape, shape};
 use codegraph_resolve::resolver::{to_db_reference, Moved};
 use codegraph_resolve::resurrect_ref::resurrect_ref_from_dropped_edge;
 use codegraph_types::{Language, UnresolvedReference};
@@ -212,5 +213,29 @@ impl ExtractionOrchestrator {
             self.store.replace_resolution_edges_with_unresolved_refs(&edge_ids, &refs)?;
         }
         Ok(refs.len())
+    }
+
+    /// Where a file that hands on every name of another one now hands on those of a third, add the names of both. @param names: hashes of the names that moved; @param before: the files whose names such files handed on before; @param changed: the files the sync stored anew.
+    pub(crate) fn add_names_handed_on(&self, names: &mut HashSet<u64>, before: &[String], changed: &[String]) -> Result<()> {
+        if !pyshape::is_star_among(names) {
+            return Ok(());
+        }
+        let mut waiting = before.to_vec();
+        let mut seen: HashSet<String> = HashSet::new();
+        for file in changed {
+            if pyshape::hands_on(&self.store.get_file_shape(file)?) {
+                waiting.extend(self.store.get_dependency_file_paths(file)?);
+            }
+        }
+        while let Some(file) = waiting.pop() {
+            if seen.insert(file.clone()) {
+                let shape = self.store.get_file_shape(&file)?;
+                names.extend(shape::names_of(&shape));
+                if pyshape::hands_on(&shape) {
+                    waiting.extend(self.store.get_dependency_file_paths(&file)?);
+                }
+            }
+        }
+        Ok(())
     }
 }

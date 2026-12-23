@@ -215,7 +215,7 @@ pub(crate) fn extract_with_text(file_path: &str, parse_text: &str, source: &str)
     let duration_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let meta = build_meta(&w.tables, w.arena.len(), NONE_STR, duration_ms);
     Ok(EmitOut {
-        script: None,
+        table: None,
         meta,
         nodes: w.tables.nodes,
         edges: w.tables.edges,
