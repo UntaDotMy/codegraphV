@@ -12,7 +12,7 @@ Review date: 23 December 2026
 4. Update user documentation and the changelog in the same pull request when behaviour, configuration, limitations or installation changes. Every user-facing change merged since the last release tag needs a changelog entry under `[Unreleased]`; internal checker or CI changes may share one aggregated entry, but the pull request must state that classification instead of omitting the entry silently.
 5. Ensure continuous integration passes on the exact pull-request head, including sibling jobs and supported operating systems.
 6. Address review findings and record unresolved limitations honestly.
-7. Answer the issue: say what was found, and which pull request fixes it. Whoever reported an issue that proved right, or had a pull request merged, is added to [CONTRIBUTORS.md](CONTRIBUTORS.md) in that pull request.
+7. Answer the issue: say what was found, and which pull request fixes it. Whoever reported an issue that proved right, or had a pull request merged, is added to [CONTRIBUTORS.md](CONTRIBUTORS.md) in that pull request, with the picture of the account (`https://avatars.githubusercontent.com/u/<number>`, the number is the `id` at `https://api.github.com/users/<account>`) and the new count in the badge of the README.
 
 ## Code comments, `@param` and documentation
 
