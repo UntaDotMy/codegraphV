@@ -11,7 +11,7 @@ mod upgrade;
 mod wire;
 
 /// Indexing allocates heavily on every core. The system allocator on Windows returns large blocks to the kernel and takes a process-wide lock for them, so resolve stops scaling with threads; mimalloc keeps memory per thread (DEV-87).
-/// Its feature `no_thp` is on, for on Linux it asks for pages of 2 MB otherwise: one byte in such a page takes all of it, and that was a quarter to a half of the memory of an index run while the time stayed as it is.
+/// Its feature `no_thp` is on, for on Linux it asks for pages of 2 MB otherwise: one byte in such a page takes all of it, and that was a sixth to a half of the memory of an index run, for no gain in time.
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
