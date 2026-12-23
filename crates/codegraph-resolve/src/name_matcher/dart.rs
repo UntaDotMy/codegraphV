@@ -702,8 +702,8 @@ pub fn dart_return_type(f: &Node, type_args: &[String], ctx: &Ctx) -> Option<Str
     }
 }
 
-/// The declared type of the field `name` of `type_name` (or of an inherited type), from a
-/// typed declaration, a getter, or the initializer of an inferred one.
+/// The declared type of a field of a type (or of an inherited one), from a typed declaration, a getter, or the initializer of an inferred one.
+/// @param type_name: the type; @param name: the field; @param r: the call that reads it; @param ctx: the resolver's context; @param depth: how many initializers were followed.
 pub fn dart_field_type(type_name: &str, name: &str, r: &UnresolvedRef, ctx: &Ctx, depth: usize) -> Option<String> {
     let lineage = dart_lineage(type_name, ctx);
     let mut ordered: Vec<(&String, &i64)> = lineage.iter().collect();
@@ -733,7 +733,7 @@ pub fn dart_field_type(type_name: &str, name: &str, r: &UnresolvedRef, ctx: &Ctx
             }
             let Some(code) = dart_code_of(&decl.file_path, ctx) else { continue };
             let Some(from) = code.line_start(decl.start_line) else { continue };
-            let to = code.line_start_at(decl.end_line as usize).map_or(code.text.len(), |t| t);
+            let to = code.line_start_at(decl.end_line as usize).unwrap_or(code.text.len());
             let init_re = Re::cached(&format!(r"\b(?:final|var|late)\s+{}\s*=(?![=>])", escape_regex(name)), "");
             if let Some(init) = init_re.find(sl(&code.text, from as i64, to as i64)) {
                 let site = UnresolvedRef { file_path: decl.file_path.clone(), line: decl.start_line, column: 0, ..r.clone() };

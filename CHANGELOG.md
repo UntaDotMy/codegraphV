@@ -288,8 +288,9 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   compiler's, Clippy's and rustdoc's warnings are gone at their causes, and so
   are those of the C grammars, which `-Wno-…` flags had kept out of sight
   (`docs/grammars/compiler-warnings.md` lists each). `rust-pr.yml` treats every
-  one as an error, in Rust, in C and in the documentation. Four crates that
-  nothing used are no longer built.
+  one as an error, in Rust, in C and in the documentation, and
+  `rust-toolchain.toml` names the one compiler for local work, CI and releases.
+  Four crates that nothing used are no longer built.
 - The documentation site is built and checked on every pull request that changes
   it, no longer only when it is published, and by this repository's own steps.
 

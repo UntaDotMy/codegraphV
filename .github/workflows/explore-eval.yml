@@ -48,7 +48,8 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install the pinned Rust and build older revisions with it too
+        run: rustup toolchain install && rustup default "$(rustup show active-toolchain | cut -d' ' -f1)"
       - uses: Swatinem/rust-cache@v2
 
       - name: Fetch the pinned crate corpora

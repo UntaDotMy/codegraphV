@@ -1100,15 +1100,13 @@ fn python_factory_type_uncached(callee: &str, awaited: bool, from_file: &str, ct
     let segs: Vec<&str> = callee.split('.').collect();
     let fname = segs[segs.len() - 1];
     let prefix = segs[..segs.len() - 1].join(".");
-    let mut receiver: Option<NodeRef> = None;
-    let func: Option<NodeRef>;
-    if !prefix.is_empty() && segs.len() >= 2 && is_upper_first(segs[segs.len() - 2]) {
-        receiver = python_class_named(&prefix, from_file, ctx, PyKind::Class);
-        func = receiver.as_ref().and_then(|r| python_find_method(r, fname, ctx, read, &mut HashSet::new()).map(|(m, _)| m));
+    let is_method = !prefix.is_empty() && segs.len() >= 2 && is_upper_first(segs[segs.len() - 2]);
+    let receiver = is_method.then(|| python_class_named(&prefix, from_file, ctx, PyKind::Class)).flatten();
+    let func = if is_method {
+        receiver.as_ref().and_then(|r| python_find_method(r, fname, ctx, read, &mut HashSet::new()).map(|(m, _)| m))
     } else {
-        func = python_class_named(callee, from_file, ctx, PyKind::Function);
-    }
-    let func = func?;
+        python_class_named(callee, from_file, ctx, PyKind::Function)
+    }?;
     read.insert(func.file_path.clone());
     let lines = python_lines(ctx, &func.file_path)?;
     let def_line = js_trim(line_text(&lines, (func.start_line as usize).saturating_sub(1)));

@@ -42,9 +42,7 @@ jobs:
             *) echo "unknown platform ${{ matrix.name }}"; exit 1 ;;
           esac
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked --no-fail-fast
       - name: Clippy

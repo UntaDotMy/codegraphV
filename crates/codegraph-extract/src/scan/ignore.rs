@@ -713,17 +713,14 @@ impl Rule {
     }
 }
 
-/// `checkPattern`: a usable gitignore line.
+/// `checkPattern`: a usable gitignore line. @param pattern: the line.
 fn check_pattern(pattern: &str) -> bool {
     if pattern.is_empty() || pattern.chars().all(is_js_space) || pattern.starts_with('#') {
         return false;
     }
     // REGEX_INVALID_TRAILING_BACKSLASH = /(?:[^\\]|^)\\$/
     let mut rev = pattern.chars().rev();
-    if rev.next() == Some('\\') && rev.next() != Some('\\') {
-        return false;
-    }
-    true
+    rev.next() != Some('\\') || rev.next() == Some('\\')
 }
 
 /// `splitPattern`: `.split(/\r?\n/g).filter(Boolean)`.

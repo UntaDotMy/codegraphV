@@ -906,6 +906,7 @@ fn resolve_python_module_member(r: &UnresolvedRef, imports: &[ImportMapping], ct
     None
 }
 
+/// The file a plain module import names. @param r: the import; @param imports: the bindings of its file; @param ctx: the resolver's context.
 fn resolve_module_import_to_file(r: &UnresolvedRef, imports: &[ImportMapping], ctx: &Ctx) -> Option<ResolvedRef> {
     if !r.is_kind(EdgeKind::Imports) || r.reference_name.contains('.') {
         return None;
@@ -914,18 +915,18 @@ fn resolve_module_import_to_file(r: &UnresolvedRef, imports: &[ImportMapping], c
         if imp.local_name != r.reference_name {
             continue;
         }
-        let module_path: String;
-        if imp.is_namespace || imp.is_default {
-            module_path = imp.source.clone();
+        let module_path = if imp.is_namespace || imp.is_default {
+            imp.source.clone()
         } else if r.language == Language::Python {
             if python_package_binds(imp, &r.file_path, ctx) {
                 continue;
             }
             let module_name = if imp.exported_name == "*" { imp.local_name.as_str() } else { imp.exported_name.as_str() };
-            module_path = if imp.source.ends_with('.') { format!("{}{module_name}", imp.source) } else { format!("{}.{module_name}", imp.source) };
+            let dot = if imp.source.ends_with('.') { "" } else { "." };
+            format!("{}{dot}{module_name}", imp.source)
         } else {
             continue;
-        }
+        };
         if let Some(declaring) = declared_module_file(&module_path, r, ctx) {
             return Some(imported(r, &declaring.id, 0.9));
         }

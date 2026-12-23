@@ -2396,8 +2396,8 @@ fn js_called_require_at(receiver: &str, file: &JsScopeFile, site: &Site, source:
                 let call_open = js_window_unit(file, first, &window, whole.end() - 1);
                 let mut depth = 0i32;
                 let mut close = None;
-                for at in call_open..file.units.len() {
-                    match file.units[at] {
+                for (at, unit) in file.units.iter().enumerate().skip(call_open) {
+                    match *unit {
                         c if c == b'(' as u16 => depth += 1,
                         c if c == b')' as u16 => {
                             depth -= 1;

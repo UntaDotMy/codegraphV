@@ -114,7 +114,7 @@ fn content_byte_limit() -> usize {
         .ok()
         .and_then(|s| s.trim().parse::<usize>().ok())
         .filter(|n| *n > 0)
-        .map_or(DEFAULT_CONTENT_MB, |n| n)
+        .unwrap_or(DEFAULT_CONTENT_MB)
         .saturating_mul(1024 * 1024)
 }
 
