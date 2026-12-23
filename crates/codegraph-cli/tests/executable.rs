@@ -197,6 +197,30 @@ fn cli_explore_auto_syncs_and_the_server_catches_up() {
     assert!(query.contains("later.ts"), "the MCP server did not catch up on open: {query}");
 }
 
+/// The server takes the pages it uses and not whole ones of 2 MB, unless Linux is set to give those to every program.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_server_asks_for_no_huge_pages() {
+    let setting = std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/enabled").unwrap_or_default();
+    if setting.contains("[always]") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("app.ts"), "export function start(){return 1;}\n").unwrap();
+    run(dir.path(), &["init", "--yes"]);
+    let mut child = binary().args(["serve", "--mcp", "--no-watch"]).current_dir(dir.path()).env("CODEGRAPHV_NO_DAEMON", "1").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).unwrap();
+    let mut answer = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().unwrap()), &mut answer).unwrap();
+    assert!(answer.contains("protocolVersion"), "{answer}");
+    let memory = std::fs::read_to_string(format!("/proc/{}/smaps_rollup", child.id())).unwrap();
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+    let huge = memory.lines().find_map(|line| line.strip_prefix("AnonHugePages:")).unwrap();
+    assert_eq!(huge.trim(), "0 kB", "{memory}");
+}
+
 /// The browser viewer was dropped: `ui` and its alias `web` are no longer commands, so clap turns
 /// them away (exit 2) instead of a handler that could start a server.
 #[test]
