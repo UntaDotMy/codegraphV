@@ -58,10 +58,10 @@ out=$(STUB_OS=Linux STUB_ARCH=x86_64 RELEASE="$work/release" GH_LOG="$work/gh.lo
   CODEGRAPHV_VERSION=v0.0.13 CODEGRAPHV_INSTALL_DIR="$work/local" sh "$installer" 2>&1)
 status=$?
 set -e
-if grep -q "attestation verify .*codegraphV-v0.0.13-linux-x64.tar.gz -R UntaDotMy/codegraphV --signer-workflow UntaDotMy/codegraphV/.github/workflows/rust-release.yml" "$work/gh.log" 2>/dev/null; then
-  echo "ok   the archive attestation is verified, pinned to the release workflow"
+if [ "$status" -eq 0 ] && [ ! -e "$work/gh.log" ]; then
+  echo "ok   an install asks nothing of the GitHub CLI"
 else
-  echo "FAIL attestation verify arguments: $(cat "$work/gh.log" 2>/dev/null)"
+  echo "FAIL install without the GitHub CLI: exit $status, gh ran with '$(cat "$work/gh.log" 2>/dev/null)', output: $out"
   failures=$((failures + 1))
 fi
 marker=$(cat "$work/local/codegraphV.sha256" 2>/dev/null || true)
@@ -149,38 +149,39 @@ fi
 
 set +e
 out=$(STUB_OS=Linux STUB_ARCH=x86_64 RELEASE="$work/release" GH_LOG="$work/gh.log" GH_EXIT=1 PATH="$work/serve:$PATH" TMPDIR="$work" \
-  CODEGRAPHV_VERSION=v0.0.13 CODEGRAPHV_INSTALL_DIR="$work/attest-fail" sh "$installer" 2>&1)
+  CODEGRAPHV_VERIFY_ATTESTATION=1 CODEGRAPHV_VERSION=v0.0.13 CODEGRAPHV_INSTALL_DIR="$work/attest-fail" sh "$installer" 2>&1)
 status=$?
 set -e
 if [ "$status" -eq 1 ] && printf '%s' "$out" | grep -q "Attestation verification failed" \
   && [ ! -e "$work/attest-fail/codegraphV" ]; then
-  echo "ok   a failing attestation installs nothing"
+  echo "ok   a failing attestation installs nothing when the check is asked for"
 else
   echo "FAIL attestation failure: exit $status, output: $out"
   failures=$((failures + 1))
 fi
 set +e
 out=$(STUB_OS=Linux STUB_ARCH=x86_64 RELEASE="$work/release" GH_LOG="$work/gh.log" PATH="$work/serve:$PATH" TMPDIR="$work" \
-  CODEGRAPHV_GH="$work/no-such-gh" CODEGRAPHV_VERSION=v0.0.13 CODEGRAPHV_INSTALL_DIR="$work/no-gh" sh "$installer" 2>&1)
+  CODEGRAPHV_VERIFY_ATTESTATION=1 CODEGRAPHV_GH="$work/no-such-gh" CODEGRAPHV_VERSION=v0.0.13 CODEGRAPHV_INSTALL_DIR="$work/no-gh" sh "$installer" 2>&1)
 status=$?
 set -e
-if [ "$status" -eq 1 ] && printf '%s' "$out" | grep -q "GitHub CLI (gh) is required" \
+if [ "$status" -eq 1 ] && printf '%s' "$out" | grep -q "needs the GitHub CLI" \
   && [ ! -e "$work/no-gh/codegraphV" ]; then
-  echo "ok   a missing gh fails closed and installs nothing"
+  echo "ok   a missing gh installs nothing when the check is asked for"
 else
   echo "FAIL missing gh: exit $status, output: $out"
   failures=$((failures + 1))
 fi
 set +e
-out=$(STUB_OS=Linux STUB_ARCH=x86_64 RELEASE="$work/release" GH_LOG="$work/gh.log" GH_EXIT=1 PATH="$work/serve:$PATH" TMPDIR="$work" \
-  CODEGRAPHV_SKIP_ATTESTATION=1 CODEGRAPHV_VERSION=v0.0.13 CODEGRAPHV_INSTALL_DIR="$work/skipped" sh "$installer" 2>&1)
+rm -f "$work/gh.log"
+out=$(STUB_OS=Linux STUB_ARCH=x86_64 RELEASE="$work/release" GH_LOG="$work/gh.log" PATH="$work/serve:$PATH" TMPDIR="$work" \
+  CODEGRAPHV_VERIFY_ATTESTATION=1 CODEGRAPHV_VERSION=v0.0.13 CODEGRAPHV_INSTALL_DIR="$work/attested" sh "$installer" 2>&1)
 status=$?
 set -e
-if [ "$status" -eq 0 ] && printf '%s' "$out" | grep -q "provenance NOT verified" \
-  && [ -x "$work/skipped/codegraphV" ]; then
-  echo "ok   the explicit override installs with a provenance warning"
+if [ "$status" -eq 0 ] && [ -x "$work/attested/codegraphV" ] \
+  && grep -q "attestation verify .*codegraphV-v0.0.13-linux-x64.tar.gz -R UntaDotMy/codegraphV --signer-workflow UntaDotMy/codegraphV/.github/workflows/rust-release.yml" "$work/gh.log" 2>/dev/null; then
+  echo "ok   the check asked for is pinned to this repository's release workflow"
 else
-  echo "FAIL skip override: exit $status, output: $out"
+  echo "FAIL attestation asked for: exit $status, gh ran with '$(cat "$work/gh.log" 2>/dev/null)', output: $out"
   failures=$((failures + 1))
 fi
 
@@ -195,8 +196,8 @@ out=$(STUB_OS=Linux STUB_ARCH=aarch64 RELEASE="$work/release-arm64" GH_LOG="$wor
 status=$?
 set -e
 if [ "$status" -eq 0 ] && [ -x "$work/local-arm64/codegraphV" ] \
-  && grep -q "attestation verify .*codegraphV-v0.0.13-linux-arm64.tar.gz" "$work/gh.log"; then
-  echo "ok   a local Linux arm64 install fetches and verifies the arm64 archive"
+  && [ "$(cat "$work/local-arm64/codegraphV.sha256")" = "$(sha "$work/release-arm64/codegraphV-v0.0.13-linux-arm64/codegraphV")" ]; then
+  echo "ok   a local Linux arm64 install fetches the arm64 archive"
 else
   echo "FAIL arm64 local install: exit $status, output: $out"
   failures=$((failures + 1))

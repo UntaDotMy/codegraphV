@@ -133,7 +133,7 @@ None of them needs to be set.
 | `CODEGRAPHV_NO_AUTO_SYNC=1` | CLI reads warn about staleness instead of auto-syncing first |
 | `CODEGRAPHV_AUTO_UPGRADE=1` | Opt-in seamless auto-upgrade in a running server |
 | `CODEGRAPHV_PROMPT_HOOK_TIMEOUT_MS` | Claude prompt-hook budget in ms (100-5000) |
-| `CODEGRAPHV_GH`, `CODEGRAPHV_SKIP_ATTESTATION=1` | The GitHub CLI that verifies a download, and the override that installs without that check (see [Installation](../installation/)) |
+| `CODEGRAPHV_VERIFY_ATTESTATION=1`, `CODEGRAPHV_GH` | An install or upgrade also verifies where the download was built, and the GitHub CLI that does it (see [Installation](../installation/)) |
 | `CODEGRAPHV_NO_INSTALL_REFRESH=1` | `upgrade` leaves the agents' configuration as it is |
 | `CODEGRAPHV_CATCHUP_GATE_TIMEOUT_MS` | How long (ms) the first answer of a session waits for edits made while no session ran; after that they are read in the background (default 3000, `0` = always wait) |
 | `CODEGRAPHV_PROJECT_IDLE_TIMEOUT_MS` | How long (ms) another project opened with `projectPath` stays open unused (default 600000, `0` = for the whole session) |

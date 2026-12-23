@@ -104,9 +104,9 @@ irm https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.ps1
 curl -fsSL https://raw.githubusercontent.com/UntaDotMy/codegraphV/main/install-rust.sh | sh
 ```
 
-Both scripts download the release archive for your platform, check it against the release's
-`SHA256SUMS`, verify its build-provenance attestation (below), and delete their temporary
-files. The GitHub CLI (`gh`) is required for that verification.
+Both scripts download the release archive for your platform over HTTPS, check it against the
+release's `SHA256SUMS`, and delete their temporary files. Nothing else is needed: no GitHub
+account, no sign-in and no GitHub CLI, for an install or for an upgrade.
 From the next release, archives cover six platforms: Windows x64 and arm64, macOS
 x64 (Intel) and arm64 (Apple Silicon), and Linux x64 and arm64, each built and
 tested on a native runner. A release publishes only when all six archives are
@@ -124,27 +124,22 @@ previous executable if activation fails.
   PATH.
 - **macOS / Linux:** the binary goes in `~/.local/bin`.
 - **Options:** set `CODEGRAPHV_VERSION` (for example `v0.0.16`) to pin a version, or
-  `CODEGRAPHV_INSTALL_DIR` to pick the folder. `CODEGRAPHV_GH` names the GitHub CLI to
-  verify with (default: `gh` on PATH).
+  `CODEGRAPHV_INSTALL_DIR` to pick the folder.
 
-**Verify provenance manually.** Release archives and `SHA256SUMS` carry a GitHub artifact
+**Verify provenance (optional).** Release archives and `SHA256SUMS` carry a GitHub artifact
 attestation (SLSA build provenance) created by the release workflow before publishing;
-`SHA256SUMS` alone proves integrity, not origin. With the GitHub CLI, verify a downloaded
-archive before installing it, pinning both the repository and the signer workflow:
+`SHA256SUMS` alone proves integrity, not origin. With the GitHub CLI, signed in, you can check
+where a downloaded archive was built, pinning both the repository and the signer workflow:
 
 ```sh
 gh attestation verify <file> -R UntaDotMy/codegraphV --signer-workflow UntaDotMy/codegraphV/.github/workflows/rust-release.yml
 ```
 
-The installers enforce this themselves: after the checksum check and before extracting
-anything, they run the same `gh attestation verify` command, pinned to this repository's
-release workflow. Without `gh`, or when verification fails, nothing is installed (fail
-closed) and any existing install is left untouched. The only way past is the explicit
-override `CODEGRAPHV_SKIP_ATTESTATION=1`, which prints a warning and still checks
-`SHA256SUMS`; use it only when provenance cannot be verified and the risk is accepted
-deliberately. Because `codegraphV upgrade` and auto-upgrade re-run the same installer,
-they inherit the same gate: on a machine without `gh`, upgrades stop until `gh` is
-installed or the override is set in the environment.
+Set `CODEGRAPHV_VERIFY_ATTESTATION=1` to have the installers run that command themselves,
+after the checksum check and before anything is extracted. With it set, a missing `gh` or a
+failed verification installs nothing and leaves an existing install untouched, and
+`codegraphV upgrade` and auto-upgrade, which run the same installer, do the same.
+`CODEGRAPHV_GH` names the GitHub CLI to use (default: `gh` on PATH).
 
 Then connect your agents and index a project:
 
@@ -567,7 +562,7 @@ come with character pages and a source hash that detects edits between pages.
 | `CODEGRAPHV_NO_AUTO_SYNC=1` | CLI reads warn about staleness instead of auto-syncing first |
 | `CODEGRAPHV_AUTO_UPGRADE=1` | opt-in seamless auto-upgrade in a running server |
 | `CODEGRAPHV_PROMPT_HOOK_TIMEOUT_MS` | Claude prompt-hook budget in ms (100-5000) |
-| `CODEGRAPHV_GH`, `CODEGRAPHV_SKIP_ATTESTATION=1` | the GitHub CLI that verifies a download, and the override that installs without that check (see [Install](#install)) |
+| `CODEGRAPHV_VERIFY_ATTESTATION=1`, `CODEGRAPHV_GH` | An install or upgrade also verifies where the download was built, and the GitHub CLI that does it (see [Install](#install)) |
 | `CODEGRAPHV_NO_INSTALL_REFRESH=1` | `upgrade` leaves the agents' configuration as it is |
 | `CODEGRAPHV_CATCHUP_GATE_TIMEOUT_MS` | how long (ms) the first answer of a session waits for edits made while no session ran; after that they are read in the background (default 3000, `0` = always wait) |
 | `CODEGRAPHV_PROJECT_IDLE_TIMEOUT_MS` | how long (ms) another project opened with `projectPath` stays open unused (default 600000, `0` = for the whole session) |

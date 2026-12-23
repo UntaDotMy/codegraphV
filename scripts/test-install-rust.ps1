@@ -90,12 +90,13 @@ $ghStub = Join-Path $testRoot 'gh-stub.cmd'
 [IO.File]::WriteAllText($ghStub, "@echo %* >> `"%CODEGRAPHV_TEST_GH_LOG%`"`r`n@exit /b %CODEGRAPHV_TEST_GH_EXIT%`r`n")
 $env:CODEGRAPHV_TEST_GH_LOG = Join-Path $testRoot 'gh.log'
 try {
-    foreach ($scenario in @('copy-fails', 'rename-fails', 'swap-fails', 'swap-fails-keeps-marker', 'lock-held', 'stale-lock', 'prev-version', 'attestation-fails', 'gh-missing', 'checksum-missing', 'attestation-skipped', 'success')) {
+    foreach ($scenario in @('copy-fails', 'rename-fails', 'swap-fails', 'swap-fails-keeps-marker', 'lock-held', 'stale-lock', 'prev-version', 'attestation-fails', 'gh-missing', 'checksum-missing', 'attestation-verified', 'success')) {
         $env:CODEGRAPHV_GH = $ghStub
         $env:CODEGRAPHV_TEST_GH_EXIT = '0'
-        Remove-Item Env:CODEGRAPHV_SKIP_ATTESTATION -ErrorAction SilentlyContinue
-        if ($scenario -eq 'attestation-fails' -or $scenario -eq 'attestation-skipped') { $env:CODEGRAPHV_TEST_GH_EXIT = '1' }
-        if ($scenario -eq 'attestation-skipped') { $env:CODEGRAPHV_SKIP_ATTESTATION = '1' }
+        Remove-Item Env:CODEGRAPHV_VERIFY_ATTESTATION -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $env:CODEGRAPHV_TEST_GH_LOG -ErrorAction SilentlyContinue
+        if ($scenario -eq 'attestation-fails') { $env:CODEGRAPHV_TEST_GH_EXIT = '1' }
+        if ($scenario -in @('attestation-fails', 'attestation-verified', 'gh-missing')) { $env:CODEGRAPHV_VERIFY_ATTESTATION = '1' }
         if ($scenario -eq 'gh-missing') { $env:CODEGRAPHV_GH = Join-Path $testRoot 'no-such-gh.exe' }
         $dir = Join-Path $testRoot $scenario
         $tmp = Join-Path $dir 'download'
@@ -130,7 +131,7 @@ try {
         $base = 'https://example.invalid/local-only'
         $caught = $null
         try { . $installBlock } catch { $caught = $_ }
-        if ($scenario -in @('success', 'stale-lock', 'prev-version', 'attestation-skipped')) {
+        if ($scenario -in @('success', 'stale-lock', 'prev-version', 'attestation-verified')) {
             if ($caught) { throw $caught }
             $expected = 'replacement binary'
         } elseif ($scenario -eq 'attestation-fails') {
@@ -140,7 +141,7 @@ try {
             if (-not $caught -or "$caught" -notlike '*no single checksum entry*') { throw "Wrong failure for ${scenario}: $caught" }
             $expected = 'working original'
         } elseif ($scenario -eq 'gh-missing') {
-            if (-not $caught -or "$caught" -notlike '*GitHub CLI (gh) is required*') { throw "Wrong failure for ${scenario}: $caught" }
+            if (-not $caught -or "$caught" -notlike '*needs the GitHub CLI*') { throw "Wrong failure for ${scenario}: $caught" }
             $expected = 'working original'
         } elseif ($scenario -eq 'lock-held') {
             if (-not $caught -or "$caught" -notlike '*Another codegraphV install is in progress*') { throw "Wrong failure for ${scenario}: $caught" }
@@ -153,7 +154,7 @@ try {
         if (Test-Path -LiteralPath $tmp) { throw "Download staging leaked for $scenario" }
         # The marker names the binary in place after a success, and is what it was before a failure.
         $expectedMarker = switch ($scenario) {
-            { $_ -in @('success', 'stale-lock', 'prev-version', 'attestation-skipped') } { (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLower() + "`n" }
+            { $_ -in @('success', 'stale-lock', 'prev-version', 'attestation-verified') } { (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLower() + "`n" }
             'swap-fails-keeps-marker' { "previous marker`n" }
             default { $null }
         }
@@ -172,7 +173,7 @@ try {
         $prevPath = Join-Path $dir 'codegraphV.exe.prev'
         $prevVersionPath = Join-Path $dir 'codegraphV.exe.prev.version'
         $prevShaPath = Join-Path $dir 'codegraphV.exe.prev.sha256'
-        if ($scenario -in @('success', 'stale-lock', 'attestation-skipped')) {
+        if ($scenario -in @('success', 'stale-lock', 'attestation-verified')) {
             if ([IO.File]::ReadAllText($prevPath) -ne 'working original') { throw "Previous binary not kept for $scenario" }
             # The text stand-in cannot run, so no version is recorded for it, and with
             # no previous marker there is no previous sha record either.
@@ -193,13 +194,16 @@ try {
         if (Get-ChildItem -LiteralPath $dir -Force | Where-Object { $_.Name -ne 'codegraphV.exe' -and $_.Name -ne 'codegraphV.sha256' -and $_.Name -ne 'codegraphV.exe.prev' -and $_.Name -ne 'codegraphV.exe.prev.version' -and $_.Name -ne 'codegraphV.exe.prev.sha256' }) {
             throw "Swap staging or backup leaked for $scenario"
         }
+        $ghLog = if (Test-Path -LiteralPath $env:CODEGRAPHV_TEST_GH_LOG) { [IO.File]::ReadAllText($env:CODEGRAPHV_TEST_GH_LOG) } else { '' }
+        if ($scenario -in @('attestation-fails', 'attestation-verified')) {
+            if ($ghLog -notlike '*attestation verify *codegraphV-v9.8.7-windows-x64.zip* -R UntaDotMy/codegraphV --signer-workflow UntaDotMy/codegraphV/.github/workflows/rust-release.yml*') {
+                throw "Attestation verify arguments wrong for ${scenario}: $ghLog"
+            }
+        } elseif ($ghLog) {
+            throw "The GitHub CLI ran without being asked for in ${scenario}: $ghLog"
+        }
         Write-Output "${scenario}: passed"
     }
-    $ghLog = [IO.File]::ReadAllText($env:CODEGRAPHV_TEST_GH_LOG)
-    if ($ghLog -notlike '*attestation verify *codegraphV-v9.8.7-windows-x64.zip* -R UntaDotMy/codegraphV --signer-workflow UntaDotMy/codegraphV/.github/workflows/rust-release.yml*') {
-        throw "Attestation verify arguments wrong: $ghLog"
-    }
-    Write-Output 'attestation-verify-arguments: passed'
 } finally {
     # This is the only recursive cleanup; verify the resolved path is our generated temp root.
     $resolved = [IO.Path]::GetFullPath($testRoot)
