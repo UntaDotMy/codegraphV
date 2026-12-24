@@ -15,6 +15,11 @@ causes. It comes last: after a grammar's own patch, where it has one. No tree ch
 CI compiles them with `CODEGRAPHV_DENY_WARNINGS=1`, which makes a warning an error, with GCC on
 Linux and with Microsoft's compiler on Windows.
 
+The logs of CI are to hold no other warnings either. Every workflow names the first branch of a new
+repository (`GIT_CONFIG_COUNT`, `init.defaultBranch`), about which `git init` warns in each checkout
+otherwise, and the site is deployed through GitHub's REST interface: `actions/deploy-pages` uses a
+module that Node has deprecated, and Node says so.
+
 ## Rebuild
 
 From the root of this repository, with the grammar's files as its own document says:

@@ -12,6 +12,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: init.defaultBranch
+  GIT_CONFIG_VALUE_0: main
   CARGO_TERM_COLOR: always
   CARGO_BUILD_WARNINGS: deny
   CODEGRAPHV_DENY_WARNINGS: "1"
