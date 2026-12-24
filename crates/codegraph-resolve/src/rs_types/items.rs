@@ -44,22 +44,27 @@ impl Hasher for Plain {
         self.0
     }
 
+    /// Takes in bytes. @param bytes: the bytes.
     fn write(&mut self, bytes: &[u8]) {
         bytes.iter().for_each(|b| self.write_u64(*b as u64));
     }
 
+    /// Takes in a number. @param n: the number.
     fn write_u8(&mut self, n: u8) {
         self.write_u64(n as u64);
     }
 
+    /// Takes in a number. @param n: the number.
     fn write_u32(&mut self, n: u32) {
         self.write_u64(n as u64);
     }
 
+    /// Takes in a number. @param n: the number.
     fn write_u64(&mut self, n: u64) {
         self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
     }
 
+    /// Takes in a number. @param n: the number.
     fn write_usize(&mut self, n: usize) {
         self.write_u64(n as u64);
     }
@@ -1173,6 +1178,7 @@ impl Builder {
         if matches!(kind, D::Struct | D::Enum) && nodes.children(item).any(|c| nodes.kind(c) == N::Attr && nodes.name(c) == "pin_project") {
             self.projection(module, nodes, item, is_off, false);
         }
+        // @param id: the item.
         let entry = |id: DefId| Entry { target: Target::Def(id), vis, rank: if is_off { 1 } else { 3 } };
         match kind {
             D::Mod => {
@@ -1431,7 +1437,7 @@ impl Builder {
         self.made(call, module, &Arc::new(tokens), run, Gives::Plain);
     }
 
-    /// Takes in what a macro gives where items stand. @param call: the macro's call; @param module: the module it is in; @param tokens: the tokens; @param range: which of them.
+    /// Takes in what a macro gives where items stand. @param call: the macro's call; @param module: the module it is in; @param tokens: the tokens; @param range: which of them. @param gives: what the macro is known to give.
     fn made(&mut self, call: Pending, module: DefId, tokens: &Arc<Tokens>, range: (Tok, Tok), gives: Gives) {
         let is_module = module == call.place;
         let first = self.index.next_def();

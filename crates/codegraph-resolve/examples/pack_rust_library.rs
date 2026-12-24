@@ -1,5 +1,4 @@
 //! Packs what the reader of Rust needs of the standard library into `codegraph-extract/src/rust/library.deflate`: the declarations, without the code in them, their documentation and their tests.
-//!
 //! `cargo run --release -p codegraph-resolve --example pack_rust_library -- LIBRARY OUT`, where LIBRARY is the folder `library` of Rust's source (`$(rustc --print sysroot)/lib/rustlib/src/rust/library`, from the component `rust-src`).
 
 use codegraph_extract::rust::lex::{tokens, Kind, Tok, Tokens};

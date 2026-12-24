@@ -169,7 +169,9 @@ fn where_the_modules_of_rust_are_moves_what_paths_reach() {
     check("a module that no file declares any more", &project, &[("src/lib.rs", Some(gone))], "f", [FROM[0]; 2]);
     let other = "mod a {}\nmod b;\nmod mid;\nmod user;\npub use mid::*;\n";
     check("another module of the name", &project, &[("src/lib.rs", Some(other))], "f", [FROM[0], &[]]);
+    // @param name: the package.
     let member = |name: &str| MANIFEST.replace("\"t\"", &format!("{name:?}"));
+    // @param on: the package it depends on.
     let depends = |on: &str| member("r") + &format!("\n[dependencies]\nz = {{ path = \"../{on}\", package = \"{on}\" }}\n");
     let (p, q, on_p, on_q) = (member("p"), member("q"), depends("p"), depends("q"));
     let project = [

@@ -283,7 +283,7 @@ impl Facts {
         }
         let generics = self.generics(owner);
         if let Some(at) = generics.names.iter().rposition(|n| *n == name) {
-            return Some(generics.outer + at as u32).filter(|_| name != SELF);
+            return (name != SELF).then_some(generics.outer + at as u32);
         }
         let around = self.around(owner)?;
         self.param(around, name)

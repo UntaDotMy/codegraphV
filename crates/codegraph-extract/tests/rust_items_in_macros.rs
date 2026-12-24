@@ -153,9 +153,10 @@ fn a_macro_inside_a_method_body_is_left_alone() {
     assert!(!fns.contains(&"hidden".to_string()), "functions: {fns:?}");
 }
 
-/// The nodes that name something a program can call or use, in the order of the file, as `kind name line`.
+/// The nodes that name something a program can call or use, in the order of the file, as `kind name line`. @param source: the text of the file.
 fn declared(source: &str) -> Vec<String> {
     let result = extract_source("src/pin.rs", source, Language::Rust).expect("extract");
+    // @param kind: the kind of a node.
     let is_shown = |kind: &str| matches!(kind, "function" | "method" | "struct" | "enum" | "trait");
     let mut nodes: Vec<_> = result.nodes.into_iter().filter(|n| is_shown(n.kind.as_str())).collect();
     nodes.sort_by_key(|n| (n.start_line, n.start_column));
@@ -199,6 +200,7 @@ fn the_packed_library_is_read_whole() {
     for (_, root) in library::ROOTS {
         assert!(files.iter().any(|(path, _)| path == root), "{root}");
     }
+    // @param text: the text of a file.
     let is_cut = |text: &std::sync::Arc<str>| {
         let tokens = std::sync::Arc::new(lex::mended(text, 0));
         parse::parse(&tokens, tokens.run(), parse::Read::Items, true).fault != lex::NONE

@@ -313,6 +313,7 @@ impl Reader {
 
     /// The members of a trait or an `impl`. @param tree: the tree; @param id: it; @param scope: the names around it; @param of: what it is of.
     fn members(&mut self, tree: &Tree, id: Id, scope: &Scope, of: &[u64]) {
+        // @param kind: what a node is.
         let is_member = |kind: N| matches!(kind, N::Fn | N::Const | N::Alias | N::MacroCall);
         for child in tree.children(id).filter(|c| is_member(tree.kind(*c))) {
             self.item(tree, child, scope, of);
@@ -442,7 +443,8 @@ mod tests {
 
     /// Which names are among those that moved: as they are if they stand for something else, with `>` if what is found through them does, `*` if all that is in them does, `+` if a type has the trait or has it no more. @param found: the hashes; @param names: names to look for.
     fn shown(found: &HashSet<u64>, names: &[&str]) -> Vec<String> {
-        let ways: [(&str, fn(u64) -> u64); 4] = [("", |name| name), (">", through), ("*", inside), ("+", implemented)];
+        type Way = (&'static str, fn(u64) -> u64);
+        let ways: [Way; 4] = [("", std::convert::identity), (">", through), ("*", inside), ("+", implemented)];
         let all = names.iter().flat_map(|name| ways.iter().map(move |(sign, way)| (format!("{name}{sign}"), way(hash_of(name)))));
         all.filter(|(_, hash)| found.contains(hash)).map(|(shown, _)| shown).collect()
     }

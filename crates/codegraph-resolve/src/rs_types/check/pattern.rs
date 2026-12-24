@@ -262,7 +262,7 @@ impl Checker {
         let whole = self.facts.lower_segs(place, tree, path.node, &segs, true);
         let whole = self.facts.norm(whole);
         if let Ty::Adt(id, _) = self.facts.types.get(whole) {
-            return Some((id, whole)).filter(|_| self.facts.index.def(id).kind != D::Enum);
+            return (self.facts.index.def(id).kind != D::Enum).then_some((id, whole));
         }
         let (last, before) = segs.split_last()?;
         if before.is_empty() {

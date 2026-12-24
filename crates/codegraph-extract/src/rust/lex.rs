@@ -200,6 +200,7 @@ impl Tokens {
             let written = text.as_bytes()[token.start as usize];
             match token.kind {
                 Kind::Close => {
+                    // @param opened: a bracket that is open.
                     let mates = |opened: &Opened| matches!((opened.bracket, written), (b'(', b')') | (b'[', b']') | (b'{', b'}'));
                     let level = open.iter().rposition(|o| mates(o) && if is_first { o.indent == indent } else { o.line == line });
                     let nearest = open.last().filter(|o| mates(o) && (!is_first || o.indent > indent)).map(|_| open.len() - 1);

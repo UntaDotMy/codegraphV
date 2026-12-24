@@ -272,6 +272,7 @@ impl<'t> Walker<'t> {
         }
     }
 
+    /// Adds a node, and notes it if values are named in it. @param kind: what it is; @param name: its name; @param node: where it is written; @param extra: what else is known of it.
     fn create_node(&mut self, kind: &'static str, name: &str, node: Node<'t>, extra: Extra) -> Option<u32> {
         let row = self.create_node_over(kind, name, node.byte_range(), extra)?;
         if matches!(kind, "function" | "method" | "constant" | "variable") {
@@ -507,6 +508,7 @@ impl<'t> Walker<'t> {
 
     // --- visitNode ------------------------------------------------------------
 
+    /// Goes into a node of the file. @param node: the node.
     fn visit_node(&mut self, node: Node<'t>) {
         stack_guard!();
         let kind = node.kind();
@@ -571,10 +573,7 @@ impl<'t> Walker<'t> {
 
     // --- extractors --------------------------------------------------------------
 
-    /// extractFunction/extractMethod, decision resolved once: method iff a
-    /// receiver is found (fn inside an impl — including a NESTED fn inside an
-    /// impl method's body, whose parent walk passes through the outer fn) or
-    /// the stack top is class-like (trait members).
+    /// extractFunction/extractMethod, decision resolved once: method iff a receiver is found (fn inside an impl — including a NESTED fn inside an impl method's body, whose parent walk passes through the outer fn) or the stack top is class-like (trait members). @param node: the function.
     fn extract_fn_or_method(&mut self, node: Node<'t>) {
         stack_guard!();
         let receiver = self.receiver_type_of(node);
@@ -638,10 +637,9 @@ impl<'t> Walker<'t> {
         self.stack.pop();
     }
 
-    /// Contains edge from the owner of a method that is not written inside it:
-    /// the FIRST earlier-in-file struct/class/enum/trait of the receiver's name.
-    /// @param receiver: the owner's name; @param row: the method.
+    /// Contains edge from the owner of a method that is not written inside it: the FIRST earlier-in-file struct/class/enum/trait of the receiver's name. @param receiver: the owner's name; @param row: the method.
     fn contain_in(&mut self, receiver: &str, row: u32) {
+        // @param m: a node found before.
         let is_owner = |m: &NodeMeta| m.name == receiver && matches!(m.kind, "struct" | "union" | "class" | "enum" | "trait");
         let Some(owner) = self.nodes_meta.iter().position(is_owner) else { return };
         self.tables.push_edge(&EdgeRow {

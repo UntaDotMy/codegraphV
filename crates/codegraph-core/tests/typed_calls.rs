@@ -1,6 +1,4 @@
-//! What the types of TypeScript, JavaScript, Python and Rust say a call reaches, asked of whole small projects: `typed_calls/*.txt` holds one each, its files under `-- name --` lines.
-//! `//>`, or `#>` in Python, at the end of a line names all that the calls of that line reach in the project, `file/name` where the name alone is not enough; a line without it reaches nothing. The marks were compared with the answers of TypeScript's own checker, of Pyright and of rust-analyzer.
-//! What no call says but the index adds, such as the way from a trait's method to those that implement it, is left out.
+//! What the types of TypeScript, JavaScript, Python and Rust say a call reaches, asked of whole small projects: `typed_calls/*.txt` holds one each, its files under `-- name --` lines. `//>`, or `#>` in Python, at the end of a line names all that the calls of that line reach in the project, `file/name` where the name alone is not enough; a line without it reaches nothing. The marks were compared with the answers of TypeScript's own checker, of Pyright and of rust-analyzer. What no call says but the index adds, such as the way from a trait's method to those that implement it, is left out.
 use codegraph_core::CodeGraph;
 use codegraph_types::Provenance;
 use std::collections::{BTreeMap, BTreeSet};

@@ -44,6 +44,7 @@ enum Piece {
 impl Rules {
     /// @param tokens: the tokens it is written in; @param groups: its brackets: one with all rules, or, for `macro`, a pattern and what it gives.
     pub fn new(tokens: &Arc<Tokens>, groups: &[Run]) -> Rules {
+        // @param run: a bracket with what is in it.
         let inside = |run: Run| (run.0 + 1, run.1 - 1);
         let mut rules = Vec::new();
         match groups {
@@ -287,6 +288,7 @@ impl Writer<'_> {
     /// @param rules: the macro's tokens; @param input: the input's; @param mark: the number of this expansion.
     fn new<'t>(rules: &'t Tokens, input: &'t Tokens, mark: u32) -> Writer<'t> {
         let mut out = Tokens { sources: input.sources.clone(), ..Tokens::default() };
+        // @param source: a text that tokens are of.
         let mut place = |source: &Source| match out.sources.iter().position(|s| s.file == source.file && Arc::ptr_eq(&s.text, &source.text)) {
             Some(at) => at as u16,
             None => {

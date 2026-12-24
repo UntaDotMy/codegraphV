@@ -206,9 +206,7 @@ impl ReferenceResolver {
         Ok(if distinct(&kept) <= ceiling { Some(resolvable(load(&kept)?)) } else { None })
     }
 
-    /// The references whose answer moved with the names a sync changed: their edges and the rows of the failed ones. Each that could read one of the names is asked again, and nothing is written; what the parameter-flow pass settled stays, for that pass runs last and decides it anew.
-    /// What an import, a base class or a trait names is asked about too in the languages where another module can hand the name on and nothing else follows that: a script's importers are reopened before.
-    /// @param moved: hashes of the names; @param touched: the files the sync touched and those that imported one of them, or nothing if any file can see their names.
+    /// The references whose answer moved with the names a sync changed: their edges and the rows of the failed ones. Each that could read one of the names is asked again, and nothing is written; what the parameter-flow pass settled stays, for that pass runs last and decides it anew. What an import, a base class or a trait names is asked about too in the languages where another module can hand the name on and nothing else follows that: a script's importers are reopened before. @param moved: hashes of the names; @param touched: the files the sync touched and those that imported one of them, or nothing if any file can see their names.
     pub fn references_answered_anew(&self, moved: &HashSet<u64>, touched: Option<Vec<String>>) -> DbResult<Moved> {
         let reach = touched.map(|touched| self.importing(touched)).transpose()?;
         let readers = crate::moved::Readers::new(&self.ctx, self.store.get_file_languages()?, moved, &reach);

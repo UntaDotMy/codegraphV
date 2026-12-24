@@ -158,6 +158,7 @@ impl Types {
         self.all.len()
     }
 
+    /// The type of a tuple. @param types: those of its parts.
     pub fn tuple(&mut self, types: &[T]) -> T {
         let list = self.list(types);
         self.add(Ty::Tuple(list))
@@ -415,10 +416,11 @@ impl Vars {
     fn hint_in(&mut self, types: &Types, id: T, far: T) -> bool {
         if types.flags(id) & HAS_VAR != 0 {
             match types.get(id) {
-                Ty::Var(_) => match types.get(self.shallow(types, id)) {
-                    Ty::Var(var) => _ = self.bind(types, var, far),
-                    _ => {}
-                },
+                Ty::Var(_) => {
+                    if let Ty::Var(var) = types.get(self.shallow(types, id)) {
+                        _ = self.bind(types, var, far);
+                    }
+                }
                 Ty::Adt(_, args) | Ty::Tuple(args) => types.of(args).to_vec().into_iter().for_each(|part| _ = self.hint_in(types, part, far)),
                 Ty::Ref(of, _) => _ = self.hint_in(types, of, far),
                 _ => {}

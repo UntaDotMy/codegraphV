@@ -239,6 +239,7 @@ mod tests {
     #[test]
     fn a_manifest_and_the_places_of_files_say_what_the_crates_are() {
         let files: Vec<String> = ["src/lib.rs", "src/a.rs", "src/bin/x.rs", "src/bin/y/main.rs", "src/bin/y/z.rs", "tests/t.rs", "tests/common/mod.rs", "sub/code.rs", "sub/examples/e.rs"].map(String::from).to_vec();
+        // @param path: the file.
         let read = |path: &str| match path {
             "Cargo.toml" => Some("[package]\nname = \"my-crate\" # a \"name\"\n[dependencies]\nserde = \"1\"\nother-name = { version = \"1\", package = \"sub-crate\" }\n[target.'cfg(unix)'.dependencies.libc]\nversion = \"1\"\n[dev-dependencies]\nrand.workspace = true\n[features]\na = [\n \"b\",\n]\n".to_string()),
             "sub/Cargo.toml" => Some("[package]\nname = \"sub-crate\"\n[lib]\npath = \"code.rs\"\nname = \"sub\"\n".to_string()),
@@ -256,6 +257,7 @@ mod tests {
     #[test]
     fn a_dependency_goes_by_the_name_of_its_library_unless_it_is_renamed() {
         let files: Vec<String> = ["app/src/main.rs", "store/src/lib.rs", "other/src/main.rs"].map(String::from).to_vec();
+        // @param path: the file.
         let read = |path: &str| {
             let text = match path {
                 "Cargo.toml" => "[workspace]\nmembers = [\"*\"]\n[workspace.dependencies]\nshelf = { path = \"store\", package = \"acme-store\" }\nacme-store.path = \"store\"\n[workspace.dependencies.place]\npath = \"store\"\npackage = \"acme-store\"\n",

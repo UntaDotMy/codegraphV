@@ -1,28 +1,5 @@
 //! Rust items written inside a declarative macro's braces.
-//!
-//! `pin_project! { pub struct Timeout<T> { .. } }` and tokio's `cfg_rt! { .. }` reach the
-//! grammar as a `macro_invocation` whose body is an opaque `token_tree`, so the walker never
-//! sees the `struct_item` inside it and the declaration never reaches the index. Measured on
-//! tokio 1.52.3: 464 type names indexed, 97 missing, and all 97 sit inside a macro body.
-//!
-//! The grammar decides what a body holds; no macro-name list is involved. An invocation is
-//! unwrapped when its body — comments, attributes and whitespace skipped — starts with an
-//! item keyword and parses, standalone and error-free, as a run of items that declares at
-//! least one type or function. `macro_rules! make { ($n:ident) => { pub struct $n; } }` is
-//! refused (a pattern and a template are not items), and so is a macro inside a function
-//! body: only item position (the file, a module body, an impl body) is considered.
-//!
-//! A body may also hold its items in groups of its own, each behind a condition or a label
-//! (`cfg_if! { if #[cfg(unix)] { .. } else { .. } }`), or end in something that is no item.
-//!
-//! Unwrapping blanks the invocation's name, its two braces and what is no item to spaces, which
-//! keeps every byte offset, line and column, and makes each body item a file-level item of the
-//! tree the walker reads. The walker keeps slicing the source as written, so a recovered item's
-//! signature and docstring are the text the file actually holds.
-//!
-//! Recovery is a heuristic: a `static` inside `lazy_static!`/`thread_local!` is not a type or
-//! function declaration and is left alone, and a file whose blanked form does not parse
-//! cleanly is walked as written.
+//! `pin_project! { pub struct Timeout<T> { .. } }` and tokio's `cfg_rt! { .. }` reach the grammar as a `macro_invocation` whose body is an opaque `token_tree`, so the walker never sees the `struct_item` inside it and the declaration never reaches the index. Measured on tokio 1.52.3: 464 type names indexed, 97 missing, and all 97 sit inside a macro body. The grammar decides what a body holds; no macro-name list is involved. An invocation is unwrapped when its body — comments, attributes and whitespace skipped — starts with an item keyword and parses, standalone and error-free, as a run of items that declares at least one type or function. `macro_rules! make { ($n:ident) => { pub struct $n; } }` is refused (a pattern and a template are not items), and so is a macro inside a function body: only item position (the file, a module body, an impl body) is considered. A body may also hold its items in groups of its own, each behind a condition or a label (`cfg_if! { if #[cfg(unix)] { .. } else { .. } }`), or end in something that is no item. Unwrapping blanks the invocation's name, its two braces and what is no item to spaces, which keeps every byte offset, line and column, and makes each body item a file-level item of the tree the walker reads. The walker keeps slicing the source as written, so a recovered item's signature and docstring are the text the file actually holds. Recovery is a heuristic: a `static` inside `lazy_static!`/`thread_local!` is not a type or function declaration and is left alone, and a file whose blanked form does not parse cleanly is walked as written.
 
 use crate::rust::lex::{tokens, Tok, Tokens};
 use crate::rust::parse::{part_end, Part};
@@ -73,9 +50,7 @@ fn is_item(kind: &str) -> bool {
     )
 }
 
-/// Item kinds that declare a name code is looked up by. A body holding none of them — a
-/// `lazy_static!` body of `static ref`s, say — is not unwrapped: those items are written in
-/// a macro's own dialect and are not Rust declarations as they stand. A function without a body is one only in a trait. @param kind: the item's kind; @param is_in_trait: whether the body stands in a trait.
+/// Item kinds that declare a name code is looked up by. A body holding none of them — a `lazy_static!` body of `static ref`s, say — is not unwrapped: those items are written in a macro's own dialect and are not Rust declarations as they stand. A function without a body is one only in a trait. @param kind: the item's kind; @param is_in_trait: whether the body stands in a trait.
 fn declares_a_name(kind: &str, is_in_trait: bool) -> bool {
     match kind {
         "struct_item" | "enum_item" | "union_item" | "trait_item" | "type_item" | "function_item" | "impl_item" => true,
@@ -85,7 +60,7 @@ fn declares_a_name(kind: &str, is_in_trait: bool) -> bool {
 }
 
 /// Every item-position macro invocation in `tree` that the grammar reads as holding items,
-/// including the ones a nested body only shows once its parent is unwrapped.
+/// including the ones a nested body only shows once its parent is unwrapped. @param tree: the parsed file; @param src: its text; @param grammar: that of Rust.
 pub(crate) fn item_macro_spans(tree: &ts::Tree, src: &str, grammar: &ts::Language) -> Vec<Span> {
     let mut out = Vec::new();
     scan_items(&tree.root_node(), src, 0, false, grammar, &mut out);
@@ -117,9 +92,6 @@ fn scan_items<'t>(root: &Node<'t>, slice: &str, offset: usize, is_in_trait: bool
                     }
                 }
             }
-            // So does an impl's: tokio writes `impl TcpListener { cfg_not_wasip1! { pub async fn
-            // bind .. } }`. Its items become the impl's methods once the braces are blanked.
-            // And a trait's: tokio's `read_impl! { fn read_u8(&mut self) -> ReadU8; .. }`.
             "impl_item" | "trait_item" => {
                 if let Some(body) = child.child_by_field_name("body") {
                     if body.kind() == "declaration_list" {
@@ -151,8 +123,6 @@ fn scan_invocation<'t>(invocation: &Node<'t>, slice: &str, offset: usize, is_in_
         }
         return;
     }
-    // The body's own macros are nodes only after this one is blanked; collect them now,
-    // so one pass covers a nested `cfg_rt! { cfg_net! { .. } }`.
     let mut from = offset + name.start_byte();
     for run in held {
         out.push(from..start + run.start);

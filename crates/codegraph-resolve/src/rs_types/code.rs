@@ -53,8 +53,7 @@ pub fn is_item(kind: N) -> bool {
     matches!(kind, N::Fn | N::Struct | N::Enum | N::Union | N::Trait | N::Impl | N::Alias | N::Const | N::Static | N::Use | N::Mod | N::ModFile | N::ExternCrate | N::ExternBlock | N::MacroRules)
 }
 
-/// Reads no file: the items of a block stand in none of their own.
-
+/// Goes through a function's code, its macros' expansions included, for the items that its blocks declare.
 struct Reader<'i> {
     index: &'i Arc<Index>,
     layer: Option<Builder>,

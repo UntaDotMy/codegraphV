@@ -90,7 +90,7 @@ pub struct Solving {
 }
 
 impl Facts {
-    /// Turns to another index. @param index: the project's, or one that stands on it for the items in a function's block.
+    /// Turns to another index. @param index: the project's, or one that stands on it for the items in a function's block. @param is_whole: whether it is the project's.
     pub fn turn_to(&mut self, index: &Arc<Index>, is_whole: bool) {
         self.index = Arc::clone(index);
         self.solving.looked.clear();
@@ -313,6 +313,7 @@ impl Facts {
 
     /// Types with what is open in them numbered as it comes, so that the same question is known again. @param args: the types, with all that is known put in.
     fn numbered(&mut self, args: L) -> L {
+        /// Numbers what is open in one type. @param vars: what is known of the open ones; @param types: the types; @param ty: the type; @param seen: the open ones met so far.
         fn put(vars: &super::ty::Vars, types: &mut super::ty::Types, ty: T, seen: &mut Vec<u32>) -> T {
             if types.flags(ty) & HAS_VAR == 0 {
                 return ty;
@@ -843,7 +844,7 @@ impl Facts {
 
     /// Tries one open question; whether it is done with. @param goal: the question.
     fn reach(&mut self, goal: Goal) -> bool {
-        // @param args: the type that is asked about, and more.
+        // @param facts: what is known; @param args: the type that is asked about, and more.
         let is_open = |facts: &Facts, args: L| matches!(facts.types.get(facts.shallow(facts.types.at(args, 0))), Ty::Var(var) if facts.vars.kind(var) == Kind::Any);
         match goal {
             Goal::Pred(Pred::Is(id, args)) => {

@@ -243,6 +243,7 @@ impl Checker {
 
     /// @param ty: a type; @param by: what comes in the place of what.
     fn replaced(&mut self, ty: T, by: &[(T, T)]) -> T {
+        /// Puts it into one type. @param types: the types; @param ty: the type; @param by: what comes in the place of what.
         fn put(types: &mut super::ty::Types, ty: T, by: &[(T, T)]) -> T {
             match by.iter().find(|(old, _)| *old == ty) {
                 Some((_, new)) => *new,
@@ -533,7 +534,7 @@ impl Checker {
                 let to = self.facts.resolved(to);
                 let is_shift = matches!(tree.tokens.text(node.tok), "<" | ">");
                 let is_count = is_number(&self.facts, to) && !is_shift;
-                let by = self.expr(kids[1], Some(to).filter(|_| is_count));
+                let by = self.expr(kids[1], is_count.then_some(to));
                 if is_count && is_number(&self.facts, by) {
                     self.same(to, by);
                 }
@@ -1011,7 +1012,7 @@ impl Checker {
                     if got == NEVER {
                         self.state.is_dead = true;
                     }
-                    out = Some(got).filter(|_| is_last);
+                    out = is_last.then_some(got);
                 }
                 _ if is_last => out = Some(self.expr(*kid, want)),
                 _ => _ = self.expr(*kid, Some(UNIT)),

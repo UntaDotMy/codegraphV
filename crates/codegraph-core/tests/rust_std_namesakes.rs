@@ -1,14 +1,5 @@
-//! A std `Option`, `Result`, `Box`, `Rc`, `Arc`, `Pin`, `Mutex`, `RwLock` or `RefCell` used in a file
-//! that never sees a project type of the same name keeps its std reading. A project type of that name
-//! elsewhere in the crate used to switch the std route off project-wide, and the call then fell to a
-//! name match among the candidates, which could pick any of them.
-//!
-//! Most red tests run the same site in two projects: `N` declares the namesake, `C` does not. `C`
-//! must show `by=instance-method`, which proves the fixture reaches the route, so a red result on `N`
-//! is the namesake. The guards pin the cases that must stay blocked: a project name the file really
-//! sees (declared, imported, globbed, read through a field of another file, or behind a `use super::*`).
-//! Nothing of such a type has the std methods, so what is called on their result is nothing's. A name
-//! that a file does not bring in itself is std's, also beside a `*` that cannot be followed.
+//! A std `Option`, `Result`, `Box`, `Rc`, `Arc`, `Pin`, `Mutex`, `RwLock` or `RefCell` used in a file that never sees a project type of the same name keeps its std reading. A project type of that name elsewhere in the crate used to switch the std route off project-wide, and the call then fell to a name match among the candidates, which could pick any of them.
+//! Most red tests run the same site in two projects: `N` declares the namesake, `C` does not. `C` must show `by=instance-method`, which proves the fixture reaches the route, so a red result on `N` is the namesake. The guards pin the cases that must stay blocked: a project name the file really sees (declared, imported, globbed, read through a field of another file, or behind a `use super::*`). Nothing of such a type has the std methods, so what is called on their result is nothing's. A name that a file does not bring in itself is std's, also beside a `*` that cannot be followed.
 use codegraph_core::CodeGraph;
 use codegraph_types::{EdgeKind, NodeKind};
 use std::fs;

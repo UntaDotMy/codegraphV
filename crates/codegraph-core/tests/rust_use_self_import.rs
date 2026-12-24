@@ -1,14 +1,5 @@
 //! A Rust `use` whose path starts with the name it brings in (upstream 73cd6e48, #3611).
-//!
-//! rustfmt's import-sorting test `tests/source/imports/imports_granularity_crate.rs` writes
-//! `use a::{c,d,b};`, `use a::{d, e, b, a, f};`, `use g::a;`, `use h::{a};`: the module `a` is
-//! whatever the `use`s binding `a` walk to, and each of them starts with `a`. The lookup followed
-//! every such `use` again at every step down to its depth cut, so the work was the number of those
-//! `use`s to the eighth power, and indexing rustfmt never ended.
-//!
-//! Each shape is one way to start that loop. At one to three lines each builds the graph pinned for
-//! it; at two hundred it indexes at all, and builds the same graph, one line at a time. None of them
-//! is a program that compiles: no `mod` declares `a`, so the call of it reaches nothing.
+//! rustfmt's import-sorting test `tests/source/imports/imports_granularity_crate.rs` writes `use a::{c,d,b};`, `use a::{d, e, b, a, f};`, `use g::a;`, `use h::{a};`: the module `a` is whatever the `use`s binding `a` walk to, and each of them starts with `a`. The lookup followed every such `use` again at every step down to its depth cut, so the work was the number of those `use`s to the eighth power, and indexing rustfmt never ended. Each shape is one way to start that loop. At one to three lines each builds the graph pinned for it; at two hundred it indexes at all, and builds the same graph, one line at a time. None of them is a program that compiles: no `mod` declares `a`, so the call of it reaches nothing.
 use codegraph_core::CodeGraph;
 use std::path::Path;
 use std::sync::mpsc;
@@ -141,7 +132,7 @@ struct Shape {
     graph: fn(usize) -> Graph,
 }
 
-/// `n` lines of `use a::a;`.
+/// `n` lines of `use a::a;`. @param n: how often the lines are repeated.
 const USE_A_A: Shape = Shape {
     files: |n| lib(format!("{}\npub fn f() {{ a(); }}\n", "use a::a;\n".repeat(n))),
     graph: |n| {
@@ -153,7 +144,7 @@ const USE_A_A: Shape = Shape {
     },
 };
 
-/// Two names passing each other on: `use a::b; use b::a;`.
+/// Two names passing each other on: `use a::b; use b::a;`. @param n: how often the lines are repeated.
 const PASSING: Shape = Shape {
     files: |n| lib(format!("{}\npub fn f() {{ a(); }}\n", "use a::b;\nuse b::a;\n".repeat(n))),
     graph: |n| {
@@ -165,7 +156,7 @@ const PASSING: Shape = Shape {
     },
 };
 
-/// A glob beside each: `use a::*; use a::a;`.
+/// A glob beside each: `use a::*; use a::a;`. @param n: how often the lines are repeated.
 const GLOB: Shape = Shape {
     files: |n| lib(format!("{}\npub fn f() {{ a(); }}\n", "use a::*;\nuse a::a;\n".repeat(n))),
     graph: |n| {
@@ -177,13 +168,13 @@ const GLOB: Shape = Shape {
     },
 };
 
-/// A pub glob beside each: `pub use a::*; pub use a::a;`.
+/// A pub glob beside each: `pub use a::*; pub use a::a;`. @param n: how often the lines are repeated.
 const PUB_GLOB: Shape = Shape {
     files: |n| lib(format!("{}\npub fn f() {{ a(); }}\n", "pub use a::*;\npub use a::a;\n".repeat(n))),
     graph: GLOB.graph,
 };
 
-/// Inside an inline `mod m { … }`.
+/// Inside an inline `mod m { … }`. @param n: how often the lines are repeated.
 const INLINE: Shape = Shape {
     files: |n| lib(format!("pub mod m {{\n{}\n    pub fn f() {{ a(); }}\n}}\n", "    use a::a;\n".repeat(n))),
     graph: |n| {
@@ -195,7 +186,7 @@ const INLINE: Shape = Shape {
     },
 };
 
-/// Through `self::`: `use self::a::a;`.
+/// Through `self::`: `use self::a::a;`. @param n: how often the lines are repeated.
 const SELF: Shape = Shape {
     files: |n| lib(format!("{}\npub fn f() {{ a(); }}\n", "use self::a::a;\n".repeat(n))),
     graph: |n| {
@@ -205,7 +196,7 @@ const SELF: Shape = Shape {
     },
 };
 
-/// Through `crate::`: `use crate::a::a;`.
+/// Through `crate::`: `use crate::a::a;`. @param n: how often the lines are repeated.
 const CRATE: Shape = Shape {
     files: |n| lib(format!("{}\npub fn f() {{ a(); }}\n", "use crate::a::a;\n".repeat(n))),
     graph: |n| {
@@ -215,7 +206,7 @@ const CRATE: Shape = Shape {
     },
 };
 
-/// Through `super::` from an inline module: `use super::m::a::b; use super::m::a;`.
+/// Through `super::` from an inline module: `use super::m::a::b; use super::m::a;`. @param n: how often the lines are repeated.
 const SUPER: Shape = Shape {
     files: |n| {
         lib(format!(
@@ -231,7 +222,7 @@ const SUPER: Shape = Shape {
     },
 };
 
-/// A `#[cfg]` pair of `#[path]` files that pass the name back through the pair.
+/// A `#[cfg]` pair of `#[path]` files that pass the name back through the pair. @param n: how often the lines are repeated.
 const CFG_PATHS: Shape = Shape {
     files: |n| {
         let body = format!("{}use super::imp::a::b;\npub fn f() {{ b(); }}\n", "use super::imp::a;\n".repeat(n));
@@ -257,7 +248,7 @@ const CFG_PATHS: Shape = Shape {
     },
 };
 
-/// A `#[cfg]` pair of `use a::a;`.
+/// A `#[cfg]` pair of `use a::a;`. @param n: how often the lines are repeated.
 const CFG_USES: Shape = Shape {
     files: |n| {
         lib(format!(
@@ -274,7 +265,7 @@ const CFG_USES: Shape = Shape {
     },
 };
 
-/// A ring of renames: `pub use x as y; pub use y as x;`.
+/// A ring of renames: `pub use x as y; pub use y as x;`. @param n: how often the lines are repeated.
 const RING: Shape = Shape {
     files: |n| {
         lib(format!(
@@ -288,7 +279,7 @@ const RING: Shape = Shape {
     },
 };
 
-/// n = 1, 2, 3 build the graph pinned for them.
+/// n = 1, 2, 3 build the graph pinned for them. @param shape: the shape.
 fn small(shape: &Shape) {
     for n in 1..=3 {
         let built = index(&(shape.files)(n), true, LARGE_LIMIT);

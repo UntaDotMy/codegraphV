@@ -211,7 +211,7 @@ fn is_retryable(e: &ExtractionError) -> bool {
 }
 
 impl ExtractionOrchestrator {
-    /// Index all files in the project.
+    /// Index all files in the project. @param on_progress: told of each step; @param signal: stops the work once it is set; @param verbose: whether to say what is done.
     pub fn index_all(&self, mut on_progress: Option<ProgressFn<'_>>, signal: Option<&AtomicBool>, verbose: bool) -> Result<IndexResult> {
         let start = Instant::now();
         let root = Path::new(&self.root_dir);

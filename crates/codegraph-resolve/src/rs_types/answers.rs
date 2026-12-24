@@ -154,6 +154,7 @@ pub fn answer(r: &UnresolvedRef, ctx: &Ctx) -> Answer {
 fn read(ctx: &Ctx, shared: &Shared) -> Option<Project> {
     let mut files: Vec<String> = ctx.get_all_files().into_iter().filter(|path| path.ends_with(".rs")).collect();
     files.sort_unstable();
+    // @param path: the file.
     let read = |path: &str| ctx.scan_file(path);
     let packages = cargo::packages(&files, &|path| read(path).map(|text| text.to_string()));
     let texts: Vec<FileText> = files.into_iter().filter_map(|path| read(&path).map(|text| (path, Arc::from(&*text)))).collect();

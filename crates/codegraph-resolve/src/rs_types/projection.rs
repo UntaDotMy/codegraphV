@@ -126,6 +126,7 @@ mod tests {
             let item = tree.children(tree.root).next().unwrap();
             let out = written(&tree, item, is_lite);
             read(&out);
+            // @param text: some code.
             let plain = |text: &str| text.split_whitespace().collect::<String>();
             for part in parts {
                 assert!(plain(&out).contains(&plain(part)), "{part} in {out}");

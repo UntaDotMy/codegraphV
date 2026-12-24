@@ -1,14 +1,4 @@
-//! A Rust module loaded with `#[path = "…"]` is the module that declares it
-//! (upstream cc179781, #3064; the `use super::*` case is PR #1892 by
-//! @seonghobae). Its `super` is the declaring module, wherever the file lies,
-//! so `use super::*` brings in that module's items, private ones included, and
-//! `crate::` is the declaring file's crate. The path is read from the
-//! declaring file's directory, or from an inline module's own directory. A
-//! module whose path a `cfg_attr` sets stays unread. A name only one of a
-//! module's cfg alternatives holds is that one's; a name two of them hold is
-//! the one's that a build for 64-bit Linux has. A file several
-//! declarations load is each one's from its own side, and an example the
-//! manifest places at a path of its own is its own crate's root.
+//! A Rust module loaded with `#[path = "…"]` is the module that declares it (upstream cc179781, #3064; the `use super::*` case is PR #1892 by @seonghobae). Its `super` is the declaring module, wherever the file lies, so `use super::*` brings in that module's items, private ones included, and `crate::` is the declaring file's crate. The path is read from the declaring file's directory, or from an inline module's own directory. A module whose path a `cfg_attr` sets stays unread. A name only one of a module's cfg alternatives holds is that one's; a name two of them hold is the one's that a build for 64-bit Linux has. A file several declarations load is each one's from its own side, and an example the manifest places at a path of its own is its own crate's root.
 use codegraph_core::CodeGraph;
 use codegraph_types::{EdgeKind, NodeKind};
 use std::fs;
