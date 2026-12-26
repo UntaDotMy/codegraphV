@@ -195,7 +195,7 @@ When an AI agent needs to understand code — to answer a question or make a cha
 
 > **A note on cost:** CodeGraph's win on *every* codebase is precision — the agent stops crawling files and answers from the graph. On current models that precision is also a large direct saving: the 2026-08 re-measurement, on a harness that blocks the CLI in both arms, put it at **44% lower cost and 62% fewer tokens on average** across the seven benchmark repos, because a strong model *without* the graph burns its budget re-deriving structure. Cost tracks how much *discovery* a question demands more than raw repo size: 57–78% on questions the file-reading agent needed 28–43 tool calls to answer, near-even where it got there in 7.
 
-> **A note on context:** the numbers above measure *throughput* — tokens processed, tools called, dollars spent to reach one answer. They don't measure what is still sitting in your context window afterward, and on that axis CodeGraph costs **more**, not less. Across the same seven repos in multi-turn sessions, CodeGraph's responses leave about **80% more retrieval context resident** at the end of a session than a file-reading agent's do — on VS Code, 67k tokens against 18k. The mechanism is the same one that makes it fast: CodeGraph returns one dense, verbatim payload that answers the question and then stays in the window, where a grep-and-read agent churns through many small results that get evicted. Fewer tokens *processed* and a larger persistent *footprint* are both real at once. If you run long sessions in a small window, budget for it. Measured per-repo: [`docs/benchmarks/residual-context-occupancy.md`](docs/benchmarks/residual-context-occupancy.md).
+> **A note on context:** the numbers above measure *throughput* — tokens processed, tools called, dollars spent to reach one answer. They don't measure what is still sitting in your context window afterward, and on that axis CodeGraph costs **more**, not less. Across the same seven repos in multi-turn sessions, CodeGraph's responses leave about **80% more retrieval context resident** at the end of a session than a file-reading agent's do — on VS Code, 67k tokens against 18k. The mechanism is the same one that makes it fast: CodeGraph returns one dense, verbatim payload that answers the question and then stays in the window, where a grep-and-read agent churns through many small results that get evicted. Fewer tokens *processed* and a larger persistent *footprint* are both real at once. If you run long sessions in a small window, budget for it. Measured per-repo: [`docs/benchmarks/residual-context-occupancy.md`](benchmarks/residual-context-occupancy.md).
 
 ### Benchmark Results
 
@@ -740,7 +740,7 @@ CodeGraph collects **anonymous usage statistics** — which tools and commands g
 used, which languages get indexed — to guide where language and agent support
 work goes. **Never** any code, paths, file or symbol names, queries, or IP
 addresses; usage is aggregated locally into daily totals before anything is
-sent, and the ingest endpoint is [public code in this repo](telemetry-worker/)
+sent, and the ingest endpoint is [public code in this repo](../telemetry-worker/)
 that enforces the documented field list. The installer asks up front; turn it
 off any time:
 
@@ -748,13 +748,13 @@ off any time:
 codegraph telemetry off    # or: CODEGRAPH_TELEMETRY=0, or DO_NOT_TRACK=1
 ```
 
-[`TELEMETRY.md`](TELEMETRY.md) lists every field, with the off-switches and the
+[`TELEMETRY.md`](../TELEMETRY.md) lists every field, with the off-switches and the
 full data-handling story.
 
 ## Verified releases
 
 Every artifact is built and published by the public
-[Release workflow](.github/workflows/release.yml) — never from a laptop — and
+[Release workflow](../.github/workflows/release.yml) — never from a laptop — and
 carries cryptographic proof of it:
 
 - **npm packages** are published via [trusted publishing](https://docs.npmjs.com/trusted-publishers)
