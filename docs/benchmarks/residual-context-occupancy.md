@@ -406,7 +406,7 @@ line ~195), as a second `>` note under the same table.
 > that get evicted. Fewer tokens *processed* and a larger persistent *footprint*
 > are both real. If you are running long sessions in a small window, budget for
 > it. Measured, per-repo:
-> [`docs/benchmarks/residual-context-occupancy.md`](docs/benchmarks/residual-context-occupancy.md).
+> [`docs/benchmarks/residual-context-occupancy.md`](residual-context-occupancy.md).
 
 Three notes on the drafting, if it gets edited:
 

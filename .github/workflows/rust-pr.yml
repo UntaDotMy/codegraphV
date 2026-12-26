@@ -20,8 +20,51 @@ env:
   CODEGRAPHV_DENY_WARNINGS: "1"
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      only_docs: ${{ steps.look.outputs.only_docs }}
+      pages: ${{ steps.look.outputs.pages }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: See whether documentation alone is changed
+        id: look
+        run: |
+          git diff --name-only --no-renames HEAD^1 HEAD | tee changed.txt
+          echo "only_docs=$(python3 scripts/check_docs.py --only < changed.txt)" >> "$GITHUB_OUTPUT"
+          echo "pages=$(grep -cE '^site/src/content/docs/(reference/(cli|integrations)|getting-started/configuration)[.]md$' changed.txt)" >> "$GITHUB_OUTPUT"
+
+  docs:
+    needs: changes
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Links and anchors lead somewhere
+        run: |
+          python3 scripts/test_check_docs.py
+          python3 scripts/check_docs.py
+      - if: needs.changes.outputs.only_docs == 'true' && needs.changes.outputs.pages != '0'
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        if: needs.changes.outputs.only_docs == 'true' && needs.changes.outputs.pages != '0'
+      - name: The pages of commands, settings and agents are the program's own
+        if: needs.changes.outputs.only_docs == 'true' && needs.changes.outputs.pages != '0'
+        run: |
+          cargo test --locked -p codegraph-cli --bins cli_reference
+          cargo test --locked -p codegraph-cli --test documented_settings
+          cargo test --locked -p codegraph-installer --test more_targets
+
   test:
     name: "test (${{ matrix.os }}, ${{ matrix.name }})"
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.only_docs != 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -95,26 +138,34 @@ jobs:
 
   test-ubuntu-22-04:
     name: "test (ubuntu-22.04)"
-    needs: test
+    needs: [changes, docs, test]
     if: always()
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     steps:
-      - name: Require every scheduled PR matrix leg
+      - name: Require the documentation and every scheduled PR matrix leg
         shell: bash
+        env:
+          ONLY_DOCS: ${{ needs.changes.outputs.only_docs }}
+          DOCS: ${{ needs.docs.result }}
+          RESULT: ${{ needs.test.result }}
         run: |
-          result="${{ needs.test.result }}"
-          echo "platform matrix result: $result"
-          [ "$result" = "success" ]
+          echo "documentation: $DOCS, alone: $ONLY_DOCS, platform matrix result: $RESULT"
+          [ "$DOCS" = "success" ]
+          [ "$ONLY_DOCS" = "true" ] || [ "$RESULT" = "success" ]
 
   test-windows-latest:
     name: "test (windows-latest)"
-    needs: test
+    needs: [changes, docs, test]
     if: always()
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     steps:
-      - name: Require every scheduled PR matrix leg
+      - name: Require the documentation and every scheduled PR matrix leg
         shell: bash
+        env:
+          ONLY_DOCS: ${{ needs.changes.outputs.only_docs }}
+          DOCS: ${{ needs.docs.result }}
+          RESULT: ${{ needs.test.result }}
         run: |
-          result="${{ needs.test.result }}"
-          echo "platform matrix result: $result"
-          [ "$result" = "success" ]
+          echo "documentation: $DOCS, alone: $ONLY_DOCS, platform matrix result: $RESULT"
+          [ "$DOCS" = "success" ]
+          [ "$ONLY_DOCS" = "true" ] || [ "$RESULT" = "success" ]
