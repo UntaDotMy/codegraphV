@@ -237,7 +237,8 @@ pub fn tokens(text: &Arc<str>, file: u32) -> Option<Tokens> {
     lexed(text, file, false)
 }
 
-/// Reads a file, with every bracket paired. One that is being written may lack a quote or a bracket: then a string ends with its line, and what closes what is told by how far the lines are set in ([`Tokens::mend`]). @param text: the text; @param file: the number of its file.
+/// Pairs brackets in unfinished files using indentation and treats a missing closing quote as the end of the line.
+/// @param text: the file contents. @param file: the file number.
 pub fn mended(text: &Arc<str>, file: u32) -> Tokens {
     let mut out = tokens(text, file).or_else(|| lexed(text, file, true)).unwrap_or_default();
     if !out.pair() {

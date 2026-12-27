@@ -79,6 +79,7 @@ Not read:
 
 ## How it is checked
 
+- Extraction revision 32 adds declarations produced by macros. Rebuild an older index to include them. The sync comparison against the previous reader records 88 additional nodes in serde_json, 86 in tokio and 33 in the pinned codegraphV checkout. No nodes were removed and the synthesis inputs stayed the same. The comparison also covers changes to call targets and the recorded resolution method.
 - `crates/codegraph-core/tests/typed_calls.rs` indexes the small projects in `typed_calls/rs_*.txt`, whose lines name what they reach. The projects compile, and the marks were compared with rust-analyzer's answers.
 - Thirteen published projects were compared call by call with what rust-analyzer resolves on Linux with every feature on: axum, clap (`clap_builder`), handlebars, hyper, itertools, rayon, regex (`regex-automata`), reqwest, serde_json, tokio, toml_edit, ureq and url. 40,179 of 40,244 calls into the project have their edge, and 20 edges are not among its answers. A second edge to the same function under the opposite condition (19 in tokio) is not counted as wrong.
 - Five of them were measured only once the reader was written: handlebars, rayon, reqwest, toml_edit and url. At first sight 99.3% of their 8,582 calls had their edge; what they showed was corrected since.
