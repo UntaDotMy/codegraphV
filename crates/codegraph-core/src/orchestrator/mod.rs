@@ -18,6 +18,7 @@ use codegraph_resolve::frameworks::package_deps::declared_dependencies;
 use codegraph_resolve::frameworks::detect_frameworks;
 use codegraph_resolve::resolver::to_db_reference;
 use codegraph_resolve::resurrect_ref::resurrect_ref_from_dropped_edge;
+use codegraph_resolve::rs_types::answers::Library;
 use codegraph_types::{Edge, ExtractionError, ExtractionResult, FileRecord, Language, Node, UnresolvedReference};
 use indexmap::IndexMap;
 use serde::Serialize;
@@ -379,6 +380,8 @@ pub struct ExtractionOrchestrator {
     scratch: RefCell<Option<Rc<Store>>>,
     /// The files parsed since they were last handed on.
     pub(crate) tables: RefCell<KeptTables>,
+    /// The library that the Rust files stand on, being read.
+    pub(crate) library: Cell<Option<Library>>,
 }
 
 impl ExtractionOrchestrator {
@@ -396,6 +399,7 @@ impl ExtractionOrchestrator {
             scoped_matcher: RefCell::new(None),
             scratch: RefCell::new(None),
             tables: RefCell::default(),
+            library: Cell::default(),
         }
     }
 

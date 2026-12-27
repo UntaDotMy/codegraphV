@@ -310,6 +310,7 @@ type AtGeneration<T> = (u64, T);
 pub struct ParsedFiles {
     pub scripts: Parsed<crate::ts_types::names::SourceFile>,
     pub python: Parsed<crate::py_types::names::PyFile>,
+    pub rust: crate::rs_types::answers::Shared,
 }
 
 pub struct Ctx {
@@ -1355,7 +1356,7 @@ impl Ctx {
         (
             serde_json::to_string(&(aliases, folder_mains)).unwrap(),
             serde_json::to_string(&modules).unwrap(),
-            serde_json::to_string(&manifests).unwrap(),
+            serde_json::to_string(&(manifests, crate::rs_types::answers::crates_said(&files, &|path| self.read_file(path).map(|text| text.to_string())))).unwrap(),
             php_web_root,
         )
     }

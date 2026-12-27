@@ -1,6 +1,7 @@
 //! What the types of the code say about a call, and how that is weighed against the strategies that go by names.
 
 use crate::types::{AlsoTarget, NodeRef, ResolvedBy, ResolvedRef, UnresolvedRef};
+use codegraph_types::{NodeKind, ReferenceKind};
 
 /// What the types say about a call.
 #[derive(Debug)]
@@ -36,7 +37,9 @@ pub fn settle(r: &UnresolvedRef, answer: Answer, is_framework: impl FnOnce() -> 
     match answer {
         Answer::Declared(nodes) => {
             let first = nodes.first()?;
-            let by = match r.reference_name.contains('.') {
+            let is_method = first.kind == NodeKind::Method && !r.reference_name.contains(':');
+            let by = match is_method || r.reference_name.contains('.') {
+                _ if r.reference_kind == ReferenceKind::FunctionRef => ResolvedBy::FunctionRef,
                 true => ResolvedBy::InstanceMethod,
                 false if first.file_path == r.file_path => ResolvedBy::ExactMatch,
                 false => ResolvedBy::Import,

@@ -146,9 +146,9 @@ fn calls_through_a_type_a_path_or_a_use_names() {
         &["enum_member Mode::Fast src/models.rs:2"],
     );
     c.is(
-        "Codec::encode under use of the trait",
+        "Codec::encode under use of the trait is the method of the type it is given",
         calls_of(&f.cg, "src/user.rs", "through_trait"),
-        &["method Codec::encode src/codec.rs:2"],
+        &["method Bytes::encode src/codec.rs:8"],
     );
     c.is("HashMap::new and Value::from link nothing", calls_of(&f.cg, "src/user.rs", "outside"), &[]);
     c.finish();

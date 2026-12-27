@@ -57,7 +57,7 @@ SPECIAL_SOURCE_NAMES = {
     "vagrantfile": ".rb", "workspace": ".sh", "workspace.bazel": ".sh",
 }
 NON_SOURCE_SUFFIXES = {
-    ".7z", ".a", ".aac", ".avi", ".bin", ".bz2", ".cer", ".class", ".crt", ".csv", ".dat", ".der",
+    ".deflate", ".7z", ".a", ".aac", ".avi", ".bin", ".bz2", ".cer", ".class", ".crt", ".csv", ".dat", ".der",
     ".diff", ".dll", ".dylib", ".err", ".example", ".expected", ".flac",
     ".gif", ".golden", ".gz", ".ico", ".jar", ".jpeg", ".jpg", ".json",
     ".jsonl", ".lock", ".log", ".m4a", ".m4v", ".map", ".mkv", ".mov",
@@ -2531,6 +2531,9 @@ def find_functions(path, lines, code_lines=None):
                 open_index = match.end() - 1
             else:
                 open_index = code.find("(", match.start())
+            if suffix == ".rs" and pattern is patterns[0] and code[match.end(1):].lstrip().startswith("<"):
+                closed = rust_angle_end(code, code.index("<", match.end(1)))
+                open_index = code.find("(", closed) if closed else open_index
             if open_index < 0:
                 continue
             seen_open.add(open_index)

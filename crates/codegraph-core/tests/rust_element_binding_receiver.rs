@@ -212,6 +212,7 @@ pub fn unwrapped(rpc: &mut Option<Rpc>) {
     c.done();
 }
 
+/// Only the closure whose second parameter the types make an `Rpc` has the call; the others have a value of another type.
 #[test]
 fn leaves_the_call_unlinked_rather_than_pick_one_of_the_three_methods() {
     let (_dir, cg) = index(
@@ -252,7 +253,7 @@ pub fn first_argument_is_a_value(rpc: Option<Rpc>, other: Option<Control>) {
 ",
     );
     let mut c = Check(&cg, vec![]);
-    c.eq("Rpc", &[]);
+    c.eq("Rpc", &["two_parameters"]);
     // The one typed call in there is still read: `other.map(|c| …)` is on an Option<Control>.
     c.eq("Control", &["first_argument_is_a_value"]);
     c.eq("Failure", &[]);

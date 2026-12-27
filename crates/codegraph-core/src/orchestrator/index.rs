@@ -18,6 +18,7 @@ use codegraph_extract::scan::config::load_extension_overrides;
 use codegraph_extract::scan::{scan_directory, ScanSkipStats};
 use codegraph_extract::table::Table;
 use codegraph_resolve::frameworks::all_framework_resolvers;
+use codegraph_resolve::rs_types::answers::Library;
 use codegraph_types::jscompat::js_trim_start;
 use codegraph_types::log::{log_debug, log_warn};
 use codegraph_types::{ExtractionError, ExtractionResult, Language, Severity};
@@ -210,7 +211,7 @@ fn is_retryable(e: &ExtractionError) -> bool {
 }
 
 impl ExtractionOrchestrator {
-    /// Index all files in the project.
+    /// Index all files in the project. @param on_progress: told of each step; @param signal: stops the work once it is set; @param verbose: whether to say what is done.
     pub fn index_all(&self, mut on_progress: Option<ProgressFn<'_>>, signal: Option<&AtomicBool>, verbose: bool) -> Result<IndexResult> {
         let start = Instant::now();
         let root = Path::new(&self.root_dir);
@@ -238,6 +239,7 @@ impl ExtractionOrchestrator {
             let mut scan_cb = |current: usize, file: &str| emit(IndexProgress::with_file(IndexPhase::Scanning, current, 0, file));
             scan_directory(root, Some(&mut scan_cb), Some(&mut skip_stats)).map_err(CodeGraphError::other)?
         };
+        self.library.set(Library::begin(&files));
         // Only meaningful when nothing was indexable — see IndexResult (#1502).
         let skip_summary = |result: &mut IndexResult| {
             let total: usize = skip_stats.unsupported_by_extension.values().sum();

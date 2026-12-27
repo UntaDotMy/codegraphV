@@ -2,13 +2,13 @@
 //! A script takes the type of a name only from the modules it imports, so there the names are followed only through files that import, over any number of others, one that the sync touched.
 
 use crate::ctx::Ctx;
-use crate::{py_types, ts_types};
+use crate::{py_types, threads, ts_types};
 use codegraph_extract::declared::{is_script, mentions, Declared, Names};
+use codegraph_extract::rsshape::is_inside;
 use codegraph_extract::shape::hash_of;
 use codegraph_types::Language;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// What a module gives whoever does not name what they take.
 const DEFAULT: &str = "default";
@@ -75,6 +75,9 @@ impl Readers {
                 if !scripts.dependents(path, &fresh, &mut next) && !python.dependents(path, &fresh, &mut next) {
                     reader.declared.moved(&fresh, &mut next);
                 }
+                if is_inside(path, &fresh) {
+                    reader.declared.all(&mut next);
+                }
             }
             next.retain(|name| !readers.names.contains(name));
             readers.names.extend(&next);
@@ -116,6 +119,9 @@ fn naming(root: &Path, files: &[File], names: &Names, reach: &Reach) -> Vec<Nami
     apart.remove(&hash_of(DEFAULT));
     // @param path: a file; @param language: its language.
     let look = |path: &str, language: Language| {
+        if language == Language::Rust && is_inside(path, names) {
+            return Naming::Yes;
+        }
         let Ok(bytes) = std::fs::read(root.join(path)) else { return Naming::No };
         let text = String::from_utf8_lossy(&bytes);
         let is_reached = !is_script(language) || reach.as_ref().is_none_or(|reach| reach.contains(path)) || text.contains("import(");
@@ -130,25 +136,5 @@ fn naming(root: &Path, files: &[File], names: &Names, reach: &Reach) -> Vec<Nami
             true => Naming::Apart,
         }
     };
-    let next = AtomicUsize::new(0);
-    let search = || {
-        let mut found = Vec::new();
-        loop {
-            let number = next.fetch_add(1, Ordering::Relaxed);
-            let Some((path, language)) = files.get(number) else { return found };
-            match look(path, *language) {
-                Naming::No => (),
-                naming => found.push((number, naming)),
-            }
-        }
-    };
-    let threads = std::thread::available_parallelism().map_or(1, usize::from).min(files.len().div_ceil(64)).max(1);
-    let mut named = vec![Naming::No; files.len()];
-    std::thread::scope(|scope| {
-        let others: Vec<_> = (1..threads).map(|_| scope.spawn(search)).collect();
-        for (number, naming) in search().into_iter().chain(others.into_iter().flat_map(|other| other.join().unwrap_or_default())) {
-            named[number] = naming;
-        }
-    });
-    named
+    threads::map(files, 64, |(path, language)| look(path, *language))
 }

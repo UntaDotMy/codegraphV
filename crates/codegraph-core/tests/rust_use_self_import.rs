@@ -1,13 +1,5 @@
 //! A Rust `use` whose path starts with the name it brings in (upstream 73cd6e48, #3611).
-//!
-//! rustfmt's import-sorting test `tests/source/imports/imports_granularity_crate.rs` writes
-//! `use a::{c,d,b};`, `use a::{d, e, b, a, f};`, `use g::a;`, `use h::{a};`: the module `a` is
-//! whatever the `use`s binding `a` walk to, and each of them starts with `a`. The lookup followed
-//! every such `use` again at every step down to its depth cut, so the work was the number of those
-//! `use`s to the eighth power, and indexing rustfmt never ended.
-//!
-//! Each shape is one way to start that loop. At one to three lines each builds the graph upstream
-//! pins for it; at two hundred it indexes at all, and builds the same graph, one line at a time.
+//! rustfmt's import-sorting test `tests/source/imports/imports_granularity_crate.rs` writes `use a::{c,d,b};`, `use a::{d, e, b, a, f};`, `use g::a;`, `use h::{a};`: the module `a` is whatever the `use`s binding `a` walk to, and each of them starts with `a`. The lookup followed every such `use` again at every step down to its depth cut, so the work was the number of those `use`s to the eighth power, and indexing rustfmt never ended. Each shape is one way to start that loop. At one to three lines each builds the graph pinned for it; at two hundred it indexes at all, and builds the same graph, one line at a time. None of them is a program that compiles: no `mod` declares `a`, so the call of it reaches nothing.
 use codegraph_core::CodeGraph;
 use std::path::Path;
 use std::sync::mpsc;
@@ -125,8 +117,10 @@ fn at(lines: Vec<usize>, f: impl Fn(usize) -> String) -> Vec<String> {
     lines.into_iter().map(f).collect()
 }
 
-fn calls_a() -> Vec<String> {
-    vec![format!("{LIB}:f -> src/other.rs:a")]
+/// The graph of a shape whose call reaches nothing. @param call: the call, `<file>:<line>:<name>`; @param imports: the `imports` edges; @param refs: the other unresolved references.
+fn no_call(call: String, imports: Vec<String>, mut refs: Vec<String>) -> Graph {
+    refs.push(call);
+    graph(Vec::new(), imports, refs)
 }
 
 fn lib(text: String) -> Vec<(String, String)> {
@@ -138,19 +132,19 @@ struct Shape {
     graph: fn(usize) -> Graph,
 }
 
-/// `n` lines of `use a::a;`.
+/// `n` lines of `use a::a;`. @param n: how often the lines are repeated.
 const USE_A_A: Shape = Shape {
     files: |n| lib(format!("{}\npub fn f() {{ a(); }}\n", "use a::a;\n".repeat(n))),
     graph: |n| {
-        graph(
-            calls_a(),
+        no_call(
+            format!("{LIB}:{}:a", n + 2),
             at(lines(1, n, 1), |l| format!("{LIB}:{l} -> src/other.rs:a")),
             at(lines(1, n, 1), |l| format!("{LIB}:{l}:a::a")),
         )
     },
 };
 
-/// Two names passing each other on: `use a::b; use b::a;`.
+/// Two names passing each other on: `use a::b; use b::a;`. @param n: how often the lines are repeated.
 const PASSING: Shape = Shape {
     files: |n| lib(format!("{}\npub fn f() {{ a(); }}\n", "use a::b;\nuse b::a;\n".repeat(n))),
     graph: |n| {
@@ -158,61 +152,61 @@ const PASSING: Shape = Shape {
         imports.extend(at(lines(2, 2 * n, 2), |l| format!("{LIB}:{l} -> src/other.rs:b")));
         let mut refs = at(lines(1, 2 * n, 2), |l| format!("{LIB}:{l}:a::b"));
         refs.extend(at(lines(2, 2 * n, 2), |l| format!("{LIB}:{l}:b::a")));
-        graph(calls_a(), imports, refs)
+        no_call(format!("{LIB}:{}:a", 2 * n + 2), imports, refs)
     },
 };
 
-/// A glob beside each: `use a::*; use a::a;`.
+/// A glob beside each: `use a::*; use a::a;`. @param n: how often the lines are repeated.
 const GLOB: Shape = Shape {
     files: |n| lib(format!("{}\npub fn f() {{ a(); }}\n", "use a::*;\nuse a::a;\n".repeat(n))),
     graph: |n| {
-        graph(
-            calls_a(),
+        no_call(
+            format!("{LIB}:{}:a", 2 * n + 2),
             at(lines(2, 2 * n, 2), |l| format!("{LIB}:{l} -> src/other.rs:a")),
             at(lines(2, 2 * n, 2), |l| format!("{LIB}:{l}:a::a")),
         )
     },
 };
 
-/// A pub glob beside each: `pub use a::*; pub use a::a;`.
+/// A pub glob beside each: `pub use a::*; pub use a::a;`. @param n: how often the lines are repeated.
 const PUB_GLOB: Shape = Shape {
     files: |n| lib(format!("{}\npub fn f() {{ a(); }}\n", "pub use a::*;\npub use a::a;\n".repeat(n))),
     graph: GLOB.graph,
 };
 
-/// Inside an inline `mod m { … }`.
+/// Inside an inline `mod m { … }`. @param n: how often the lines are repeated.
 const INLINE: Shape = Shape {
     files: |n| lib(format!("pub mod m {{\n{}\n    pub fn f() {{ a(); }}\n}}\n", "    use a::a;\n".repeat(n))),
     graph: |n| {
-        graph(
-            calls_a(),
+        no_call(
+            format!("{LIB}:{}:a", n + 3),
             at(lines(2, n + 1, 1), |l| format!("{LIB}:{l} -> src/other.rs:a")),
             at(lines(2, n + 1, 1), |l| format!("{LIB}:{l}:a::a")),
         )
     },
 };
 
-/// Through `self::`: `use self::a::a;`.
+/// Through `self::`: `use self::a::a;`. @param n: how often the lines are repeated.
 const SELF: Shape = Shape {
     files: |n| lib(format!("{}\npub fn f() {{ a(); }}\n", "use self::a::a;\n".repeat(n))),
     graph: |n| {
         let mut refs = at(lines(1, n, 1), |l| format!("{LIB}:{l}:self"));
         refs.extend(at(lines(1, n, 1), |l| format!("{LIB}:{l}:self::a::a")));
-        graph(calls_a(), vec![], refs)
+        no_call(format!("{LIB}:{}:a", n + 2), vec![], refs)
     },
 };
 
-/// Through `crate::`: `use crate::a::a;`.
+/// Through `crate::`: `use crate::a::a;`. @param n: how often the lines are repeated.
 const CRATE: Shape = Shape {
     files: |n| lib(format!("{}\npub fn f() {{ a(); }}\n", "use crate::a::a;\n".repeat(n))),
     graph: |n| {
         let mut refs = at(lines(1, n, 1), |l| format!("{LIB}:{l}:crate"));
         refs.extend(at(lines(1, n, 1), |l| format!("{LIB}:{l}:crate::a::a")));
-        graph(calls_a(), vec![], refs)
+        no_call(format!("{LIB}:{}:a", n + 2), vec![], refs)
     },
 };
 
-/// Through `super::` from an inline module: `use super::m::a::b; use super::m::a;`.
+/// Through `super::` from an inline module: `use super::m::a::b; use super::m::a;`. @param n: how often the lines are repeated.
 const SUPER: Shape = Shape {
     files: |n| {
         lib(format!(
@@ -224,11 +218,11 @@ const SUPER: Shape = Shape {
         let mut refs = at(lines(2, 2 * n + 1, 1), |l| format!("{LIB}:{l}:super"));
         refs.extend(at(lines(3, 2 * n + 1, 2), |l| format!("{LIB}:{l}:super::m::a")));
         refs.extend(at(lines(2, 2 * n, 2), |l| format!("{LIB}:{l}:super::m::a::b")));
-        graph(vec![format!("{LIB}:f -> src/other.rs:b")], vec![], refs)
+        no_call(format!("{LIB}:{}:b", 2 * n + 3), vec![], refs)
     },
 };
 
-/// A `#[cfg]` pair of `#[path]` files that pass the name back through the pair.
+/// A `#[cfg]` pair of `#[path]` files that pass the name back through the pair. @param n: how often the lines are repeated.
 const CFG_PATHS: Shape = Shape {
     files: |n| {
         let body = format!("{}use super::imp::a::b;\npub fn f() {{ b(); }}\n", "use super::imp::a;\n".repeat(n));
@@ -249,12 +243,12 @@ const CFG_PATHS: Shape = Shape {
             refs.extend(at(lines(1, n, 1), |l| format!("{file}:{l}:super::imp::a")));
             refs.push(format!("{file}:{}:super::imp::a::b", n + 1));
         }
-        let calls = vec!["src/u.rs:f -> src/other.rs:b".into(), "src/w.rs:f -> src/other.rs:b".into()];
-        graph(calls, vec![], refs)
+        refs.push(format!("src/u.rs:{}:b", n + 2));
+        no_call(format!("src/w.rs:{}:b", n + 2), vec![], refs)
     },
 };
 
-/// A `#[cfg]` pair of `use a::a;`.
+/// A `#[cfg]` pair of `use a::a;`. @param n: how often the lines are repeated.
 const CFG_USES: Shape = Shape {
     files: |n| {
         lib(format!(
@@ -263,15 +257,15 @@ const CFG_USES: Shape = Shape {
         ))
     },
     graph: |n| {
-        graph(
-            calls_a(),
+        no_call(
+            format!("{LIB}:{}:a", 4 * n + 2),
             at(lines(2, 4 * n, 2), |l| format!("{LIB}:{l} -> src/other.rs:a")),
             at(lines(2, 4 * n, 2), |l| format!("{LIB}:{l}:a::a")),
         )
     },
 };
 
-/// A ring of renames: `pub use x as y; pub use y as x;`.
+/// A ring of renames: `pub use x as y; pub use y as x;`. @param n: how often the lines are repeated.
 const RING: Shape = Shape {
     files: |n| {
         lib(format!(
@@ -281,11 +275,11 @@ const RING: Shape = Shape {
     },
     graph: |n| {
         let last = 2 * n + 1;
-        graph(calls_a(), vec![], vec![format!("{LIB}:{last}:x"), format!("{LIB}:{last}:x::a")])
+        no_call(format!("{LIB}:{}:a", last + 1), vec![], vec![format!("{LIB}:{last}:x"), format!("{LIB}:{last}:x::a")])
     },
 };
 
-/// n = 1, 2, 3 build the graph upstream pins for them.
+/// n = 1, 2, 3 build the graph pinned for them. @param shape: the shape.
 fn small(shape: &Shape) {
     for n in 1..=3 {
         let built = index(&(shape.files)(n), true, LARGE_LIMIT);

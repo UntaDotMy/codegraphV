@@ -662,6 +662,9 @@ MIT, the same as the original. See [LICENSE](LICENSE) for the copyright and perm
 notice. The Rust port is distributed under the same license, with the original
 copyright notice kept.
 
+To read Rust code by its types, the program carries the declarations of Rust's standard
+library, Copyright (c) The Rust Project Contributors, used under the MIT license.
+
 <div align="center">
 
 Original project: **[colbymchenry/codegraph](https://github.com/colbymchenry/codegraph)** · Rust rewrite: [UntaDotMy/codegraphV](https://github.com/UntaDotMy/codegraphV) · [Report a bug](https://github.com/UntaDotMy/codegraphV/issues)

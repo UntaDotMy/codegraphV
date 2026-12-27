@@ -224,7 +224,7 @@ fn keeps_calls_whose_receiver_can_be_the_project_type() {
 fn keeps_chains_through_a_crate_the_manifest_names_by_path() {
     let (_dir, cg) = index(true);
     let mut c = Check::default();
-    c.eq("shared_chain", calls_of(&cg, "shared_chain"), &["Code::code_ok"]);
-    c.eq("renamed_chain", calls_of(&cg, "renamed_chain"), &["Kid::kid_ok"]);
+    c.eq("shared_chain", calls_of(&cg, "shared_chain"), &["Code::code_ok", "Resp::status"]);
+    c.eq("renamed_chain", calls_of(&cg, "renamed_chain"), &["CResp::kid", "Kid::kid_ok"]);
     c.done();
 }

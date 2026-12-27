@@ -1,6 +1,7 @@
 //! What a file of any language declares and which of its names each line reads, without a parser: from its nodes and its text (`docs/design/type-aware-sync.md`).
 //! Each line belongs to the innermost declarations on it. Where that takes in too much, a reference is asked again for nothing; none is left out.
 
+use crate::rsshape::{is_moved, Parts};
 use crate::shape::{hash_of, mixed};
 use codegraph_types::{Language, Node, NodeKind};
 use std::collections::HashSet;
@@ -81,7 +82,7 @@ fn infers_returns(language: Language) -> bool {
 
 /// Whether a text names one of `names`. @param text: the text; @param language: its language; @param names: the hashes of the names.
 pub fn mentions(text: &str, language: Language, names: &Names) -> bool {
-    Spelling::of(language).any(text, |hash| names.contains(&hash))
+    Spelling::of(language).any(text, |hash| if language == Language::Rust { is_moved(hash, names) } else { names.contains(&hash) })
 }
 
 /// A name and what says what it is.
@@ -103,6 +104,8 @@ struct Body {
 /// A file as its declarations and its functions.
 pub struct Declared {
     declarations: Vec<Declaration>,
+    /// Those of a Rust file, which has a parser of its own.
+    rust: Option<Parts>,
     bodies: Vec<Body>,
 }
 
@@ -204,6 +207,29 @@ impl Declared {
                 }
             }
         }
+        let (declarations, rust) = match language {
+            Language::Rust => (Vec::new(), Some(Parts::new(source))),
+            _ => (Declared::declarations(&nodes, &lines, &on, &around, language), None),
+        };
+        let mut bodies: Vec<Body> = Vec::new();
+        for (n, node) in nodes.iter().enumerate().filter(|(_, node)| is_function(node.kind)) {
+            let first = node.start_line.max(1) as usize - 1;
+            if around.get(first).copied().flatten() != Some(n as u32) {
+                continue;
+            }
+            let mut words = Names::new();
+            lines[first..node.end_line.min(last) as usize].iter().for_each(|line| spelling.add(line, &mut words));
+            spelling.add(&node.qualified_name, &mut words);
+            bodies.push(Body { lines: (node.start_line, node.end_line), words });
+        }
+        bodies.sort_by_key(|body| body.lines);
+        Declared { declarations, rust, bodies }
+    }
+
+    /// The declarations as the nodes and the lines have them. @param nodes: the nodes, the longest first; @param lines: the file's lines; @param on: the innermost nodes on each line; @param around: the function around each line; @param language: the file's language.
+    fn declarations(nodes: &[&Node], lines: &[&str], on: &[Vec<u32>], around: &[Option<u32>], language: Language) -> Vec<Declaration> {
+        let spelling = Spelling::of(language);
+        let last = lines.len() as u32;
         let mut found: Vec<Declaration> = nodes
             .iter()
             .map(|node| {
@@ -258,24 +284,13 @@ impl Declared {
             }
         }
         found.extend(loose);
-        let mut bodies: Vec<Body> = Vec::new();
-        for (n, node) in nodes.iter().enumerate().filter(|(_, node)| is_function(node.kind)) {
-            let first = node.start_line.max(1) as usize - 1;
-            if around.get(first).copied().flatten() != Some(n as u32) {
-                continue;
-            }
-            let mut words = Names::new();
-            lines[first..node.end_line.min(last) as usize].iter().for_each(|line| spelling.add(line, &mut words));
-            spelling.add(&node.qualified_name, &mut words);
-            bodies.push(Body { lines: (node.start_line, node.end_line), words });
-        }
-        bodies.sort_by_key(|body| body.lines);
-        Declared { declarations: found, bodies }
+        found
     }
 
     /// The names it declares and what they are declared as, as rows of two hashes (see [`crate::shape::rows`]).
     pub fn rows(&self) -> Vec<u8> {
         let mut rows: Vec<(u64, u64)> = self.declarations.iter().flat_map(|d| d.names.iter().map(|name| (*name, d.text))).collect();
+        rows.extend(self.rust.iter().flat_map(Parts::rows));
         rows.sort_unstable();
         crate::shape::bytes_of(&rows)
     }
@@ -285,6 +300,12 @@ impl Declared {
         for declaration in self.declarations.iter().filter(|d| !d.words.is_disjoint(names)) {
             found.extend(&declaration.names);
         }
+        self.rust.iter().for_each(|parts| parts.moved(names, found));
+    }
+
+    /// Add to `found` every name a Rust file declares, for all of them stand for something else when the module that the file is does. @param found: where to.
+    pub fn all(&self, found: &mut Names) {
+        self.rust.iter().for_each(|parts| parts.all(found));
     }
 
     /// Whether the answer to a reference can be read from one of `names`: its function names one, or a class around it is one. Nothing if no function holds it. @param line: the reference's; @param names: the hashes of names that moved.
@@ -292,7 +313,7 @@ impl Declared {
         let after = self.bodies.partition_point(|body| body.lines.0 <= line);
         let mut around = self.bodies[..after].iter().rev().take_while(|body| body.lines.1 >= line).peekable();
         around.peek()?;
-        Some(around.any(|body| !body.words.is_disjoint(names)))
+        Some(around.any(|body| if self.rust.is_some() { body.words.iter().any(|word| is_moved(*word, names)) } else { !body.words.is_disjoint(names) }))
     }
 }
 
@@ -300,10 +321,10 @@ impl Declared {
 mod tests {
     use super::*;
 
-    /// @param source: a Rust file.
+    /// @param source: a Java file.
     fn declared(source: &str) -> Declared {
-        let result = crate::extract_source("src/a.rs", source, Language::Rust).expect("it parses");
-        Declared::new(result.nodes.iter(), source, Language::Rust)
+        let result = crate::extract_source("src/Reader.java", source, Language::Java).expect("it parses");
+        Declared::new(result.nodes.iter(), source, Language::Java)
     }
 
     /// @param names: names.
@@ -311,7 +332,7 @@ mod tests {
         names.iter().map(|name| hash_of(name)).collect()
     }
 
-    const FILE: &str = "use crate::error::Error as Failure;\n\npub struct Reader {\n    inner: Source,\n}\n\nimpl Reader {\n    pub fn open(\n        path: &str,\n    ) -> Result<Reader, Failure> {\n        let source = Source::at(path);\n        source.check()\n    }\n\n    fn close(&self) {\n        self.inner.end();\n    }\n}\n";
+    const FILE: &str = "class Reader {\n    Source inner;\n\n    static Result<Reader> open(\n        String path\n    ) throws Failure {\n        Other source = Other.at(path);\n        return source.check();\n    }\n\n    void close() {\n        this.inner.end();\n    }\n}\n";
 
     #[test]
     fn a_name_moves_with_what_its_declaration_names() {
@@ -323,8 +344,7 @@ mod tests {
             found
         };
         assert!(moved(&["Source"]).is_superset(&hashes(&["inner"])));
-        assert!(!moved(&["Source"]).contains(&hash_of("open")), "a type only a body names says nothing of what the function returns");
-        assert!(moved(&["Error"]).is_superset(&hashes(&["Failure"])));
+        assert!(!moved(&["Other"]).contains(&hash_of("open")), "a type only a body names says nothing of what the function returns");
         assert!(moved(&["Failure"]).is_superset(&hashes(&["open"])));
         assert!(moved(&["elsewhere"]).is_empty());
     }
@@ -332,11 +352,11 @@ mod tests {
     #[test]
     fn a_reference_reads_its_own_function_and_its_class() {
         let file = declared(FILE);
-        assert_eq!(file.reads(12, &hashes(&["Source"])), Some(true));
-        assert_eq!(file.reads(16, &hashes(&["Source"])), Some(false), "`close` names the field and not its type");
-        assert_eq!(file.reads(16, &hashes(&["inner"])), Some(true));
-        assert_eq!(file.reads(16, &hashes(&["Reader"])), Some(true));
-        assert_eq!(file.reads(16, &hashes(&["Failure"])), Some(false));
+        assert_eq!(file.reads(8, &hashes(&["Other"])), Some(true));
+        assert_eq!(file.reads(12, &hashes(&["Source"])), Some(false), "`close` names the field and not its type");
+        assert_eq!(file.reads(12, &hashes(&["inner"])), Some(true));
+        assert_eq!(file.reads(12, &hashes(&["Reader"])), Some(true));
+        assert_eq!(file.reads(12, &hashes(&["Failure"])), Some(false));
         assert_eq!(file.reads(1, &hashes(&["anything"])), None, "no function holds it");
     }
 
@@ -347,10 +367,10 @@ mod tests {
         // @param after: the text of the file now.
         let changed = |after: &str| crate::shape::changed(&rows(FILE), &rows(after));
         assert!(changed(&FILE.replace("source.check()", "source.check().again()")).is_empty(), "a body");
-        assert!(changed(&FILE.replace("    inner", "      inner")).is_empty(), "spaces");
-        assert!(changed(&FILE.replace("inner: Source", "inner: Other")).contains(&hash_of("inner")));
-        assert!(changed(&FILE.replace("Result<Reader, Failure>", "Reader")).contains(&hash_of("open")));
-        assert!(changed(&FILE.replace("pub struct Reader", "pub struct Writer")).is_superset(&hashes(&["Reader", "Writer", "reader", "writer"])));
+        assert!(changed(&FILE.replace("    Source inner", "      Source inner")).is_empty(), "spaces");
+        assert!(changed(&FILE.replace("Source inner", "Other inner")).contains(&hash_of("inner")));
+        assert!(changed(&FILE.replace("Result<Reader>", "Reader")).contains(&hash_of("open")));
+        assert!(changed(&FILE.replace("class Reader", "class Writer")).is_superset(&hashes(&["Reader", "Writer", "reader", "writer"])));
     }
 
     #[test]

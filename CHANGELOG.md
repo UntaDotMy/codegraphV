@@ -209,6 +209,18 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   42 are the classes in a table of serializers from which one is taken by name;
   Pyright goes by the type written there. See `docs/design/python-types.md`.
   Re-index to pick this up.
+- Calls in Rust go by types too: modules and imports as `cargo` and the compiler
+  see them, `macro_rules!` expanded, generics with their bounds, associated
+  types, `impl` blocks for traits, `Deref`, closures, `async`, what an expression
+  is inferred to be, and the standard library's own declarations, which come with
+  the program (0.25 MB). No Rust and no downloaded crates are needed. Against
+  rust-analyzer's answers for thirteen crates (axum, clap, handlebars, hyper,
+  itertools, rayon, regex, reqwest, serde_json, tokio, toml_edit, ureq, url), on
+  Linux with every feature on, 40,244 calls into the project: v0.0.16 found
+  81.2 % and had 2,907 wrong edges, now 99.8 % and 20. A call on a value of
+  another crate is no longer linked to a method of the project that only shares
+  its name. Functions that a file's own macros declare, like axum's `get` and
+  `post`, have nodes. See `docs/design/rust-types.md`. Re-index to pick this up.
 - Indexing is faster. References are resolved by one worker for every 2,000 of
   them, up to one per physical core; below 100,000 references one worker did it
   all. Each file's assignments, brace depths and factory modules are read once

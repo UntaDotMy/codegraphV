@@ -1,0 +1,133 @@
+-- Cargo.toml --
+[package]
+name = "macros"
+version = "0.1.0"
+edition = "2021"
+-- src/lib.rs --
+#[macro_use]
+mod rules;
+mod made;
+
+pub fn size() -> usize {
+    1
+}
+
+pub fn label(number: usize) -> String {
+    format!("{number} of {}", size()) //> size
+}
+
+pub struct Log {
+    lines: Vec<String>,
+}
+
+impl Log {
+    pub fn add(&mut self, line: String) -> &mut Self {
+        self.lines.push(line);
+        self
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+}
+
+pub fn library_macros(log: &mut Log) -> Option<usize> {
+    println!("{}", label(1)); //> label
+    assert!(!log.is_empty(), "nothing: {}", size()); //> Log::is_empty size
+    let all = vec![label(1), label(2)]; //> label
+    for line in all {
+        log.add(line); //> Log::add
+    }
+    if matches!(size(), 1 | 2) { //> size
+        write_all!(log, label(3), label(4)); //> label
+    }
+    let least = smallest!(size(), 3, size() + 1); //> size
+    dbg!(size()); //> size
+    made::Celsius::celsius(least).checked_add(made::Kelvin::kelvin(1)) //> Celsius::celsius Kelvin::kelvin
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_logs() {
+        let mut log = Log { lines: vec![] }; //> Log
+        assert_eq!(library_macros(&mut log), Some(size())); //> library_macros size
+    }
+}
+-- src/rules.rs --
+/// The smallest of some values.
+#[macro_export]
+macro_rules! smallest {
+    ($one:expr) => { $one };
+    ($one:expr, $($rest:expr),+) => { $crate::rules::less($one, $crate::smallest!($($rest),+)) };
+}
+
+macro_rules! write_all {
+    ($log:expr, $($line:expr),*) => { $( $log.add($line); )* };
+}
+
+pub fn less(one: usize, other: usize) -> usize {
+    one.min(other)
+}
+-- src/made.rs --
+macro_rules! units {
+    ($($name:ident $of:ident $start:literal),* $(,)?) => {
+        $(
+            pub struct $name(usize);
+
+            impl $name {
+                pub fn $of(degrees: usize) -> usize {
+                    $name(degrees + $start).0
+                }
+            }
+        )*
+    };
+}
+
+units! {
+    Celsius celsius 0, //> Celsius
+    Kelvin kelvin 273, //> Kelvin
+}
+
+pub struct Cold;
+pub struct Warm;
+
+impl Cold {
+    pub fn degrees(&self) -> usize {
+        0
+    }
+}
+
+impl Warm {
+    pub fn degrees(&self) -> usize {
+        1
+    }
+}
+
+cfg_select! {
+    target_os = "none" => {
+        fn host() -> Cold {
+            Cold
+        }
+    }
+    target_family = "unix" => {
+        fn host() -> Warm {
+            Warm
+        }
+    }
+    _ => {
+        fn host() -> Cold {
+            Cold
+        }
+    }
+}
+
+pub fn on_host() -> usize {
+    host().degrees() //> host Warm::degrees
+}
+
+pub fn warm() -> usize {
+    Celsius::celsius(20).max(Kelvin::kelvin(293)) //> Celsius::celsius Kelvin::kelvin
+}

@@ -783,14 +783,16 @@ impl ReferenceResolver {
             ctx.with_view(false, false, || crate::ts_types::answer(r, ctx))
         } else if crate::py_types::is_read(r) {
             ctx.with_view(false, false, || crate::py_types::answer(r, ctx))
+        } else if crate::rs_types::answers::is_read(r) {
+            ctx.with_view(false, false, || crate::rs_types::answers::answer(r, ctx))
         } else {
             Answer::Unknown
         }
     }
 
-    /// Whether a framework of the project has a meaning of its own for a reference. Those of Python only guess by what a class's name ends with, so there the types come first. @param r: the reference.
+    /// Whether a framework of the project has a meaning of its own for a reference. Those of Python and Rust only guess by what a name ends with, so there the types come first. @param r: the reference.
     fn is_of_framework(&self, r: &UnresolvedRef) -> bool {
-        !crate::py_types::is_read(r) && self.frameworks_for(r.language).iter().any(|f| f.owns_reference(r, &self.ctx) || f.resolve(r, &self.ctx).is_some())
+        !crate::py_types::is_read(r) && !crate::rs_types::answers::is_read(r) && self.frameworks_for(r.language).iter().any(|f| f.owns_reference(r, &self.ctx) || f.resolve(r, &self.ctx).is_some())
     }
 
     /// A Rust function passed through its path (`map(Graph::counts)`, upstream b2862791, their

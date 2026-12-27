@@ -1,0 +1,86 @@
+-- Cargo.toml --
+[package]
+name = "inferred"
+version = "0.1.0"
+edition = "2021"
+-- src/lib.rs --
+use std::collections::{BTreeMap, HashMap};
+use std::str::FromStr;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Id(u32);
+
+#[derive(Debug)]
+pub struct Bad;
+
+impl Id {
+    pub fn next(&self) -> Id {
+        Id(self.0 + 1) //> Id
+    }
+
+    pub fn is_odd(&self) -> bool {
+        self.0 % 2 == 1
+    }
+
+    pub fn parent(&self) -> Option<Id> {
+        self.0.checked_sub(1).map(Id)
+    }
+}
+
+impl FromStr for Id {
+    type Err = Bad;
+    fn from_str(text: &str) -> Result<Id, Bad> {
+        text.parse().map(Id).map_err(|_| Bad)
+    }
+}
+
+impl Bad {
+    pub fn report(self) -> String {
+        String::new()
+    }
+}
+
+pub fn later() -> bool {
+    let mut found = None;
+    let mut all = Vec::new();
+    all.push(Id(3)); //> Id
+    for id in &all {
+        found = Some(id.next()); //> Id::next
+    }
+    let empty = Vec::<Id>::new();
+    empty.iter().chain(all.iter()).any(|id| id.is_odd()) || found.unwrap().is_odd() //> Id::is_odd
+}
+
+pub fn adapters(ids: Vec<Id>, by_name: HashMap<String, Id>) -> Option<bool> {
+    let kept: Vec<_> = ids.iter().filter(|id| id.is_odd()).map(Id::next).collect(); //> Id::is_odd
+    let first = kept.first()?.parent()?; //> Id::parent
+    let ordered: BTreeMap<_, _> = by_name.into_iter().collect();
+    let last = ordered.values().rev().next().cloned().unwrap_or(first);
+    let (odd, even): (Vec<Id>, Vec<Id>) = ids.into_iter().partition(Id::is_odd);
+    odd.into_iter().zip(even).fold(last, |sum, (one, two)| if one.is_odd() { two } else { sum }).next(); //> Id::is_odd Id::next
+    let sorted = { let mut v = kept; v.sort_by_key(|id| id.next()); v }; //> Id::next
+    sorted.windows(2).map(|pair| pair[0].is_odd()).last() //> Id::is_odd
+}
+
+pub fn failing(text: &str) -> Result<Id, String> {
+    let id: Id = text.parse().map_err(Bad::report)?;
+    let other = text.parse::<Id>().map_err(|bad| bad.report())?; //> Bad::report
+    match (id.parent(), Id::from_str(text)) { //> Id::parent Id::from_str
+        (Some(parent), _) if parent.is_odd() => Ok(parent.next()), //> Id::is_odd Id::next
+        (_, Err(bad)) => Err(bad.report()), //> Bad::report
+        (None, Ok(id)) => Ok(id.next()), //> Id::next
+        _ => Ok(other.next()), //> Id::next
+    }
+}
+
+pub fn closures() -> bool {
+    let make = |n| Id(n); //> Id
+    let twice = |f: &dyn Fn(u32) -> Id, n| (f(n), f(n + 1));
+    let (one, two) = twice(&make, 1);
+    let Some(parent) = one.parent() else { return two.is_odd() }; //> Id::parent Id::is_odd
+    if let Some(id) = parent.parent().filter(|id| id.is_odd()) { //> Id::parent Id::is_odd
+        return id.is_odd(); //> Id::is_odd
+    }
+    let lazy = std::cell::OnceCell::new();
+    lazy.get_or_init(|| two.next()).is_odd() //> Id::next Id::is_odd
+}

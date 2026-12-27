@@ -320,12 +320,12 @@ fn one_that_drops_its_tokens_whatever_they_are() {
     ]);
 }
 
-/// one that matches an identifier, which may name anything
+/// one that matches an identifier, which may name anything, and gives the rest as it came: the call in that is one
 #[test]
 fn one_that_matches_an_identifier_which_may_name_anything() {
     let (_dir, cg) = graph();
     check(vec![
-        out_of_is(&cg, "names_an_identifier", &[]),
+        out_of_is(&cg, "names_an_identifier", &["calls register"]),
     ]);
 }
 
@@ -347,13 +347,13 @@ fn another_crate_s_macro_of_a_declared_macro_s_name() {
     ]);
 }
 
-/// a macro declared elsewhere, as before: join! and select!
+/// a macro declared elsewhere that takes expressions, join! and select!: the calls in them are calls
 #[test]
-fn a_macro_declared_elsewhere_as_before_join_and_select() {
+fn a_macro_declared_elsewhere_that_takes_expressions() {
     let (_dir, cg) = graph();
     check(vec![
-        out_of_is(&cg, "in_join", &[]),
-        out_of_is(&cg, "in_select", &[]),
+        out_of_is(&cg, "in_join", &["calls register"]),
+        out_of_is(&cg, "in_select", &["calls register"]),
     ]);
 }
 

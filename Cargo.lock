@@ -411,6 +411,7 @@ dependencies = [
  "icu_collator",
  "indexmap",
  "jsonc-parser",
+ "miniz_oxide",
  "num_cpus",
  "regex",
  "serde_json",
