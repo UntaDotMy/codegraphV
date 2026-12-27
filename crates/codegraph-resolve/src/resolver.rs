@@ -783,6 +783,8 @@ impl ReferenceResolver {
             ctx.with_view(false, false, || crate::ts_types::answer(r, ctx))
         } else if crate::py_types::is_read(r) {
             ctx.with_view(false, false, || crate::py_types::answer(r, ctx))
+        } else if r.language == Language::Go && r.is_kind(EdgeKind::Calls) {
+            crate::name_matcher::go::chain::selector_answer(r, ctx)
         } else {
             Answer::Unknown
         }

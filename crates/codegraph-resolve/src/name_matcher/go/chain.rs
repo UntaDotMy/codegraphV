@@ -659,8 +659,8 @@ pub fn go_receiver_chain_type(
     t
 }
 
-/// The type of a call of the function `name` of package `dir` (`result` picks which of several
-/// results). A call of a type is a conversion.
+/// Type a function call or a conversion in the caller's build.
+/// @param name: function. @param dir: package. @param written: type text. @param from_file: caller. @param imported: across packages. @param at: offset. @param index: scopes. @param ctx: project. @param depth: recursion depth. @param result: result number.
 #[allow(clippy::too_many_arguments)]
 fn go_called_type(name: &str, dir: &str, written: &str, from_file: &str, imported: bool, at: usize, index: Option<&GoScopeIndex>, ctx: &Ctx, depth: u32, result: usize) -> GoTyped {
     if depth > GO_VALUE_DEPTH {
@@ -694,8 +694,9 @@ fn go_called_type(name: &str, dir: &str, written: &str, from_file: &str, importe
         // A conversion `T(x)`: the type itself.
         return if result == 0 && !go_package_types(name, dir, ctx).is_empty() { Tri::Value(go_type_text_at(written, from_file, at, index, ctx)) } else { Tri::Undefined };
     }
+    let selected = built_declaration(&fns, from_file, ctx).map_or(fns.as_slice(), std::slice::from_ref);
     let mut found: GoTyped = Tri::Undefined;
-    for f in &fns {
+    for f in selected {
         let Some(t) = go_signature_result_type(f, ctx, result) else { return Tri::Undefined };
         if let Tri::Value(prev) = &found {
             if prev.text != t.text {
@@ -968,7 +969,8 @@ fn go_declared_value_type(decl: &GoDecl, file_path: &str, index: &GoScopeIndex, 
     Tri::Value(go_type_text_at(&ty, file_path, decl.at, Some(index), ctx))
 }
 
-/// The type of the package-level variable `name` of package `dir`.
+/// Type of a variable at package scope in the caller's build.
+/// @param name: variable. @param dir: package. @param from_file: caller. @param imported: across packages. @param ctx: project. @param depth: recursion depth.
 fn go_package_var_type_text(name: &str, dir: &str, from_file: &str, imported: bool, ctx: &Ctx, depth: u32) -> GoTyped {
     if depth > GO_VALUE_DEPTH {
         return Tri::Undefined;
@@ -986,8 +988,9 @@ fn go_package_var_type_text(name: &str, dir: &str, from_file: &str, imported: bo
         })
         .cloned()
         .collect();
+    let selected = built_declaration(&vars, from_file, ctx).map_or(vars.as_slice(), std::slice::from_ref);
     let mut found: GoTyped = Tri::Undefined;
-    for v in &vars {
+    for v in selected {
         let t = go_package_var_spec_type(v, name, ctx, depth + 1);
         match (&found, &t) {
             (_, Tri::Undefined) => return Tri::Undefined,
@@ -1232,6 +1235,29 @@ fn go_func_value_result_type(decl: &GoDecl, file_path: &str, index: &GoScopeInde
     match signature.and_then(|s| go_result_text(s, result)) {
         Some(text) => Tri::Value(go_type_text_at(&text, file_path, decl.at, Some(index), ctx)),
         None => Tri::Undefined,
+    }
+}
+
+/// Resolve a selector on a value before trying unrelated methods of the same name.
+/// @param r: the call site. @param ctx: declarations, imports and local scopes.
+pub(crate) fn selector_answer(r: &UnresolvedRef, ctx: &Ctx) -> crate::type_answers::Answer {
+    use crate::type_answers::Answer;
+    let Some((receiver, method)) = r.reference_name.rsplit_once('.') else { return Answer::Unknown };
+    if !re!(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$").is_match(&r.reference_name) {
+        return Answer::Unknown;
+    }
+    let Some(index) = go_scope_index(&r.file_path, ctx) else { return Answer::Unknown };
+    let at = go_ref_offset(&index, ctx, r);
+    let ty = match go_expr_type(receiver, at, &r.file_path, Some(&index), ctx, 0, 0) {
+        Tri::Value(ty) => ty,
+        Tri::Null => return Answer::Outside,
+        Tri::Undefined => return Answer::Unknown,
+    };
+    let member = UnresolvedRef { reference_name: method.to_owned(), ..r.clone() };
+    match go_method_on_element(&ty, &member, ctx) {
+        Tri::Value(found) => ctx.node_by_id(&found.target_node_id).map_or(Answer::Unknown, |node| Answer::Declared(vec![node])),
+        Tri::Null if go_valued_has_no_project_methods(&ty, ctx) => Answer::Outside,
+        _ => Answer::Unknown,
     }
 }
 

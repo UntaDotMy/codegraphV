@@ -1,0 +1,54 @@
+-- go.mod --
+module example.com/selectors
+
+go 1.22
+-- api/types.go --
+package api
+
+type Reader interface {
+    Read([]byte) (int, error)
+}
+
+type Service interface {
+    Reader
+    Start()
+}
+
+type Concrete struct{}
+func (Concrete) Read([]byte) (int, error) { return 0, nil }
+func (Concrete) Start() {}
+
+type Holder struct {
+    Input Reader
+}
+
+func Run(h Holder) {
+    h.Input.Read(nil) //> Reader::Read
+    Current.Start() //> Service::Start
+    Current.Read(nil) //> Reader::Read
+}
+-- api/default.go --
+//go:build !alternate
+
+package api
+
+var Current Service
+-- api/alternate.go --
+//go:build alternate
+
+package api
+
+var Current Concrete
+-- use/use.go --
+package use
+
+import (
+    "example.com/selectors/api"
+    "io"
+)
+
+func Use(external io.Reader, h api.Holder) {
+    api.Current.Start() //> Service::Start
+    h.Input.Read(nil) //> Reader::Read
+    external.Read(nil)
+}

@@ -693,8 +693,27 @@ fn go_file_constraint(file_path: &str, ctx: &Ctx) -> Option<Rc<GoBuildConstraint
     })
 }
 
-/// A function declared once per platform in files that differ only by build constraint:
-/// the twin the reference's own file builds with (`sys_linux.go` for a `linux` caller).
+/// Pick a single declaration built with the caller, leaving conflicting declarations unresolved.
+/// @param twins: declarations in the same package. @param caller: the calling file. @param ctx: project files.
+pub(super) fn built_declaration<'a>(twins: &'a [NodeRef], caller: &str, ctx: &Ctx) -> Option<&'a NodeRef> {
+    if twins.len() < 2 {
+        return twins.first();
+    }
+    let own = go_file_constraint(caller, ctx);
+    for target in GO_BUILD_TARGETS.iter() {
+        if own.as_ref().is_some_and(|c| !c.holds(target)) {
+            continue;
+        }
+        let mut built = twins.iter().filter(|n| go_file_constraint(&n.file_path, ctx).is_none_or(|c| c.holds(target)));
+        if let Some(first) = built.next() {
+            return built.next().is_none().then_some(first);
+        }
+    }
+    None
+}
+
+/// Select the declaration whose file builds with the calling file.
+/// @param result: original match. @param r: the reference. @param ctx: project files.
 pub fn prefer_go_build_twin(result: Option<ResolvedRef>, r: &UnresolvedRef, ctx: &Ctx) -> Option<ResolvedRef> {
     let result = result?;
     if r.language != Language::Go {
@@ -721,26 +740,9 @@ pub fn prefer_go_build_twin(result: Option<ResolvedRef>, r: &UnresolvedRef, ctx:
                 .collect(),
         )
     });
-    if twins.len() < 2 {
-        return Some(result);
-    }
-    let own = go_file_constraint(&r.file_path, ctx);
-    for t in GO_BUILD_TARGETS.iter() {
-        if own.as_ref().is_some_and(|c| !c.holds(t)) {
-            continue;
-        }
-        let built: Vec<&NodeRef> = twins.iter().filter(|n| go_file_constraint(&n.file_path, ctx).is_none_or(|c| c.holds(t))).collect();
-        if built.len() == 1 {
-            if built[0].id == target.id {
-                return Some(result);
-            }
-            let mut moved = result;
-            moved.target_node_id = built[0].id.clone();
-            return Some(moved);
-        }
-        if built.len() > 1 {
-            return Some(result);
-        }
+    let mut result = result;
+    if let Some(chosen) = built_declaration(&twins, &r.file_path, ctx) {
+        result.target_node_id.clone_from(&chosen.id);
     }
     Some(result)
 }
