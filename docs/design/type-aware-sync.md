@@ -2,6 +2,10 @@
 
 A sync reads only the files that changed. What a call reaches, though, is read from the declarations of the names around it, through any number of files: when `interface Client { get(): Reply }` gets another return type, `client.get().text()` can reach another method in a file that nobody edited and that names neither `Client` nor `Reply`. A sync must leave the index as a full index of the same files would be, so it finds those references and asks them again.
 
+## Manifest edits during a session
+
+The watcher requests a full sync when a package manifest or import configuration changes, even when no source file changed. This includes nested `Cargo.toml` and `package.json` files, pnpm and ohpm workspaces, `go.mod`, TypeScript and JavaScript configuration, and Python package and search path settings. The sync compares the current resolution settings with those saved in the index. For example, changing a package's `main` can redirect a call in an unchanged importer. Ignored directories stay out of scope.
+
 ## What is compared
 
 Every file has one row in the table `file_shapes`: for each name the file declares, the hash of the name and the hash of what a type is read from in its declaration.

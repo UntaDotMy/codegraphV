@@ -27,6 +27,20 @@ pub type MetadataGuard = Box<dyn FnMut(&str) -> bool>;
 type SyncFactory = Box<dyn FnOnce() -> SyncCallback + Send>;
 type GuardFactory = Box<dyn FnOnce() -> MetadataGuard + Send>;
 
+/// Changing a workspace or search path can redirect imports in untouched files.
+/// @param rel: a project-relative path with forward slashes.
+fn affects_imports(rel: &str) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    matches!(
+        name,
+        "Cargo.toml" | "go.mod" | "package.json" | "pnpm-workspace.yaml"
+            | "oh-package.json5" | "pyproject.toml" | "setup.cfg" | "setup.py"
+            | "pytest.toml" | ".pytest.toml" | "pytest.ini" | ".pytest.ini"
+            | "tox.ini" | "pyrightconfig.json"
+    ) || ((name.starts_with("tsconfig.") || name.starts_with("jsconfig."))
+        && name.ends_with(".json"))
+}
+
 #[derive(Clone)]
 pub struct WatchOptions {
     pub debounce_ms: u64,
@@ -670,6 +684,7 @@ impl Driver {
             self.refresh_at = Some(now_ms() + 50);
         }
     }
+    /// Queue the sync that covers the edit. @param rel: path relative to the watched root.
     fn change(&mut self, rel: &str) {
         if !self.shared.lock().snapshot.active
             || rel.is_empty()
@@ -698,6 +713,10 @@ impl Driver {
         }
         if rel.ends_with("/.gitignore") {
             self.refresh_scope();
+            return;
+        }
+        if affects_imports(rel) {
+            self.shared.lock().request_full(now_ms());
             return;
         }
         if !is_source_file(
