@@ -125,6 +125,33 @@ fn scoped_sync_followed_by_config_change_removes_excluded_source() {
     cg.close();
 }
 
+/// Editing only a nested package's entry point redirects a call in an untouched file.
+#[test]
+fn package_main_edit_moves_an_existing_call_without_a_source_event() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/package.json"), r#"{"main":"a.js"}"#).unwrap();
+    fs::write(root.join("src/a.js"), "function first() {}\nmodule.exports = first\n").unwrap();
+    fs::write(root.join("src/b.js"), "function second() {}\nmodule.exports = second\n").unwrap();
+    fs::write(root.join("app.js"), "const lib = require('./src')\nfunction go() { return lib() }\n").unwrap();
+    let mut cg = CodeGraph::init_and_index(root.to_str().unwrap(), None).unwrap();
+    let go = cg.get_nodes_by_name("go").unwrap().pop().unwrap();
+    // @param graph: the live index queried by the reader.
+    let target = |graph: &CodeGraph| {
+        let calls = graph.store().get_outgoing_edges(&go.id, &[codegraph_types::EdgeKind::Calls], None).unwrap();
+        assert_eq!(calls.len(), 1);
+        graph.get_node(&calls[0].target).unwrap().unwrap().file_path
+    };
+    assert_eq!(target(&cg), "src/a.js");
+    assert!(cg.watch(WatchOptions { inert: true, debounce_ms: 100, ..Default::default() }).unwrap());
+    fs::write(root.join("src/package.json"), r#"{"main":"b.js"}"#).unwrap();
+    cg.ingest_watch_event("src/package.json");
+    cg.wait_until_watcher_idle(Duration::from_secs(8)).unwrap();
+    assert_eq!(target(&cg), "src/b.js");
+    cg.close();
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_read_noise_is_ignored_while_a_real_edit_stays_pending() {

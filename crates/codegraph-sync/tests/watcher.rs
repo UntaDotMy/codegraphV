@@ -68,6 +68,49 @@ fn lifecycle_pending_filters_scope_refresh_and_exact_sync_paths() {
     w.stop();
 }
 
+/// An existing manifest is usually not a source file. Its edit must be enough
+/// to schedule a full reconcile without waiting for a source file to change.
+#[test]
+fn manifest_edits_reconcile_the_project_and_respect_ignored_paths() {
+    let d = fixture();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let record = Arc::clone(&calls);
+    let w = FileWatcher::new(
+        d.path().to_str().unwrap(),
+        move |paths| {
+            record.lock().unwrap().push(paths);
+            Ok(WatchSyncResult::default())
+        },
+        inert(),
+    )
+    .unwrap();
+    assert!(w.start());
+    w.wait_until_ready(Duration::from_secs(2)).unwrap();
+    fs::write(d.path().join("other.json"), "{}").unwrap();
+    w.ingest_event("other.json");
+    w.ingest_event("node_modules/dependency/package.json");
+    w.ingest_event(".git/Cargo.toml");
+    w.wait_until_idle(Duration::from_secs(5)).unwrap();
+    assert!(calls.lock().unwrap().is_empty());
+    for rel in [
+        "Cargo.toml", "src/Cargo.toml", "package.json", "src/package.json",
+        "pnpm-workspace.yaml", "src/oh-package.json5", "src/go.mod",
+        "tsconfig.json", "src/tsconfig.base.json", "jsconfig.json",
+        "pyproject.toml", "src/setup.cfg", "src/pytest.ini", "pyrightconfig.json",
+    ] {
+        fs::write(d.path().join(rel), "").unwrap();
+        w.ingest_event(rel);
+        w.wait_until_idle(Duration::from_secs(5)).unwrap();
+        assert_eq!(*calls.lock().unwrap(), vec![None], "{rel}");
+        calls.lock().unwrap().clear();
+    }
+    w.ingest_event("src/a.ts");
+    w.ingest_event("src/package.json");
+    w.wait_until_idle(Duration::from_secs(5)).unwrap();
+    assert_eq!(*calls.lock().unwrap(), vec![None]);
+    w.stop();
+}
+
 /// The MCP server's start-up catch-up (OPS-69): with no file event at all, a full reconcile
 /// (paths None) runs at once and the watcher goes idle after it.
 #[test]
