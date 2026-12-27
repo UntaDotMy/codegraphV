@@ -11,6 +11,7 @@ cargo test --locked -p codegraph-mcp --test explore_render
 cargo test --locked -p codegraph-installer --test contracts
 cargo test --locked -p codegraph-cli --test executable  # end to end through the built binary
 node scripts/rust-golden/verify.mjs                  # Rust↔TS graph parity (scripts/rust-golden/README.md)
+python3 scripts/check_docs.py                        # links and anchors; a docs-only PR builds nothing (CONTRIBUTING.md)
 cargo clippy --locked --workspace --all-targets      # no warning is allowed, in any target, C grammar or doc comment
 ```
 - A warning is an error in CI (`rust-pr.yml`): fix its cause, never hide it with `#[allow]` or a `-Wno-…` flag. Where a lint's advice would make the code worse, `#[expect(…, reason = "…")]` says why.

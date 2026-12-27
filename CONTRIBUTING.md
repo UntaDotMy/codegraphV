@@ -31,6 +31,16 @@ the pull-request diff by the `Code comment gate` workflow, which is
 advisory at server level until a repository ruleset requires it
 (`scripts/check_code_comments.py`).
 
+## Changes to the documentation alone
+
+A pull request that touches nothing but `docs/`, `audit/`, `release-notes/`,
+`site/`, `assets/` and the documents beside the README builds and tests no
+program. The `docs` job of the `Rust PR` workflow checks that links and anchors
+lead somewhere (`python3 scripts/check_docs.py`) and, if their pages are
+touched, that the site's lists of commands, settings and agents are the
+program's own. The site is built and checked by its own workflow. One other file
+is enough for the whole run.
+
 ## Documentation standard
 
 Documentation must be professional, factual and free of personal names and casual pronouns; [CONTRIBUTORS.md](CONTRIBUTORS.md) names GitHub accounts. A limitation must not be removed until a merged fix and verification evidence exist. Version numbers in documentation must match the latest release and the workspace version; inherited upstream material must be labelled as such and must not be presented as current codegraphV behaviour. Security reporting guidance lives in [SECURITY.md](SECURITY.md).

@@ -12,7 +12,7 @@ Baseline `8182ee403d2ca64a2516cf67f0b4f3a2bbd0fc79` (v0.0.9), 2026-11-03, Window
 | `git ls-remote https://github.com/colbymchenry/codegraph.git HEAD refs/heads/main` | Both returned `f72c9d2efb14454ff4f9fd7b8460abd82f19a287` | Live remote recheck, using approved network access after sandbox networking failed. No remote ref or branch modified. |
 | Windows bootstrap recovery script | **Not validated in this environment** | Plain invocation refused by PowerShell execution policy. Process-scoped `-ExecutionPolicy Bypass` reached the script, but `Get-FileHash` was unavailable and it stopped before the intended copy-failure case. Do not count this as a product recovery failure or pass. Earlier audit's successful run is historical evidence only. |
 
-Fresh workspace log: [workspace-tests.log](workspace-tests.log). Root command output was originally captured as `audit-current-workspace.log` (PowerShell UTF-16); the included copy is UTF-8. The existing compiler/linker warnings remain in the log.
+Fresh workspace log: `workspace-tests.log`, which is not kept in this repository. Root command output was originally captured as `audit-current-workspace.log` (PowerShell UTF-16). The existing compiler/linker warnings remain in the log.
 
 Not run: a full fresh TypeScript-oracle differential matrix, fresh real-agent A/B, Linux/macOS execution, ARM artifacts, actual host GUI integration, CVE database scan, fuzzing, coverage instrumentation or an actual online install/upgrade/uninstall. No claim of every-function correctness is made. This audit is designed to give the implementation agent reproducible first fixes and an explicit remaining review queue.
 
