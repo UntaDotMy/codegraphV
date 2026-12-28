@@ -28,6 +28,20 @@ use std::time::Instant;
 /// what the index holds for it — so a caller can inspect the inputs before their edges cascade.
 pub type FileChangeFn<'a> = &'a mut dyn FnMut(&str, Option<&str>);
 
+/// Only a confirmed deletion or exclusion justifies removing an index row.
+/// @param error: error from checking a previously tracked path.
+fn confirmed_absence(error: &std::io::Error) -> bool {
+    matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)
+}
+
+/// A directory may allow stat by name while denying enumeration of its entries.
+/// @param root: project root. @param relative: tracked path missing from the scan. @param cache: directory checks for this scan.
+fn can_enumerate(root: &Path, relative: &Path, cache: &mut HashMap<std::path::PathBuf, bool>) -> bool {
+    relative.ancestors().skip(1).all(|dir| {
+        *cache.entry(dir.to_owned()).or_insert_with(|| std::fs::read_dir(root.join(dir)).is_ok())
+    })
+}
+
 #[derive(Default)]
 struct Reconcile {
     pairs_before: IndexSet<String>,
@@ -172,13 +186,42 @@ impl ExtractionOrchestrator {
                 tracked_files = self.store.get_all_files()?;
             }
         }
-        let current_set: HashSet<&str> = current_files.iter().map(String::as_str).collect();
-        let tracked_map: HashMap<&str, &FileRecord> = tracked_files.iter().map(|f| (f.path.as_str(), f)).collect();
-
-        // Removals: tracked in the DB but no longer a present source file. Check the filesystem
-        // directly — `scan_directory` (via `git ls-files`) still lists a file deleted from disk but
-        // not yet staged, so set membership alone misses it.
-        let removed: Vec<&FileRecord> = tracked_files.iter().filter(|t| !current_set.contains(t.path.as_str()) || !root.join(&t.path).exists()).collect();
+        let mut pending: HashMap<&str, Option<&FileRecord>> = current_files.iter().map(|f| (f.as_str(), None)).collect();
+        let mut directories = HashMap::new();
+        let mut removed = Vec::new();
+        let size_limit = max_source_file_bytes();
+        for tracked in &tracked_files {
+            let path = tracked.path.as_str();
+            let stat = match FileStat::of(&root.join(path)) {
+                Ok(stat) => stat,
+                Err(error) => {
+                    pending.remove(path);
+                    if confirmed_absence(&error) {
+                        removed.push(tracked);
+                    } else {
+                        failed_file_paths.push(path.to_owned());
+                    }
+                    continue;
+                }
+            };
+            let Some(entry) = pending.get_mut(path) else {
+                if can_enumerate(root, Path::new(path), &mut directories) {
+                    removed.push(tracked);
+                } else {
+                    failed_file_paths.push(path.to_owned());
+                }
+                continue;
+            };
+            if stat.size == tracked.size
+                && stat.mtime_ms.floor() as i64 == tracked.modified_at
+                && !tracked.errors.as_deref().is_some_and(has_grammar_load_failure)
+                && (tracked.content_hash == hash_content(&oversize_stamp(tracked.size))) == (stat.size > size_limit)
+            {
+                pending.remove(path);
+            } else {
+                *entry = Some(tracked);
+            }
+        }
         // The references other files make THROUGH the removed ones to files that stay (a package
         // `__init__.py` or an `index.ts` re-exporting what it imports) go back to pending too: the
         // cascade keeps their edges, and a fresh index of the tree without these files binds them
@@ -197,41 +240,9 @@ impl ExtractionOrchestrator {
 
         // Adds / modifications.
         for file_path in &current_files {
+            let Some(&tracked) = pending.get(file_path.as_str()) else { continue };
             let full_path = root.join(file_path);
-            let tracked = tracked_map.get(file_path.as_str()).copied();
-            // A row an older engine stored while the file's grammar could not load (#2335) holds no
-            // parse of these bytes: re-index it even though its size, mtime and hash all match.
-            // Rows with a real parse error are deterministic and are not retried.
             let never_parsed = tracked.is_some_and(|t| t.errors.as_deref().is_some_and(has_grammar_load_failure));
-
-            // Cheap pre-filter: an already-indexed file whose size AND mtime both match the DB is
-            // unchanged — skip it without reading or hashing. (A content change that preserves both
-            // exactly is the blind spot every mtime-based incremental tool accepts; `index --force`
-            // is the escape hatch. Git bumps mtime on every file it writes during checkout/merge,
-            // so pulls are caught.)
-            if let Some(t) = tracked.filter(|_| !never_parsed) {
-                match FileStat::of(&full_path) {
-                    // The row must also agree with the CURRENT size limit: a file stored as skipped
-                    // (oversize stamp) is re-read once the limit is raised past it, and an indexed
-                    // one once the limit drops below it, even though its size and mtime match.
-                    Ok(stat)
-                        if stat.size == t.size
-                            && stat.mtime_ms.floor() as i64 == t.modified_at
-                            && (t.content_hash == hash_content(&oversize_stamp(t.size))) == (stat.size > max_source_file_bytes()) =>
-                    {
-                        continue
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        log_debug("Skipping unstattable file during sync", &[("filePath", file_path.clone()), ("error", error.to_string())]);
-                        failed_file_paths.push(file_path.clone());
-                        continue;
-                    }
-                }
-            }
-
-            // New, or size/mtime changed — read + hash to confirm a real content change. (An
-            // oversize file hashes as its size stamp, unread — #1910.)
             let content = match read_source_or_stamp(&full_path, file_path) {
                 Ok(c) => c,
                 Err(error) => {
