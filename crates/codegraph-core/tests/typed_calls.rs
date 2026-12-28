@@ -1,4 +1,4 @@
-//! What the types of TypeScript, JavaScript and Python say a call reaches, asked of whole small projects: `typed_calls/*.txt` holds one each, its files under `-- name --` lines.
+//! What the types of TypeScript, JavaScript, Python and Go say a call reaches, asked of whole small projects: `typed_calls/*.txt` holds one each, its files under `-- name --` lines.
 //! `//>`, or `#>` in Python, at the end of a line names all that the calls of that line reach in the project, `file/name` where the name alone is not enough; a line without it reaches nothing. The marks were compared with the answers of TypeScript's own checker and of Pyright.
 use codegraph_core::CodeGraph;
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,6 +42,13 @@ fn answered(root: &Path, marks: &Calls) -> Calls {
     let mut found: BTreeMap<(String, u32), BTreeSet<(String, String)>> = BTreeMap::new();
     for node in cg.store().get_all_nodes().unwrap() {
         for edge in cg.get_outgoing_edges(&node.id).unwrap() {
+            // go/types stops at the interface. The graph also bridges it to implementations.
+            if node.file_path.ends_with(".go")
+                && edge.provenance == Some(codegraph_types::Provenance::Heuristic)
+                && edge.metadata.as_ref().and_then(|m| m.get("synthesizedBy")).is_some_and(|v| v == "interface-impl")
+            {
+                continue;
+            }
             if matches!(edge.kind.as_str(), "calls" | "instantiates") {
                 let target = cg.get_node(&edge.target).unwrap().unwrap();
                 let line = edge.line.expect("a call has a line");
