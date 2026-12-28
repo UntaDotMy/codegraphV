@@ -586,18 +586,93 @@ fn is_stale_default_gitignore(content: &str) -> bool {
     !content.split('\n').any(|line| codegraph_types::jscompat::js_trim(line) == "*")
 }
 
-/// Write `.codegraph/.gitignore` if it's absent, or upgrade a stale CodeGraph-generated default
-/// in place; a user-customized file is left alone. Best-effort — returns `false` only if a needed
-/// write failed.
-fn ensure_gitignore(gitignore_path: &Path) -> bool {
-    let existing = std::fs::read_to_string(gitignore_path).ok(); // absent or unreadable — (re)create below
-    // Current default or a user-authored file: nothing to do.
-    if let Some(existing) = &existing {
-        if !is_stale_default_gitignore(existing) {
-            return true;
-        }
+/// Check links on the open file before changing its contents.
+/// @param file: the handle opened without following the final path component.
+fn shared_ignore(file: &std::fs::File) -> std::io::Result<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(file.metadata()?.nlink() != 1)
     }
-    std::fs::write(gitignore_path, GITIGNORE_CONTENT).is_ok()
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT};
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: file owns the handle for the call and info is writable.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(info.nNumberOfLinks != 1 || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    }
+}
+
+/// Change only an absent or generated ignore file. Check and write through the same handle.
+/// @param path: project index ignore path. @param local: whether to hide the ignore file itself.
+fn update_ignore(path: &Path, local: bool) -> std::io::Result<LocalOnlyGitignore> {
+    use std::io::{Read, Seek, Write};
+    use LocalOnlyGitignore::*;
+    let content = if local { LOCAL_ONLY_GITIGNORE_CONTENT } else { GITIGNORE_CONTENT };
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() => return Ok(Linked),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut file = options.create_new(true).write(true).open(path)?;
+            file.write_all(content.as_bytes())?;
+            return Ok(Written);
+        }
+        Err(e) => return Err(e),
+    }
+    let read = options.open(path)?;
+    if shared_ignore(&read)? {
+        return Ok(Linked);
+    }
+    let mut existing = String::new();
+    read.take(65537).read_to_string(&mut existing)?;
+    if existing.len() > 65536 {
+        return Ok(Customized);
+    }
+    let normalized = existing.replace("\r\n", "\n");
+    if normalized == content {
+        return Ok(Unchanged);
+    }
+    if !(is_stale_default_gitignore(&normalized) || local && normalized == GITIGNORE_CONTENT) {
+        return Ok(Customized);
+    }
+    if is_tracked_by_git(path) {
+        return Ok(Tracked);
+    }
+    let mut file = options.write(true).open(path)?;
+    if shared_ignore(&file)? {
+        return Ok(Linked);
+    }
+    let mut check = Vec::new();
+    Read::by_ref(&mut file).take(existing.len() as u64 + 1).read_to_end(&mut check)?;
+    if check != existing.as_bytes() {
+        return Ok(Customized);
+    }
+    file.rewind()?;
+    file.write_all(content.as_bytes())?;
+    file.set_len(content.len() as u64)?;
+    Ok(Written)
+}
+
+/// Create missing rules or refresh a stale generated default.
+/// @param gitignore_path: ignore file in the index directory.
+fn ensure_gitignore(gitignore_path: &Path) -> bool {
+    update_ignore(gitignore_path, false).is_ok()
 }
 
 /// The local-only `.codegraphV/.gitignore` (upstream fb71a9f4, #910): the wildcard alone, which
@@ -608,6 +683,8 @@ const LOCAL_ONLY_GITIGNORE_CONTENT: &str = "*\n";
 /// What [`make_gitignore_local_only`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalOnlyGitignore {
+    /// The path is linked or is not a regular file.
+    Linked,
     /// The file is local-only now.
     Written,
     /// It already was.
@@ -632,25 +709,11 @@ fn is_tracked_by_git(file: &Path) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-/// Make `.codegraphV/.gitignore` local-only, for `codegraphV init --local-only`. Only a file
-/// CodeGraphV generated is replaced: anything else, or one a project has committed to share the
-/// rule, stays as it is and the caller says why.
+/// Make generated rules local-only, preserving linked, customized and tracked files.
+/// @param project_root: project whose index should stay local.
 pub fn make_gitignore_local_only(project_root: &str) -> std::io::Result<LocalOnlyGitignore> {
     let path = Path::new(&get_code_graph_dir(project_root)).join(".gitignore");
-    let existing = std::fs::read_to_string(&path).ok().map(|s| s.replace("\r\n", "\n"));
-    if let Some(existing) = &existing {
-        if existing == LOCAL_ONLY_GITIGNORE_CONTENT {
-            return Ok(LocalOnlyGitignore::Unchanged);
-        }
-        if existing != GITIGNORE_CONTENT && !is_stale_default_gitignore(existing) {
-            return Ok(LocalOnlyGitignore::Customized);
-        }
-        if is_tracked_by_git(&path) {
-            return Ok(LocalOnlyGitignore::Tracked);
-        }
-    }
-    std::fs::write(&path, LOCAL_ONLY_GITIGNORE_CONTENT)?;
-    Ok(LocalOnlyGitignore::Written)
+    update_ignore(&path, true)
 }
 
 /// Create the `.codegraph` directory structure. Errs only if `codegraph.db` already carries the
@@ -810,6 +873,29 @@ pub fn validate_directory(project_root: &str) -> DirectoryValidation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linked_ignore_is_never_rewritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original");
+        let path = dir.path().join(".gitignore");
+        std::fs::write(&original, GITIGNORE_CONTENT).unwrap();
+        std::fs::hard_link(&original, &path).unwrap();
+        assert_eq!(update_ignore(&path, true).unwrap(), LocalOnlyGitignore::Linked);
+        assert_eq!(std::fs::read_to_string(&original).unwrap(), GITIGNORE_CONTENT);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn missing_symlink_target_stays_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("absent");
+        let path = dir.path().join(".gitignore");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(ensure_gitignore(&path));
+        assert_eq!(update_ignore(&path, true).unwrap(), LocalOnlyGitignore::Linked);
+        assert!(!target.exists());
+    }
 
     fn root(dir: &tempfile::TempDir) -> String {
         dir.path().to_string_lossy().into_owned()

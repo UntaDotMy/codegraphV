@@ -369,47 +369,67 @@ fn process_env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
-static NOTICE_MEMO: Mutex<Option<(Instant, Option<String>)>> = Mutex::new(None);
+struct NoticeMemo {
+    checked: Instant,
+    current: String,
+    notice: Option<String>,
+}
+
+static NOTICE_MEMO: Mutex<Option<NoticeMemo>> = Mutex::new(None);
 static REFRESHING: AtomicBool = AtomicBool::new(false);
 
+/// Release a refresh claim even when the thread cannot start or unwinds.
+struct RefreshClaim<'a>(&'a AtomicBool);
+
+impl Drop for RefreshClaim<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, AtomicOrdering::SeqCst);
+    }
+}
+
+/// Refresh without blocking initialization.
+/// @param dir: cache directory. @param current: running version. @param then: notice callback.
 fn spawn_refresh(dir: PathBuf, current: String, then: impl FnOnce(Option<String>) + Send + 'static) {
     if REFRESHING.swap(true, AtomicOrdering::SeqCst) {
         return;
     }
+    let claim = RefreshClaim(&REFRESHING);
     let _ = std::thread::Builder::new().name("codegraph-update-check".into()).spawn(move || {
         let notice = refresh_update_check(&dir, now_ms(), &current, || {
             resolve_latest_version(UPDATE_CHECK_NETWORK_TIMEOUT_SECS)
         });
         if let Ok(mut memo) = NOTICE_MEMO.lock() {
-            *memo = Some((Instant::now(), notice.clone()));
+            *memo = Some(NoticeMemo { checked: Instant::now(), current, notice: notice.clone() });
         }
-        REFRESHING.store(false, AtomicOrdering::SeqCst);
+        drop(claim);
         then(notice);
     });
 }
 
-/// The current notice, from the cache: cheap and never blocking (memoized for a minute), so
-/// it is safe on the initialize path. A stale cache kicks a background refresh for the next
-/// reader.
+/// Return the cached notice and refresh stale results in the background.
+/// @param current: running version.
 pub fn get_update_notice(current: &str) -> Option<String> {
     if update_check_disabled(&process_env) {
         return None;
     }
     if let Ok(memo) = NOTICE_MEMO.lock() {
-        if let Some((at, value)) = memo.as_ref() {
-            if at.elapsed() < NOTICE_MEMO_TTL {
-                return value.clone();
+        if let Some(entry) = memo.as_ref() {
+            if entry.current == current && entry.checked.elapsed() < NOTICE_MEMO_TTL {
+                return entry.notice.clone();
             }
         }
     }
     let dir = default_state_dir()?;
+    let started = Instant::now();
     let cached = read_update_check_cache(&dir);
-    if !cache_is_fresh(cached.as_ref(), now_ms()) {
-        spawn_refresh(dir, current.to_string(), |_| {});
-    }
     let value = notice_from(cached.as_ref(), current);
     if let Ok(mut memo) = NOTICE_MEMO.lock() {
-        *memo = Some((Instant::now(), value.clone()));
+        if memo.as_ref().is_none_or(|entry| entry.checked < started) {
+            *memo = Some(NoticeMemo { checked: started, current: current.to_owned(), notice: value.clone() });
+        }
+    }
+    if !cache_is_fresh(cached.as_ref(), now_ms()) {
+        spawn_refresh(dir, current.to_string(), |_| {});
     }
     value
 }
@@ -1023,6 +1043,15 @@ mod tests {
         assert_eq!(parse_latest_tag_from_location("https://x/releases/tag/v1.0.0?x=1").as_deref(), Some("v1.0.0"));
         assert_eq!(parse_latest_tag_from_location("https://x/releases/tag/v%31.0.0").as_deref(), Some("v1.0.0"));
         assert_eq!(parse_latest_tag_from_location("https://github.com/x/releases"), None);
+    }
+
+    #[test]
+    fn dropped_refresh_job_allows_retry() {
+        let busy = AtomicBool::new(true);
+        let claim = RefreshClaim(&busy);
+        let job = move || drop(claim);
+        drop(job);
+        assert!(!busy.load(AtomicOrdering::SeqCst));
     }
 
     #[test]

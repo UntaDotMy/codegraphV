@@ -885,6 +885,7 @@ fn run() -> Result<()> {
             if local_only {
                 let file = format!("{}/.gitignore", std::path::Path::new(&directory::get_code_graph_dir(&root)).file_name().unwrap_or_default().to_string_lossy());
                 match directory::make_gitignore_local_only(&root)? {
+                    directory::LocalOnlyGitignore::Linked => println!("Left {file} alone because it is linked or is not a regular file."),
                     directory::LocalOnlyGitignore::Written => println!("{file} now ignores itself, so nothing of CodeGraphV's shows in git."),
                     directory::LocalOnlyGitignore::Unchanged => println!("{file} already ignores itself."),
                     directory::LocalOnlyGitignore::Customized => println!("Left {file} as it is because it has your own rules. A lone * in it would keep the whole folder out of git."),
