@@ -507,7 +507,6 @@ pub(crate) fn rewrite_cpp_access_macros(source: &str) -> String {
 // ---------------------------------------------------------------------------
 
 static DIRECTIVE_NAME: LazyLock<Re> = LazyLock::new(|| Re::new(r"^[ \t]*#[ \t]*(\w+)"));
-static LINE_COMMENT_TAIL: LazyLock<Re> = LazyLock::new(|| Re::new(r"//.*$"));
 static BLOCK_COMMENT_INLINE: LazyLock<Re> = LazyLock::new(|| Re::new(r"/\*.*?\*/"));
 static TRAILING_BACKSLASH: LazyLock<Re> = LazyLock::new(|| Re::new(r"\\\s*$"));
 static STARTS_WITH_IF: LazyLock<Re> = LazyLock::new(|| Re::new(r"^if"));
@@ -519,9 +518,8 @@ static CONDITIONAL_DIRECTIVE: LazyLock<Re> =
 static OPENS_BLOCK_COMMENT: LazyLock<Re> = LazyLock::new(|| Re::new(r"/\*(?!.*\*/)"));
 static NON_CR: LazyLock<Re> = LazyLock::new(|| Re::new(r"[^\r]"));
 
-/// A preprocessor conditional in the middle of a declaration or expression is an
-/// error to tree-sitter-cpp. Where the code before the `#if` has not ended a
-/// statement, its directives are blanked and so is every branch after the first.
+/// Keep only the first branch of a conditional that interrupts an unfinished statement.
+/// @param source: C++ text with its original line endings.
 pub(crate) fn flatten_mid_statement_conditionals(source: &str) -> String {
     if !source.contains('#') {
         return source.to_string();
@@ -530,9 +528,10 @@ pub(crate) fn flatten_mid_statement_conditionals(source: &str) -> String {
     let directive = |lines: &[String], i: usize| -> Option<String> {
         DIRECTIVE_NAME.captures(lines.get(i).map_or("", |s| s.as_str())).map(|c| c.get(1).unwrap().as_str().to_string())
     };
+    // @param lines: source split at LF. @param i: line to check for a statement boundary.
     let code = |lines: &[String], i: usize| -> String {
         let l = lines.get(i).map_or("", |s| s.as_str());
-        let l = LINE_COMMENT_TAIL.replace_all(l, |_| Some(String::new()));
+        let l = LINE_COMMENT.replace_all(l, |_| Some(String::new()));
         let l = BLOCK_COMMENT_INLINE.replace_all(&l, |_| Some(String::new()));
         trim(&l).to_string()
     };
@@ -603,7 +602,7 @@ pub(crate) fn flatten_mid_statement_conditionals(source: &str) -> String {
             }
             continue;
         }
-        let no_line_comment = LINE_COMMENT_TAIL.replace_all(&text, |_| Some(String::new()));
+        let no_line_comment = LINE_COMMENT.replace_all(&text, |_| Some(String::new()));
         if OPENS_BLOCK_COMMENT.is_match(&no_line_comment) {
             in_block_comment = true;
             let before = trim(trimmed.split("/*").next().unwrap_or("")).to_string();
