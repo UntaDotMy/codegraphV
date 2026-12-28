@@ -36,13 +36,13 @@ fn wanted(files: &[(&str, String)]) -> Calls {
     calls
 }
 
-/// What the index of a project says, each target named as the mark of its line names it. @param root: the project; @param marks: the marks.
+/// Compare static calls. Go interface implementations are inferred separately from go/types targets.
+/// @param root: fixture project. @param marks: expected declarations by line.
 fn answered(root: &Path, marks: &Calls) -> Calls {
     let cg = CodeGraph::init_and_index(root.to_str().unwrap(), None).unwrap();
     let mut found: BTreeMap<(String, u32), BTreeSet<(String, String)>> = BTreeMap::new();
     for node in cg.store().get_all_nodes().unwrap() {
         for edge in cg.get_outgoing_edges(&node.id).unwrap() {
-            // go/types stops at the interface. The graph also bridges it to implementations.
             if node.file_path.ends_with(".go")
                 && edge.provenance == Some(codegraph_types::Provenance::Heuristic)
                 && edge.metadata.as_ref().and_then(|m| m.get("synthesizedBy")).is_some_and(|v| v == "interface-impl")
