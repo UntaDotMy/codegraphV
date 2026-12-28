@@ -118,7 +118,7 @@ fn is_c_return_type_macro(source: &str, line_start: usize, open: usize, end: usi
     C_DECLARATOR_TAIL.matches_at(source, close + 1).is_some() && !opens_c_declaration(source, line_start)
 }
 
-static LINE_COMMENT: LazyLock<Re> = LazyLock::new(|| Re::new(r"//.*$"));
+pub(super) static LINE_COMMENT: LazyLock<Re> = LazyLock::new(|| Re::new(r"//.*\r?$"));
 static ENDS_WORD_OR_STAR: LazyLock<Re> = LazyLock::new(|| Re::new(r"[\w*]$"));
 
 /// Whether the line right above `line_start` leaves a declaration open: its code
@@ -145,7 +145,7 @@ static LONE_GUARD: LazyLock<Re> = LazyLock::new(|| Re::multiline(r"^[ \t]*[A-Z][
 static LONE_MACRO_LINE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^[ \t]*([A-Z][A-Z0-9_]{3,})[ \t]*(?://[^\n\r]*|/\*[^\n\r]*\*/[ \t]*)?\r?$"));
 static COMMENT_START: LazyLock<Re> = LazyLock::new(|| Re::new(r"^(?://|/\*|\*)"));
-static COMMENTS_IN_LINE: LazyLock<Re> = LazyLock::new(|| Re::new(r"/\*.*?\*/|//.*$"));
+static COMMENTS_IN_LINE: LazyLock<Re> = LazyLock::new(|| Re::new(r"/\*.*?\*/|//.*\r?$"));
 static TEMPLATE_HEAD: LazyLock<Re> = LazyLock::new(|| Re::new(r"^template\s*<"));
 static CONTINUATION_END: LazyLock<Re> = LazyLock::new(|| Re::new(r"[=+\-*/%&|^<>?:,(\\]$"));
 
@@ -380,6 +380,24 @@ pub(crate) fn looks_like_cuda_source(source: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comments_after_a_type_do_not_close_a_declaration() {
+        for newline in ["\n", "\r\n"] {
+            let prefix = format!("const char * // result.{newline}");
+            assert!(opens_c_declaration(&prefix, prefix.len()));
+            let prefix = format!("int x; // another word{newline}");
+            assert!(!opens_c_declaration(&prefix, prefix.len()));
+        }
+    }
+
+    #[test]
+    fn cpp_conditionals_after_a_complete_statement_survive_both_line_endings() {
+        for newline in ["\n", "\r\n"] {
+            let source = ["int x; // note", "#if A", "int y;", "#else", "int z;", "#endif", ""].join(newline);
+            assert_eq!(super::super::cpp::flatten_mid_statement_conditionals(&source), source);
+        }
+    }
 
     #[test]
     fn annotation_calls_before_declarations_are_blanked() {

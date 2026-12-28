@@ -32,8 +32,8 @@ fn end_exec() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"(?i)END-EXEC").unwrap())
 }
 
-/// terminateSqlIncludes (cobol.ts): a single-line `EXEC SQL INCLUDE x END-EXEC` with no sentence
-/// period gets one, written over the character after END-EXEC or appended.
+/// Terminate single-line SQL includes before the original line ending.
+/// @param source: COBOL text with fixed or free format columns.
 fn terminate_sql_includes(source: &str) -> String {
     source
         .split('\n')
@@ -41,13 +41,10 @@ fn terminate_sql_includes(source: &str) -> String {
             if !end_exec().is_match(l) || end_exec_period().is_match(l) {
                 return l.to_string();
             }
-            let Some(m) = sql_include_line().captures(l) else { return l.to_string() };
+            let line = l.strip_suffix('\r').unwrap_or(l);
+            let Some(m) = sql_include_line().captures(line) else { return l.to_string() };
             let head = m.get(1).unwrap();
-            if m.get(2).unwrap().as_str().is_empty() {
-                format!("{}.", head.as_str())
-            } else {
-                format!("{}.{}", head.as_str(), &l[head.end() + 1..])
-            }
+            format!("{}.{}", head.as_str(), &l[m.get(0).unwrap().end()..])
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -95,6 +92,10 @@ mod tests {
 
     #[test]
     fn a_bare_sql_include_gets_its_sentence_period() {
+        let crlf = "       EXEC SQL INCLUDE SQLCA END-EXEC\r\n       DISPLAY X.\r\n";
+        let expected = "       EXEC SQL INCLUDE SQLCA END-EXEC.\r\n       DISPLAY X.\r\n";
+        assert_eq!(terminate_sql_includes(crlf), expected);
+        assert_eq!(terminate_sql_includes(expected), expected);
         assert_eq!(terminate_sql_includes("           EXEC SQL INCLUDE SQLCA END-EXEC"), "           EXEC SQL INCLUDE SQLCA END-EXEC.");
         assert_eq!(terminate_sql_includes("           EXEC SQL INCLUDE SQLCA END-EXEC  X"), "           EXEC SQL INCLUDE SQLCA END-EXEC. X");
         let done = "           EXEC SQL INCLUDE SQLCA END-EXEC.";

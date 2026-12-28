@@ -1,5 +1,7 @@
 # C/C++ kernel port (R7a) — the bug-for-bug checklist
 
+When checking a declaration or a conditional, strip a trailing line comment even if the line ends in a carriage return. The same source must select the same declarations under LF and CRLF. The COBOL preprocessor likewise inserts a missing SQL include period before the original line ending.
+
 **Status: COMPLETE — walker SHIPPED + gates PASSED, c/cpp DEFAULT-ROUTED
 (2026-07-17).** Walker: `codegraph-kernel/src/ccpp/mod.rs` (one dual-language
 module, every branch below mirrored; its header comment lists the quirks).
