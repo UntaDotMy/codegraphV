@@ -1883,7 +1883,7 @@ pub fn explore(
         }
         part.complete(&lines, limit);
         for (start, end) in part.ranges.clone() {
-            if part.fill || part.rest(&lines, start, end) < budget.chars {
+            if part.fill || budget.chars.checked_sub(1).is_some_and(|left| part.fits(&lines, start, end, left)) {
                 part.take(&lines, start, end, limit);
             }
         }
@@ -1985,8 +1985,7 @@ impl SourcePart {
             if !self.wants(line_no) {
                 continue;
             }
-            let text = numbered(lines, line_no);
-            let cost = text.chars().count();
+            let cost = source_cost(lines, line_no);
             if cost > self.longest_line {
                 self.oversized.insert(line_no, cost);
                 continue;
@@ -2001,20 +2000,23 @@ impl SourcePart {
                 break;
             }
             self.used = next_used;
-            self.taken.insert(line_no, text);
+            let line = lines[line_no.saturating_sub(1) as usize].trim_end_matches('\r');
+            self.taken.insert(line_no, format!("{line_no}\t{line}\n"));
         }
     }
 
-    /// How many characters the lines of a range still to be shown take. @param lines: the file's lines. @param start: first line. @param end: last line.
-    fn rest(&self, lines: &[&str], start: u32, end: u32) -> usize {
-        (start..=end.min(self.last)).filter(|&n| self.wants(n)).map(|n| numbered(lines, n).chars().count()).sum()
+    /// Check the remaining lines without formatting them, stopping as soon as one exceeds the budget.
+    /// @param lines: file contents. @param start: first line. @param end: last line. @param left: available characters.
+    fn fits(&self, lines: &[&str], start: u32, end: u32, left: usize) -> bool {
+        (start..=end.min(self.last)).filter(|&n| self.wants(n))
+            .try_fold(left, |space, n| space.checked_sub(source_cost(lines, n))).is_some()
     }
 
     /// Takes the rest of each range that then still fits, so that no body ends a few lines short.
     /// @param lines: the file's lines. @param limit: most characters of this file.
     fn complete(&mut self, lines: &[&str], limit: usize) {
         for (start, end) in self.ranges.clone() {
-            if self.used + self.rest(lines, start, end) + GAP.len() <= limit {
+            if limit.checked_sub(self.used + GAP.chars().count()).is_some_and(|left| self.fits(lines, start, end, left)) {
                 self.take(lines, start, end, limit);
             }
         }
@@ -2044,7 +2046,7 @@ impl SourcePart {
     fn settle(&mut self, lines: &[&str], budget: ExploreBudget) {
         let missing = self.next_missing();
         self.endless = !self.fill
-            && self.ranges.iter().any(|&(start, end)| missing.is_some_and(|n| start <= n && n <= end) && self.rest(lines, start, end) > budget.chars);
+            && self.ranges.iter().any(|&(start, end)| missing.is_some_and(|n| start <= n && n <= end) && !self.fits(lines, start, end, budget.chars));
     }
 
     /// What the answer says of the file: its source, and what of it is not shown and how to get it.
@@ -2090,7 +2092,7 @@ impl SourcePart {
                 return out;
             }
             let repeat = if self.explicit_range { "" } else { ", or repeat the same query in this session" };
-            out.push_str(&format!("More source in `{file}` at line {offset}: continue with codegraphV_explore(query: {continuation:?}){repeat}.\n\n"));
+            out.push_str(&format!("More source in this file, continue with codegraphV_explore(query: {continuation:?}){repeat}.\n\n"));
         }
         out
     }
@@ -2113,10 +2115,20 @@ fn around(lines: &[&str], start: u32, end: u32) -> (u32, u32) {
     (first, if after > end && says(after) { after } else { end.min(last) })
 }
 
-/// A source line as an answer shows it. @param lines: the file's lines. @param line_no: its number, from 1.
-fn numbered(lines: &[&str], line_no: u32) -> String {
+/// Character count including the line number, tab and newline.
+/// @param lines: file contents. @param line_no: one-based line number.
+fn source_cost(lines: &[&str], line_no: u32) -> usize {
     let line = lines.get(line_no.saturating_sub(1) as usize).copied().unwrap_or_default();
-    format!("{line_no}\t{}\n", line.trim_end_matches('\r'))
+    let line = line.trim_end_matches('\r');
+    line.chars().count() + line_no.max(1).ilog10() as usize + 3
+}
+
+#[test]
+fn source_cost_matches_rendered_unicode_and_crlf() {
+    let lines = vec!["λ🌿\r"; 100];
+    for n in [1, 9, 10, 99, 100] {
+        assert_eq!(source_cost(&lines, n), format!("{n}\tλ🌿\n").chars().count());
+    }
 }
 /// The indexed files. A list too long for one answer is counted by folder, unless `whole` is set, as the CLI does: its output goes to a terminal or a pipe.
 /// @param cg: open project. @param args: tool arguments.
