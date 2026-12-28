@@ -44,8 +44,27 @@ package use
 
 import (
     "example.com/selectors/api"
+    "flag"
     "io"
 )
+
+type Options struct { *flag.FlagSet }
+type Other struct{}
+func (Other) Args() []string { return nil }
+var factory func() io.Reader
+
+func Check(opts Options) {
+    opts.Args()
+    reader := factory() //> factory
+    reader.Read(nil)
+    for _, row := range []struct {
+        label string
+        a, b api.Service
+    }{} {
+        row.b.Start() //> Service::Start
+        row.a.Read(nil) //> Reader::Read
+    }
+}
 
 func Use(external io.Reader, h api.Holder) {
     api.Current.Start() //> Service::Start

@@ -1,5 +1,7 @@
 # Go method calls
 
+For a loop over a slice of anonymous structs, the reader follows the declared type of each named field into the loop body. For a package variable holding a function, it resolves the result type using the imports where the variable was declared. A struct that embeds only external types can still declare its own methods. Once those have been checked, a promoted method belongs to the external package.
+
 The resolver asks about the type of a selector's receiver before matching the method name. It follows local bindings, declared package variables, imports, fields, embedded types and function results. The caller's scope determines which declaration an identifier names.
 
 For a method on a named interface the target is its declaration, including a method promoted from an embedded interface. A receiver known to come from an external package contributes no edge to a local method with the same name. When the type remains unknown the other resolution strategies can still answer.
