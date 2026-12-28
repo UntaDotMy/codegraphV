@@ -28,3 +28,7 @@ A script takes the type of a name only from the modules it imports. So in script
 
 - `crates/codegraph-core/tests/sync_moved_names.rs` has the cases by name.
 - `cargo xtask sync-equivalence BASE HEAD` syncs real repositories with two builds and compares the two indexes: nodes, edges, unresolved references and synthesis inputs. The workflow `sync-equivalence.yml` runs it on every pull request that touches the sync, and prints wall time and peak memory for information. A change that means to alter an index declares every difference in `scripts/bench/sync-equivalence-expected.txt`: row by row, or, where more than 200 rows of a table differ, by their number and the SHA-256 digest of them all. One row more or less then fails the check.
+
+## Temporary access failures
+
+When a tracked path disappears from a scan, sync checks whether its parent directories can be listed. A failed metadata check or an inaccessible directory leaves the previous definition in the index for a retry. Confirmed deletions and newly excluded files still leave the index. The same metadata lookup supplies size and modification time for unchanged files.
