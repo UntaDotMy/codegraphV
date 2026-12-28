@@ -659,8 +659,8 @@ pub fn go_receiver_chain_type(
     t
 }
 
-/// The type of a call of the function `name` of package `dir` (`result` picks which of several
-/// results). A call of a type is a conversion.
+/// Type a function call or a conversion in the caller's build.
+/// @param name: function. @param dir: package. @param written: type text. @param from_file: caller. @param imported: across packages. @param at: offset. @param index: scopes. @param ctx: project. @param depth: recursion depth. @param result: result number.
 #[allow(clippy::too_many_arguments)]
 fn go_called_type(name: &str, dir: &str, written: &str, from_file: &str, imported: bool, at: usize, index: Option<&GoScopeIndex>, ctx: &Ctx, depth: u32, result: usize) -> GoTyped {
     if depth > GO_VALUE_DEPTH {
@@ -691,11 +691,18 @@ fn go_called_type(name: &str, dir: &str, written: &str, from_file: &str, importe
         }
     }
     if fns.is_empty() {
+        if let Tri::Value(var) = go_package_var_type_text(name, dir, from_file, imported, ctx, depth + 1)
+        {
+            if let Some(text) = var.text.strip_prefix("func").and_then(|sig| go_result_text(sig, result)) {
+                return Tri::Value(GoTypeText { text: go_normalize_type(&text), ..var });
+            }
+        }
         // A conversion `T(x)`: the type itself.
         return if result == 0 && !go_package_types(name, dir, ctx).is_empty() { Tri::Value(go_type_text_at(written, from_file, at, index, ctx)) } else { Tri::Undefined };
     }
+    let selected = built_declaration(&fns, from_file, ctx).map_or(fns.as_slice(), std::slice::from_ref);
     let mut found: GoTyped = Tri::Undefined;
-    for f in &fns {
+    for f in selected {
         let Some(t) = go_signature_result_type(f, ctx, result) else { return Tri::Undefined };
         if let Tri::Value(prev) = &found {
             if prev.text != t.text {
@@ -933,7 +940,8 @@ pub fn go_valued_has_no_project_methods(t: &GoTypeText, ctx: &Ctx) -> bool {
     }
 }
 
-/// The type a local's declaration gives it: its written type, or the type of its initialiser.
+/// Infer the local type while preserving field separators in a range over anonymous structs.
+/// @param decl: local. @param file_path: caller file. @param index: scopes. @param ctx: declarations. @param depth: recursion depth.
 fn go_declared_value_type(decl: &GoDecl, file_path: &str, index: &GoScopeIndex, ctx: &Ctx, depth: u32) -> GoTyped {
     if let Some(GoValueAt { at, k, n }) = decl.value {
         let code = &index.code;
@@ -944,7 +952,15 @@ fn go_declared_value_type(decl: &GoDecl, file_path: &str, index: &GoScopeIndex, 
             if k != 1 || n != 2 {
                 return Tri::Undefined;
             }
-            return go_element_of(&go_expr_type(&rhs[ranged.end()..], decl.at, file_path, Some(index), ctx, depth + 1, 0), ctx, depth + 1);
+            let source = &rhs[ranged.end()..];
+            if re!(r"^\s*\[[^\]]*\]\s*struct\s*$").is_match(source)
+                && code.as_bytes().get(end) == Some(&b'{')
+            {
+                let Some(close) = index.closing_of(end).filter(|i| code[i + 1..].trim_start().starts_with('{')) else { return Tri::Undefined };
+                let params = go_type_params_at(index, file_path, at, ctx);
+                return Tri::Value(GoTypeText { text: format!("struct{}", &code[end..=close]), file: file_path.to_owned(), params });
+            }
+            return go_element_of(&go_expr_type(source, decl.at, file_path, Some(index), ctx, depth + 1, 0), ctx, depth + 1);
         }
         let values = go_split_top_level(rhs, ",");
         let value: Option<&str> = if values.len() == n {
@@ -968,7 +984,8 @@ fn go_declared_value_type(decl: &GoDecl, file_path: &str, index: &GoScopeIndex, 
     Tri::Value(go_type_text_at(&ty, file_path, decl.at, Some(index), ctx))
 }
 
-/// The type of the package-level variable `name` of package `dir`.
+/// Type of a variable at package scope in the caller's build.
+/// @param name: variable. @param dir: package. @param from_file: caller. @param imported: across packages. @param ctx: project. @param depth: recursion depth.
 fn go_package_var_type_text(name: &str, dir: &str, from_file: &str, imported: bool, ctx: &Ctx, depth: u32) -> GoTyped {
     if depth > GO_VALUE_DEPTH {
         return Tri::Undefined;
@@ -986,8 +1003,9 @@ fn go_package_var_type_text(name: &str, dir: &str, from_file: &str, imported: bo
         })
         .cloned()
         .collect();
+    let selected = built_declaration(&vars, from_file, ctx).map_or(vars.as_slice(), std::slice::from_ref);
     let mut found: GoTyped = Tri::Undefined;
-    for v in &vars {
+    for v in selected {
         let t = go_package_var_spec_type(v, name, ctx, depth + 1);
         match (&found, &t) {
             (_, Tri::Undefined) => return Tri::Undefined,
@@ -1026,10 +1044,18 @@ fn go_package_var_spec_type(v: &NodeRef, name: &str, ctx: &Ctx, depth: u32) -> G
     }
 }
 
-// -- Fields, elements, slices -------------------------------------------------------------------------
-
 /// The type of the field (or embedded type) `name` of a struct type, searched through embedding.
+/// @param t: receiver type. @param name: selected field. @param ctx: project declarations. @param depth: recursion depth.
 fn go_field_type_of(t: &GoTypeText, name: &str, ctx: &Ctx, depth: u32) -> GoTyped {
+    if let Some(body) = t.text.strip_prefix("struct{").and_then(|s| s.strip_suffix('}')) {
+        for raw in go_split_top_level(body, "\n;") {
+            let Some(field) = re!(r"^([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s+(\S[\s\S]*)$").captures(js_trim(&raw)) else { continue };
+            if field.text(1).unwrap_or("").split(',').any(|n| js_trim(n) == name) {
+                return Tri::Value(GoTypeText { text: go_normalize_type(field.text(2).unwrap_or("")), ..t.clone() });
+            }
+        }
+        return Tri::Undefined;
+    }
     let text = t.text.strip_prefix('*').unwrap_or(&t.text).to_string();
     if text.starts_with('*') || go_is_type_literal(&text) || depth > GO_VALUE_DEPTH {
         return Tri::Undefined;
@@ -1233,6 +1259,39 @@ fn go_func_value_result_type(decl: &GoDecl, file_path: &str, index: &GoScopeInde
         Some(text) => Tri::Value(go_type_text_at(&text, file_path, decl.at, Some(index), ctx)),
         None => Tri::Undefined,
     }
+}
+
+/// Resolve a selector on a value before trying unrelated methods of the same name.
+/// @param r: the call site. @param ctx: declarations, imports and local scopes.
+pub(crate) fn selector_answer(r: &UnresolvedRef, ctx: &Ctx) -> crate::type_answers::Answer {
+    use crate::type_answers::Answer;
+    let Some((receiver, method)) = r.reference_name.rsplit_once('.') else { return Answer::Unknown };
+    if !re!(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$").is_match(&r.reference_name) {
+        return Answer::Unknown;
+    }
+    let Some(index) = go_scope_index(&r.file_path, ctx) else { return Answer::Unknown };
+    let at = go_ref_offset(&index, ctx, r);
+    let ty = match go_expr_type(receiver, at, &r.file_path, Some(&index), ctx, 0, 0) {
+        Tri::Value(ty) => ty,
+        Tri::Null => return Answer::Outside,
+        Tri::Undefined => return Answer::Unknown,
+    };
+    let member = UnresolvedRef { reference_name: method.to_owned(), ..r.clone() };
+    match go_method_on_element(&ty, &member, ctx) {
+        Tri::Value(found) => ctx.node_by_id(&found.target_node_id).map_or(Answer::Unknown, |node| Answer::Declared(vec![node])),
+        Tri::Null if go_valued_has_no_project_methods(&ty, ctx) => Answer::Outside,
+        Tri::Null | Tri::Undefined if only_external_embeds(&ty, ctx) => Answer::Outside,
+        _ => Answer::Unknown,
+    }
+}
+
+/// Can an unresolved promoted method come only from outside this project?
+/// @param ty: receiver after checking its own methods. @param ctx: project imports and declarations.
+fn only_external_embeds(ty: &GoTypeText, ctx: &Ctx) -> bool {
+    let Tri::Value((members, file)) = go_struct_of(ty, ctx, 0) else { return false };
+    !members.embedded.is_empty() && members.embedded.iter().all(|e| {
+        e.split_once('.').is_some_and(|(pkg, _)| is_go_outside_package(js_trim(pkg), &file, ctx))
+    })
 }
 
 /// A Go call on what `new(T)` or `make(T, …)` hands back, which the extractor keeps with the

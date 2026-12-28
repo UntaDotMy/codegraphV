@@ -552,8 +552,8 @@ pub fn go_statement_end(code: &str, at: usize) -> usize {
     code.len()
 }
 
-/// The blocks an `if` / `for` / `switch` header's `:=` is visible in: the header's own block
-/// and the `else` blocks that chain on.
+/// Find the body and chained else blocks visible to a header binding, skipping multiline literals.
+/// @param index: lexical scopes. @param at: position in the header.
 fn go_header_blocks(index: &GoScopeIndex, at: usize) -> Vec<(usize, usize)> {
     let code = &index.code;
     let b = code.as_bytes();
@@ -567,7 +567,8 @@ fn go_header_blocks(index: &GoScopeIndex, at: usize) -> Vec<(usize, usize)> {
             b'}' => break,
             b'{' => {
                 let end = index.close.get(&i).copied().unwrap_or(code.len());
-                if depth != 0 || !re!(r"^[ \t]*(?:\n|$)").is_match(slice_bytes(code, i + 1, i + 80)) {
+                let literal = code.get(end + 1..).is_some_and(|tail| tail.trim_start_matches([' ', '\t']).starts_with('{'));
+                if depth != 0 || literal || !re!(r"^[ \t]*(?:\n|$)").is_match(slice_bytes(code, i + 1, i + 80)) {
                     i = end;
                 } else {
                     blocks.push((i, end));
